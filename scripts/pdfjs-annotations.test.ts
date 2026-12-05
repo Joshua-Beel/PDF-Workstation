@@ -96,3 +96,38 @@ describe('pdf.js reads drawings (P2-7g groundwork)', () => {
     expect(highlighter.titleObj?.str).toBe('Reviewer');
   });
 });
+
+type ShapeAnnotation = Annotation & { color?: ArrayLike<number> | null; borderStyle?: { width: number }; lineCoordinates?: ArrayLike<number>; lineEndings?: ArrayLike<string>; vertices?: ArrayLike<number> | { x: number; y: number }[] };
+
+/** pdf.js has given polygon vertices both as a flat number array and as a list of points; this reads either. */
+const vertices = (annotation: ShapeAnnotation) => Array.from((annotation.vertices ?? []) as ArrayLike<number | { x: number; y: number }>).flatMap(point => typeof point === 'number' ? [point] : [point.x, point.y]);
+
+describe('pdf.js reads shapes (P2-10 groundwork)', () => {
+  it('reads the app arrow, each restyled shape and the moved polygon with their geometry, colours, widths and endings', async () => {
+    const [page] = await annotations('shapes.pdf') as ShapeAnnotation[][];
+    expect(page.map(annotation => annotation.subtype)).toEqual(['Line', 'Square', 'Circle', 'Line', 'Polygon', 'PolyLine', 'Polygon']);
+    const [app, square, circle, line, polygon, polyline, moved] = page;
+    near(app.lineCoordinates ?? [], [300, 300, 400, 350]);
+    expect(Array.from(app.lineEndings ?? [])).toEqual(['None', 'OpenArrow']);
+    expect(Array.from(app.color ?? [])).toEqual([0, 102, 255]);
+    expect(app.borderStyle?.width).toBeCloseTo(2, 3);
+    expect(app.titleObj?.str ?? '').toBe('');
+    near(square.rect, [100, 500, 200, 560]);
+    expect(Array.from(square.color ?? [])).toEqual([255, 0, 0]);
+    expect(square.borderStyle?.width).toBeCloseTo(3, 3);
+    expect(square.titleObj?.str).toBe('Reviewer');
+    expect(Array.from(circle.color ?? [])).toEqual([0, 0, 255]);
+    expect(circle.borderStyle?.width).toBeCloseTo(1, 3);
+    near(line.lineCoordinates ?? [], [110, 510, 190, 550]);
+    expect(Array.from(line.lineEndings ?? [])).toEqual(['ClosedArrow', 'None']);
+    expect(Array.from(line.color ?? [])).toEqual([255, 0, 0]);
+    near(vertices(polygon), [110, 510, 190, 510, 150, 550]);
+    expect(polygon.borderStyle?.width).toBeCloseTo(3, 3);
+    near(vertices(polyline), [110, 510, 190, 510, 150, 550]);
+    expect(Array.from(polyline.lineEndings ?? [])).toEqual(['None', 'OpenArrow']);
+    expect(Array.from(polyline.color ?? [])).toEqual([0, 102, 0]);
+    near(moved.rect, [100, 650, 200, 710]);
+    near(vertices(moved), [110, 660, 190, 660, 150, 700]);
+    expect(moved.borderStyle?.width).toBeCloseTo(2, 3);
+  });
+});

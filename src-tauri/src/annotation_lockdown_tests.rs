@@ -845,8 +845,8 @@ fn form_shape(document: &Document, annotation: &Dictionary, stream: &Stream, dep
 
 /// P2-10 census of a shape annotation (Square, Circle, Line, Polygon, PolyLine) against the keys SM7's provisional
 /// ruling names, in fixed buckets prefixed with the subtype. Every key is named if it is in the known list,
-/// otherwise counted as "other key" with its name cut to 24 letters, digits, `:`, `_` or `.`. Never a value from the
-/// file beyond fixed bands.
+/// otherwise counted as "other key" (fixed buckets only; code review P3 on `ffcb097`). Never a value from the file
+/// beyond fixed bands.
 fn shape_census(document: &Document, annotation: &Dictionary, subtype: &str, family: &str) -> Vec<String> {
     let resolve = |value: &Object| document.dereference(value).ok().map(|(_, value)| value.clone());
     let numbers = |value: &Object| -> Option<Vec<f32>> { let values = resolve(value)?.as_array().ok()?.clone(); values.iter().map(|value| resolve(value).and_then(|value| value.as_float().ok()).filter(|value| value.is_finite())).collect() };
@@ -854,7 +854,7 @@ fn shape_census(document: &Document, annotation: &Dictionary, subtype: &str, fam
     const KNOWN: &[&str] = &["Type", "Subtype", "Rect", "Contents", "P", "NM", "M", "F", "AP", "AS", "Border", "C", "StructParent", "OC", "T", "Popup", "CA", "ca", "RC", "CreationDate", "IRT", "Subj", "RT", "IT", "ExData", "BS", "IC", "BE", "RD", "L", "LE", "LL", "LLE", "Cap", "LLO", "CP", "Measure", "CO", "Vertices", "Path", "BM", "Rotate", "DA", "DS"];
     for (key, _) in annotation.iter() {
         let key = String::from_utf8_lossy(key);
-        out.push(format!("key: {}", if KNOWN.contains(&key.as_ref()) { key.into_owned() } else { format!("other key {}", key.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.')).take(24).collect::<String>()) }));
+        out.push(format!("key: {}", if KNOWN.contains(&key.as_ref()) { key.into_owned() } else { "other key".into() }));
     }
     let rect = annotation.get(b"Rect").ok().and_then(numbers).filter(|rect| rect.len() == 4);
     out.push(format!("/Rect: {}", if rect.is_some() { "4 finite numbers" } else { "missing or malformed" }));
@@ -915,6 +915,10 @@ fn shape_census(document: &Document, annotation: &Dictionary, subtype: &str, fam
         out.push(format!("/LE: {}", if matches!(value, Object::Array(_)) { "direct" } else { "indirect" }));
     }
     for key in [b"Measure".as_slice(), b"Path", b"BM", b"OC", b"AS", b"Popup", b"IRT", b"RC", b"T", b"Rotate"] { if annotation.has(key) { out.push(format!("has /{}", String::from_utf8_lossy(key))); } }
+    // SM7 F2: the /Rotate value in fixed buckets; a style edit is allowed only when it is absent or a direct 0.
+    if let Ok(value) = annotation.get(b"Rotate") {
+        out.push(format!("/Rotate value: {}", match value { Object::Integer(0) => "0", Object::Integer(90) => "90", Object::Integer(180) => "180", Object::Integer(270) => "270", Object::Integer(_) => "other integer", Object::Reference(_) => "indirect", _ => "not an integer" }));
+    }
     if let Ok(flags) = annotation.get(b"F").and_then(Object::as_i64) {
         for (bit, name) in [(1, "Invisible"), (2, "Hidden"), (4, "Print"), (8, "NoZoom"), (16, "NoRotate"), (32, "NoView"), (64, "ReadOnly"), (128, "Locked"), (256, "ToggleNoView"), (512, "LockedContents")] { if flags & bit != 0 { out.push(format!("/F flag: {name}")); } }
     }

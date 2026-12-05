@@ -540,7 +540,7 @@ mod tests {
     #[ignore = "E2: needs QPDF_EXE from scripts/setup-qpdf.ps1; ci.yml runs it with --ignored --exact"]
     fn qpdf_reads_the_interchange_fixtures_when_provided() {
         let qpdf = std::env::var_os("QPDF_EXE").expect("E2 not run: qpdf missing (set QPDF_EXE from scripts/setup-qpdf.ps1)");
-        for name in ["app-annotations.pdf", "foreign-plus-app.pdf", "ink.pdf"] {
+        for name in ["app-annotations.pdf", "foreign-plus-app.pdf", "ink.pdf", "shapes.pdf"] {
             let json = qpdf_json(Path::new(&qpdf), &fixture(name)).unwrap_or_else(|error| panic!("{name}: {error:?}"));
             let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
             assert_eq!(value["version"], 2, "{name}");
@@ -550,6 +550,12 @@ mod tests {
                 let (mut inks, mut multiply) = (0, 0);
                 count_entries(&value["qpdf"], &mut |key, value| match (key, value) { ("/Subtype", "/Ink") => inks += 1, ("/BM", "/Multiply") => multiply += 1, _ => () });
                 assert_eq!((inks, multiply), (4, 1), "{name}");
+            }
+            if name == "shapes.pdf" {
+                // P2-10: qpdf reads the app arrow and every patched shape, and the Line keeps its typed intent.
+                let mut seen = std::collections::BTreeMap::new();
+                count_entries(&value["qpdf"], &mut |key, value| if key == "/Subtype" || key == "/IT" { *seen.entry(format!("{key} {value}")).or_insert(0) += 1; });
+                for (entry, count) in [("/Subtype /Square", 1), ("/Subtype /Circle", 1), ("/Subtype /Line", 2), ("/Subtype /Polygon", 2), ("/Subtype /PolyLine", 1), ("/IT /LineArrow", 1)] { assert_eq!(seen.get(entry), Some(&count), "{name}: {entry}"); }
             }
         }
     }
