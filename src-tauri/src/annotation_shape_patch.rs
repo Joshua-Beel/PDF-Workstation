@@ -225,7 +225,9 @@ fn points_array(points: &[(f32, f32)]) -> Object { reals(&points.iter().flat_map
 
 /// Moves another app's shape by (`dx`, `dy`) points (C5): `/Rect`, and `/L` or `/Vertices`, shift by the same finite
 /// delta, `/M` becomes `now`, and nothing else changes: `/RD`, the leader-line keys, `/Rotate`, `AAPL:*` keys and the
-/// old `/AP` stay byte-identical. Refused when `/Path` is present or the result would leave 1e7.
+/// old `/AP` stay byte-identical. `/Rect` is written normalised (left, bottom, right, top, as reals), so a reversed
+/// or integer `/Rect` changes form but not area (SM7 P3-2 on 52c2a78). Refused when `/Path` is present or the
+/// result would leave 1e7.
 #[allow(dead_code, reason = "wired to journalled editing in a later P2-10 slice")]
 pub(crate) fn move_foreign_shape(document: &mut Document, id: ObjectId, dx: f32, dy: f32, now: &str) -> Result<(), String> {
     let before = annotation(document, id)?;
@@ -274,17 +276,19 @@ pub(crate) fn restyle_foreign_shape(document: &mut Document, id: ObjectId, style
         shape.endings = endings;
     }
     let (form, content) = shape_appearance(&shape).map_err(|error| format!("{error} Nothing was changed."))?;
+    // Every check that can fail runs before the new stream is added (code review and SM7 P3 on 52c2a78).
+    let modified = date(now)?;
+    let mut border = border_style(document, &before)?.unwrap_or_else(|| dictionary! { "Type" => "Border", "S" => "S" });
     let appearance = document.add_object(Stream::new(form, content));
     let mut after = before.clone();
     if let Some(stroke) = &style.stroke { after.set("C", reals(stroke)); }
     match &style.interior { Some(interior) if interior.is_empty() => { after.remove(b"IC"); } Some(interior) => after.set("IC", reals(interior)), None => () }
     if let Some(endings) = style.endings { after.set("LE", Object::Array(endings.iter().map(|ending| Object::Name(ending.name().as_bytes().to_vec())).collect())); }
-    let mut border = border_style(document, &before)?.unwrap_or_else(|| dictionary! { "Type" => "Border", "S" => "S" });
     border.set("W", Object::Real(shape.width));
     after.set("BS", border);
     after.set("AP", dictionary! { "N" => appearance });
     after.remove(b"AS");
-    after.set("M", date(now)?);
+    after.set("M", modified);
     let result = only_allowed_changed(&before, &after, STYLE_KEYS).and_then(|_| same_border_apart_from_width(document, &before, &after));
     if let Err(error) = result { document.objects.remove(&appearance); return Err(error); }
     document.objects.insert(id, Object::Dictionary(after));
@@ -589,6 +593,19 @@ pub(crate) mod tests {
         let values = indirect.add_object(vec![Object::from(3)]);
         indirect.get_dictionary_mut(id).unwrap().set("BS", dictionary! { "W" => 2, "S" => "D", "D" => values });
         assert!(restyle_foreign_shape(&mut indirect, id, &red(), NOW).is_err(), "an indirect /D refuses");
+    }
+
+    #[test]
+    fn an_invalid_date_refuses_both_patches_and_adds_no_object() {
+        for kind in KINDS {
+            let (mut document, id, _) = foreign_shape(kind, |_| {});
+            let (before, objects) = (format!("{:?}", get(&document, id)), document.objects.len());
+            for now in ["yesterday", "", "D:2026"] {
+                assert!(restyle_foreign_shape(&mut document, id, &red(), now).is_err(), "{kind:?} {now:?}");
+                assert!(move_foreign_shape(&mut document, id, 1.0, 1.0, now).is_err(), "{kind:?} {now:?}");
+            }
+            assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (before, objects), "{kind:?}: nothing changed and no stream was added");
+        }
     }
 
     #[test]

@@ -653,6 +653,110 @@ fn a_multiply_redraw_of_a_highlighter_matches_the_original_in_pdfium() {
     println!("ink-blend-ok");
 }
 
+/// P2-10 commit 4 render evidence (synthetic: the committed `shapes.pdf`). Each shape whose appearance the
+/// generator wrote is rendered alone in PDFium with the viewer flags and compared with an independent reference:
+/// - a Square or Circle against PDFium's own appearance for the same annotation with `/AP` removed;
+/// - a Line, Polygon or PolyLine against its path written by this test as page content (same colours, width,
+///   opacity, round joins and caps), which has no line endings, so differences near the two ends are expected.
+///
+/// Every shape must be visible and draw nothing outside `/Rect`, and a line kind must match its reference away
+/// from its ends. Runs in a child process so this test binary binds PDFium once per process.
+#[test]
+fn shapes_fixture_redraws_render_in_pdfium() {
+    const CHILD: &str = "SM3_SHAPES_RENDER_CHILD";
+    const NAME: &str = "comments::lockdown_tests::shapes_fixture_redraws_render_in_pdfium";
+    assert!(library().is_file(), "environment: PDFium missing; run scripts/setup-pdfium.ps1 first");
+    if std::env::var_os(CHILD).is_none() {
+        let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture", "--test-threads=1"]).env(CHILD, "1")).unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("shapes-render-ok"), "child failed:\n{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        for line in stdout.lines().filter(|line| line.contains("shapes-render")) { println!("{line}"); }
+        return;
+    }
+    use crate::annotation_shapes::ShapeKind;
+    use crate::pdf_engine::{EngineDocument, PageTarget, PdfEngine, RenderMode};
+    let engine = crate::pdf_engine::InProcessEngine::bind(library()).unwrap();
+    let source = Document::load_mem(&std::fs::read(root().join("tests/fixtures/annotations/shapes.pdf")).unwrap()).unwrap();
+    let page = source.get_pages()[&1];
+    let ids = source.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap().iter().map(|entry| entry.as_reference().unwrap()).collect::<Vec<_>>();
+    let spec = crate::editor::PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new() };
+    const SCALE: f32 = 2.0;
+    let (page_width, page_height) = (612.0f32, 792.0f32);
+    let (w, h) = ((page_width * SCALE) as usize, (page_height * SCALE) as usize);
+    let render = |document: &Document| -> Vec<u8> {
+        let mut bytes = Vec::new(); document.clone().save_to(&mut bytes).unwrap();
+        let loaded = engine.load_from_vec(bytes, None).unwrap();
+        let mut buffer = vec![0u8; crate::pdf_engine::bgra_len(w as u32, h as u32).unwrap()];
+        loaded.render_bgra_into(PageTarget::Planned(&spec), RenderMode::Viewer, w as u32, h as u32, &mut buffer).unwrap();
+        buffer
+    };
+    // The page with only `id` (or nothing) in /Annots, optionally without its /AP, optionally with page content.
+    let alone = |id: Option<lopdf::ObjectId>, strip: bool, content: Option<(String, f32)>| -> Document {
+        let mut document = source.clone();
+        if let (Some(id), true) = (id, strip) { document.get_dictionary_mut(id).unwrap().remove(b"AP"); }
+        let content = content.map(|(text, opacity)| (document.add_object(Stream::new(dictionary! {}, text.into_bytes())), opacity));
+        let page = document.get_dictionary_mut(page).unwrap();
+        page.set("Annots", id.map(|id| vec![Object::Reference(id)]).unwrap_or_default());
+        if let Some((stream, opacity)) = content {
+            page.set("Contents", stream);
+            page.set("Resources", dictionary! { "ExtGState" => dictionary! { "GS0" => dictionary! { "Type" => "ExtGState", "CA" => Object::Real(opacity), "ca" => Object::Real(opacity) } } });
+        }
+        document
+    };
+    let blank = render(&alone(None, false, None));
+    let difference = |a: &[u8], b: &[u8], at: usize| (0..3).map(|channel| a[at + channel].abs_diff(b[at + channel])).max().unwrap();
+    let point = |x: usize, y: usize| ((x as f32 + 0.5) / SCALE, page_height - (y as f32 + 0.5) / SCALE);
+    let colour = |values: &[f32], stroke: bool| -> String {
+        let text = values.iter().map(|value| format!("{value}")).collect::<Vec<_>>().join(" ");
+        match (values.len(), stroke) { (1, true) => format!("{text} G\n"), (3, true) => format!("{text} RG\n"), (4, true) => format!("{text} K\n"), (1, false) => format!("{text} g\n"), (3, false) => format!("{text} rg\n"), (4, false) => format!("{text} k\n"), _ => String::new() }
+    };
+    let mut checked = 0;
+    for id in ids {
+        let annotation = source.get_dictionary(id).unwrap().clone();
+        let appearance = annotation.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap();
+        if !source.get_object(appearance).unwrap().as_stream().unwrap().content.starts_with(b"q\n") { continue; }
+        let shape = crate::annotation_shape_patch::read_foreign_shape(&source, &annotation).unwrap().shape;
+        let label = format!("{} {}", shape.kind.subtype(), if annotation.has(b"T") { "(other app's, restyled)" } else { "(app)" });
+        let drawn = render(&alone(Some(id), false, None));
+        let rect = shape.rect;
+        let (mut ink, mut outside) = (0usize, 0usize);
+        for y in 0..h { for x in 0..w {
+            if difference(&drawn, &blank, (y * w + x) * 4) <= INK_TOLERANCE { continue; }
+            let (px, py) = point(x, y);
+            if px < rect.left - 0.5 || px > rect.right + 0.5 || py < rect.bottom - 0.5 || py > rect.top + 0.5 { outside += 1; } else { ink += 1; }
+        } }
+        let (reference, ends) = match shape.kind {
+            ShapeKind::Square | ShapeKind::Circle => (render(&alone(Some(id), true, None)), Vec::new()),
+            _ => {
+                let mut text = String::from("q\n/GS0 gs\n");
+                text.push_str(&colour(&shape.stroke, true));
+                text.push_str(&colour(&shape.interior, false));
+                text.push_str(&format!("{} w 1 j 1 J\n", shape.width));
+                for (index, (x, y)) in shape.points.iter().enumerate() { text.push_str(&format!("{x} {y} {}\n", if index == 0 { "m" } else { "l" })); }
+                text.push_str(if shape.kind == ShapeKind::Polygon { "h B\nQ\n" } else { "S\nQ\n" });
+                let ends = if shape.kind == ShapeKind::Polygon { Vec::new() } else { vec![shape.points[0], shape.points[shape.points.len() - 1]] };
+                (render(&alone(None, false, Some((text, shape.opacity)))), ends)
+            }
+        };
+        let reach = 3.0 * shape.width.max(1.0) + shape.width + 2.0;
+        let (mut differ, mut away) = (0usize, 0usize);
+        for y in 0..h { for x in 0..w {
+            if difference(&drawn, &reference, (y * w + x) * 4) <= INK_TOLERANCE { continue; }
+            differ += 1;
+            let (px, py) = point(x, y);
+            if ends.iter().all(|&(ex, ey)| (px - ex).hypot(py - ey) > reach) { away += 1; }
+        } }
+        println!("shapes-render {label}: ink pixels {ink}, outside /Rect {outside}, differ from reference {differ} ({:.1}% of ink), of those away from the ends {away}", differ as f32 * 100.0 / ink.max(1) as f32);
+        assert!(ink > 200, "{label}: the shape is visible");
+        assert_eq!(outside, 0, "{label}: nothing is drawn outside /Rect");
+        if !matches!(shape.kind, ShapeKind::Square | ShapeKind::Circle) { assert!(away * 100 <= ink, "{label}: away from its ends the redraw matches the plain path"); }
+        checked += 1;
+    }
+    assert_eq!(checked, 6, "the app arrow and the five restyled shapes");
+    println!("shapes-render-ok");
+}
+
 /// P2-7h evidence on real work PDFs (read-only; counts and fixed buckets only, never a name or path). For every
 /// Ink with `/IT /InkHighlight`: the shape of the other app's appearance, then a redraw of it with its own colour
 /// and width (the candidate Multiply entry, and Normal for contrast), compared in PDFium with the viewer flags.

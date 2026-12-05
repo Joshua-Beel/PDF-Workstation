@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Shape and Ink groundwork review fix: a colour or width edit with an invalid date now refuses before adding anything to the file, and a PDFium render check of the shapes fixture shows every redrawn shape stays inside its rectangle (SM3, P2-10 commit 4; source and tests only).
 - Shape groundwork (not wired yet): typed moves and colour, width and line-ending edits for other apps' shapes under SM7's final P2-10 ruling. pdf.js and qpdf read a new shapes fixture (SM3, P2-10 commit 3; source and tests only).
 - Shape groundwork (not wired yet): a model, limits and an appearance generator for rectangles, ovals, lines, polygons and polylines, with line endings and bounded dashes, built to SM7's P2-10 ruling (SM3, P2-10 commit 2; source and tests only).
 - Test fixes for the P2-7h review notes, plus a census of other apps' shape annotations (Square, Circle, Line, Polygon, PolyLine) in real files, ahead of shape editing (SM3, P2-10 commit 1; tests only).
@@ -132,4 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Test fix: the qpdf setup-script zip-cache test no longer uses a work root on the runner's C: temp folder, which made master CI fail (SM3; `setup-qpdf.test.ts`; tests only).
 - CI (pending SM7 review): `ci.yml` fetches and verifies the pinned qpdf each run and runs the annotation interchange check (E2) with it. qpdf runs with a minimal environment and System32-first library loading. No other workflow uses qpdf, and nothing from it ships (SM3; `ci.yml`, `qpdf_check.rs`, `child_job.rs`).
 - Test fix: the qpdf setup-script test compares paths by their real long form, so the hosted runner's short `RUNNER~1` temp path no longer fails master CI (SM3; `setup-qpdf.test.ts`; tests only).
-- Tests (not in CI yet): qpdf 12.4.2's binaries are now pinned by hash, and the release checksum file's PGP signature was verified. The test harness re-checks and locks every pinned binary before each run; qpdf has not been run yet (SM3; `pins.json`, `qpdf_check.rs`).

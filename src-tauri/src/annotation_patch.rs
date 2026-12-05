@@ -195,6 +195,8 @@ fn restyle(document: &mut Document, id: ObjectId, color: Option<&[f32]>, width: 
         return Err("The wider stroke would not fit the drawing's rectangle, which this edit does not change.".into());
     }
     let (form, content) = ink_appearance(&ink.strokes, width, &color, ink.opacity, blend, ink.rect)?;
+    // Every check that can fail runs before the new stream is added (code review and SM7 P3 on P2-10 52c2a78).
+    let modified = date(now)?;
     let appearance = document.add_object(Stream::new(form, content));
     let mut after = before.clone();
     after.set("C", color.iter().map(|value| Object::Real(*value)).collect::<Vec<_>>());
@@ -204,8 +206,8 @@ fn restyle(document: &mut Document, id: ObjectId, color: Option<&[f32]>, width: 
     after.set("AP", dictionary! { "N" => appearance });
     // The appearance state names a state of the old /AP; it goes with it (SM7 condition 3).
     after.remove(b"AS");
-    after.set("M", date(now)?);
-    finish(document, id, &before, after, STYLE_KEYS)
+    after.set("M", modified);
+    finish(document, id, &before, after, STYLE_KEYS).inspect_err(|_| { document.objects.remove(&appearance); })
 }
 
 #[cfg(test)]
@@ -490,6 +492,17 @@ pub(crate) mod tests {
         let added = dictionary! { "BS" => dictionary! { "Type" => "Border", "W" => 2, "S" => "S" } };
         assert!(same_border_apart_from_width(&document, &dictionary! {}, &added).is_ok(), "a missing /BS is the solid default the edit adds");
         assert!(same_border_apart_from_width(&document, &dictionary! {}, &dashed).is_err());
+    }
+
+    #[test]
+    fn an_invalid_date_refuses_both_patches_and_adds_no_object() {
+        let (mut document, id, _) = foreign_ink(|_| {});
+        let (before, objects) = (format!("{:?}", get(&document, id)), document.objects.len());
+        for now in ["yesterday", "", "D:2026"] {
+            assert!(restyle_foreign_ink(&mut document, id, Some(&[1.0, 0.0, 0.0]), None, now).is_err(), "{now:?}");
+            assert!(move_foreign_ink(&mut document, id, 1.0, 1.0, now).is_err(), "{now:?}");
+        }
+        assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (before, objects), "nothing changed and no stream was added");
     }
 
     #[test]
