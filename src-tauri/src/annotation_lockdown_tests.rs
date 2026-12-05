@@ -656,14 +656,15 @@ fn a_multiply_redraw_of_a_highlighter_matches_the_original_in_pdfium() {
     println!("ink-blend-ok");
 }
 
-/// P2-10 commit 4 render evidence (synthetic: the committed `shapes.pdf`). Each shape whose appearance the
-/// generator wrote is rendered alone in PDFium with the viewer flags and compared with an independent reference:
+/// P2-10 commit 4 render evidence (synthetic: a fresh build of the `shapes.pdf` fixture, which the committed file
+/// must equal). Each shape whose appearance the generator wrote is rendered alone in PDFium with the viewer flags and
+/// compared with an independent reference:
 /// - a Square or Circle against PDFium's own appearance for the same annotation with `/AP` removed;
 /// - a Line, Polygon or PolyLine against its path written by this test as page content (same colours, width,
 ///   opacity, round joins and caps), which has no line endings, so differences near the two ends are expected.
 ///
-/// Every shape must be visible and draw nothing outside `/Rect`, and a line kind must match its reference away
-/// from its ends. Runs in a child process so this test binary binds PDFium once per process.
+/// Every shape must be visible and draw nothing outside `/Rect`. A Square or Circle must differ from PDFium's own
+/// appearance on at most 5% of its ink pixels; a line kind must match its reference away from its ends (at most 1%). Runs in a child process so this test binary binds PDFium once per process.
 #[test]
 fn shapes_fixture_redraws_render_in_pdfium() {
     const CHILD: &str = "SM3_SHAPES_RENDER_CHILD";
@@ -680,7 +681,9 @@ fn shapes_fixture_redraws_render_in_pdfium() {
     use crate::annotation_shapes::ShapeKind;
     use crate::pdf_engine::{EngineDocument, PageTarget, PdfEngine, RenderMode};
     let engine = crate::pdf_engine::InProcessEngine::bind(library()).unwrap();
-    let source = Document::load_mem(&std::fs::read(root().join("tests/fixtures/annotations/shapes.pdf")).unwrap()).unwrap();
+    // The current builder's output, so a generator change is rendered (code review P2 on 2414cbc); the committed
+    // file is held equal to this build by `committed_shapes_fixture_reads_back_as_built`.
+    let source = crate::annotations::tests::shapes_fixture();
     let page = source.get_pages()[&1];
     let ids = source.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap().iter().map(|entry| entry.as_reference().unwrap()).collect::<Vec<_>>();
     let spec = crate::editor::PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new() };
@@ -753,7 +756,8 @@ fn shapes_fixture_redraws_render_in_pdfium() {
         println!("shapes-render {label}: ink pixels {ink}, outside /Rect {outside}, differ from reference {differ} ({:.1}% of ink), of those away from the ends {away}", differ as f32 * 100.0 / ink.max(1) as f32);
         assert!(ink > 200, "{label}: the shape is visible");
         assert_eq!(outside, 0, "{label}: nothing is drawn outside /Rect");
-        if !matches!(shape.kind, ShapeKind::Square | ShapeKind::Circle) { assert!(away * 100 <= ink, "{label}: away from its ends the redraw matches the plain path"); }
+        if matches!(shape.kind, ShapeKind::Square | ShapeKind::Circle) { assert!(differ * 20 <= ink, "{label}: within 5% of PDFium's own appearance"); }
+        else { assert!(away * 100 <= ink, "{label}: away from its ends the redraw matches the plain path"); }
         checked += 1;
     }
     assert_eq!(checked, 6, "the app arrow and the five restyled shapes");
