@@ -166,7 +166,7 @@ pub fn survey(document: &Document, skip: &std::collections::HashSet<lopdf::Objec
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use lopdf::{dictionary, Stream, StringFormat};
 
@@ -360,8 +360,9 @@ mod tests {
     /// subtype restyled (a red width-3 Square; a dashed Circle at width 1; a `/IT /LineArrow` Line, red, with a
     /// ClosedArrow start; a width-3 Polygon; a green PolyLine with an OpenArrow end), and a copy of the Polygon moved
     /// up by 150. All share one old appearance stream, which survives pruning because the moved copy still uses it.
-    /// Not written by the editor: these patches are not wired to editing yet.
-    fn shapes_fixture() -> Document {
+    /// Not written by the editor: these patches are not wired to editing yet. The render check in
+    /// `annotation_lockdown_tests` draws this build, not the committed file (code review P2 on `2414cbc`).
+    pub(crate) fn shapes_fixture() -> Document {
         use crate::annotation_shape_patch::{move_foreign_shape, restyle_foreign_shape, tests::foreign_shape, ShapeStyle};
         use crate::annotation_shapes::{new_shape, LineEnding, Shape, ShapeKind};
         let (mut document, square, stream) = foreign_shape(ShapeKind::Square, |_| {});
@@ -424,7 +425,8 @@ mod tests {
         assert_eq!((shapes[4].width, shapes[5].stroke.clone()), (3.0, vec![0.0, 0.4, 0.0]));
         assert_eq!(content(&annots[6]), "0 0 1 RG 2 w 1 1 98 58 re S");
         assert_eq!(shapes[6].points, vec![(110.0, 660.0), (190.0, 660.0), (150.0, 700.0)]);
-        assert_eq!(shapes_fixture().get_pages().len(), 1, "the builder still runs");
+        let mut fresh = Vec::new(); shapes_fixture().save_to(&mut fresh).unwrap();
+        assert!(fresh == std::fs::read(fixture("shapes.pdf")).unwrap(), "the committed shapes.pdf is exactly a fresh build: a generator or patch change must refresh it (SM3_WRITE_FIXTURES=1)");
     }
 
     fn entries(document: &Document, page: usize) -> Vec<Object> {
