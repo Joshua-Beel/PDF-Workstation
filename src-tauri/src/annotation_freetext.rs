@@ -1,0 +1,688 @@
+//! FreeText (SM3 P2-8 commit 1, groundwork; not wired to editing, the editing plan or the recovery journal): the
+//! model of a text box, its limits, the strict `/DA` parser and builder, and the appearance generator, built to
+//! SM7's ruling `sm7-ruling-annot-p2-8-freetext` (2026-12-05). Latin text in the 12 Latin standard fonts only;
+//! everything that needs another script or an embedded font is held on Joshua's Q4.
+//! - T1: the font is one of the 14 standard names or their Acrobat aliases, matched as exact bytes. The appearance
+//!   names a font resource built from constants only (`/Type1`, the standard name, `/WinAnsiEncoding`). Symbol and
+//!   ZapfDingbats are recognised but refused by the generator: they do not use WinAnsi.
+//! - T3: rotation is 0, 90, 180 or 270 and is done only by the form's `/Matrix`, from a fixed table, with the
+//!   translation computed from `/Rect` so that the rotated `/BBox` is exactly `/Rect`. There is no `cm`.
+//! - Content: only `q Q re W n f S g rg G RG w BT ET Tf Td Tj`. Text is written as hex strings of WinAnsi bytes.
+//!   Text rendering mode stays 0. The content stays at or below 256 KiB.
+//! - `/DA` is read by a strict tokenizer (an optional `g` or `rg` and one `Tf`) and written from typed values only.
+//! - J3: text that does not fit is clipped to the text box, and the generator reports it as overflow so the caller
+//!   can show it. Nothing the user typed is hidden silently.
+//!
+//! Held for SM7 (see the P2-8 commit 1 handback): the ruling's operator set has no `gs`, `k` or `K`, so this
+//! generator draws no opacity ExtGState (the annotation's `/CA` is left to the reader) and refuses 4-component
+//! colours.
+#![allow(dead_code, reason = "groundwork: wired to FreeText editing in a later P2-8 slice")]
+use crate::annotation_font_metrics::{standard_metrics, FontMetrics};
+use crate::editor::CropBox;
+use lopdf::{dictionary, Dictionary, Object};
+use std::fmt::Write as _;
+
+pub const MAX_FREETEXT_COORDINATE: f32 = 1.0e7;
+pub const MAX_FREETEXT_CHARS: usize = 4_096;
+pub const MAX_FREETEXT_LINES: usize = 256;
+pub const MIN_FREETEXT_SIZE: f32 = 4.0;
+pub const MAX_FREETEXT_SIZE: f32 = 144.0;
+pub const MAX_FREETEXT_BORDER: f32 = 100.0;
+pub const MAX_FREETEXT_APPEARANCE_BYTES: usize = 256 * 1024;
+/// The longest `/DA` string the parser reads.
+pub const MAX_DA_BYTES: usize = 256;
+/// The gap between the border and the text, in points.
+pub const TEXT_PADDING: f32 = 2.0;
+/// Line spacing as a multiple of the font size.
+pub const LEADING: f32 = 1.2;
+/// How far a line may pass the text width before it counts as too wide (rounding only).
+const FIT_SLACK: f32 = 0.001;
+
+/// The 14 standard fonts (ISO 32000-1 9.6.2.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandardFont {
+    Helvetica, HelveticaBold, HelveticaOblique, HelveticaBoldOblique,
+    TimesRoman, TimesBold, TimesItalic, TimesBoldItalic,
+    Courier, CourierBold, CourierOblique, CourierBoldOblique,
+    Symbol, ZapfDingbats,
+}
+
+impl StandardFont {
+    pub const ALL: [Self; 14] = [
+        Self::Helvetica, Self::HelveticaBold, Self::HelveticaOblique, Self::HelveticaBoldOblique,
+        Self::TimesRoman, Self::TimesBold, Self::TimesItalic, Self::TimesBoldItalic,
+        Self::Courier, Self::CourierBold, Self::CourierOblique, Self::CourierBoldOblique,
+        Self::Symbol, Self::ZapfDingbats,
+    ];
+    /// The standard PostScript name, also the `/BaseFont` of the constant font resource.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Helvetica => "Helvetica", Self::HelveticaBold => "Helvetica-Bold", Self::HelveticaOblique => "Helvetica-Oblique", Self::HelveticaBoldOblique => "Helvetica-BoldOblique",
+            Self::TimesRoman => "Times-Roman", Self::TimesBold => "Times-Bold", Self::TimesItalic => "Times-Italic", Self::TimesBoldItalic => "Times-BoldItalic",
+            Self::Courier => "Courier", Self::CourierBold => "Courier-Bold", Self::CourierOblique => "Courier-Oblique", Self::CourierBoldOblique => "Courier-BoldOblique",
+            Self::Symbol => "Symbol", Self::ZapfDingbats => "ZapfDingbats",
+        }
+    }
+    /// Acrobat's short resource name for the font in `/AcroForm /DR`.
+    pub fn alias(self) -> &'static str {
+        match self {
+            Self::Helvetica => "Helv", Self::HelveticaBold => "HeBo", Self::HelveticaOblique => "HeOb", Self::HelveticaBoldOblique => "HeBO",
+            Self::TimesRoman => "TiRo", Self::TimesBold => "TiBo", Self::TimesItalic => "TiIt", Self::TimesBoldItalic => "TiBI",
+            Self::Courier => "Cour", Self::CourierBold => "CoBo", Self::CourierOblique => "CoOb", Self::CourierBoldOblique => "CoBO",
+            Self::Symbol => "Symb", Self::ZapfDingbats => "ZaDb",
+        }
+    }
+    /// Whether the font draws WinAnsi text; Symbol and ZapfDingbats have their own built-in encodings.
+    pub fn is_latin(self) -> bool { !matches!(self, Self::Symbol | Self::ZapfDingbats) }
+}
+
+/// A `/DA` font token: a standard font, spelt as its standard name or as its Acrobat alias. A style edit keeps the
+/// spelling it read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DaFont { pub font: StandardFont, pub alias: bool }
+
+impl DaFont {
+    /// Matches a `/DA` font name (without the slash) as exact bytes against the 14 names and the 14 aliases.
+    pub fn from_name(name: &[u8]) -> Option<Self> {
+        StandardFont::ALL.into_iter().find_map(|font| {
+            if font.name().as_bytes() == name { Some(Self { font, alias: false }) }
+            else if font.alias().as_bytes() == name { Some(Self { font, alias: true }) }
+            else { None }
+        })
+    }
+    pub fn token(self) -> &'static str { if self.alias { self.font.alias() } else { self.font.name() } }
+}
+
+/// Text alignment, `/Q` 0, 1 or 2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align { Left, Centre, Right }
+
+impl Align {
+    pub fn from_q(value: i64) -> Option<Self> { match value { 0 => Some(Self::Left), 1 => Some(Self::Centre), 2 => Some(Self::Right), _ => None } }
+    pub fn q(self) -> i64 { match self { Self::Left => 0, Self::Centre => 1, Self::Right => 2 } }
+}
+
+/// The text box's rotation, from the annotation's `/Rotate` (a direct 0, 90, 180 or 270, T3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rotation { R0, R90, R180, R270 }
+
+impl Rotation {
+    pub fn from_degrees(value: i64) -> Option<Self> { match value { 0 => Some(Self::R0), 90 => Some(Self::R90), 180 => Some(Self::R180), 270 => Some(Self::R270), _ => None } }
+    pub fn degrees(self) -> i64 { match self { Self::R0 => 0, Self::R90 => 90, Self::R180 => 180, Self::R270 => 270 } }
+    /// The four rotation entries of `/Matrix` (T3's fixed table): the text turns counter-clockwise by the angle, so
+    /// it reads upright on a page shown turned clockwise by the same angle. The same table as pdf.js uses.
+    pub fn table(self) -> [f32; 4] {
+        match self { Self::R0 => [1.0, 0.0, 0.0, 1.0], Self::R90 => [0.0, 1.0, -1.0, 0.0], Self::R180 => [-1.0, 0.0, 0.0, -1.0], Self::R270 => [0.0, -1.0, 1.0, 0.0] }
+    }
+    fn quarter(self) -> bool { matches!(self, Self::R90 | Self::R270) }
+}
+
+/// A text box as typed values. `rect` is `/Rect` and `inset` is `/RD` (left, bottom, right, top, in page space).
+/// `text` is the plain text, lines separated by `\n`. `text_colour` is the `/DA` colour (0, 1 or 3 components;
+/// empty: black). `fill` is `/C` and `border_colour` the border's colour (0, 1 or 3 components; empty: none).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FreeText {
+    pub rect: CropBox,
+    pub inset: [f32; 4],
+    pub text: String,
+    pub font: DaFont,
+    pub size: f32,
+    pub text_colour: Vec<f32>,
+    pub fill: Vec<f32>,
+    pub border_colour: Vec<f32>,
+    pub border_width: f32,
+    pub align: Align,
+    pub rotation: Rotation,
+}
+
+/// The generated appearance: the form dictionary, its content, and whether any text is clipped (J3).
+#[derive(Debug)]
+pub struct FreeTextAppearance { pub form: Dictionary, pub content: Vec<u8>, pub overflow: bool }
+
+fn finite_coordinate(value: f32) -> bool { value.is_finite() && value.abs() <= MAX_FREETEXT_COORDINATE }
+
+fn valid_colour(colour: &[f32]) -> bool { matches!(colour.len(), 0 | 1 | 3) && colour.iter().all(|value| value.is_finite() && (0.0..=1.0).contains(value)) }
+
+/// The WinAnsi code of a character (ISO 32000-1 annex D), or `None`. Printable ASCII and U+00A0 to U+00FF keep
+/// their code points; 27 characters map into 0x80 to 0x9F.
+pub fn winansi(character: char) -> Option<u8> {
+    let code = u32::from(character);
+    if (0x20..=0x7e).contains(&code) || (0xa0..=0xff).contains(&code) { return u8::try_from(code).ok(); }
+    Some(match character {
+        '\u{20ac}' => 0x80, '\u{201a}' => 0x82, '\u{0192}' => 0x83, '\u{201e}' => 0x84, '\u{2026}' => 0x85, '\u{2020}' => 0x86, '\u{2021}' => 0x87,
+        '\u{02c6}' => 0x88, '\u{2030}' => 0x89, '\u{0160}' => 0x8a, '\u{2039}' => 0x8b, '\u{0152}' => 0x8c, '\u{017d}' => 0x8e,
+        '\u{2018}' => 0x91, '\u{2019}' => 0x92, '\u{201c}' => 0x93, '\u{201d}' => 0x94, '\u{2022}' => 0x95, '\u{2013}' => 0x96, '\u{2014}' => 0x97,
+        '\u{02dc}' => 0x98, '\u{2122}' => 0x99, '\u{0161}' => 0x9a, '\u{203a}' => 0x9b, '\u{0153}' => 0x9c, '\u{017e}' => 0x9e, '\u{0178}' => 0x9f,
+        _ => return None,
+    })
+}
+
+/// The text as WinAnsi bytes, one entry per `\n`-separated paragraph. Refuses a control character other than
+/// `\n` (NUL and tab included), a character with no WinAnsi code (Q4: held), and text over 4,096 characters or
+/// 256 paragraphs.
+pub fn encode_text(text: &str) -> Result<Vec<Vec<u8>>, String> {
+    if text.chars().count() > MAX_FREETEXT_CHARS { return Err("A text box holds at most 4,096 characters.".into()); }
+    let mut paragraphs = vec![Vec::new()];
+    for character in text.chars() {
+        if character == '\n' {
+            if paragraphs.len() == MAX_FREETEXT_LINES { return Err("A text box holds at most 256 lines.".into()); }
+            paragraphs.push(Vec::new());
+            continue;
+        }
+        if character.is_control() { return Err("Text boxes can't hold control characters such as tabs.".into()); }
+        let Some(code) = winansi(character) else { return Err("This text box can't hold characters outside Western European text yet.".into()) };
+        paragraphs.last_mut().expect("starts with one paragraph").push(code);
+    }
+    Ok(paragraphs)
+}
+
+/// Checks every typed value against the ruling's limits: geometry, `/RD` (the shapes rule), text, font, size,
+/// colours and border width. Does not lay out the text; `freetext_appearance` also checks the fit and the size.
+pub fn validate_freetext(freetext: &FreeText) -> Result<(), String> {
+    let rect = freetext.rect;
+    if ![rect.left, rect.bottom, rect.right, rect.top].into_iter().all(finite_coordinate) || rect.right <= rect.left || rect.top <= rect.bottom { return Err("The text box has an invalid rectangle.".into()); }
+    if freetext.inset.iter().any(|value| !(value.is_finite() && *value >= 0.0)) { return Err("The text box has an invalid /RD.".into()); }
+    let [left, bottom, right, top] = freetext.inset;
+    if left + right > (rect.right - rect.left) / 2.0 || bottom + top > (rect.top - rect.bottom) / 2.0 { return Err("The text box's /RD insets take more than half of its rectangle.".into()); }
+    if !freetext.font.font.is_latin() { return Err("Symbol and ZapfDingbats text boxes can't be redrawn.".into()); }
+    if !(freetext.size.is_finite() && (MIN_FREETEXT_SIZE..=MAX_FREETEXT_SIZE).contains(&freetext.size)) { return Err("The text size must be 4 through 144 points.".into()); }
+    if !valid_colour(&freetext.text_colour) || !valid_colour(&freetext.fill) || !valid_colour(&freetext.border_colour) { return Err("The text box colour is out of range.".into()); }
+    if !(freetext.border_width.is_finite() && (0.0..=MAX_FREETEXT_BORDER).contains(&freetext.border_width)) { return Err("The border width is out of range.".into()); }
+    encode_text(&freetext.text)?;
+    Ok(())
+}
+
+/// The box size in form space (width, height): `/Rect`'s size, swapped for 90 and 270.
+fn form_size(freetext: &FreeText) -> (f32, f32) {
+    let (width, height) = (freetext.rect.right - freetext.rect.left, freetext.rect.top - freetext.rect.bottom);
+    if freetext.rotation.quarter() { (height, width) } else { (width, height) }
+}
+
+/// `/RD` in form space (left, bottom, right, top): the page-space insets turned with the text.
+fn form_inset(freetext: &FreeText) -> [f32; 4] {
+    let [left, bottom, right, top] = freetext.inset;
+    match freetext.rotation { Rotation::R0 => [left, bottom, right, top], Rotation::R90 => [bottom, right, top, left], Rotation::R180 => [right, top, left, bottom], Rotation::R270 => [top, left, bottom, right] }
+}
+
+/// `/Matrix` for a turned box: the fixed rotation entries, and the translation that maps the form's `/BBox`
+/// (0, 0, form width, form height) exactly onto `/Rect`.
+fn matrix(freetext: &FreeText) -> [f32; 6] {
+    let rect = freetext.rect;
+    let [a, b, c, d] = freetext.rotation.table();
+    let (e, f) = match freetext.rotation { Rotation::R0 => (rect.left, rect.bottom), Rotation::R90 => (rect.right, rect.bottom), Rotation::R180 => (rect.right, rect.top), Rotation::R270 => (rect.left, rect.top) };
+    [a, b, c, d, e, f]
+}
+
+/// The boxes the appearance draws, in form space: `inner` is the box inside `/RD` (filled), `border` the path the
+/// border stroke runs along (half the width inside `inner`), and `text` the clip for the text (the full border
+/// width and the padding inside `inner`). For an unturned box form space is page space.
+struct Boxes { inner: CropBox, border: CropBox, text: CropBox }
+
+fn boxes(freetext: &FreeText) -> Result<Boxes, String> {
+    let (width, height) = form_size(freetext);
+    let (x, y) = if freetext.rotation == Rotation::R0 { (freetext.rect.left, freetext.rect.bottom) } else { (0.0, 0.0) };
+    let [left, bottom, right, top] = form_inset(freetext);
+    let inner = CropBox { left: x + left, bottom: y + bottom, right: x + width - right, top: y + height - top };
+    let shrink = |by: f32| CropBox { left: inner.left + by, bottom: inner.bottom + by, right: inner.right - by, top: inner.top - by };
+    let drawn = if freetext.border_colour.is_empty() { 0.0 } else { freetext.border_width };
+    let (border, text) = (shrink(drawn / 2.0), shrink(drawn + TEXT_PADDING));
+    if text.right <= text.left || text.top <= text.bottom { return Err("The text box is too small for its border.".into()); }
+    Ok(Boxes { inner, border, text })
+}
+
+/// One laid-out line: its WinAnsi bytes and its width in points.
+type Line = (Vec<u8>, f32);
+
+/// Breaks the paragraphs into lines no wider than `available` (greedy, at spaces; a word wider than a line breaks
+/// between characters), in time linear in the text. Returns the lines and whether one is still too wide (a single
+/// character wider than the box). Refuses a character the font has no glyph for, and more than 256 lines.
+fn wrap(paragraphs: &[Vec<u8>], metrics: &FontMetrics, size: f32, available: f32) -> Result<(Vec<Line>, bool), String> {
+    let advance = |code: u8| f32::from(metrics.widths[usize::from(code)]) * size / 1000.0;
+    if paragraphs.iter().flatten().any(|code| metrics.widths[usize::from(*code)] == 0) { return Err("The font has no glyph for a character in this text.".into()); }
+    let measure = |bytes: &[u8]| { let end = bytes.iter().rposition(|code| *code != b' ').map_or(0, |at| at + 1); bytes[..end].iter().map(|code| advance(*code)).sum::<f32>() };
+    let mut lines: Vec<Line> = Vec::new();
+    let push = |bytes: &[u8], lines: &mut Vec<Line>| -> Result<(), String> {
+        if lines.len() == MAX_FREETEXT_LINES { return Err("The text would wrap to more than 256 lines.".into()); }
+        lines.push((bytes.to_vec(), measure(bytes)));
+        Ok(())
+    };
+    for paragraph in paragraphs {
+        let (mut start, mut width, mut space, mut at) = (0usize, 0.0f32, None::<usize>, 0usize);
+        while at < paragraph.len() {
+            let code = paragraph[at];
+            let step = advance(code);
+            if width + step > available + FIT_SLACK && at > start {
+                if code == b' ' {
+                    push(&paragraph[start..at], &mut lines)?;
+                    (start, width, space) = (at + 1, 0.0, None);
+                    at += 1;
+                    continue;
+                }
+                let end = match space { Some(gap) if gap > start => gap, _ => at };
+                push(&paragraph[start..end], &mut lines)?;
+                start = if end == at { at } else { end + 1 };
+                width = paragraph[start..at].iter().map(|code| advance(*code)).sum();
+                space = None;
+                continue;
+            }
+            width += step;
+            if code == b' ' { space = Some(at); }
+            at += 1;
+        }
+        push(&paragraph[start..], &mut lines)?;
+    }
+    let too_wide = lines.iter().any(|(_, width)| *width > available + FIT_SLACK);
+    Ok((lines, too_wide))
+}
+
+fn colour_operator(colour: &[f32], stroke: bool) -> Option<String> {
+    let operator = match (colour.len(), stroke) { (1, true) => "G", (3, true) => "RG", (1, false) => "g", (3, false) => "rg", _ => return None };
+    let mut text = String::new();
+    for value in colour { let _ = write!(text, "{value:.6} "); }
+    text.push_str(operator);
+    Some(text)
+}
+
+/// A string as a PDF hex string of its bytes.
+pub fn hex_string(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2 + 2);
+    text.push('<');
+    for byte in bytes { let _ = write!(text, "{byte:02X}"); }
+    text.push('>');
+    text
+}
+
+/// The constant font resource (T1): never a font from the file.
+fn font_resource(font: StandardFont) -> Dictionary {
+    dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => font.name(), "Encoding" => "WinAnsiEncoding" }
+}
+
+/// The appearance of a text box from its typed values and the font's metrics. `/BBox` is `/Rect` with no
+/// `/Matrix` when unturned; when turned it is (0, 0, form width, form height) and `/Matrix` maps it onto `/Rect`.
+/// Refused when `validate_freetext` refuses, a glyph is missing, the text wraps to more than 256 lines, or the
+/// content would pass 256 KiB.
+pub fn freetext_appearance_with(freetext: &FreeText, metrics: &FontMetrics) -> Result<FreeTextAppearance, String> {
+    validate_freetext(freetext)?;
+    let paragraphs = encode_text(&freetext.text)?;
+    let boxes = boxes(freetext)?;
+    let available = boxes.text.right - boxes.text.left;
+    let (lines, too_wide) = wrap(&paragraphs, metrics, freetext.size, available)?;
+    let size = freetext.size;
+    let leading = size * LEADING;
+    let ascent = f32::from(metrics.ascender) * size / 1000.0;
+    let descent = f32::from(metrics.descender) * size / 1000.0;
+    let first = boxes.text.top - ascent;
+    let last = first - leading * (lines.len().saturating_sub(1)) as f32;
+    let overflow = too_wide || last + descent < boxes.text.bottom - FIT_SLACK;
+
+    let mut content = String::from("q\n");
+    if let Some(operator) = colour_operator(&freetext.fill, false) {
+        let inner = &boxes.inner;
+        let _ = writeln!(content, "{operator}\n{:.6} {:.6} {:.6} {:.6} re\nf", inner.left, inner.bottom, inner.right - inner.left, inner.top - inner.bottom);
+    }
+    if freetext.border_width > 0.0 {
+        if let Some(operator) = colour_operator(&freetext.border_colour, true) {
+            let border = &boxes.border;
+            let _ = writeln!(content, "{operator}\n{:.6} w\n{:.6} {:.6} {:.6} {:.6} re\nS", freetext.border_width, border.left, border.bottom, border.right - border.left, border.top - border.bottom);
+        }
+    }
+    let text = &boxes.text;
+    let _ = writeln!(content, "{:.6} {:.6} {:.6} {:.6} re\nW\nn", text.left, text.bottom, text.right - text.left, text.top - text.bottom);
+    let _ = writeln!(content, "BT\n/F1 {size:.6} Tf");
+    if let Some(operator) = colour_operator(&freetext.text_colour, false) { content.push_str(&operator); content.push('\n'); }
+    let (mut x, mut y) = (0.0f32, 0.0f32);
+    for (index, (bytes, width)) in lines.iter().enumerate() {
+        let left = match freetext.align { Align::Left => text.left, Align::Centre => text.left + (available - width) / 2.0, Align::Right => text.right - width };
+        let baseline = first - leading * index as f32;
+        let _ = writeln!(content, "{:.6} {:.6} Td", left - x, baseline - y);
+        (x, y) = (left, baseline);
+        let end = bytes.iter().rposition(|code| *code != b' ').map_or(0, |at| at + 1);
+        if end > 0 { let _ = writeln!(content, "{} Tj", hex_string(&bytes[..end])); }
+        if content.len() > MAX_FREETEXT_APPEARANCE_BYTES { return Err("The text box appearance would exceed 256 KiB.".into()); }
+    }
+    content.push_str("ET\nQ\n");
+    if content.len() > MAX_FREETEXT_APPEARANCE_BYTES { return Err("The text box appearance would exceed 256 KiB.".into()); }
+
+    let resources = dictionary! { "Font" => dictionary! { "F1" => font_resource(freetext.font.font) } };
+    let rect = freetext.rect;
+    let mut form = dictionary! { "Type" => "XObject", "Subtype" => "Form", "Resources" => resources };
+    if freetext.rotation == Rotation::R0 {
+        form.set("BBox", vec![Object::Real(rect.left), Object::Real(rect.bottom), Object::Real(rect.right), Object::Real(rect.top)]);
+    } else {
+        let (width, height) = form_size(freetext);
+        form.set("BBox", vec![Object::Real(0.0), Object::Real(0.0), Object::Real(width), Object::Real(height)]);
+        form.set("Matrix", matrix(freetext).iter().map(|value| Object::Real(*value)).collect::<Vec<_>>());
+    }
+    Ok(FreeTextAppearance { form, content: content.into_bytes(), overflow })
+}
+
+/// The appearance with the compiled-in metrics of the box's font. Refused until the metric tables land (SM6).
+pub fn freetext_appearance(freetext: &FreeText) -> Result<FreeTextAppearance, String> {
+    let metrics = standard_metrics(freetext.font.font).ok_or("Text boxes can't be drawn yet: the font metrics are not included.")?;
+    freetext_appearance_with(freetext, metrics)
+}
+
+/// The typed content of a `/DA` string: the font token, the size and the colour (0, 1 or 3 components).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DefaultAppearance { pub font: DaFont, pub size: f32, pub colour: Vec<f32> }
+
+/// A PDF number as `/DA` may hold it: an optional sign, digits and at most one point, no exponent, at most 32
+/// characters, finite.
+fn da_number(token: &[u8]) -> Option<f32> {
+    if token.is_empty() || token.len() > 32 { return None; }
+    let digits = token.strip_prefix(b"+").or_else(|| token.strip_prefix(b"-")).unwrap_or(token);
+    if digits.is_empty() || digits == b"." || digits.iter().filter(|byte| **byte == b'.').count() > 1 || !digits.iter().all(|byte| byte.is_ascii_digit() || *byte == b'.') { return None; }
+    std::str::from_utf8(token).ok()?.parse::<f32>().ok().filter(|value| value.is_finite())
+}
+
+/// Parses `/DA` strictly: exactly one `/<font> <size> Tf`, where the font is a standard name or alias in exact
+/// bytes, and at most one colour, `<gray> g` or `<r> <g> <b> rg`, each in 0 to 1, in either order. Any other token,
+/// operator, escape or byte refuses, which makes the annotation move-only. The size is returned as read; the edit
+/// limits are checked by `validate_freetext`.
+pub fn parse_default_appearance(bytes: &[u8]) -> Result<DefaultAppearance, String> {
+    const REFUSED: &str = "The text box's default appearance (/DA) is not one this app can redraw.";
+    if bytes.len() > MAX_DA_BYTES || !bytes.iter().all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | 0x0c) || (0x21..=0x7e).contains(byte)) { return Err(REFUSED.into()); }
+    let (mut font, mut colour): (Option<(DaFont, f32)>, Option<Vec<f32>>) = (None, None);
+    let mut operands: Vec<&[u8]> = Vec::new();
+    for token in bytes.split(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | 0x0c)).filter(|token| !token.is_empty()) {
+        match token {
+            b"Tf" => {
+                let [name, size] = operands[..] else { return Err(REFUSED.into()) };
+                let font_name = name.strip_prefix(b"/").ok_or(REFUSED)?;
+                let parsed = DaFont::from_name(font_name).ok_or(REFUSED)?;
+                let size = da_number(size).ok_or(REFUSED)?;
+                if font.replace((parsed, size)).is_some() { return Err(REFUSED.into()); }
+                operands.clear();
+            }
+            b"g" | b"rg" => {
+                let want = if token == b"g" { 1 } else { 3 };
+                if operands.len() != want { return Err(REFUSED.into()); }
+                let values = operands.iter().map(|operand| da_number(operand).filter(|value| (0.0..=1.0).contains(value))).collect::<Option<Vec<_>>>().ok_or(REFUSED)?;
+                if colour.replace(values).is_some() { return Err(REFUSED.into()); }
+                operands.clear();
+            }
+            _ if token.starts_with(b"/") || da_number(token).is_some() => {
+                if operands.len() == 3 { return Err(REFUSED.into()); }
+                operands.push(token);
+            }
+            _ => return Err(REFUSED.into()),
+        }
+    }
+    if !operands.is_empty() { return Err(REFUSED.into()); }
+    let (font, size) = font.ok_or(REFUSED)?;
+    Ok(DefaultAppearance { font, size, colour: colour.unwrap_or_default() })
+}
+
+/// Writes `/DA` from typed values only (never copied from the file): `/<token> <size> Tf` and the colour, if any.
+pub fn default_appearance_string(appearance: &DefaultAppearance) -> Result<String, String> {
+    if !(appearance.size.is_finite() && (MIN_FREETEXT_SIZE..=MAX_FREETEXT_SIZE).contains(&appearance.size)) { return Err("The text size must be 4 through 144 points.".into()); }
+    if !valid_colour(&appearance.colour) { return Err("The text colour is out of range.".into()); }
+    let mut text = format!("/{} {} Tf", appearance.font.token(), appearance.size);
+    if let Some(operator) = colour_operator(&appearance.colour, false) { text.push(' '); text.push_str(&operator); }
+    Ok(text)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// Synthetic test metrics (not any real font's): every printable WinAnsi code is 500 units wide, a space 250,
+    /// with no glyph at the control codes 0x00 to 0x1F, 0x7F, or at 0x81, 0x8D, 0x8F, 0x90 and 0x9D (unassigned in
+    /// WinAnsi).
+    pub(crate) fn metrics() -> FontMetrics {
+        let mut widths = [500u16; 256];
+        for code in (0..0x20).chain([0x7f, 0x81, 0x8d, 0x8f, 0x90, 0x9d]) { widths[code] = 0; }
+        widths[usize::from(b' ')] = 250;
+        FontMetrics { widths, ascender: 750, descender: -250 }
+    }
+
+    pub(crate) fn sample() -> FreeText {
+        FreeText {
+            rect: CropBox { left: 100.0, bottom: 500.0, right: 300.0, top: 560.0 }, inset: [0.0; 4], text: "Hello world".into(),
+            font: DaFont { font: StandardFont::Helvetica, alias: true }, size: 10.0, text_colour: vec![0.0], fill: Vec::new(), border_colour: Vec::new(),
+            border_width: 0.0, align: Align::Left, rotation: Rotation::R0,
+        }
+    }
+
+    fn draw(freetext: &FreeText) -> (FreeTextAppearance, String) {
+        let appearance = freetext_appearance_with(freetext, &metrics()).unwrap();
+        let text = String::from_utf8(appearance.content.clone()).unwrap();
+        (appearance, text)
+    }
+
+    /// Every operator in the content, by splitting on whitespace and skipping numbers, names and hex strings.
+    fn operators(content: &str) -> Vec<String> {
+        content.split_ascii_whitespace().filter(|token| !(token.starts_with('/') || token.starts_with('<') || da_number(token.as_bytes()).is_some())).map(str::to_owned).collect()
+    }
+
+    fn sorted_keys(dictionary: &Dictionary) -> Vec<String> {
+        let mut keys = dictionary.iter().map(|(key, _)| String::from_utf8_lossy(key).into_owned()).collect::<Vec<_>>();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn every_appearance_uses_only_the_ruled_operators_and_hex_strings() {
+        const ALLOWED: &[&str] = &["q", "Q", "re", "W", "n", "f", "S", "g", "rg", "G", "RG", "w", "BT", "ET", "Tf", "Td", "Tj"];
+        for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+            for align in [Align::Left, Align::Centre, Align::Right] {
+                let mut freetext = sample();
+                (freetext.rotation, freetext.align, freetext.fill, freetext.border_colour, freetext.border_width) = (rotation, align, vec![1.0, 1.0, 0.8], vec![1.0, 0.0, 0.0], 1.5);
+                freetext.text = "Caf\u{e9} \u{2014} \u{201c}quoted\u{201d}\nsecond (line) \\ with <brackets>".into();
+                let (_, content) = draw(&freetext);
+                for operator in operators(&content) { assert!(ALLOWED.contains(&operator.as_str()), "{operator} in {content}"); }
+                assert!(!content.contains('(') && !content.contains(')'), "no literal strings: {content}");
+                assert!(content.contains("436166E9") && content.contains("286C696E6529"), "WinAnsi bytes as hex: {content}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_form_has_fixed_keys_and_a_constant_font_resource() {
+        let (appearance, _) = draw(&sample());
+        assert_eq!(sorted_keys(&appearance.form), ["BBox", "Resources", "Subtype", "Type"], "no /Matrix when unturned");
+        let bbox = appearance.form.get(b"BBox").unwrap().as_array().unwrap().iter().map(|value| value.as_float().unwrap()).collect::<Vec<_>>();
+        assert_eq!(bbox, [100.0, 500.0, 300.0, 560.0]);
+        let resources = appearance.form.get(b"Resources").unwrap().as_dict().unwrap();
+        assert_eq!(sorted_keys(resources), ["Font"]);
+        let fonts = resources.get(b"Font").unwrap().as_dict().unwrap();
+        assert_eq!(sorted_keys(fonts), ["F1"]);
+        let font = fonts.get(b"F1").unwrap().as_dict().unwrap();
+        assert_eq!(sorted_keys(font), ["BaseFont", "Encoding", "Subtype", "Type"]);
+        assert_eq!(font.get(b"BaseFont").unwrap().as_name().unwrap(), b"Helvetica", "the alias Helv draws as the standard name");
+        assert_eq!(font.get(b"Encoding").unwrap().as_name().unwrap(), b"WinAnsiEncoding");
+        let mut times = sample(); times.font = DaFont { font: StandardFont::TimesBoldItalic, alias: false };
+        let (appearance, _) = draw(&times);
+        let base = appearance.form.get(b"Resources").unwrap().as_dict().unwrap().get(b"Font").unwrap().as_dict().unwrap().get(b"F1").unwrap().as_dict().unwrap().get(b"BaseFont").unwrap().as_name().unwrap().to_vec();
+        assert_eq!(base, b"Times-BoldItalic");
+    }
+
+    fn apply(matrix: [f32; 6], (x, y): (f32, f32)) -> (f32, f32) { (matrix[0] * x + matrix[2] * y + matrix[4], matrix[1] * x + matrix[3] * y + matrix[5]) }
+
+    fn turned_box(matrix: [f32; 6], area: &CropBox) -> CropBox {
+        let corners = [(area.left, area.bottom), (area.right, area.bottom), (area.left, area.top), (area.right, area.top)].map(|corner| apply(matrix, corner));
+        CropBox {
+            left: corners.iter().map(|c| c.0).fold(f32::MAX, f32::min), bottom: corners.iter().map(|c| c.1).fold(f32::MAX, f32::min),
+            right: corners.iter().map(|c| c.0).fold(f32::MIN, f32::max), top: corners.iter().map(|c| c.1).fold(f32::MIN, f32::max),
+        }
+    }
+
+    #[test]
+    fn a_turned_box_maps_its_bbox_exactly_onto_rect_with_the_fixed_table() {
+        for rotation in [Rotation::R90, Rotation::R180, Rotation::R270] {
+            let mut freetext = sample(); freetext.rotation = rotation; freetext.inset = [1.0, 2.0, 3.0, 4.0];
+            (freetext.border_colour, freetext.border_width) = (vec![0.0], 2.0);
+            let (appearance, content) = draw(&freetext);
+            assert_eq!(sorted_keys(&appearance.form), ["BBox", "Matrix", "Resources", "Subtype", "Type"]);
+            let matrix: [f32; 6] = appearance.form.get(b"Matrix").unwrap().as_array().unwrap().iter().map(|value| value.as_float().unwrap()).collect::<Vec<_>>().try_into().unwrap();
+            assert_eq!(matrix[..4], rotation.table(), "{rotation:?}");
+            assert!(matrix[..4].iter().all(|value| [0.0, 1.0, -1.0].contains(value)));
+            let bbox = appearance.form.get(b"BBox").unwrap().as_array().unwrap().iter().map(|value| value.as_float().unwrap()).collect::<Vec<_>>();
+            let (width, height) = if matches!(rotation, Rotation::R180) { (200.0, 60.0) } else { (60.0, 200.0) };
+            assert_eq!(bbox, [0.0, 0.0, width, height], "{rotation:?}");
+            assert_eq!(turned_box(matrix, &CropBox { left: 0.0, bottom: 0.0, right: width, top: height }), freetext.rect, "{rotation:?}: /BBox lands exactly on /Rect");
+            // The filled box inside /RD, once turned, is /Rect inset by /RD in page space.
+            let filled = boxes(&freetext).unwrap().inner;
+            assert_eq!(turned_box(matrix, &filled), CropBox { left: 101.0, bottom: 502.0, right: 297.0, top: 556.0 }, "{rotation:?}: /RD turns with the text");
+            assert!(!content.contains(" cm"), "no cm");
+        }
+    }
+
+    #[test]
+    fn lines_wrap_at_spaces_and_long_words_break_between_characters() {
+        // Text box width: 200 - 2 * 2 padding = 196 points; at 10 pt each letter is 5 points, a space 2.5.
+        let paragraphs = encode_text(&format!("{} {}\n\n{}", "a".repeat(30), "b".repeat(20), "c".repeat(50))).unwrap();
+        let (lines, too_wide) = wrap(&paragraphs, &metrics(), 10.0, 196.0).unwrap();
+        let text = lines.iter().map(|(bytes, _)| String::from_utf8(bytes.clone()).unwrap()).collect::<Vec<_>>();
+        assert_eq!(text, ["a".repeat(30), "b".repeat(20), String::new(), "c".repeat(39), "c".repeat(11)]);
+        assert_eq!(lines[0].1, 150.0);
+        assert!(!too_wide);
+        let (_, too_wide) = wrap(&encode_text("ab").unwrap(), &metrics(), 10.0, 4.0).unwrap();
+        assert!(too_wide, "a single character wider than the box is reported");
+    }
+
+    #[test]
+    fn alignment_positions_each_line_inside_the_text_box() {
+        for (align, x) in [(Align::Left, "102.000000"), (Align::Centre, "173.750000"), (Align::Right, "245.500000")] {
+            let mut freetext = sample(); freetext.align = align;
+            let (_, content) = draw(&freetext);
+            // "Hello world": 10 letters * 5 + 2.5 = 52.5 points; the text box runs from 102 to 298.
+            assert!(content.contains(&format!("{x} 550.500000 Td\n")), "{align:?}: {content}");
+        }
+    }
+
+    #[test]
+    fn overflow_is_reported_and_the_text_is_clipped_to_the_text_box() {
+        let (appearance, content) = draw(&sample());
+        assert!(!appearance.overflow);
+        assert!(content.contains("102.000000 502.000000 196.000000 56.000000 re\nW\nn\nBT"), "{content}");
+        let mut tall = sample(); tall.text = "line\n".repeat(5);
+        assert!(draw(&tall).0.overflow, "six lines of 12 points do not fit 56 points");
+        let mut wide = sample(); wide.size = 144.0; wide.text = "W".into(); wide.rect.right = 150.0;
+        assert!(draw(&wide).0.overflow, "a glyph wider than the box");
+    }
+
+    #[test]
+    fn fill_border_and_text_colour_use_only_gray_and_rgb() {
+        let mut freetext = sample();
+        (freetext.fill, freetext.border_colour, freetext.border_width, freetext.text_colour) = (vec![0.9], vec![0.0, 0.0, 1.0], 2.0, vec![1.0, 0.0, 0.0]);
+        let (_, content) = draw(&freetext);
+        assert!(content.starts_with("q\n0.900000 g\n100.000000 500.000000 200.000000 60.000000 re\nf\n0.000000 0.000000 1.000000 RG\n2.000000 w\n101.000000 501.000000 198.000000 58.000000 re\nS\n104.000000 504.000000 192.000000 52.000000 re\nW\nn\nBT\n/F1 10.000000 Tf\n1.000000 0.000000 0.000000 rg\n"), "{content}");
+        for colour in [vec![0.0, 0.0, 0.0, 1.0], vec![0.0, 0.0], vec![1.5], vec![f32::NAN]] {
+            for field in 0..3 {
+                let mut bad = sample();
+                match field { 0 => bad.fill = colour.clone(), 1 => bad.border_colour = colour.clone(), _ => bad.text_colour = colour.clone() }
+                assert!(freetext_appearance_with(&bad, &metrics()).is_err(), "{colour:?} in field {field}");
+            }
+        }
+    }
+
+    #[test]
+    fn hostile_and_out_of_range_values_refuse() {
+        type Change = Box<dyn Fn(&mut FreeText)>;
+        let cases: Vec<(&str, Change)> = vec![
+            ("NUL", Box::new(|f: &mut FreeText|f.text = "a\u{0}b".into())),
+            ("tab", Box::new(|f: &mut FreeText|f.text = "a\tb".into())),
+            ("carriage return", Box::new(|f: &mut FreeText|f.text = "a\r\nb".into())),
+            ("C1 control", Box::new(|f: &mut FreeText|f.text = "a\u{85}b".into())),
+            ("Greek (Q4)", Box::new(|f: &mut FreeText|f.text = "\u{3b1}".into())),
+            ("CJK (Q4)", Box::new(|f: &mut FreeText|f.text = "\u{4e2d}".into())),
+            ("4,097 characters", Box::new(|f: &mut FreeText|f.text = "a".repeat(4_097))),
+            ("257 paragraphs", Box::new(|f: &mut FreeText|f.text = "\n".repeat(256))),
+            ("size 3.9", Box::new(|f: &mut FreeText|f.size = 3.9)),
+            ("size 145", Box::new(|f: &mut FreeText|f.size = 145.0)),
+            ("size NaN", Box::new(|f: &mut FreeText|f.size = f32::NAN)),
+            ("border 101", Box::new(|f: &mut FreeText|{ f.border_width = 101.0; f.border_colour = vec![0.0]; })),
+            ("border negative", Box::new(|f: &mut FreeText|f.border_width = -1.0)),
+            ("rect past 1e7", Box::new(|f: &mut FreeText|f.rect.right = 2.0e7)),
+            ("rect reversed", Box::new(|f: &mut FreeText|f.rect.right = 50.0)),
+            ("rect infinite", Box::new(|f: &mut FreeText|f.rect.top = f32::INFINITY)),
+            ("negative /RD", Box::new(|f: &mut FreeText|f.inset = [-1.0, 0.0, 0.0, 0.0])),
+            ("/RD over half", Box::new(|f: &mut FreeText|f.inset = [60.0, 0.0, 41.0, 0.0])),
+            ("Symbol", Box::new(|f: &mut FreeText|f.font = DaFont { font: StandardFont::Symbol, alias: false })),
+            ("ZapfDingbats", Box::new(|f: &mut FreeText|f.font = DaFont { font: StandardFont::ZapfDingbats, alias: true })),
+            ("border fills the box", Box::new(|f: &mut FreeText|{ f.border_colour = vec![0.0]; f.border_width = 30.0; })),
+        ];
+        for (label, change) in cases {
+            let mut freetext = sample();
+            change(&mut freetext);
+            assert!(freetext_appearance_with(&freetext, &metrics()).is_err(), "{label}");
+        }
+        let mut missing = sample(); missing.text = "\u{a0}".into();
+        let mut gaps = metrics(); gaps.widths[0xa0] = 0;
+        assert!(freetext_appearance_with(&missing, &gaps).is_err(), "a character the font has no glyph for");
+        let mut many = sample(); many.text = "a ".repeat(300); many.rect.right = 106.5;
+        assert!(freetext_appearance_with(&many, &metrics()).is_err(), "more than 256 lines after wrapping");
+    }
+
+    #[test]
+    fn the_largest_text_stays_under_the_content_cap() {
+        let mut freetext = sample();
+        freetext.text = format!("{}\n", "\u{2014}".repeat(15)).repeat(256).trim_end().to_owned();
+        freetext.text.truncate(freetext.text.char_indices().nth(MAX_FREETEXT_CHARS).map_or(freetext.text.len(), |(at, _)| at));
+        freetext.rect.top = 10_000.0;
+        let (appearance, _) = draw(&freetext);
+        assert!(appearance.content.len() < MAX_FREETEXT_APPEARANCE_BYTES / 4, "{}", appearance.content.len());
+    }
+
+    #[test]
+    fn winansi_maps_latin_1_and_the_27_specials_and_nothing_else() {
+        assert_eq!(winansi('A'), Some(0x41));
+        assert_eq!(winansi('\u{e9}'), Some(0xe9));
+        assert_eq!(winansi('\u{a0}'), Some(0xa0));
+        assert_eq!(winansi('\u{20ac}'), Some(0x80));
+        assert_eq!(winansi('\u{2019}'), Some(0x92));
+        assert_eq!(winansi('\u{178}'), Some(0x9f));
+        let specials = (0x80u32..=0x10ffff).filter_map(char::from_u32).filter(|character| winansi(*character).is_some_and(|code| (0x80..0xa0).contains(&code))).count();
+        assert_eq!(specials, 27);
+        for character in ['\u{0}', '\t', '\u{7f}', '\u{85}', '\u{100}', '\u{3b1}', '\u{fffd}'] { assert_eq!(winansi(character), None, "{character:?}"); }
+    }
+
+    #[test]
+    fn hex_strings_are_upper_case_and_bracketed() {
+        assert_eq!(hex_string(b"(a)\\\x00\xff"), "<2861295C00FF>");
+        assert_eq!(hex_string(b""), "<>");
+        assert_eq!(hex_string(b"(a)"), "<286129>");
+    }
+
+    #[test]
+    fn the_appearance_refuses_until_the_metric_tables_land() {
+        assert!(freetext_appearance(&sample()).unwrap_err().contains("metrics"));
+    }
+
+    #[test]
+    fn da_parses_exact_names_and_aliases_with_an_optional_colour_in_either_order() {
+        let parsed = parse_default_appearance(b"0 g /Helv 12 Tf").unwrap();
+        assert_eq!(parsed, DefaultAppearance { font: DaFont { font: StandardFont::Helvetica, alias: true }, size: 12.0, colour: vec![0.0] });
+        let parsed = parse_default_appearance(b"/Times-Bold 9.5 Tf 1 0 .5 rg").unwrap();
+        assert_eq!(parsed, DefaultAppearance { font: DaFont { font: StandardFont::TimesBold, alias: false }, size: 9.5, colour: vec![1.0, 0.0, 0.5] });
+        assert_eq!(parse_default_appearance(b"\r\n/Cour\t0 Tf ").unwrap().colour, Vec::<f32>::new(), "no colour; size 0 parses (and later fails the edit limits)");
+        for font in StandardFont::ALL {
+            assert_eq!(parse_default_appearance(format!("/{} 10 Tf", font.name()).as_bytes()).unwrap().font, DaFont { font, alias: false });
+            assert_eq!(parse_default_appearance(format!("/{} 10 Tf", font.alias()).as_bytes()).unwrap().font, DaFont { font, alias: true });
+        }
+    }
+
+    #[test]
+    fn da_refuses_anything_outside_the_strict_grammar() {
+        for da in [
+            "", "0 g", "/helv 12 Tf", "/HELV 12 Tf", "/Helvetica-bold 12 Tf", "/Arial 12 Tf", "/He#6Cv 12 Tf", "/Helv 1e2 Tf", "/Helv 12 Tf /Helv 12 Tf",
+            "0 g 0 g /Helv 12 Tf", "0 0 0 1 k /Helv 12 Tf", "0 G /Helv 12 Tf", "/Helv 12 Tf 2 g", "/Helv 12 Tf -0.1 g", "/Helv 12 Tf 0 0 rg",
+            "/Helv Tf", "12 /Helv Tf", "/Helv 12 Tf 0", "/Helv 12 Tf 3 Tr", "/Helv 12 Tf BT", "(x) Tj /Helv 12 Tf", "/Helv 12 Tf 0 g\u{0}",
+            "/Helv 12.0.0 Tf", "/Helv . Tf", "/Helv +- Tf", "/Helv 12 Tf \u{e9}",
+        ] {
+            assert!(parse_default_appearance(da.as_bytes()).is_err(), "{da:?}");
+        }
+        assert!(parse_default_appearance(format!("/Helv 12 Tf{}", " ".repeat(MAX_DA_BYTES)).as_bytes()).is_err(), "over 256 bytes");
+    }
+
+    #[test]
+    fn da_is_rebuilt_from_typed_values_and_reads_back_the_same() {
+        let appearance = DefaultAppearance { font: DaFont { font: StandardFont::CourierBoldOblique, alias: true }, size: 11.5, colour: vec![0.25, 0.5, 1.0] };
+        let text = default_appearance_string(&appearance).unwrap();
+        assert_eq!(text, "/CoBO 11.5 Tf 0.250000 0.500000 1.000000 rg");
+        assert_eq!(parse_default_appearance(text.as_bytes()).unwrap(), appearance);
+        assert!(default_appearance_string(&DefaultAppearance { size: 0.0, ..appearance.clone() }).is_err());
+        assert!(default_appearance_string(&DefaultAppearance { colour: vec![0.0, 0.0, 0.0, 1.0], ..appearance }).is_err());
+    }
+}
