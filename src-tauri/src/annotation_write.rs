@@ -4,19 +4,25 @@ use crate::comments::*;
 use crate::editor::{CropBox, PageSpec};
 use std::fmt::Write as _;
 
+/// How a drawing's strokes combine with what is under them (P2-7h). Multiply darkens like a highlighter pen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InkBlend { Normal, Multiply }
+
 /// The appearance of a drawing (P2-7g; not called by `write` yet), for the app's own Ink and for a colour or
 /// width edit of another app's Ink (SM7 ruling, conditions 1 and 3). It is built only from typed values: each
 /// stroke is one path with round caps and joins, in page coordinates, so `bbox` is the annotation's `/Rect` and
 /// the appearance maps onto it without scaling. `color` has 0 (nothing is stroked), 1 (gray), 3 (RGB) or 4
 /// (CMYK) components in 0 to 1. The form has only `/Type /XObject /Subtype /Form /BBox /Resources`, and
-/// `/Resources` holds an app-made ExtGState only when the opacity is not 1. Over 4 MiB of content is refused.
-pub(crate) fn ink_appearance(strokes: &[Vec<(f32, f32)>], width: f32, color: &[f32], opacity: f32, bbox: CropBox) -> Result<(Dictionary, Vec<u8>), String> {
+/// `/Resources` holds an app-made ExtGState only when the opacity is not 1 or the blend is not Normal. Over 4 MiB
+/// of content is refused.
+pub(crate) fn ink_appearance(strokes: &[Vec<(f32, f32)>], width: f32, color: &[f32], opacity: f32, blend: InkBlend, bbox: CropBox) -> Result<(Dictionary, Vec<u8>), String> {
     validate_strokes(strokes)?;
     if !(width.is_finite() && (0.0..=MAX_INK_WIDTH).contains(&width)) { return Err("The drawing width is out of range.".into()); }
     if !matches!(color.len(), 0 | 1 | 3 | 4) || color.iter().any(|value| !(0.0..=1.0).contains(value)) { return Err("The drawing colour is out of range.".into()); }
     if !(0.0..=1.0).contains(&opacity) { return Err("The drawing opacity is out of range.".into()); }
+    let state = opacity != 1.0 || blend != InkBlend::Normal;
     let mut content = String::from("q\n");
-    if opacity != 1.0 { content.push_str("/GS0 gs\n"); }
+    if state { content.push_str("/GS0 gs\n"); }
     let operator = match color.len() { 1 => "G", 3 => "RG", 4 => "K", _ => "" };
     for value in color { let _ = write!(content, "{value:.6} "); }
     if !operator.is_empty() { content.push_str(operator); content.push('\n'); }
@@ -32,7 +38,12 @@ pub(crate) fn ink_appearance(strokes: &[Vec<(f32, f32)>], width: f32, color: &[f
     }
     content.push_str("Q\n");
     if content.len() > MAX_INK_APPEARANCE_BYTES { return Err("The drawing appearance would exceed 4 MiB.".into()); }
-    let resources = if opacity != 1.0 { dictionary! { "ExtGState" => dictionary! { "GS0" => dictionary! { "Type" => "ExtGState", "CA" => Object::Real(opacity), "ca" => Object::Real(opacity) } } } } else { dictionary! {} };
+    let resources = if state {
+        let mut graphics = dictionary! { "Type" => "ExtGState" };
+        if opacity != 1.0 { graphics.set("CA", Object::Real(opacity)); graphics.set("ca", Object::Real(opacity)); }
+        if blend == InkBlend::Multiply { graphics.set("BM", "Multiply"); }
+        dictionary! { "ExtGState" => dictionary! { "GS0" => graphics } }
+    } else { dictionary! {} };
     let form = dictionary! { "Type" => "XObject", "Subtype" => "Form",
         "BBox" => vec![Object::Real(bbox.left), Object::Real(bbox.bottom), Object::Real(bbox.right), Object::Real(bbox.top)], "Resources" => resources };
     Ok((form, content.into_bytes()))
@@ -52,7 +63,7 @@ pub(crate) fn new_ink(document: &mut Document, page_id: ObjectId, id: &str, ink:
     if !is_uuid(id) { return Err("A drawing needs a UUID annotation ID.".into()); }
     if created.is_some_and(|date| !valid_pdf_date(date)) { return Err("The annotation has an invalid date.".into()); }
     let bounds = ink_bounds(&ink.strokes, ink.width);
-    let (form, content) = ink_appearance(&ink.strokes, ink.width, &ink.color, ink.opacity, bounds)?;
+    let (form, content) = ink_appearance(&ink.strokes, ink.width, &ink.color, ink.opacity, InkBlend::Normal, bounds)?;
     let appearance = document.add_object(Stream::new(form, content));
     let [r, g, b] = ink.color;
     let mut annotation = dictionary! { "Type" => "Annot", "Subtype" => "Ink",

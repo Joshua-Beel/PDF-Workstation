@@ -297,17 +297,22 @@ mod tests {
     const INK_DATE: &str = "D:20261107120000Z";
 
     /// The Ink fixture (P2-7g): an app drawing from the builder, another app's drawing moved by (10, -20), and a
-    /// copy of it, sharing its appearance stream, restyled to red at width 2. Not written by the editor: these
-    /// builders are not wired to editing yet.
+    /// copy of it, sharing its appearance stream, restyled to red at width 2. P2-7h adds a fourth copy marked
+    /// `/IT /InkHighlight`, restyled to yellow at width 8 through the candidate Multiply entry SM7 reviews. Not
+    /// written by the editor: these builders are not wired to editing yet.
     fn ink_fixture() -> Document {
         let (mut document, moved, _) = crate::annotation_patch::tests::foreign_ink(|_| {});
         let page = document.get_pages()[&1];
         let copy = document.get_dictionary(moved).unwrap().clone();
-        let restyled = document.add_object(copy);
+        let restyled = document.add_object(copy.clone());
+        let mut marked = copy;
+        marked.set("IT", "InkHighlight");
+        let highlighter = document.add_object(marked);
+        crate::annotation_patch::restyle_foreign_ink_with(&mut document, highlighter, Some(&[1.0, 0.9, 0.0]), Some(8.0), INK_DATE, crate::annotation_patch::CANDIDATE_INTENT_BLENDS).unwrap();
         let app = crate::annotation_write::new_ink(&mut document, page, INK_ID, &crate::annotation_model::Ink { strokes: vec![vec![(60.0, 700.0), (120.0, 740.0), (180.0, 710.0)], vec![(70.0, 690.0)]], width: 3.0, color: [0.0, 0.4, 1.0], opacity: 1.0 }, Some(INK_DATE)).unwrap();
         crate::annotation_patch::move_foreign_ink(&mut document, moved, 10.0, -20.0, INK_DATE).unwrap();
         crate::annotation_patch::restyle_foreign_ink(&mut document, restyled, Some(&[1.0, 0.0, 0.0]), Some(2.0), INK_DATE).unwrap();
-        document.get_dictionary_mut(page).unwrap().set("Annots", vec![app.into(), moved.into(), restyled.into()]);
+        document.get_dictionary_mut(page).unwrap().set("Annots", vec![app.into(), moved.into(), restyled.into(), highlighter.into()]);
         document.prune_objects();
         document
     }
@@ -328,7 +333,7 @@ mod tests {
         let document = Document::load_mem(&std::fs::read(fixture("ink.pdf")).unwrap()).unwrap();
         let page = document.get_pages()[&1];
         let annots = document.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap().iter().map(|entry| document.get_dictionary(entry.as_reference().unwrap()).unwrap().clone()).collect::<Vec<_>>();
-        assert_eq!(annots.len(), 3);
+        assert_eq!(annots.len(), 4);
         let inks = annots.iter().map(|annotation| crate::annotation_patch::read_foreign_ink(&document, annotation).unwrap()).collect::<Vec<_>>();
         assert_eq!(annots[0].get(b"NM").unwrap().as_str().unwrap(), INK_ID.as_bytes());
         assert!(!annots[0].has(b"T"));
@@ -338,6 +343,12 @@ mod tests {
         assert_eq!(annots[2].get(b"AP").unwrap().as_dict().unwrap().len(), 1);
         assert!(String::from_utf8(stream(&annots[2]).content).unwrap().contains("1.000000 0.000000 0.000000 RG\n2.000000 w"));
         assert_eq!((inks[2].color.clone(), inks[2].width), (Some(vec![1.0, 0.0, 0.0]), 2.0));
+        assert_eq!(annots[3].get(b"IT").unwrap().as_name().unwrap(), b"InkHighlight");
+        assert_eq!((inks[3].color.clone(), inks[3].width, inks[3].opacity), (Some(vec![1.0, 0.9, 0.0]), 8.0, 0.8));
+        let highlighter = stream(&annots[3]);
+        let state = highlighter.dict.get(b"Resources").unwrap().as_dict().unwrap().get(b"ExtGState").unwrap().as_dict().unwrap().get(b"GS0").unwrap().as_dict().unwrap().clone();
+        assert_eq!(state.get(b"BM").unwrap().as_name().unwrap(), b"Multiply");
+        assert!(String::from_utf8(highlighter.content).unwrap().starts_with("q\n/GS0 gs\n1.000000 0.900000 0.000000 RG\n8.000000 w"));
         let rebuilt = ink_fixture();
         assert_eq!(rebuilt.get_pages().len(), 1, "the builder still runs");
     }

@@ -2,6 +2,26 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- P2-7h, highlighter blend groundwork (SM3; branch `sm3/annot-p2-7h` off master `e9032bf`; `annotation_write.rs`, `annotation_patch.rs`, `annotation_lockdown_tests.rs`, `annotations.rs`, `qpdf_check.rs`, `scripts/pdfjs-annotations.test.ts`, the Ink fixture). Still not wired to editing or the journal.
+  - **Generator:** `ink_appearance` takes a blend, Normal or Multiply. Multiply adds `/BM /Multiply` to the appearance's single app-made ExtGState, which is now written whenever the opacity is below 1 or the blend is Multiply. The app's own drawings still use Normal.
+  - **Blend from `/IT` only:** a colour or width edit of another app's drawing takes its blend only from the typed `/IT` name, through an intent-to-blend list. No `/IT` means Normal. Any intent not on the list is refused, as is an `/IT` that is a string or an indirect reference. The old appearance is never consulted.
+  - **The shipped list is empty, so behaviour is unchanged.** `InkHighlight` → Multiply is held as a test-only candidate entry, and a test pins the shipped list as empty. Adding the entry is a separate commit, made after SM7 reviews the evidence.
+  - **Evidence, synthetic (CI):** a PDFium test builds Acrobat-shaped highlighters over text and a coloured band, in the nested-form shape measured below. It redraws each with its own colour and width and renders both with the viewer's flags.
+    - With straight segments, the Multiply redraw differs on at most 1% of ink pixels. The worst case is a zigzag at 0.4%, from round against miter joins.
+    - The Normal redraw differs on at least 10% of ink pixels, because it covers the text.
+    - With a curved original, the redraw differs only along the bowed edges, because it strokes the `/InkList` points with lines.
+  - **Evidence, real work PDFs (local, read-only, counts only):** the run read 4,592 files, 67 of which have highlighters. All 4,425 highlighters have the same appearance shape:
+    - an outer form that sets `/AIS false /BM /Multiply` and, below opacity 1, the annotation's `/CA`;
+    - a transparency group;
+    - an inner form with `1 J`, the `/C` colour, the `/BS /W` width and one stroked path, with no `j`.
+    - 4,422 of them use `c` curves.
+  - **Real-file comparison (4,422 compared; 3 refused because the stroke does not fit `/Rect`):**
+    - Multiply redraw: 2,561 identical within tolerance and 214 differing on up to 1% of ink pixels, then 1,037 at 1-5%, 601 at 5-20% and 9 over 20%.
+    - Normal redraw: 4,334 differ on over 5% of ink pixels.
+    - Every Multiply redraw that differs by more than 1% comes from a curved original. The 3 straight-segment ones are all at 1% or less.
+    - So Multiply is the right blend; the remaining difference is Acrobat's curve smoothing against the generator's straight segments.
+  - **Fixture:** the Ink fixture gains a fourth drawing, `/IT /InkHighlight`, restyled to yellow at width 8 through the candidate entry. pdf.js reads its strokes, colour and width. E2 (qpdf 12.4.2, local run) reads 4 Ink annotations and one Multiply state.
+  - **Code review P3:** the strict read now type-checks `/Border`'s first two entries as numbers.
 - P2-7g review fixes, made before any 7c wiring (SM3; branch `sm3/annot-p2-7g-fix` off master `67f6e88`; `annotation_patch.rs`, `annotation_lockdown_tests.rs`, `main.rs`). Still not wired to editing or the journal.
   - **SM7 M-1, legacy `/Border`:** `read_foreign_ink` now takes the width from `/Border [h v w]` when `/BS` is absent, as readers do, instead of defaulting to 1.
     - A `/Border` with a non-empty dash array refuses a colour or width edit (moves are exempt). A malformed `/Border` refuses the strict read.

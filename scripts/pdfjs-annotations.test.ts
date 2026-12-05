@@ -73,8 +73,8 @@ const strokes = (annotation: InkAnnotation) => Array.from(annotation.inkLists ??
 describe('pdf.js reads drawings (P2-7g groundwork)', () => {
   it('reads the app drawing, the moved drawing and the restyled one with their strokes, colours and widths', async () => {
     const [page] = await annotations('ink.pdf') as InkAnnotation[][];
-    expect(page.map(annotation => annotation.subtype)).toEqual(['Ink', 'Ink', 'Ink']);
-    const [app, moved, restyled] = page;
+    expect(page.map(annotation => annotation.subtype)).toEqual(['Ink', 'Ink', 'Ink', 'Ink']);
+    const [app, moved, restyled, highlighter] = page;
     const appStrokes = strokes(app);
     expect(appStrokes.length).toBe(2);
     near(appStrokes[0], [60, 700, 120, 740, 180, 710]);
@@ -89,5 +89,10 @@ describe('pdf.js reads drawings (P2-7g groundwork)', () => {
     expect(Array.from(restyled.color ?? [])).toEqual([255, 0, 0]);
     expect(restyled.borderStyle?.width).toBeCloseTo(2, 3);
     expect(restyled.titleObj?.str).toBe('Reviewer');
+    near(highlighter.rect, [100, 200, 200, 260]);
+    near(strokes(highlighter)[0], [110, 210, 150, 240, 190, 250]);
+    expect(Array.from(highlighter.color ?? [])).toEqual([255, 230, 0]);
+    expect(highlighter.borderStyle?.width).toBeCloseTo(8, 3);
+    expect(highlighter.titleObj?.str).toBe('Reviewer');
   });
 });
