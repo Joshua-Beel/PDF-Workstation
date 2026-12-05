@@ -119,6 +119,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 Full history: [docs/changelog.md](docs/changelog.md)
 
 - Test fix: the shapes render check now draws the current generator's output, the committed shapes fixture must match a fresh build, and rectangles and ovals must stay within 5% of PDFium's own drawing (SM3, P2-10 commit 4 review; tests only).
+- Text box groundwork (not wired yet): typed moves, colour edits and text edits for other apps' text boxes, with opacity; anything the app can't redraw exactly stays move-only, under SM7's P2-8 ruling (SM3, P2-8 commit 2; source and tests only).
 - Text box groundwork (not wired yet): a model, limits, a strict default-appearance reader and an appearance generator for Latin text in the standard fonts, built to SM7's P2-8 ruling. Font width tables await a licence check (SM3, P2-8 commit 1; source and tests only).
 - Test tooling: the manual annotation census counts FreeText fonts, text range, rich text and intents ahead of FreeText editing; all 56 real FreeText annotations measured hold ASCII text (SM3, P2-8 census; tests only).
 - Shape and Ink groundwork review fix: a colour or width edit with an invalid date now refuses before adding anything to the file, and a PDFium render check of the shapes fixture shows every redrawn shape stays inside its rectangle (SM3, P2-10 commit 4; source and tests only).
@@ -132,4 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Code structure: the annotation code is split into a model (`annotation_model.rs`), a writer (`annotation_write.rs`) and the reader (`comments.rs`), ahead of Ink. No behaviour change (SM3, P2-7a; source build).
 - CI: the qpdf check (E2) now runs after the master-only Cargo cache save, and the 8.3 path test finds its folders whatever the case of the variable names (SM3; `ci.yml`, `setup-qpdf.test.ts`; CI and tests only).
 - Test hardening (SM7 M-1): the plain path qpdf is launched with must resolve to exactly the file whose hash was checked. Folders ending in a dot or space are refused (SM3; `qpdf_check.rs`; tests only).
-- CI fix: the qpdf check (E2) now gives qpdf plain drive paths, because qpdf cannot open the `\\?\` form. E2 passes against the real pinned qpdf in a local source run (SM3; `qpdf_check.rs`; tests only).

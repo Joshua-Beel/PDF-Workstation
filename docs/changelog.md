@@ -6,6 +6,18 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **P2:** the shapes render check now draws a fresh in-memory build of the fixture, not the committed `shapes.pdf`. Before, a change to the generator could not fail it. The fixture test now also requires the committed file to equal a fresh build byte for byte, so a generator change forces a fixture refresh.
   - **Mutation check:** every Line, Polygon and PolyLine point was shifted by 1.5 pt in the generator. Both tests then failed: the render check found 657 pixels differing away from the line's ends, where at most 1% of ink is allowed, and the byte comparison failed. The shift was then reverted.
   - **P3:** a Square or Circle must now differ from PDFium's own appearance on at most 5% of its ink pixels. Measured: 0% and 2.5%.
+- P2-8 commit 2, FreeText patches (SM3; branch `sm3/annot-p2-8` on `e01c686`; new `annotation_freetext_patch.rs`, `annotation_freetext.rs`, `annotations.rs` (`pdfdoc` is now crate-visible); source and tests only, not wired). Built to SM7's P2-8 ruling and its addendum.
+  - **Opacity (addendum):** the text box model gains an opacity (`/CA`, 0 to 1). Below 1, the appearance starts with exactly one `/GS0 gs`, which names one app-made ExtGState holding only `/Type`, `/CA` and `/ca`, with no blend mode, as for Ink and shapes. Colours stay gray or RGB; CMYK is not drawn.
+  - **Strict read:** any text box with a valid `/Rect` (and, if present, a callout line of exactly 4 or 6 numbers) can be moved. A colour or text edit additionally needs the typed model. Otherwise the box is move-only:
+    - an Apple Preview key, rich text (`/RC`), an intent other than plain FreeText, a callout line, a border effect or a blend mode;
+    - a rotation other than 0, 90, 180 or 270;
+    - a `/DA` outside the strict grammar, or with an automatic or out-of-range size (no default size is ever substituted);
+    - a form resource (`/DR`) that defines the `/DA` font as anything but the plain standard Type1 font;
+    - an out-of-range `/RD`, `/C`, `/CA` or alignment, or a `/ca` that differs from `/CA`;
+    - a visible or non-solid border: FreeText has no standard border-colour key;
+    - text that is not readable or is not Western European.
+  - **Patches:** a move shifts `/Rect` and `/CL` only. A colour edit changes the fill and the text colour; `/DA` is rewritten from typed values only when the text colour changes. A text edit writes `/Contents` in PDFDocEncoding. Each check, the date included, runs before the new appearance is added. Every key outside the allow-list, `/DS`, `/RC`, `/Rotate`, `/IT` and other apps' keys included, is checked unchanged. Both edits report overflow.
+  - **Font widths:** still not included (SM6), so the colour and text edits refuse with a plain message. Tests use synthetic widths.
 - P2-8 commit 1, FreeText groundwork (SM3; branch `sm3/annot-p2-8` off `ad9e80d`; new `annotation_freetext.rs` and `annotation_font_metrics.rs`; source and tests only, not wired to anything). Built to SM7's P2-8 ruling: a typed model of a text box, its limits, a strict `/DA` reader and writer, and an appearance generator.
   - **Fonts:** the 14 standard names and Acrobat's 14 aliases are matched as exact bytes. The appearance uses a font resource built from constants only (Type1, the standard name, WinAnsiEncoding), never a font from the file. Symbol and ZapfDingbats are refused because they are not WinAnsi fonts.
   - **Text:** Latin text only. A character outside WinAnsi is refused, pending Joshua's ruling on non-Latin text (Q4). Control characters other than a line break are refused, NUL and tab included. Text is limited to 4,096 characters and 256 lines. It is written as hex strings, with only the operators SM7 listed.
