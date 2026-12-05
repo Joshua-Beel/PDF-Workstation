@@ -545,6 +545,21 @@ mod tests {
             let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
             assert_eq!(value["version"], 2, "{name}");
             assert!(value["qpdf"].is_array(), "{name}");
+            if name == "ink.pdf" {
+                // P2-7h: qpdf reads all four drawings, and the highlighter's redrawn appearance keeps its Multiply blend.
+                let (mut inks, mut multiply) = (0, 0);
+                count_entries(&value["qpdf"], &mut |key, value| match (key, value) { ("/Subtype", "/Ink") => inks += 1, ("/BM", "/Multiply") => multiply += 1, _ => () });
+                assert_eq!((inks, multiply), (4, 1), "{name}");
+            }
+        }
+    }
+
+    /// Visits every string-valued entry of every JSON object under `value`.
+    fn count_entries(value: &serde_json::Value, visit: &mut dyn FnMut(&str, &str)) {
+        match value {
+            serde_json::Value::Object(entries) => for (key, entry) in entries { if let Some(text) = entry.as_str() { visit(key, text); } count_entries(entry, visit); },
+            serde_json::Value::Array(values) => values.iter().for_each(|value| count_entries(value, visit)),
+            _ => (),
         }
     }
 }

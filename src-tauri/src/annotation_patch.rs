@@ -16,7 +16,7 @@
 //! Condition 6: these functions check only the annotation itself. 7c must apply the document-level refusals
 //! (signed, encrypted, forms, tagged, page labels, threads) on the patch path before calling them.
 use crate::annotation_model::{read_ink_list, ink_bounds, valid_pdf_date, MAX_INK_COORDINATE, MAX_INK_WIDTH};
-use crate::annotation_write::{ink_appearance, ink_list};
+use crate::annotation_write::{ink_appearance, ink_list, InkBlend};
 use crate::editor::CropBox;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 
@@ -36,6 +36,9 @@ fn legacy_border(document: &Document, annotation: &Dictionary) -> Result<(Option
     let (_, value) = document.dereference(value).map_err(|_| "The drawing has an unreadable /Border.".to_owned())?;
     let entries = value.as_array().map_err(|_| "The drawing has a malformed /Border.".to_owned())?;
     if !(3..=4).contains(&entries.len()) { return Err("The drawing has a malformed /Border.".into()); }
+    // The corner radii are not drawn, but a non-number there means the array is not a /Border (code review P3).
+    number(document, &entries[0])?;
+    number(document, &entries[1])?;
     let width = number(document, &entries[2])?;
     let dashed = match entries.get(3) {
         None => false,
@@ -140,24 +143,47 @@ pub(crate) fn move_foreign_ink(document: &mut Document, id: ObjectId, dx: f32, d
 /// width edit is refused when any is present.
 const UNDRAWN_KEYS: &[&[u8]] = &[b"BE", b"Path", b"BM", b"OC"];
 
-/// Ink intents (`/IT`) known to draw as plain strokes, so a regenerated appearance looks the same; any other
-/// intent refuses a colour or width edit (code review P2 on 4e51eff). Empty: the census saw only InkHighlight,
-/// whose appearances blend with Multiply, which the generator does not draw. A highlighter mode is later work.
-const PLAIN_INTENTS: &[&[u8]] = &[];
+/// Ink intents (`/IT`) whose look the generator reproduces, each with the blend its redrawn appearance uses; any
+/// other intent refuses a colour or width edit (code review P2 on 4e51eff). A drawing without `/IT` is redrawn
+/// with Normal. Empty (P2-7h, commit 1): the blend is decided only from this typed `/IT`, never from the old
+/// appearance, and InkHighlight joins in a separate commit once SM7 has reviewed `CANDIDATE_INTENT_BLENDS`.
+const INTENT_BLENDS: &[(&[u8], InkBlend)] = &[];
+
+/// The entry SM7 reviews with the P2-7h render evidence. Used only by tests and the evidence runs.
+#[cfg(test)]
+pub(crate) const CANDIDATE_INTENT_BLENDS: &[(&[u8], InkBlend)] = &[(b"InkHighlight", InkBlend::Multiply)];
+
+/// The blend for a drawing's typed `/IT`: Normal when absent, the listed blend when listed, else refused.
+fn intent_blend(annotation: &Dictionary, intents: &[(&[u8], InkBlend)]) -> Result<InkBlend, String> {
+    let Ok(intent) = annotation.get(b"IT") else { return Ok(InkBlend::Normal) };
+    intent.as_name().ok().and_then(|intent| intents.iter().find(|(listed, _)| *listed == intent)).map(|(_, blend)| *blend)
+        .ok_or_else(|| "This drawing has an intent (/IT) whose look the app cannot reproduce, so its colour and width stay as they are.".to_owned())
+}
 
 /// Changes the colour and/or width of another app's drawing (SM7 ruling (a)). `/AP` becomes exactly
-/// `<< /N new >>`, a new stream generated from the typed `/InkList`, colour, width and `/CA`, with the drawing's
-/// `/Rect` as its BBox; the old appearance objects are left as they are. Refused when a key in `UNDRAWN_KEYS` is
-/// present, the border style is not solid, `/ca` differs from `/CA`, or the wider stroke would not fit `/Rect`.
+/// `<< /N new >>`, a new stream generated from the typed `/InkList`, colour, width, `/CA` and the blend of its
+/// `/IT`, with the drawing's `/Rect` as its BBox; the old appearance objects are left as they are. Refused when a
+/// key in `UNDRAWN_KEYS` is present, the intent is not in `INTENT_BLENDS`, the border style is not solid, `/ca`
+/// differs from `/CA`, or the wider stroke would not fit `/Rect`.
 #[allow(dead_code, reason = "wired to journalled editing in P2-7c")]
 pub(crate) fn restyle_foreign_ink(document: &mut Document, id: ObjectId, color: Option<&[f32]>, width: Option<f32>, now: &str) -> Result<(), String> {
+    restyle(document, id, color, width, now, INTENT_BLENDS)
+}
+
+/// `restyle_foreign_ink` with another intent list, for the P2-7h tests, fixture and evidence runs.
+#[cfg(test)]
+pub(crate) fn restyle_foreign_ink_with(document: &mut Document, id: ObjectId, color: Option<&[f32]>, width: Option<f32>, now: &str, intents: &[(&[u8], InkBlend)]) -> Result<(), String> {
+    restyle(document, id, color, width, now, intents)
+}
+
+fn restyle(document: &mut Document, id: ObjectId, color: Option<&[f32]>, width: Option<f32>, now: &str, intents: &[(&[u8], InkBlend)]) -> Result<(), String> {
     let before = annotation(document, id)?;
     let ink = read_foreign_ink(document, &before)?;
     if color.is_none() && width.is_none() { return Err("Nothing to change.".into()); }
     if let Some(key) = UNDRAWN_KEYS.iter().find(|key| before.has(key)) { return Err(format!("This drawing uses /{}, which the app cannot redraw, so its colour and width stay as they are.", String::from_utf8_lossy(key))); }
     let style = border_style(document, &before)?;
     if ink.dashed_border { return Err("This drawing has a dashed border, which the app cannot redraw.".into()); }
-    if let Ok(intent) = before.get(b"IT") { if !intent.as_name().is_ok_and(|intent| PLAIN_INTENTS.contains(&intent)) { return Err("This drawing has an intent (/IT) whose look the app cannot reproduce, so its colour and width stay as they are.".into()); } }
+    let blend = intent_blend(&before, intents)?;
     if style.as_ref().and_then(|style| style.get(b"S").ok()).is_some_and(|value| value.as_name().ok() != Some(b"S")) { return Err("This drawing has a non-solid border style, which the app cannot redraw.".into()); }
     if let Ok(value) = before.get(b"ca") { if (number(document, value)? - ink.opacity).abs() > f32::EPSILON { return Err("This drawing has different stroke and fill opacity, which the app cannot redraw.".into()); } }
     let color = match color { Some(color) => color.to_vec(), None => ink.color.clone().ok_or("This drawing has no colour to redraw it with.")? };
@@ -168,7 +194,7 @@ pub(crate) fn restyle_foreign_ink(document: &mut Document, id: ObjectId, color: 
     if needed.left < ink.rect.left || needed.bottom < ink.rect.bottom || needed.right > ink.rect.right || needed.top > ink.rect.top {
         return Err("The wider stroke would not fit the drawing's rectangle, which this edit does not change.".into());
     }
-    let (form, content) = ink_appearance(&ink.strokes, width, &color, ink.opacity, ink.rect)?;
+    let (form, content) = ink_appearance(&ink.strokes, width, &color, ink.opacity, blend, ink.rect)?;
     let appearance = document.add_object(Stream::new(form, content));
     let mut after = before.clone();
     after.set("C", color.iter().map(|value| Object::Real(*value)).collect::<Vec<_>>());
@@ -188,7 +214,7 @@ pub(crate) mod tests {
 
     const NOW: &str = "D:20261107120000Z";
     /// Every /IT value the Ink census saw on real work PDFs (2026-11-07: InkHighlight on all 4,425, each drawn
-    /// with a Multiply blend in its appearance). None draws plainly, so all refuse a style edit.
+    /// with a Multiply blend in its appearance). None is in the shipped `INTENT_BLENDS`, so all refuse a style edit.
     const REFUSED_INTENTS_SEEN: &[&[u8]] = &[b"InkHighlight"];
 
     /// A page with one foreign Ink in Acrobat's shape, an appearance stream of its own, action and unknown keys,
@@ -351,7 +377,8 @@ pub(crate) mod tests {
         assert!(move_foreign_ink(&mut dashed, id, 1.0, 1.0, NOW).is_ok(), "a move is exempt");
         let (empty_dash, id, _) = foreign_ink(|ink| ink.set("Border", vec![0.into(), 0.into(), 2.into(), Object::Array(vec![])]));
         assert!(!read_foreign_ink(&empty_dash, &get(&empty_dash, id)).unwrap().dashed_border, "an empty dash array is solid");
-        for malformed in [vec![0.into(), 0.into()], vec![0.into(), 0.into(), Object::string_literal("w")], vec![0.into(), 0.into(), 1.into(), 4.into()]] {
+        for malformed in [vec![0.into(), 0.into()], vec![0.into(), 0.into(), Object::string_literal("w")], vec![0.into(), 0.into(), 1.into(), 4.into()],
+            vec![Object::string_literal("h"), 0.into(), 1.into()], vec![0.into(), Object::Name(b"v".to_vec()), 1.into()], vec![Object::Real(f32::NAN), 0.into(), 1.into()]] {
             let (document, id, _) = foreign_ink(move |ink| ink.set("Border", malformed.clone()));
             assert!(read_foreign_ink(&document, &get(&document, id)).is_err());
         }
@@ -366,10 +393,90 @@ pub(crate) mod tests {
         }
         let (mut odd, id, _) = foreign_ink(|ink| ink.set("IT", Object::string_literal("not a name")));
         assert!(restyle_foreign_ink(&mut odd, id, Some(&[0.0]), None, NOW).is_err());
-        for intent in PLAIN_INTENTS {
+        for (intent, _) in INTENT_BLENDS {
             let (mut document, id, _) = foreign_ink(|ink| ink.set("IT", Object::Name(intent.to_vec())));
             assert!(restyle_foreign_ink(&mut document, id, Some(&[0.0]), None, NOW).is_ok());
         }
+    }
+
+    /// The new appearance's single ExtGState, or none.
+    fn new_graphics_state(document: &Document, id: ObjectId) -> (Option<Dictionary>, String) {
+        let ap = get(document, id).get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap();
+        let stream = document.get_object(ap).unwrap().as_stream().unwrap();
+        let resources = stream.dict.get(b"Resources").unwrap().as_dict().unwrap();
+        let state = resources.get(b"ExtGState").ok().map(|states| { let states = states.as_dict().unwrap(); assert_eq!(states.len(), 1); states.get(b"GS0").unwrap().as_dict().unwrap().clone() });
+        (state, String::from_utf8(stream.content.clone()).unwrap())
+    }
+
+    #[test]
+    fn intent_blends_stay_empty_until_sm7_reviews_the_highlighter_evidence() {
+        assert!(INTENT_BLENDS.is_empty(), "InkHighlight joins in its own commit, after SM7 reviews the P2-7h evidence");
+        let (mut document, id, _) = foreign_ink(|ink| ink.set("IT", "InkHighlight"));
+        assert!(restyle_foreign_ink(&mut document, id, Some(&[1.0, 1.0, 0.0]), None, NOW).is_err(), "the shipped list still refuses InkHighlight");
+    }
+
+    #[test]
+    fn a_listed_highlighter_intent_is_redrawn_with_multiply_and_the_blend_comes_only_from_the_typed_intent() {
+        let (mut document, id, stream) = foreign_ink(|ink| ink.set("IT", "InkHighlight"));
+        let old_stream = format!("{:?}", document.get_object(stream).unwrap());
+        restyle_foreign_ink_with(&mut document, id, Some(&[1.0, 1.0, 0.0]), Some(6.0), NOW, CANDIDATE_INTENT_BLENDS).unwrap();
+        let (state, content) = new_graphics_state(&document, id);
+        let state = state.expect("a Multiply appearance has an ExtGState");
+        let mut keys = state.iter().map(|(key, _)| String::from_utf8_lossy(key).into_owned()).collect::<Vec<_>>(); keys.sort();
+        assert_eq!(keys, ["BM", "CA", "Type", "ca"], "fixed keys only: the /CA of 0.8 and the blend");
+        assert_eq!(state.get(b"BM").unwrap().as_name().unwrap(), b"Multiply");
+        assert!(content.starts_with("q\n/GS0 gs\n1.000000 1.000000 0.000000 RG\n6.000000 w 1 J 1 j\n"), "{content}");
+        assert_eq!(get(&document, id).get(b"IT").unwrap().as_name().unwrap(), b"InkHighlight", "/IT is kept");
+        assert_eq!(format!("{:?}", document.get_object(stream).unwrap()), old_stream, "the old stream is never modified");
+
+        let (mut opaque, id, _) = foreign_ink(|ink| { ink.set("IT", "InkHighlight"); ink.remove(b"CA"); });
+        restyle_foreign_ink_with(&mut opaque, id, None, Some(4.0), NOW, CANDIDATE_INTENT_BLENDS).unwrap();
+        let (state, content) = new_graphics_state(&opaque, id);
+        let state = state.expect("Multiply needs an ExtGState even at full opacity");
+        assert_eq!(state.len(), 2, "/Type and /BM only");
+        assert_eq!(state.get(b"BM").unwrap().as_name().unwrap(), b"Multiply");
+        assert!(content.contains("/GS0 gs"));
+
+        let (mut plain, id, _) = foreign_ink(|ink| { ink.remove(b"CA"); });
+        restyle_foreign_ink_with(&mut plain, id, Some(&[0.0]), None, NOW, CANDIDATE_INTENT_BLENDS).unwrap();
+        let (state, content) = new_graphics_state(&plain, id);
+        assert!(state.is_none() && !content.contains("gs"), "no /IT draws with Normal and no ExtGState");
+
+        // A Multiply appearance on a drawing without the intent does not make it a highlighter.
+        let (mut multiply_look, id, stream) = foreign_ink(|ink| { ink.remove(b"CA"); });
+        let mut old = multiply_look.get_object(stream).unwrap().as_stream().unwrap().clone();
+        old.dict.set("Resources", dictionary! { "ExtGState" => dictionary! { "G" => dictionary! { "BM" => "Multiply" } } });
+        multiply_look.objects.insert(stream, Object::Stream(old));
+        restyle_foreign_ink_with(&mut multiply_look, id, Some(&[0.0]), None, NOW, CANDIDATE_INTENT_BLENDS).unwrap();
+        assert!(new_graphics_state(&multiply_look, id).0.is_none(), "the blend comes from /IT, not the old appearance");
+
+        let refused: Vec<(&str, Box<dyn Fn(&mut Dictionary)>)> = vec![
+            ("another intent", Box::new(|ink: &mut Dictionary| ink.set("IT", "InkPen"))),
+            ("intent as a string", Box::new(|ink: &mut Dictionary| ink.set("IT", Object::string_literal("InkHighlight")))),
+            ("intent by reference", Box::new(|ink: &mut Dictionary| ink.set("IT", Object::Reference((999, 0))))),
+            ("annotation-level /BM", Box::new(|ink: &mut Dictionary| { ink.set("IT", "InkHighlight"); ink.set("BM", "Multiply"); })),
+        ];
+        for (label, extra) in refused {
+            let (mut document, id, _) = foreign_ink(|ink| extra(ink));
+            let before = format!("{:?}", get(&document, id));
+            assert!(restyle_foreign_ink_with(&mut document, id, Some(&[0.0]), None, NOW, CANDIDATE_INTENT_BLENDS).is_err(), "{label}");
+            assert_eq!(format!("{:?}", get(&document, id)), before, "{label}: nothing changed");
+        }
+    }
+
+    #[test]
+    fn the_generator_writes_an_ext_g_state_only_for_opacity_or_multiply() {
+        let strokes = vec![vec![(10.0, 10.0), (20.0, 20.0)]];
+        let bbox = CropBox { left: 0.0, bottom: 0.0, right: 30.0, top: 30.0 };
+        let states = |form: &Dictionary| form.get(b"Resources").unwrap().as_dict().unwrap().get(b"ExtGState").ok().map(|states| states.as_dict().unwrap().get(b"GS0").unwrap().as_dict().unwrap().clone());
+        let (form, content) = ink_appearance(&strokes, 2.0, &[0.0], 1.0, InkBlend::Normal, bbox).unwrap();
+        assert!(states(&form).is_none() && !String::from_utf8(content).unwrap().contains("gs"));
+        let (form, _) = ink_appearance(&strokes, 2.0, &[0.0], 0.5, InkBlend::Normal, bbox).unwrap();
+        assert!(!states(&form).unwrap().has(b"BM"));
+        let (form, content) = ink_appearance(&strokes, 2.0, &[0.0], 1.0, InkBlend::Multiply, bbox).unwrap();
+        let state = states(&form).unwrap();
+        assert!(state.get(b"BM").unwrap().as_name().unwrap() == b"Multiply" && !state.has(b"CA") && !state.has(b"ca"));
+        assert!(String::from_utf8(content).unwrap().starts_with("q\n/GS0 gs\n"));
     }
 
     #[test]

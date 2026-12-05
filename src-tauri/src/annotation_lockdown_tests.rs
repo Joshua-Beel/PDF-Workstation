@@ -464,3 +464,343 @@ fn annotation_census_real_files() {
     for (key, value) in counts { println!("  {key}: {value}"); }
     println!("ink maxima: {ink_max_strokes} strokes and {ink_max_points} points in one annotation, {ink_max_file_points} points in one file");
 }
+
+/// P2-7h: how one drawing's pixels compare inside its displayed rectangle. `ink`: pixels the drawings change on
+/// the original (against a copy with them flagged Hidden; PDFium's page-only render still draws annotations
+/// with an appearance); `multiply` and `normal`: pixels where the
+/// redrawn file differs from the original; `max_*`: the largest channel difference. A channel difference of more
+/// than `INK_TOLERANCE` counts, so anti-aliasing at stroke edges does not.
+#[derive(Debug, Default)]
+struct InkComparison { pixels: usize, ink: usize, multiply: usize, normal: usize, max_multiply: u8, max_normal: u8 }
+const INK_TOLERANCE: u8 = 24;
+
+/// Renders the original, the Multiply redraw and the Normal redraw of each listed page with the app's viewer
+/// flags (and the original once more with the drawings hidden), then compares the pixels inside each rectangle.
+/// Pages are 0-based source indexes; each is rendered at 2 pixels per point, at most 3,000 pixels a side.
+fn compare_ink_renders(engine: &crate::pdf_engine::InProcessEngine, redraws: InkRedraws, pages: &[(usize, Vec<crate::editor::CropBox>)]) -> Result<Vec<Vec<Option<InkComparison>>>, String> {
+    use crate::pdf_engine::{EngineDocument, PageTarget, PdfEngine, RenderMode};
+    let load = |bytes: Vec<u8>| engine.load_from_vec(bytes, None).map_err(|error| format!("{error:?}"));
+    let (original, hidden, multiply, normal) = (load(redraws.original)?, load(redraws.hidden)?, load(redraws.multiply)?, load(redraws.normal)?);
+    let mut out = Vec::new();
+    for (source, rects) in pages {
+        let spec = crate::editor::PageSpec { source: *source, turns: 0, crop: None, notes: Vec::new() };
+        let (width, height) = original.planned_page_size(&spec)?;
+        let scale = 2.0f32.min(3_000.0 / width.max(height));
+        let (w, h) = (((width * scale).round() as u32).max(1), ((height * scale).round() as u32).max(1));
+        let render = |document: &crate::pdf_engine::InProcessDocument<'_>, mode| -> Result<Vec<u8>, String> {
+            let mut buffer = vec![0u8; crate::pdf_engine::bgra_len(w, h).unwrap()];
+            document.render_bgra_into(PageTarget::Planned(&spec), mode, w, h, &mut buffer).map_err(|error| format!("{error:?}"))?;
+            Ok(buffer)
+        };
+        let (base, plain, multiplied, plain_redraw) = (render(&original, RenderMode::Viewer)?, render(&hidden, RenderMode::Viewer)?, render(&multiply, RenderMode::Viewer)?, render(&normal, RenderMode::Viewer)?);
+        let shown = original.displayed_note_rects(&spec, rects)?;
+        out.push(shown.into_iter().map(|rect| rect.map(|rect| {
+            let x0 = (rect.x * f64::from(w)).floor() as usize;
+            let y0 = (rect.y * f64::from(h)).floor() as usize;
+            let x1 = (((rect.x + rect.width) * f64::from(w)).ceil() as usize).min(w as usize);
+            let y1 = (((rect.y + rect.height) * f64::from(h)).ceil() as usize).min(h as usize);
+            let difference = |a: &[u8], b: &[u8], at: usize| (0..3).map(|channel| a[at + channel].abs_diff(b[at + channel])).max().unwrap();
+            let mut comparison = InkComparison::default();
+            for y in y0..y1 { for x in x0..x1 {
+                let at = (y * w as usize + x) * 4;
+                comparison.pixels += 1;
+                if difference(&base, &plain, at) > INK_TOLERANCE { comparison.ink += 1; }
+                let (m, n) = (difference(&base, &multiplied, at), difference(&base, &plain_redraw, at));
+                if m > INK_TOLERANCE { comparison.multiply += 1; }
+                if n > INK_TOLERANCE { comparison.normal += 1; }
+                comparison.max_multiply = comparison.max_multiply.max(m);
+                comparison.max_normal = comparison.max_normal.max(n);
+            } }
+            comparison
+        })).collect());
+    }
+    Ok(out)
+}
+
+/// An Acrobat-shaped highlighter drawing over black text and a coloured band, built in the shape the P2-7h count
+/// found on all 4,425 real ones: an outer form at the identity matrix with a BBox the size of `/Rect` at the
+/// origin that sets an `/AIS false /BM /Multiply` state, then (below opacity 1) an `/AIS false` state with `/CA`
+/// and `/ca` equal to the annotation's, then draws a transparency-group form that draws a third form, translated
+/// by its matrix, holding `1 J`, the `/C` colour as `RG`, the `/BS /W` width as `w` and one stroked path (no
+/// `j`). With `curved`, each segment is a `c` curve bowed off the straight line, as Acrobat smooths most strokes;
+/// otherwise `l` lines, as on 3 real ones. Returns the page with the drawing as annotation 0.
+fn acrobat_highlighter(points: &[(f32, f32)], color: [f32; 3], width: f32, opacity: f32, curved: bool) -> (Document, lopdf::ObjectId) {
+    let mut document = Document::with_version("1.7");
+    let pages = document.new_object_id();
+    let font = document.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" });
+    let content = document.add_object(Stream::new(dictionary! {}, b"0.2 0.5 0.9 rg 20 60 160 30 re f BT /F1 24 Tf 0 g 24 110 Td (HIGHLIGHT ME) Tj ET".to_vec()));
+    let rect = crate::annotation_model::ink_bounds(&[points.to_vec()], width);
+    let [r, g, b] = color;
+    let mut path = format!("1 J\n{r} {g} {b} RG\n{width} w\n{} {} m\n", points[0].0, points[0].1);
+    for pair in points.windows(2) {
+        let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+        if curved { path.push_str(&format!("{} {} {} {} {x1} {y1} c\n", x0 + (x1 - x0) / 3.0, y0 + (y1 - y0) / 3.0 + 2.0, x0 + 2.0 * (x1 - x0) / 3.0, y0 + 2.0 * (y1 - y0) / 3.0 + 2.0)); }
+        else { path.push_str(&format!("{x1} {y1} l\n")); }
+    }
+    path.push_str("S\n");
+    let size = vec![0.into(), 0.into(), Object::Real(rect.right - rect.left), Object::Real(rect.top - rect.bottom)];
+    let identity = || vec![1.into(), 0.into(), 0.into(), 1.into(), 0.into(), 0.into()];
+    let stroke = document.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![Object::Real(rect.left), Object::Real(rect.bottom), Object::Real(rect.right), Object::Real(rect.top)],
+        "Matrix" => vec![1.into(), 0.into(), 0.into(), 1.into(), Object::Real(-rect.left), Object::Real(-rect.bottom)], "Resources" => dictionary! {} }, path.into_bytes()));
+    let group = document.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => size.clone(), "Matrix" => identity(),
+        "Group" => dictionary! { "S" => "Transparency" }, "Resources" => dictionary! { "XObject" => dictionary! { "Fm1" => stroke } } }, b"/Fm1 Do\n".to_vec()));
+    let mut states = dictionary! { "GS0" => dictionary! { "Type" => "ExtGState", "AIS" => false, "BM" => "Multiply" } };
+    let mut outer = String::from("/GS0 gs\n");
+    if opacity < 1.0 { states.set("GS1", dictionary! { "Type" => "ExtGState", "AIS" => false, "CA" => Object::Real(opacity), "ca" => Object::Real(opacity) }); outer.push_str("/GS1 gs\n"); }
+    outer.push_str("/Fm0 Do\n");
+    let appearance = document.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => size, "Matrix" => identity(),
+        "Resources" => dictionary! { "ExtGState" => states, "XObject" => dictionary! { "Fm0" => group } } }, outer.into_bytes()));
+    let ink = document.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Ink", "IT" => "InkHighlight", "F" => 4,
+        "Rect" => vec![Object::Real(rect.left), Object::Real(rect.bottom), Object::Real(rect.right), Object::Real(rect.top)],
+        "InkList" => crate::annotation_write::ink_list(&[points.to_vec()]), "BS" => dictionary! { "W" => Object::Real(width) },
+        "C" => vec![Object::Real(r), Object::Real(g), Object::Real(b)], "CA" => Object::Real(opacity), "Subj" => Object::string_literal("Highlighter"), "AP" => dictionary! { "N" => appearance } });
+    let page = document.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()], "Contents" => content,
+        "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } }, "Annots" => vec![ink.into()] });
+    document.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 }));
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    document.trailer.set("Root", catalog);
+    (document, ink)
+}
+
+/// The saved original, a copy with the drawings flagged Hidden, and the Multiply and Normal redraws of them.
+struct InkRedraws { original: Vec<u8>, hidden: Vec<u8>, multiply: Vec<u8>, normal: Vec<u8> }
+
+/// Redraws each of `ids` with its own colour and width, once with the candidate Multiply entry and once with
+/// Normal, and saves those with the original and a copy where the drawings are flagged Hidden. A drawing the
+/// redraw refuses is left as it is everywhere; its entry in the returned list is the reason, else its `/Rect`.
+fn highlighter_redraws(document: &Document, ids: &[lopdf::ObjectId]) -> Result<(InkRedraws, Vec<Result<crate::editor::CropBox, String>>), String> {
+    use crate::annotation_patch::{read_foreign_ink, restyle_foreign_ink_with, CANDIDATE_INTENT_BLENDS};
+    use crate::annotation_write::InkBlend;
+    let (mut multiply, mut normal, mut hidden) = (document.clone(), document.clone(), document.clone());
+    let mut outcomes = Vec::new();
+    for id in ids {
+        let outcome = (|| -> Result<crate::editor::CropBox, String> {
+            let ink = read_foreign_ink(document, document.get_dictionary(*id).map_err(|error| error.to_string())?)?;
+            let color = ink.color.ok_or("no /C")?;
+            let before = multiply.get_object(*id).map_err(|error| error.to_string())?.clone();
+            restyle_foreign_ink_with(&mut multiply, *id, Some(&color), None, "D:20261205120000Z", CANDIDATE_INTENT_BLENDS)?;
+            if let Err(reason) = restyle_foreign_ink_with(&mut normal, *id, Some(&color), None, "D:20261205120000Z", &[(b"InkHighlight", InkBlend::Normal)]) {
+                multiply.objects.insert(*id, before);
+                return Err(reason);
+            }
+            let annotation = hidden.get_dictionary_mut(*id).map_err(|error| error.to_string())?;
+            let flags = annotation.get(b"F").and_then(Object::as_i64).unwrap_or(0);
+            annotation.set("F", flags | 2);
+            Ok(ink.rect)
+        })();
+        outcomes.push(outcome);
+    }
+    let save = |document: &Document| { let mut bytes = Vec::new(); document.clone().save_to(&mut bytes).map(|_| bytes).map_err(|error| error.to_string()) };
+    Ok((InkRedraws { original: save(document)?, hidden: save(&hidden)?, multiply: save(&multiply)?, normal: save(&normal)? }, outcomes))
+}
+
+/// P2-7h evidence (synthetic): PDFium draws the Multiply redraw of an Acrobat-shaped highlighter with straight
+/// segments like the original, and the Normal redraw visibly unlike it, over text and a coloured band. A curved
+/// original differs only along its bowed edges. Runs in a child process so
+/// this test binary binds PDFium once per process.
+#[test]
+fn a_multiply_redraw_of_a_highlighter_matches_the_original_in_pdfium() {
+    const CHILD: &str = "SM3_INK_BLEND_CHILD";
+    const NAME: &str = "comments::lockdown_tests::a_multiply_redraw_of_a_highlighter_matches_the_original_in_pdfium";
+    if std::env::var_os(CHILD).is_none() {
+        let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture", "--test-threads=1"]).env(CHILD, "1")).unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("ink-blend-ok"), "child failed:\n{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        for line in stdout.lines().filter(|line| line.contains("ink-blend")) { println!("{line}"); }
+        return;
+    }
+    let engine = crate::pdf_engine::InProcessEngine::bind(library()).unwrap();
+    let cases: &[(&str, &[(f32, f32)], [f32; 3], f32, f32, bool)] = &[
+        ("yellow, opaque", &[(15.0, 118.0), (90.0, 120.0), (185.0, 117.0)], [1.0, 1.0, 0.0], 16.0, 1.0, false),
+        ("green, /CA 0.5", &[(15.0, 75.0), (100.0, 78.0), (185.0, 72.0)], [0.0, 1.0, 0.2], 12.0, 0.5, false),
+        ("pink, zigzag", &[(20.0, 40.0), (60.0, 130.0), (100.0, 40.0), (140.0, 130.0), (180.0, 40.0)], [1.0, 0.4, 0.7], 10.0, 0.8, false),
+        ("yellow, /CA 0.8, curved", &[(15.0, 118.0), (90.0, 120.0), (185.0, 117.0)], [1.0, 1.0, 0.0], 16.0, 0.8, true),
+    ];
+    for (label, points, color, width, opacity, curved) in cases {
+        let (document, id) = acrobat_highlighter(points, *color, *width, *opacity, *curved);
+        let rect = crate::annotation_model::ink_bounds(&[points.to_vec()], *width);
+        let (redraws, outcomes) = highlighter_redraws(&document, &[id]).unwrap();
+        assert!(outcomes[0].is_ok(), "{label}: {outcomes:?}");
+        let result = compare_ink_renders(&engine, redraws, &[(0, vec![rect])]).unwrap();
+        let comparison = result[0][0].as_ref().unwrap();
+        println!("ink-blend {label}: {comparison:?}");
+        assert!(comparison.ink > 500, "{label}: the highlighter is visible");
+        assert!(comparison.normal * 10 >= comparison.ink, "{label}: the Normal redraw differs on at least 10% of them (it hides the text)");
+        if *curved {
+            // The redraw strokes the /InkList points with lines, so it leaves Acrobat's curves where they bow.
+            assert!(comparison.multiply > 0 && comparison.multiply * 2 < comparison.normal, "{label}: only the bowed edges differ");
+        } else {
+            assert!(comparison.multiply * 100 <= comparison.ink, "{label}: the Multiply redraw differs on at most 1% of the ink pixels");
+        }
+    }
+    println!("ink-blend-ok");
+}
+
+/// P2-7h evidence on real work PDFs (read-only; counts and fixed buckets only, never a name or path). For every
+/// Ink with `/IT /InkHighlight`: the shape of the other app's appearance, then a redraw of it with its own colour
+/// and width (the candidate Multiply entry, and Normal for contrast), compared in PDFium with the viewer flags.
+/// `SM3_INK_SHAPE_ONLY=1` counts the shapes without rendering.
+/// `SM3_ANNOT_CENSUS_DIR=<folder> cargo test --release --bins ink_highlight_render_comparison -- --ignored --nocapture --exact comments::lockdown_tests::ink_highlight_render_comparison_real_files`
+#[test]
+#[ignore = "manual read-only comparison: set SM3_ANNOT_CENSUS_DIR"]
+fn ink_highlight_render_comparison_real_files() {
+    let Ok(folder) = std::env::var("SM3_ANNOT_CENSUS_DIR") else { return };
+    let shape_only = std::env::var_os("SM3_INK_SHAPE_ONLY").is_some();
+    let started = std::time::Instant::now();
+    let engine = crate::pdf_engine::InProcessEngine::bind(library()).unwrap();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut add = |key: String| *counts.entry(key).or_insert(0) += 1;
+    let mut pending = vec![PathBuf::from(folder)];
+    let mut files = 0usize;
+    let share = |part: usize, whole: usize| if part == 0 { "0" } else if part * 100 <= whole { "up to 1%" } else if part * 20 <= whole { "1-5%" } else if part * 5 <= whole { "5-20%" } else { "over 20%" };
+    let level = |value: u8| match value { 0 => "0", 1..=8 => "1-8", 9..=24 => "9-24", 25..=64 => "25-64", _ => "over 64" };
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = entry.metadata() else { continue };
+            if is_reparse_point(&metadata) { continue; }
+            if metadata.is_dir() { pending.push(path); continue; }
+            if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) || metadata.len() > 512 * 1024 * 1024 { continue; }
+            let Ok(bytes) = read_bounded(&path, 512 * 1024 * 1024) else { continue };
+            let Ok(document) = crate::pdf_load::load(&bytes) else { continue };
+            files += 1;
+            let mut targets: BTreeMap<u32, Vec<lopdf::ObjectId>> = BTreeMap::new();
+            let mut profiles: BTreeMap<lopdf::ObjectId, String> = BTreeMap::new();
+            for (number, page) in document.get_pages() {
+                let Ok(annots) = document.get_dictionary(page).and_then(|page| page.get(b"Annots")) else { continue };
+                let Some(annots) = document.dereference(annots).ok().and_then(|(_, value)| value.as_array().ok()) else { continue };
+                for entry in annots {
+                    let Ok(id) = entry.as_reference() else { continue };
+                    let Ok(annotation) = document.get_dictionary(id) else { continue };
+                    if annotation.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Ink") && annotation.get(b"IT").and_then(Object::as_name).ok() == Some(b"InkHighlight") {
+                        targets.entry(number).or_default().push(id);
+                        let (shape, profile) = appearance_shape(&document, annotation);
+                        shape.into_iter().for_each(&mut add);
+                        add(format!("profile: {profile}"));
+                        profiles.insert(id, profile);
+                    }
+                }
+            }
+            if targets.is_empty() { continue; }
+            add("files with InkHighlight".into());
+            if shape_only { continue; }
+            let ids = targets.values().flatten().copied().collect::<Vec<_>>();
+            let Ok((redraws, outcomes)) = highlighter_redraws(&document, &ids) else { add("file: could not save the redraws".into()); continue };
+            let mut outcomes = outcomes.into_iter();
+            let (mut pages, mut compared_profiles) = (Vec::new(), Vec::new());
+            for (number, list) in &targets {
+                let mut rects = Vec::new();
+                for id in list { match outcomes.next().unwrap() { Ok(rect) => { rects.push(rect); compared_profiles.push(profiles[id].clone()); } Err(reason) => add(format!("redraw refused: {reason}")) } }
+                if !rects.is_empty() { pages.push((*number as usize - 1, rects)); }
+            }
+            if pages.is_empty() { continue; }
+            match compare_ink_renders(&engine, redraws, &pages) {
+                Err(_) => add("file: render failed".into()),
+                Ok(results) => for (comparison, profile) in results.into_iter().flatten().zip(compared_profiles) {
+                    let Some(comparison) = comparison else { add("compared: not visible on the page".into()); continue };
+                    add("compared".into());
+                    if comparison.ink == 0 { add("compared: no visible ink pixels".into()); continue; }
+                    add(format!("Multiply redraw: ink pixels that differ: {}", share(comparison.multiply, comparison.ink)));
+                    add(format!("Multiply redraw by profile: {profile}: ink pixels that differ: {}", share(comparison.multiply, comparison.ink)));
+                    add(format!("Normal redraw: ink pixels that differ: {}", share(comparison.normal, comparison.ink)));
+                    add(format!("Multiply redraw: largest channel difference: {}", level(comparison.max_multiply)));
+                    add(format!("Normal redraw: largest channel difference: {}", level(comparison.max_normal)));
+                },
+            }
+        }
+    }
+    println!("ink highlighter comparison: {files} PDF files loaded, {:?}", started.elapsed());
+    for (key, value) in counts { println!("  {key}: {value}"); }
+}
+
+/// Fixed buckets describing another app's highlighter appearance, and a short profile of the features that can
+/// change its pixels (used to split the comparison). The outer form and up to two levels of forms it draws with
+/// `Do` are each described: operators, line caps and joins, graphics-state keys and blend, whether the opacity
+/// matches the annotation's `/CA`, the stroke width and colour against `/BS /W` and `/C`, `/Group`, `/Matrix`
+/// and, for the outer form, its BBox against `/Rect`.
+fn appearance_shape(document: &Document, annotation: &Dictionary) -> (Vec<String>, String) {
+    let resolve = |value: &Object| document.dereference(value).ok().map(|(_, value)| value.clone());
+    let Some(stream) = annotation.get(b"AP").ok().and_then(resolve).and_then(|ap| ap.as_dict().ok().and_then(|ap| ap.get(b"N").ok()).and_then(resolve)).and_then(|value| value.as_stream().ok().cloned()) else { return (vec!["shape: no /AP /N stream".into()], "no appearance".into()) };
+    let mut out = Vec::new();
+    let mut profile = InkProfile::default();
+    form_shape(document, annotation, &stream, 0, &mut out, &mut profile);
+    let numbers = |value: &Object| resolve(value).and_then(|value| value.as_array().ok().map(|values| values.iter().filter_map(|value| value.as_float().ok()).collect::<Vec<_>>()));
+    let rect = annotation.get(b"Rect").ok().and_then(numbers);
+    let bbox = stream.dict.get(b"BBox").ok().and_then(numbers);
+    out.push(format!("shape: /BBox {}", match (bbox, rect) {
+        (Some(bbox), Some(rect)) if bbox.len() == 4 && rect.len() == 4 => {
+            let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+            if bbox.iter().zip(&rect).all(|(a, b)| near(*a, *b)) { "equals /Rect" } else if near(bbox[2] - bbox[0], rect[2] - rect[0]) && near(bbox[3] - bbox[1], rect[3] - rect[1]) { "same size as /Rect, moved" } else { "other" }
+        }
+        _ => "missing or malformed",
+    }));
+    let opacity = annotation.get(b"CA").ok().and_then(|value| value.as_float().ok()).unwrap_or(1.0);
+    let profile = format!("curves {}, width {}, opacity {}", if profile.curves { "yes" } else { "no" }, profile.width.unwrap_or("not found"), if opacity < 1.0 { "below 1" } else { "1" });
+    (out, profile)
+}
+
+#[derive(Default)]
+struct InkProfile { curves: bool, width: Option<&'static str> }
+
+fn form_shape(document: &Document, annotation: &Dictionary, stream: &Stream, depth: usize, out: &mut Vec<String>, profile: &mut InkProfile) {
+    let level = ["outer", "inner", "inner 2"][depth];
+    let resolve = |value: &Object| document.dereference(value).ok().map(|(_, value)| value.clone());
+    let numbers = |value: &Object| resolve(value).and_then(|value| value.as_array().ok().map(|values| values.iter().filter_map(|value| value.as_float().ok()).collect::<Vec<_>>()));
+    let resources = stream.dict.get(b"Resources").ok().and_then(resolve).and_then(|value| value.as_dict().ok().cloned()).unwrap_or_default();
+    let content = stream.decompressed_content().unwrap_or_else(|_| stream.content.clone());
+    let annotation_width = annotation.get(b"BS").ok().and_then(resolve).and_then(|style| style.as_dict().ok().and_then(|style| style.get(b"W").ok()).and_then(|value| value.as_float().ok())).unwrap_or(1.0);
+    let annotation_color = annotation.get(b"C").ok().and_then(numbers);
+    let mut forms = Vec::new();
+    match lopdf::content::Content::decode(&content) {
+        Ok(content) => {
+            const KNOWN: &[&str] = &["q", "Q", "cm", "gs", "w", "J", "j", "M", "d", "RG", "rg", "G", "g", "K", "k", "CS", "cs", "SC", "SCN", "sc", "scn", "m", "l", "c", "v", "y", "h", "re", "S", "s", "f", "F", "f*", "B", "b", "n", "W", "W*", "Do", "BT", "ET"];
+            let mut operators = content.operations.iter().map(|operation| if KNOWN.contains(&operation.operator.as_str()) { operation.operator.clone() } else { "other".into() }).collect::<Vec<_>>();
+            operators.sort(); operators.dedup();
+            out.push(format!("shape {level}: operators {}", operators.join(" ")));
+            out.push(format!("shape {level}: paths stroked {}", content.operations.iter().filter(|operation| operation.operator == "S").count().min(3)));
+            let float = |value: &Object| value.as_float().ok();
+            for operation in &content.operations {
+                match operation.operator.as_str() {
+                    "J" | "j" => out.push(format!("shape {level}: {} {}", operation.operator, operation.operands.first().and_then(|value| value.as_i64().ok()).map_or("non-integer".into(), |value| value.to_string()))),
+                    "c" | "v" | "y" => profile.curves = true,
+                    "w" => {
+                        let width = operation.operands.first().and_then(float);
+                        let bucket = match width { Some(width) if (width - annotation_width).abs() < 0.01 => "equals /BS /W", Some(width) if width < annotation_width => "below /BS /W", Some(_) => "above /BS /W", None => "non-number" };
+                        out.push(format!("shape {level}: w {bucket}"));
+                        profile.width.get_or_insert(bucket);
+                    }
+                    "RG" | "rg" | "G" | "g" | "K" | "k" => {
+                        let values = operation.operands.iter().filter_map(float).collect::<Vec<_>>();
+                        let same = annotation_color.as_ref().is_some_and(|color| color.len() == values.len() && color.iter().zip(&values).all(|(a, b)| (a - b).abs() < 0.002));
+                        out.push(format!("shape {level}: {} colour {}", operation.operator, if same { "equals /C" } else { "differs from /C" }));
+                    }
+                    "cm" => out.push(format!("shape {level}: cm")),
+                    "Do" => if let Some(name) = operation.operands.first().and_then(|value| value.as_name().ok()) {
+                        let form = resources.get(b"XObject").ok().and_then(resolve).and_then(|value| value.as_dict().ok().and_then(|forms| forms.get(name).ok()).and_then(resolve)).and_then(|value| value.as_stream().ok().cloned());
+                        match form { Some(form) if form.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Form") => forms.push(form), _ => out.push(format!("shape {level}: Do of a non-form or missing XObject")) }
+                    },
+                    _ => (),
+                }
+            }
+        }
+        Err(_) => out.push(format!("shape {level}: content does not decode")),
+    }
+    let states = resources.get(b"ExtGState").ok().and_then(resolve).and_then(|value| value.as_dict().ok().cloned()).map(|states| states.iter().filter_map(|(_, state)| resolve(state).and_then(|state| state.as_dict().ok().cloned())).collect::<Vec<_>>()).unwrap_or_default();
+    out.push(format!("shape {level}: graphics states {}", states.len().min(3)));
+    let annotation_opacity = annotation.get(b"CA").ok().and_then(|value| value.as_float().ok()).unwrap_or(1.0);
+    for state in &states {
+        let mut keys = state.iter().map(|(key, _)| { let key = String::from_utf8_lossy(key).into_owned(); if ["Type", "BM", "CA", "ca", "SMask", "AIS", "LW", "LC", "LJ"].contains(&key.as_str()) { key } else { "other".into() } }).collect::<Vec<_>>();
+        keys.sort(); keys.dedup();
+        out.push(format!("shape {level}: graphics state keys {}", keys.join(" ")));
+        if let Ok(ais) = state.get(b"AIS").and_then(Object::as_bool) { out.push(format!("shape {level}: AIS {ais}")); }
+        if let Ok(mode) = state.get(b"BM").and_then(Object::as_name) { out.push(format!("shape {level}: BM {}", if mode == b"Multiply" { "Multiply" } else if mode == b"Normal" { "Normal" } else { "other" })); }
+        let opacity = state.get(b"CA").ok().and_then(|value| value.as_float().ok());
+        out.push(format!("shape {level}: graphics state /CA {}", match opacity { None => "absent", Some(value) if (value - annotation_opacity).abs() < 0.001 => "equals the annotation /CA", Some(_) => "differs from the annotation /CA" }));
+    }
+    let group = stream.dict.get(b"Group").ok().and_then(resolve).and_then(|value| value.as_dict().ok().cloned());
+    out.push(format!("shape {level}: /Group {}", match group { None => "absent".to_owned(), Some(group) => format!("/S {}, /I {}, /K {}", group.get(b"S").and_then(Object::as_name).map_or("other", |name| if name == b"Transparency" { "Transparency" } else { "other" }), group.get(b"I").and_then(Object::as_bool).map_or("absent".into(), |value| value.to_string()), group.get(b"K").and_then(Object::as_bool).map_or("absent".into(), |value| value.to_string())) }));
+    out.push(format!("shape {level}: /Matrix {}", match stream.dict.get(b"Matrix").ok().and_then(numbers) { None => "absent", Some(matrix) if matrix.len() == 6 && matrix[..4] == [1.0, 0.0, 0.0, 1.0] && matrix[4] == 0.0 && matrix[5] == 0.0 => "identity", Some(matrix) if matrix.len() == 6 && matrix[..4] == [1.0, 0.0, 0.0, 1.0] => "translation only", Some(_) => "other" }));
+    if depth < 2 { for form in forms.iter().take(2) { form_shape(document, annotation, form, depth + 1, out, profile); } }
+}
