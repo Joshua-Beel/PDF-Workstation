@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Text box groundwork (not wired yet): a strict reader for a small subset of rich text (`/RC`). A box whose rich text has one style matching its plain appearance can change its fill and its text; the app rewrites `/RC` from typed values. How Acrobat reads that rewritten `/RC` is unverified (SM3, P2-8 3b; source and tests only).
 - Test tooling: the manual annotation census counts the rich-text (`/RC`) elements, attributes, CSS and entities of real text boxes against fixed labels, ahead of the rich-text tokenizer; nothing seen needs a wider subset (SM3, P2-8 3b step 1; tests only).
 - Text box groundwork review fixes: a form font with any encoding other than WinAnsi keeps the box move-only (SM7), an unchanged text colour leaves `/DA` as it was, and new tests pin overflow from width, the `/DA` byte filter and the 8 KiB text cap (SM3, P2-8 review P3s; source and tests only).
 - Text box groundwork (not wired yet): typed moves, colour edits and text edits for other apps' text boxes, with opacity; anything the app can't redraw exactly stays move-only, under SM7's P2-8 ruling (SM3, P2-8 commit 2; source and tests only).
@@ -132,4 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Ink groundwork review fixes: colour/width edits of other apps' drawings now honour the legacy `/Border` width and refuse dashed borders and highlighter-style intents (`/IT`), which covers every real drawing measured (SM3, P2-7g; source only).
 - Ink groundwork (not wired to editing yet): a drawing model and builders, and typed moves and colour/width edits for other apps' drawings under SM7's rules. pdf.js and qpdf read a new Ink fixture (SM3, P2-7g; tests and source only).
 - Code structure: the annotation code is split into a model (`annotation_model.rs`), a writer (`annotation_write.rs`) and the reader (`comments.rs`), ahead of Ink. No behaviour change (SM3, P2-7a; source build).
-- CI: the qpdf check (E2) now runs after the master-only Cargo cache save, and the 8.3 path test finds its folders whatever the case of the variable names (SM3; `ci.yml`, `setup-qpdf.test.ts`; CI and tests only).

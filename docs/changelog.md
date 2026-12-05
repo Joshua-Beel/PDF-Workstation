@@ -2,6 +2,28 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- P2-8 3b, the rich-text (`/RC`) tokenizer, gate and writer (SM3; branch `sm3/annot-p2-8` on `b0292d4`; new `annotation_rich_text.rs`, `annotation_freetext_patch.rs`, `main.rs`, `annotation_lockdown_tests.rs`; source and tests, not wired). Built to SM7's 3b ruling.
+  - **Tokenizer:** a hand-written, fail-closed reader for a small XHTML subset, with no new dependency. It accepts:
+    - an optional XML declaration at offset 0;
+    - `body` with the exact XHTML namespace, and optionally the exact XFA namespace, `xfa:APIVersion`, `xfa:spec` and `style`;
+    - `p` (with `dir="ltr"` only) inside `body`, and `span`, `b` and `i` inside `p`;
+    - ten CSS properties with exact value forms: sizes in `pt`, `#rrggbb` or `#rgb` colours, family names of ASCII letters, digits, space and hyphen;
+    - the five named entities and bounded decimal and lowercase-hex references to characters with a WinAnsi code.
+  - **What the tokenizer refuses:** a stream, comments, CDATA, DOCTYPE, other processing instructions, `xml:space`, `xml:lang`, `&` in any attribute value, `br`, and anything else.
+  - **Limits:** 8 KiB, depth 8, 512 elements, 256 runs, 256 paragraphs, 8 attributes, 16 declarations. Reading and the gate comparison are linear and step-counted.
+  - **T6 gate:** a box keeps its style and text edits only when its `/RC` holds one uniform style that matches `/DA` exactly (font, size, colour), with no decoration, an alignment that matches `/Q`, and text equal to `/Contents`. Anything else stays move-only.
+  - **Edits on a gated box:** a style edit changes the fill only; a text-colour change refuses. A text edit rewrites `/RC` from typed values only: a fixed `body` with no `xfa:APIVersion`, a style built from the typed font, size, colour and alignment, one `<p dir="ltr">` per line, and non-ASCII as decimal references. The writer refuses past 8 KiB, 256 runs or 256 paragraphs (no truncation), reads its own output back and re-runs the gate before returning. `/RC` is never added to a box that lacks one, and `/DS` is kept as it was. **How Acrobat reads the rewritten `/RC` is unverified.**
+  - **Tests:**
+    - one unit test per grammar row;
+    - worst-case step counts;
+    - the gate's conditions;
+    - writer round trips and its 8 KiB boundary;
+    - 10 move-only T6 cases in the patch tests: the 2 earlier `/RC` cases, relabeled "outside the subset" and "dangling reference" with their inputs unchanged, plus 8 new ones;
+    - a seeded in-tree fuzz property (`SMACROBAT_RC_FUZZ_SEED`, `SMACROBAT_RC_FUZZ_ITERS`; 20,000 iterations by default).
+  - **Census buckets:** new fixed-label buckets for the entity target, the tokenizer's verdict, the gate on its own and the strict read. On real work PDFs (4,597 files):
+    - the tokenizer accepts 9 of 21 `/RC` and the gate passes all 9;
+    - each of those 9 is already move-only for another T1-T7 reason, so no real box becomes editable yet;
+    - all 14 numeric references are carriage returns.
 - P2-8 3b step 1, the `/RC` census refresh (SM3; branch `sm3/annot-p2-8` on `cbb3f4d`; `annotation_lockdown_tests.rs`; tests only). Its own commit, before the tokenizer, as SM7's 3b ruling asks.
   - `rc_census` scans each FreeText `/RC` and counts, against fixed labels only, its kind and size, the XML declaration, each element, attribute and CSS property of the 3b vocabulary (anything else counts as "other"), the value forms each property uses, entity kinds, comments, CDATA, DOCTYPE and processing instructions, the limits, and whether its text matches `/Contents` (approximately). It never prints `/RC` text, a font name, a value or an attribute's contents; a synthetic test checks that.
   - Real work PDFs, 4,597 files, read-only: 21 `/RC`, all PDFDocEncoding strings under 8 KiB, holding only `body`, `p` and `span`, the five `body` attributes, `dir="ltr"`, and eight of the ten subset properties, with `pt` sizes and `#rrggbb` colours. No `br`, `rgb()`, other unit, other element, `xml:space` or `xml:lang`, so the subset needs no widening.

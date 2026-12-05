@@ -1250,6 +1250,7 @@ fn rc_census(document: &Document, annotation: &Dictionary) -> Vec<String> {
                     out.push(format!("entity: {kind}"));
                     if let Some(character) = character {
                         if crate::annotation_freetext::winansi(character).is_none() || character.is_control() { out.push("entity: refers to a control or a character without a WinAnsi code".into()); }
+                        out.push(format!("entity target: {}", match character { '\r' => "CR", '\n' => "LF", '\t' => "TAB", _ if character.is_control() => "another control", _ if crate::annotation_freetext::winansi(character).is_none() => "no WinAnsi code", _ if character.is_ascii() => "ASCII", _ => "other WinAnsi" }));
                         decoded.push(character);
                     }
                     index += used;
@@ -1354,6 +1355,24 @@ fn rc_census(document: &Document, annotation: &Dictionary) -> Vec<String> {
         Some(contents) if collapse(&contents) == collapse(&joined) => "equal after collapsing whitespace",
         Some(_) => "different",
     }));
+    // P2-8 3b: the tokenizer's verdict (a fixed refusal name), the T6 gate on its own, and the strict read's
+    // outcome. Fixed labels only.
+    let parsed = crate::annotation_rich_text::rc_text_string(&bytes).and_then(|text| crate::annotation_rich_text::parse_rich_text(&text));
+    out.push(format!("3b tokenizer: {}", match &parsed { Ok(_) => "accepted".to_owned(), Err(refusal) => format!("refused: {}", refusal.label()) }));
+    if let Ok(rich) = &parsed {
+        let da = annotation.get(b"DA").ok().and_then(resolve).and_then(|value| value.as_str().ok().map(<[u8]>::to_vec)).and_then(|da| crate::annotation_freetext::parse_default_appearance(&da).ok());
+        let align = match annotation.get(b"Q").ok().and_then(|value| value.as_i64().ok()) { None => Some(crate::annotation_freetext::Align::Left), Some(q) => crate::annotation_freetext::Align::from_q(q) };
+        let contents = annotation.get(b"Contents").ok().and_then(resolve).and_then(|value| value.as_str().ok().map(<[u8]>::to_vec)).and_then(|bytes| census_text(&bytes)).map(|(_, text)| text.replace("\r\n", "\n").replace('\r', "\n"));
+        out.push(format!("T6 gate alone: {}", match (da, align, contents) {
+            (Some(da), Some(align), Some(contents)) => if crate::annotation_rich_text::rc_uniform_matches(rich, &da, align, &contents) { "passes" } else { "fails" },
+            _ => "no strict /DA, /Q or /Contents to compare",
+        }));
+    }
+    out.push(format!("strict read: {}", match crate::annotation_freetext_patch::read_foreign_freetext(document, annotation) {
+        Ok(read) if read.rich_text => "style and text edits allowed (gate passed)",
+        Ok(read) => match read.edit { Ok(_) => "editable without the gate (unexpected)", Err(reason) if reason.contains("(/RC)") => "move-only by the T6 gate", Err(_) => "move-only for another reason" },
+        Err(_) => "refused",
+    }));
     out.into_iter().map(|bucket| format!("rc census: {bucket}")).collect()
 }
 
@@ -1374,6 +1393,7 @@ fn rc_census_reports_fixed_labels_only() {
         "rc census: xmlns value: XHTML", "rc census: xmlns:xfa value: XFA data 1.0", "rc census: style value: font-size: pt, within 3.4 digits",
         "rc census: style value: color: #rrggbb", "rc census: style value: font-family: first name Helvetica", "rc census: style value: font-family: first name other",
         "rc census: dir value: ltr", "rc census: paragraphs: 2-256", "rc census: approximate /RC text vs /Contents: equal",
+        "rc census: entity target: other WinAnsi", "rc census: 3b tokenizer: refused: element", "rc census: strict read: refused",
     ] {
         assert!(buckets.iter().any(|bucket| bucket == expected), "{expected} missing from {buckets:#?}");
     }
