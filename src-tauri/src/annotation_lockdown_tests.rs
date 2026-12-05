@@ -435,6 +435,9 @@ fn annotation_census_real_files() {
                     if matches!(subtype, "Square" | "Circle" | "Line" | "Polygon" | "PolyLine") {
                         for bucket in shape_census(&document, annotation, subtype, family) { add(bucket, 1); }
                     }
+                    if subtype == "FreeText" {
+                        for bucket in freetext_census(&document, annotation, family) { add(bucket, 1); }
+                    }
                 }
             }
             ink_max_file_points = ink_max_file_points.max(ink_points_in_file);
@@ -1030,4 +1033,89 @@ fn shape_census(document: &Document, annotation: &Dictionary, subtype: &str, fam
     out.push(format!("/AP: {}", match &ap { None => "absent".to_owned(), Some(ap) => { let mut keys = ap.iter().map(|(key, _)| String::from_utf8_lossy(key).into_owned()).filter(|key| ["N", "D", "R"].contains(&key.as_str())).collect::<Vec<_>>(); keys.sort(); format!("keys {}", keys.join(" ")) } }));
     if ap.is_some() { out.extend(appearance_shape(document, annotation).0); }
     out.into_iter().map(|bucket| format!("shape census {subtype}: {bucket}")).collect()
+}
+
+/// P2-8 census of a FreeText annotation, for the FreeText proposal. Fixed buckets only: font names are classed as
+/// standard 14, Acrobat's short alias for one, or other, and text is classed by character range, never shown.
+fn freetext_census(document: &Document, annotation: &Dictionary, family: &str) -> Vec<String> {
+    let resolve = |value: &Object| document.dereference(value).ok().map(|(_, value)| value.clone());
+    let numbers = |value: &Object| -> Option<Vec<f32>> { let values = resolve(value)?.as_array().ok()?.clone(); values.iter().map(|value| resolve(value).and_then(|value| value.as_float().ok()).filter(|value| value.is_finite())).collect() };
+    const STANDARD_14: &[&str] = &["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique", "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic", "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique", "Symbol", "ZapfDingbats"];
+    const ALIASES: &[&str] = &["Helv", "HeBo", "HeOb", "HeBO", "TiRo", "TiBo", "TiIt", "TiBI", "Cour", "CoBo", "CoOb", "CoBO", "Symb", "ZaDb"];
+    let class_font = |name: &str| if STANDARD_14.contains(&name) { "standard 14" } else if ALIASES.contains(&name) { "Acrobat alias of a standard 14" } else { "other" };
+    let class_text = |bytes: &[u8]| -> &'static str {
+        let text: Vec<u32> = if bytes.starts_with(&[0xfe, 0xff]) { bytes[2..].chunks(2).map(|pair| u32::from(pair[0]) << 8 | u32::from(*pair.get(1).unwrap_or(&0))).collect() } else { bytes.iter().map(|byte| u32::from(*byte)).collect() };
+        if text.is_empty() { "empty" } else if text.iter().all(|c| *c < 0x80) { "ASCII only" } else if text.iter().all(|c| *c < 0x100) { "Latin-1 range" } else if text.iter().all(|c| *c < 0x250 || (0x2000..0x2070).contains(c) || (0x20a0..0x20d0).contains(c)) { "Latin extended or punctuation" } else { "has non-Latin characters" }
+    };
+    let mut out = vec![format!("producer family: {family}")];
+    const KNOWN: &[&str] = &["Type", "Subtype", "Rect", "Contents", "P", "NM", "M", "F", "AP", "AS", "Border", "C", "StructParent", "OC", "T", "Popup", "CA", "ca", "RC", "CreationDate", "IRT", "Subj", "RT", "IT", "ExData", "BS", "BE", "RD", "DA", "Q", "DS", "CL", "LE", "Rotate"];
+    for (key, _) in annotation.iter() {
+        let key = String::from_utf8_lossy(key);
+        out.push(format!("key: {}", if KNOWN.contains(&key.as_ref()) { key.into_owned() } else { "other key".into() }));
+    }
+    match annotation.get(b"DA").ok().and_then(resolve) {
+        None => out.push("/DA: absent".into()),
+        Some(Object::String(bytes, _)) => {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let tokens: Vec<&str> = text.split_ascii_whitespace().collect();
+            match tokens.iter().position(|token| *token == "Tf").filter(|at| *at >= 2) {
+                None => out.push("/DA: no Tf operator".into()),
+                Some(at) => {
+                    let name = tokens[at - 2].strip_prefix('/');
+                    out.push(format!("/DA font: {}", name.map_or("not a name", class_font)));
+                    out.push(format!("/DA size: {}", match tokens[at - 1].parse::<f32>() { Ok(0.0) => "0 (auto)", Ok(size) if size < 6.0 => "under 6", Ok(size) if size <= 12.0 => "6-12", Ok(size) if size <= 24.0 => "12-24", Ok(size) if size <= 72.0 => "24-72", Ok(_) => "over 72 or negative", Err(_) => "not a number" }));
+                    if let Some(name) = name {
+                        let in_dr = document.catalog().ok().and_then(|catalog| catalog.get(b"AcroForm").ok()).and_then(resolve).and_then(|form| form.as_dict().ok().cloned())
+                            .and_then(|form| form.get(b"DR").ok().and_then(resolve)).and_then(|dr| dr.as_dict().ok().cloned()).and_then(|dr| dr.get(b"Font").ok().and_then(resolve))
+                            .and_then(|fonts| fonts.as_dict().ok().map(|fonts| fonts.has(name.as_bytes())));
+                        out.push(format!("/DA font in /AcroForm /DR: {}", match in_dr { None => "no /DR fonts", Some(true) => "yes", Some(false) => "no" }));
+                    }
+                }
+            }
+            let colour = ["rg", "g", "k"].iter().find(|op| tokens.contains(op)).copied().unwrap_or("none");
+            out.push(format!("/DA colour operator: {colour}"));
+        }
+        Some(_) => out.push("/DA: not a string".into()),
+    }
+    if let Ok(value) = annotation.get(b"Contents").and_then(Object::as_str) { out.push(format!("/Contents: {}, {}", if value.starts_with(&[0xfe, 0xff]) { "UTF-16BE" } else { "PDFDocEncoding or other" }, class_text(value))); }
+    if let Ok(value) = annotation.get(b"RC") {
+        out.push(format!("/RC: {}", match resolve(value) { Some(Object::String(..)) => "string", Some(Object::Stream(_)) => "stream", _ => "other" }));
+        if let Some(Object::String(bytes, _)) = resolve(value) {
+            let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+            for (needle, label) in [("font-family", "font-family"), ("font-weight", "font-weight"), ("font-style", "font-style"), ("color", "color"), ("text-align", "text-align"), ("<span", "span"), ("<b>", "b"), ("<i>", "i")] { if text.contains(needle) { out.push(format!("/RC uses: {label}")); } }
+        }
+    }
+    if let Ok(value) = annotation.get(b"DS") { out.push(format!("/DS: {}", match resolve(value) { Some(Object::String(..)) => "string", _ => "other" })); }
+    out.push(format!("/IT: {}", match annotation.get(b"IT").ok().map(Object::as_name) { None => "absent".to_owned(), Some(Ok(name)) if [b"FreeText".as_slice(), b"FreeTextCallout", b"FreeTextTypeWriter"].contains(&name) => String::from_utf8_lossy(name).into_owned(), Some(Ok(_)) => "other name".into(), Some(Err(_)) => "not a name".into() }));
+    if let Ok(value) = annotation.get(b"CL") { out.push(format!("/CL: {}", match numbers(value).map(|values| values.len()) { Some(4) => "4 numbers", Some(6) => "6 numbers", Some(_) => "other length", None => "malformed" })); }
+    if let Ok(value) = annotation.get(b"LE") { out.push(format!("/LE: {}", match resolve(value) { Some(Object::Name(name)) if [b"None".as_slice(), b"Square", b"Circle", b"Diamond", b"OpenArrow", b"ClosedArrow", b"Butt", b"ROpenArrow", b"RClosedArrow", b"Slash"].contains(&name.as_slice()) => String::from_utf8_lossy(&name).into_owned(), Some(Object::Name(_)) => "other name".into(), _ => "not a name".into() })); }
+    if let Ok(effect) = annotation.get(b"BE") {
+        let effect = resolve(effect).and_then(|value| value.as_dict().ok().cloned());
+        out.push(format!("/BE /S: {}", effect.as_ref().and_then(|effect| effect.get(b"S").ok()).map_or("absent", |value| match value.as_name() { Ok(b"C") => "C (cloudy)", Ok(b"S") => "S", _ => "other" })));
+    }
+    if let Ok(value) = annotation.get(b"Rotate") { out.push(format!("/Rotate: {}", match value { Object::Integer(0) => "0", Object::Integer(90) => "90", Object::Integer(180) => "180", Object::Integer(270) => "270", Object::Integer(_) => "other integer", Object::Reference(_) => "indirect", _ => "not an integer" })); }
+    if let Ok(value) = annotation.get(b"Q") { out.push(format!("/Q: {}", match value.as_i64() { Ok(0) => "0 left", Ok(1) => "1 centre", Ok(2) => "2 right", _ => "other" })); }
+    if annotation.has(b"RD") { out.push("has /RD".into()); }
+    let style = annotation.get(b"BS").ok().and_then(resolve).and_then(|style| style.as_dict().ok().cloned());
+    out.push(format!("/BS /W: {}", match style.as_ref().map(|style| style.get(b"W").ok().and_then(resolve).and_then(|value| value.as_float().ok())) { None => "no /BS", Some(None) => "absent", Some(Some(0.0)) => "0", Some(Some(value)) if value <= 1.0 => "up to 1", Some(Some(value)) if value <= 3.0 => "1-3", Some(Some(_)) => "over 3" }));
+    out.push(format!("/C: {}", match annotation.get(b"C").ok().and_then(numbers).map(|values| values.len()) { None => "absent or malformed", Some(0) => "empty (no fill)", Some(1) => "1 component", Some(3) => "3 components", Some(4) => "4 components", Some(_) => "other" }));
+    let normal = annotation.get(b"AP").ok().and_then(resolve).and_then(|ap| ap.as_dict().ok().cloned()).and_then(|ap| ap.get(b"N").ok().and_then(resolve));
+    match normal {
+        None => out.push("/AP /N: absent".into()),
+        Some(Object::Stream(stream)) => {
+            let fonts = stream.dict.get(b"Resources").ok().and_then(resolve).and_then(|resources| resources.as_dict().ok().cloned()).and_then(|resources| resources.get(b"Font").ok().and_then(resolve)).and_then(|fonts| fonts.as_dict().ok().cloned());
+            match fonts {
+                None => out.push("/AP /N fonts: none".into()),
+                Some(fonts) => for (_, font) in fonts.iter() {
+                    let font = resolve(font).and_then(|font| font.as_dict().ok().cloned());
+                    let subtype = font.as_ref().and_then(|font| font.get(b"Subtype").ok()).and_then(|value| value.as_name().ok()).map_or("other".to_owned(), |name| if [b"Type1".as_slice(), b"TrueType", b"Type0", b"Type3"].contains(&name) { String::from_utf8_lossy(name).into_owned() } else { "other".into() });
+                    let base = font.as_ref().and_then(|font| font.get(b"BaseFont").ok()).and_then(|value| value.as_name().ok()).map_or("absent", |name| class_font(std::str::from_utf8(name).unwrap_or("")));
+                    let embedded = font.as_ref().and_then(|font| font.get(b"FontDescriptor").ok()).and_then(resolve).and_then(|descriptor| descriptor.as_dict().ok().map(|descriptor| [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"].iter().any(|key| descriptor.has(key))));
+                    out.push(format!("/AP /N font: {subtype}, base {base}, {}", match embedded { Some(true) => "embedded", Some(false) => "not embedded", None => "no descriptor" }));
+                },
+            }
+        }
+        Some(_) => out.push("/AP /N: not a stream (state dictionary)".into()),
+    }
+    out.into_iter().map(|bucket| format!("freetext census: {bucket}")).collect()
 }
