@@ -13,7 +13,6 @@
 //!
 //! Joins: a Square's rectangle uses miter joins, which at its right angles reach exactly the outer corner of the
 //! half-width band; every other path uses round joins and caps, so nothing reaches past half the width.
-#![allow(dead_code, reason = "groundwork: wired to drawing tools and patches in later P2-10 commits")]
 use crate::annotation_model::{is_uuid, valid_pdf_date};
 use crate::editor::CropBox;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
@@ -103,7 +102,8 @@ pub fn validate_shape(shape: &Shape) -> Result<(), String> {
             if left + right > (rect.right - rect.left) / 2.0 || bottom + top > (rect.top - rect.bottom) / 2.0 { return Err("The shape's /RD insets take more than half of its rectangle.".into()); }
         }
         ShapeKind::Line => if shape.points.len() != 2 { return Err("A line has exactly two points.".into()); },
-        ShapeKind::Polygon | ShapeKind::PolyLine => if !(2..=MAX_SHAPE_VERTICES).contains(&shape.points.len()) { return Err("A polygon needs 2 through 4,096 vertices.".into()); },
+        ShapeKind::Polygon => if !(3..=MAX_SHAPE_VERTICES).contains(&shape.points.len()) { return Err("A polygon needs 3 through 4,096 vertices.".into()); },
+        ShapeKind::PolyLine => if !(2..=MAX_SHAPE_VERTICES).contains(&shape.points.len()) { return Err("A polyline needs 2 through 4,096 vertices.".into()); },
     }
     if !matches!(shape.kind, ShapeKind::Square | ShapeKind::Circle) && shape.inset != [0.0; 4] { return Err("Only rectangles and ovals have /RD.".into()); }
     if shape.points.iter().any(|&(x, y)| !(finite_coordinate(x) && finite_coordinate(y))) { return Err("The shape has an invalid point.".into()); }
@@ -122,10 +122,14 @@ pub fn validate_shape(shape: &Shape) -> Result<(), String> {
     Ok(())
 }
 
+/// Half the stroke width, or 0 when there is no stroke colour: nothing is stroked, so a fill-only shape is not
+/// inset and its bounds do not grow (SM7 review note on `0813665`).
+fn stroke_half(shape: &Shape) -> f32 { if shape.stroke.is_empty() { 0.0 } else { shape.width / 2.0 } }
+
 /// The box the border path runs along for a Square or Circle: `/Rect` inset by `/RD`, then by half the width so
 /// the stroke stays inside. Refused when nothing is left.
 fn border_box(shape: &Shape) -> Result<CropBox, String> {
-    let half = shape.width / 2.0;
+    let half = stroke_half(shape);
     let [left, bottom, right, top] = shape.inset;
     let inner = CropBox { left: shape.rect.left + left + half, bottom: shape.rect.bottom + bottom + half, right: shape.rect.right - right - half, top: shape.rect.top - top - half };
     if inner.right < inner.left || inner.top < inner.bottom { return Err("The border is wider than the shape.".into()); }
@@ -134,8 +138,9 @@ fn border_box(shape: &Shape) -> Result<CropBox, String> {
 
 fn length(a: (f32, f32), b: (f32, f32)) -> f32 { (b.0 - a.0).hypot(b.1 - a.1) }
 
-/// The length of the outline a dash pattern runs along, from the typed geometry (Q2's segment cap).
-pub fn outline_length(shape: &Shape) -> Result<f32, String> {
+/// The length of the outline a dash pattern runs along, from the typed geometry (Q2's segment cap). Private:
+/// `validate_shape` checks the points first; an empty point list still gives 0 rather than a panic.
+fn outline_length(shape: &Shape) -> Result<f32, String> {
     Ok(match shape.kind {
         ShapeKind::Square => { let inner = border_box(shape)?; 2.0 * ((inner.right - inner.left) + (inner.top - inner.bottom)) }
         ShapeKind::Circle => {
@@ -145,7 +150,7 @@ pub fn outline_length(shape: &Shape) -> Result<f32, String> {
             std::f32::consts::PI * (3.0 * (a + b) - ((3.0 * a + b) * (a + 3.0 * b)).sqrt())
         }
         ShapeKind::Line | ShapeKind::PolyLine => shape.points.windows(2).map(|pair| length(pair[0], pair[1])).sum(),
-        ShapeKind::Polygon => shape.points.windows(2).map(|pair| length(pair[0], pair[1])).sum::<f32>() + length(shape.points[shape.points.len() - 1], shape.points[0]),
+        ShapeKind::Polygon => shape.points.windows(2).map(|pair| length(pair[0], pair[1])).sum::<f32>() + shape.points.first().zip(shape.points.last()).map_or(0.0, |(first, last)| length(*last, *first)),
     })
 }
 
@@ -195,7 +200,7 @@ fn endings(shape: &Shape) -> Vec<Figure> {
 /// The box holding everything drawn: the path (and every curve's control points) grown by half the width. With
 /// round joins and caps, and miter joins only at a Square's right angles, nothing reaches further.
 pub fn drawn_bounds(shape: &Shape) -> Result<CropBox, String> {
-    let half = shape.width / 2.0;
+    let half = stroke_half(shape);
     let mut points: Vec<(f32, f32)> = match shape.kind {
         ShapeKind::Square | ShapeKind::Circle => { let inner = border_box(shape)?; vec![(inner.left, inner.bottom), (inner.right, inner.top)] }
         _ => shape.points.clone(),
@@ -311,7 +316,9 @@ fn reals(values: &[f32]) -> Object { Object::Array(values.iter().map(|value| Obj
 /// A new app shape on `page_id` (not called by `write` yet): the annotation and its appearance, added to
 /// `document`. A Line, Polygon or PolyLine gets the smallest `/Rect` that holds what is drawn. Acrobat-style keys:
 /// `/Subj`, a UUID `/NM`, `/CreationDate` and `/M`, `/BS`, `/C`, `/IC`, `/CA`, `/RD`, `/L`, `/Vertices`, `/LE`.
-/// No `/IT` (SM7 C2 refuses any intent on a patch) and no `/T` until Joshua rules on Q1.
+/// No `/IT` (an arrow is drawn from `/LE` alone; SM7 F1 lists only `/IT /LineArrow` on another app's Line) and
+/// no `/T` until Joshua rules on Q1.
+#[allow(dead_code, reason = "groundwork: called by the shape drawing tools when they are wired")]
 pub fn new_shape(document: &mut Document, page_id: ObjectId, id: &str, shape: &Shape, created: Option<&str>) -> Result<ObjectId, String> {
     if !is_uuid(id) { return Err("A shape needs a UUID annotation ID.".into()); }
     if created.is_some_and(|date| !valid_pdf_date(date)) { return Err("The annotation has an invalid date.".into()); }
@@ -470,6 +477,10 @@ pub(crate) mod tests {
         assert!(validate_shape(&polygon(ShapeKind::Polygon, 4_096)).is_ok());
         assert!(validate_shape(&polygon(ShapeKind::Polygon, 4_097)).is_err());
         assert!(validate_shape(&polygon(ShapeKind::PolyLine, 1)).is_err());
+        assert!(validate_shape(&polygon(ShapeKind::PolyLine, 2)).is_ok());
+        assert!(validate_shape(&polygon(ShapeKind::Polygon, 2)).is_err(), "a polygon needs 3 vertices (code review P3)");
+        let mut empty = polygon(ShapeKind::Polygon, 3); empty.points.clear(); empty.dash = Some(vec![3.0]);
+        assert!(validate_shape(&empty).is_err(), "no panic on an empty polygon");
     }
 
     #[test]

@@ -2,6 +2,36 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- P2-10 commit 3: typed patches on other apps' shapes, not wired (SM3; branch `sm3/annot-p2-10` on `0813665`; new `annotation_shape_patch.rs`, `annotation_shapes.rs`, `annotations.rs`, `qpdf_check.rs`, `annotation_lockdown_tests.rs`, `scripts/pdfjs-annotations.test.ts`, new fixture `shapes.pdf`; source and tests only). Built to SM7's final P2-10 ruling. Nothing calls these yet: the wiring to editing, the journal and the UI is a later slice that goes back to SM7.
+  - **Strict read (C1, C6):** `/Rect`; `/L` with exactly 4 numbers; `/Vertices` with an even count and 3 to 4,096 vertices for a Polygon, 2 to 4,096 for a PolyLine; `/RD` with 4 numbers of at least 0 whose insets do not meet; `/C` and `/IC` with 0, 1, 3 or 4 components in 0 to 1; `/CA` in 0 to 1; `/BS /W` in 0 to 100; and `/LE` as a direct array of 2 direct names from the fixed list, on Line and PolyLine only. Every coordinate must be within 1e7. Any value outside these refuses both a move and a style edit, and leaves the dictionary unchanged.
+  - **Move (C5):** shifts `/Rect`, and `/L` or `/Vertices`, by one finite delta and sets `/M`. Every other key stays byte-identical, including `/RD`, leader-line keys, `/Rotate`, `AAPL:*` keys and the old `/AP`. Only `/Path` or a result past 1e7 refuses a move.
+  - **Style edit (C2 to C5):** changes `/C`, `/IC` (an empty colour removes it), `/BS /W` and `/LE`. `/AP` becomes exactly `<< /N new >>`, drawn by the commit-2 generator from the typed values; `/AS` is removed and `/M` set. The old appearance stream is never read or changed. The edit refuses for:
+    - `/BE`, `/BM`, `/OC`, `/Measure` or `/Path`;
+    - on a Line, `/LL`, `/LLE`, `/LLO`, `/CP`, `/CO` or a `/Cap` that is not `false`;
+    - a `/ca` that differs from `/CA`;
+    - a `/BS /S` other than S or D;
+    - a dash outside Q2 (a missing `/D` is `[3]`);
+    - a dashed or round-cornered legacy `/Border`;
+    - any `/IT` other than `/LineArrow` on a Line (F1);
+    - a `/Rotate` other than a direct 0 (F2);
+    - any `AAPL:*` key, with the reason "made in Apple Preview; edit it there" (F4);
+    - a result that would not fit `/Rect`.
+
+    `/DA`, `/DS` and unknown keys are kept and refuse nothing (F3). With no `/BS` and no `/Border`, the width is 1 and the edit adds `/BS << /W /S /S >>` (F5).
+  - **Review notes folded in:**
+    - The generator no longer insets a fill-only shape by a width it does not stroke (SM7 note).
+    - The module-wide `dead_code` allow is replaced by per-item allows on the unwired entry points (SM7 P3-1, code review).
+    - `outline_length` is private and cannot panic on an empty polygon.
+    - A Polygon needs at least 3 vertices.
+    - The shape census counts unknown keys as one "other key" bucket again (code review P3).
+  - **Census:** `/Rotate` values now go in fixed buckets (F2). On real work PDFs (4,592 loaded), all 8 shapes with `/Rotate` are rotated: Line 270 on 5, Line 90 on 2, Square 270 on 1. None is 0, so style edits refuse all 8; moves are unaffected.
+  - **Fixture and readers:** the new `shapes.pdf` holds:
+    - an app arrow;
+    - one other-app shape of each subtype, restyled (the Circle dashed, the Line with `/IT /LineArrow`);
+    - a moved copy of the Polygon that keeps the shared old stream.
+
+    pdf.js reads every one with its geometry, colours, widths and endings. E2 (pinned qpdf 12.4.2, local source run) reads it and counts each subtype and the `/LineArrow`.
+  - **Tests:** 14 new unit tests cover moves, style edits, each C2 key, F1 to F5, the C9 hostile values (NaN or infinity in `/L`, `/Vertices` and `/RD`, odd and 4,097-vertex counts, moves past 1e7, every bad `/LE` form, a 2-component `/IC`, meeting insets) and every Q2 dash case. The fixture round-trip test reads it back.
 - P2-10 commit 2: shape model and appearance generator, not wired (SM3; branch `sm3/annot-p2-10`; new `annotation_shapes.rs`, registered in `main.rs`; source and tests only). Nothing calls it yet: no drawing tool, patch, editing plan or recovery-journal entry uses it.
   - **Model:** Square, Circle, Line, Polygon and PolyLine, with `/Rect`, `/RD` insets, the points (`/L` or `/Vertices`), stroke and interior colours, width, opacity, an optional dash and two line endings from PDF's fixed list of 10 (Line and PolyLine only).
   - **Limits (SM7 ruling C1 and Q2):** every coordinate within 1e7; width 0 to 100; colours with 0, 1, 3 or 4 components in 0 to 1; opacity 0 to 1; `/RD` at most half of `/Rect` each way; a Line has exactly 2 points, a Polygon or PolyLine 2 to 4,096; a dash has 1 to 8 numbers in 0 to 1,000, at least one above 0, a period of at least 1 point, and at most 100,000 periods along the outline. The appearance stays at or below 1 MiB.

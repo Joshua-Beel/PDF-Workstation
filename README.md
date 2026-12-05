@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Shape groundwork (not wired yet): typed moves and colour, width and line-ending edits for other apps' shapes under SM7's final P2-10 ruling. pdf.js and qpdf read a new shapes fixture (SM3, P2-10 commit 3; source and tests only).
 - Shape groundwork (not wired yet): a model, limits and an appearance generator for rectangles, ovals, lines, polygons and polylines, with line endings and bounded dashes, built to SM7's P2-10 ruling (SM3, P2-10 commit 2; source and tests only).
 - Test fixes for the P2-7h review notes, plus a census of other apps' shape annotations (Square, Circle, Line, Polygon, PolyLine) in real files, ahead of shape editing (SM3, P2-10 commit 1; tests only).
 - CI fix: the master-only Cargo cache cleanup handles Rust 1.100's new build-folder layout, which has no `debug\deps` folder. That had failed master CI after every test passed (SM0; `ci.yml`; CI only).
@@ -132,4 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - CI (pending SM7 review): `ci.yml` fetches and verifies the pinned qpdf each run and runs the annotation interchange check (E2) with it. qpdf runs with a minimal environment and System32-first library loading. No other workflow uses qpdf, and nothing from it ships (SM3; `ci.yml`, `qpdf_check.rs`, `child_job.rs`).
 - Test fix: the qpdf setup-script test compares paths by their real long form, so the hosted runner's short `RUNNER~1` temp path no longer fails master CI (SM3; `setup-qpdf.test.ts`; tests only).
 - Tests (not in CI yet): qpdf 12.4.2's binaries are now pinned by hash, and the release checksum file's PGP signature was verified. The test harness re-checks and locks every pinned binary before each run; qpdf has not been run yet (SM3; `pins.json`, `qpdf_check.rs`).
-- Tests (not yet used): pinned qpdf 12.4.2 setup script and a hardened, fixtures-only test harness, waiting on SM7 review; nothing downloaded, not in CI (SM3; `setup-qpdf.ps1`, `qpdf_check.rs`).

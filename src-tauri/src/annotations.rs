@@ -353,6 +353,80 @@ mod tests {
         assert_eq!(rebuilt.get_pages().len(), 1, "the builder still runs");
     }
 
+    const SHAPE_ID: &str = "6f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b";
+    const SHAPE_DATE: &str = "D:20261205120000Z";
+
+    /// The shapes fixture (P2-10 commit 3): an app arrow from the builder, then one other app's shape of each
+    /// subtype restyled (a red width-3 Square; a dashed Circle at width 1; a `/IT /LineArrow` Line, red, with a
+    /// ClosedArrow start; a width-3 Polygon; a green PolyLine with an OpenArrow end), and a copy of the Polygon moved
+    /// up by 150. All share one old appearance stream, which survives pruning because the moved copy still uses it.
+    /// Not written by the editor: these patches are not wired to editing yet.
+    fn shapes_fixture() -> Document {
+        use crate::annotation_shape_patch::{move_foreign_shape, restyle_foreign_shape, tests::foreign_shape, ShapeStyle};
+        use crate::annotation_shapes::{new_shape, LineEnding, Shape, ShapeKind};
+        let (mut document, square, stream) = foreign_shape(ShapeKind::Square, |_| {});
+        let page = document.get_pages()[&1];
+        let mut ids = vec![square];
+        for kind in [ShapeKind::Circle, ShapeKind::Line, ShapeKind::Polygon, ShapeKind::PolyLine] {
+            let (other, id, _) = foreign_shape(kind, |shape| match kind {
+                ShapeKind::Line => shape.set("IT", "LineArrow"),
+                ShapeKind::Circle => shape.set("BS", dictionary! { "W" => 2, "S" => "D", "D" => vec![4.into(), 2.into()] }),
+                _ => (),
+            });
+            let mut shape = other.get_dictionary(id).unwrap().clone();
+            shape.set("AP", dictionary! { "N" => stream, "D" => stream });
+            ids.push(document.add_object(shape));
+        }
+        let copy = document.get_dictionary(ids[3]).unwrap().clone();
+        let moved = document.add_object(copy);
+        let style = |stroke: Option<Vec<f32>>, width: Option<f32>, endings: Option<[LineEnding; 2]>| ShapeStyle { stroke, interior: None, width, endings };
+        restyle_foreign_shape(&mut document, ids[0], &style(Some(vec![1.0, 0.0, 0.0]), Some(3.0), None), SHAPE_DATE).unwrap();
+        restyle_foreign_shape(&mut document, ids[1], &style(None, Some(1.0), None), SHAPE_DATE).unwrap();
+        restyle_foreign_shape(&mut document, ids[2], &style(Some(vec![1.0, 0.0, 0.0]), None, Some([LineEnding::ClosedArrow, LineEnding::None])), SHAPE_DATE).unwrap();
+        restyle_foreign_shape(&mut document, ids[3], &style(None, Some(3.0), None), SHAPE_DATE).unwrap();
+        restyle_foreign_shape(&mut document, ids[4], &style(Some(vec![0.0, 0.4, 0.0]), None, Some([LineEnding::None, LineEnding::OpenArrow])), SHAPE_DATE).unwrap();
+        move_foreign_shape(&mut document, moved, 0.0, 150.0, SHAPE_DATE).unwrap();
+        let arrow = Shape { kind: ShapeKind::Line, rect: crate::editor::CropBox { left: 0.0, bottom: 0.0, right: 1.0, top: 1.0 }, inset: [0.0; 4], points: vec![(300.0, 300.0), (400.0, 350.0)],
+            stroke: vec![0.0, 0.4, 1.0], interior: Vec::new(), width: 2.0, opacity: 1.0, dash: None, endings: [LineEnding::None, LineEnding::OpenArrow] };
+        let app = new_shape(&mut document, page, SHAPE_ID, &arrow, Some(SHAPE_DATE)).unwrap();
+        let annots = std::iter::once(app).chain(ids).chain([moved]).map(Object::from).collect::<Vec<_>>();
+        document.get_dictionary_mut(page).unwrap().set("Annots", annots);
+        document.prune_objects();
+        document
+    }
+
+    #[test]
+    #[ignore = "writes the committed shapes fixture: set SM3_WRITE_FIXTURES=1"]
+    fn write_shapes_fixture() {
+        if std::env::var_os("SM3_WRITE_FIXTURES").is_none() { return; }
+        let mut bytes = Vec::new(); shapes_fixture().save_to(&mut bytes).unwrap();
+        std::fs::write(fixture("shapes.pdf"), bytes).unwrap();
+    }
+
+    /// The committed shapes fixture still reads back as built: every shape passes the strict editable read, the
+    /// restyled ones have only the app's new stream, the moved one keeps the other app's stream, and the kept keys
+    /// (`/IT /LineArrow`, `/T`) are still there.
+    #[test]
+    fn committed_shapes_fixture_reads_back_as_built() {
+        let document = Document::load_mem(&std::fs::read(fixture("shapes.pdf")).unwrap()).unwrap();
+        let page = document.get_pages()[&1];
+        let annots = document.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap().iter().map(|entry| document.get_dictionary(entry.as_reference().unwrap()).unwrap().clone()).collect::<Vec<_>>();
+        assert_eq!(annots.iter().map(|annotation| annotation.get(b"Subtype").unwrap().as_name().unwrap().to_vec()).collect::<Vec<_>>(), [b"Line".to_vec(), b"Square".to_vec(), b"Circle".to_vec(), b"Line".to_vec(), b"Polygon".to_vec(), b"PolyLine".to_vec(), b"Polygon".to_vec()]);
+        let shapes = annots.iter().map(|annotation| crate::annotation_shape_patch::read_foreign_shape(&document, annotation).unwrap().shape).collect::<Vec<_>>();
+        assert_eq!(annots[0].get(b"NM").unwrap().as_str().unwrap(), SHAPE_ID.as_bytes());
+        assert!(!annots[0].has(b"T") && !annots[0].has(b"IT"));
+        let content = |annotation: &Dictionary| String::from_utf8(document.get_object(annotation.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap()).unwrap().as_stream().unwrap().content.clone()).unwrap();
+        for annotation in &annots[1..6] { assert_eq!(annotation.get(b"AP").unwrap().as_dict().unwrap().len(), 1); assert_eq!(annotation.get(b"T").unwrap().as_str().unwrap(), b"Reviewer"); }
+        assert!(content(&annots[1]).contains("1.000000 0.000000 0.000000 RG\n1.000000 1.000000 0.000000 rg\n3.000000 w"));
+        assert!(content(&annots[2]).contains("[4.000000 2.000000] 0 d"));
+        assert_eq!(annots[3].get(b"IT").unwrap().as_name().unwrap(), b"LineArrow");
+        assert_eq!(shapes[3].endings, [crate::annotation_shapes::LineEnding::ClosedArrow, crate::annotation_shapes::LineEnding::None]);
+        assert_eq!((shapes[4].width, shapes[5].stroke.clone()), (3.0, vec![0.0, 0.4, 0.0]));
+        assert_eq!(content(&annots[6]), "0 0 1 RG 2 w 1 1 98 58 re S");
+        assert_eq!(shapes[6].points, vec![(110.0, 660.0), (190.0, 660.0), (150.0, 700.0)]);
+        assert_eq!(shapes_fixture().get_pages().len(), 1, "the builder still runs");
+    }
+
     fn entries(document: &Document, page: usize) -> Vec<Object> {
         let id = document.get_pages().into_values().nth(page).unwrap();
         match document.get_dictionary(id).unwrap().get(b"Annots") {
