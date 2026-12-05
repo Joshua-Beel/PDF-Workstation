@@ -20,6 +20,7 @@ mod annotations;
 mod annotation_model;
 mod annotation_write;
 mod annotation_patch;
+mod annotation_shapes;
 mod comments;
 mod forms;
 mod page_labels;
