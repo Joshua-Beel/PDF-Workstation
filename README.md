@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- CI fix: the master-only Cargo cache cleanup handles Rust 1.100's new build-folder layout, which has no `debug\deps` folder. That had failed master CI after every test passed (SM0; `ci.yml`; CI only).
 - Ink groundwork (not wired yet): the drawing generator can draw highlighter strokes (Multiply blend), and PDFium render checks compare that redraw against other apps' highlighters. The shipped intent list stays empty pending SM7 (SM3, P2-7h; source and tests only).
 - Ink groundwork review fixes: colour/width edits of other apps' drawings now honour the legacy `/Border` width and refuse dashed borders and highlighter-style intents (`/IT`), which covers every real drawing measured (SM3, P2-7g; source only).
 - Ink groundwork (not wired to editing yet): a drawing model and builders, and typed moves and colour/width edits for other apps' drawings under SM7's rules. pdf.js and qpdf read a new Ink fixture (SM3, P2-7g; tests and source only).
@@ -132,4 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Tests (not yet used): pinned qpdf 12.4.2 setup script and a hardened, fixtures-only test harness, waiting on SM7 review; nothing downloaded, not in CI (SM3; `setup-qpdf.ps1`, `qpdf_check.rs`).
 - Tests: pdf.js (dev dependency `pdfjs-dist` 6.4.299, not shipped; its canvas package pinned to 1.0.10) independently reads the annotations the app writes and the other apps' annotations it keeps, from two committed synthetic fixtures (SM3; tests only).
 - Sticky notes are saved with an Acrobat-style closed popup at the page's right edge, and the app keeps editing them as one unit; a page without a valid MediaBox refuses the save (SM3, source build).
-- Your comments and highlights now carry Acrobat-style creation and modification dates (UTC) and a subject ("Sticky Note", "Highlight"), and new ones get random Acrobat-style IDs; no author name is written yet; older files still open (SM3, source build).

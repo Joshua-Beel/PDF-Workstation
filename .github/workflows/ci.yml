@@ -81,10 +81,18 @@ jobs:
           $debug = 'src-tauri/target/debug'
           Remove-Item -LiteralPath (Join-Path $debug 'incremental'), (Join-Path $debug 'examples'), (Join-Path $debug 'resources') -Recurse -Force -ErrorAction SilentlyContinue
           Get-ChildItem -LiteralPath $debug -File -Filter 'pdf?workstation*' | Remove-Item -Force
-          Get-ChildItem -LiteralPath (Join-Path $debug 'deps') -File -Filter 'pdf?workstation*' | Remove-Item -Force
-          foreach ($dir in '.fingerprint', 'build') {
-            Get-ChildItem -LiteralPath (Join-Path $debug $dir) -Directory -Filter 'pdf-workstation-*' | Remove-Item -Recurse -Force
+          $deps = Join-Path $debug 'deps'
+          if (Test-Path -LiteralPath $deps -PathType Container) {
+            Get-ChildItem -LiteralPath $deps -File -Filter 'pdf?workstation*' | Remove-Item -Force
           }
+          foreach ($dir in '.fingerprint', 'build') {
+            $parent = Join-Path $debug $dir
+            if (Test-Path -LiteralPath $parent -PathType Container) {
+              Get-ChildItem -LiteralPath $parent -Directory -Filter 'pdf-workstation*' | Remove-Item -Recurse -Force
+            }
+          }
+          $left = @(Get-ChildItem -LiteralPath $debug -Recurse -Force -Filter 'pdf?workstation*' | Select-Object -ExpandProperty FullName)
+          if ($left.Count -gt 0) { Write-Output ('::warning::Project build output is still in the Cargo cache: {0}' -f ($left -join ', ')) }
           $bytes = (Get-ChildItem -LiteralPath 'src-tauri/target' -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
           Write-Output ('CARGO_CACHE_TARGET_BYTES={0}' -f $bytes)
 
