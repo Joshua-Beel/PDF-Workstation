@@ -432,6 +432,9 @@ fn annotation_census_real_files() {
                         let known: &[&[u8]] = &[b"Type", b"Subtype", b"Rect", b"InkList", b"BS", b"C", b"CA", b"ca", b"F", b"P", b"NM", b"T", b"M", b"CreationDate", b"AP", b"AS", b"Popup", b"Subj", b"Contents", b"RC", b"IT", b"Border", b"BE", b"BM", b"OC", b"Path", b"IRT", b"RT", b"StructParent"];
                         if annotation.iter().any(|(key, _)| !known.contains(&key.as_slice())) { add("ink: has a key outside the known list".into(), 1); }
                     }
+                    if matches!(subtype, "Square" | "Circle" | "Line" | "Polygon" | "PolyLine") {
+                        for bucket in shape_census(&document, annotation, subtype, family) { add(bucket, 1); }
+                    }
                 }
             }
             ink_max_file_points = ink_max_file_points.max(ink_points_in_file);
@@ -469,10 +472,13 @@ fn annotation_census_real_files() {
 /// the original (against a copy with them flagged Hidden; PDFium's page-only render still draws annotations
 /// with an appearance); `multiply` and `normal`: pixels where the
 /// redrawn file differs from the original; `max_*`: the largest channel difference. A channel difference of more
-/// than `INK_TOLERANCE` counts, so anti-aliasing at stroke edges does not.
+/// than `INK_TOLERANCE` counts, so anti-aliasing at stroke edges does not. `interior_multiply`: Multiply-redraw
+/// differences more than `EDGE_RADIUS` pixels from any pixel the original drawing leaves alone, i.e. not along a
+/// stroke edge.
 #[derive(Debug, Default)]
-struct InkComparison { pixels: usize, ink: usize, multiply: usize, normal: usize, max_multiply: u8, max_normal: u8 }
+struct InkComparison { pixels: usize, ink: usize, multiply: usize, normal: usize, max_multiply: u8, max_normal: u8, interior_multiply: usize }
 const INK_TOLERANCE: u8 = 24;
+const EDGE_RADIUS: usize = 6;
 
 /// Renders the original, the Multiply redraw and the Normal redraw of each listed page with the app's viewer
 /// flags (and the original once more with the drawings hidden), then compares the pixels inside each rectangle.
@@ -501,12 +507,17 @@ fn compare_ink_renders(engine: &crate::pdf_engine::InProcessEngine, redraws: Ink
             let y1 = (((rect.y + rect.height) * f64::from(h)).ceil() as usize).min(h as usize);
             let difference = |a: &[u8], b: &[u8], at: usize| (0..3).map(|channel| a[at + channel].abs_diff(b[at + channel])).max().unwrap();
             let mut comparison = InkComparison::default();
+            let at = |x: usize, y: usize| (y * w as usize + x) * 4;
+            let inked = |x: usize, y: usize| difference(&base, &plain, at(x, y)) > INK_TOLERANCE;
             for y in y0..y1 { for x in x0..x1 {
-                let at = (y * w as usize + x) * 4;
                 comparison.pixels += 1;
-                if difference(&base, &plain, at) > INK_TOLERANCE { comparison.ink += 1; }
-                let (m, n) = (difference(&base, &multiplied, at), difference(&base, &plain_redraw, at));
-                if m > INK_TOLERANCE { comparison.multiply += 1; }
+                if inked(x, y) { comparison.ink += 1; }
+                let (m, n) = (difference(&base, &multiplied, at(x, y)), difference(&base, &plain_redraw, at(x, y)));
+                if m > INK_TOLERANCE {
+                    comparison.multiply += 1;
+                    let near_edge = (y.saturating_sub(EDGE_RADIUS)..(y + EDGE_RADIUS + 1).min(h as usize)).any(|ny| (x.saturating_sub(EDGE_RADIUS)..(x + EDGE_RADIUS + 1).min(w as usize)).any(|nx| !inked(nx, ny)));
+                    if !near_edge { comparison.interior_multiply += 1; }
+                }
                 if n > INK_TOLERANCE { comparison.normal += 1; }
                 comparison.max_multiply = comparison.max_multiply.max(m);
                 comparison.max_normal = comparison.max_normal.max(n);
@@ -602,6 +613,8 @@ fn highlighter_redraws(document: &Document, ids: &[lopdf::ObjectId]) -> Result<(
 fn a_multiply_redraw_of_a_highlighter_matches_the_original_in_pdfium() {
     const CHILD: &str = "SM3_INK_BLEND_CHILD";
     const NAME: &str = "comments::lockdown_tests::a_multiply_redraw_of_a_highlighter_matches_the_original_in_pdfium";
+    // SM7 P3-2 on b0fc880: a missing PDFium is an environment failure, named as such.
+    assert!(library().is_file(), "environment: PDFium missing; run scripts/setup-pdfium.ps1 first");
     if std::env::var_os(CHILD).is_none() {
         let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", NAME, "--nocapture", "--test-threads=1"]).env(CHILD, "1")).unwrap();
@@ -628,8 +641,11 @@ fn a_multiply_redraw_of_a_highlighter_matches_the_original_in_pdfium() {
         assert!(comparison.ink > 500, "{label}: the highlighter is visible");
         assert!(comparison.normal * 10 >= comparison.ink, "{label}: the Normal redraw differs on at least 10% of them (it hides the text)");
         if *curved {
-            // The redraw strokes the /InkList points with lines, so it leaves Acrobat's curves where they bow.
-            assert!(comparison.multiply > 0 && comparison.multiply * 2 < comparison.normal, "{label}: only the bowed edges differ");
+            // The redraw strokes the /InkList points with lines, so it leaves Acrobat's curves where they bow: only
+            // along the stroke's edges (code review P3 on b0fc880: a bound on where, not only how many).
+            assert!(comparison.multiply > 0, "{label}: the bow is visible");
+            assert_eq!(comparison.interior_multiply, 0, "{label}: every difference is within {EDGE_RADIUS} px of the stroke edge");
+            assert!(comparison.multiply * 5 <= comparison.ink, "{label}: at most 20% of the ink pixels differ");
         } else {
             assert!(comparison.multiply * 100 <= comparison.ink, "{label}: the Multiply redraw differs on at most 1% of the ink pixels");
         }
@@ -686,6 +702,21 @@ fn ink_highlight_render_comparison_real_files() {
             if targets.is_empty() { continue; }
             add("files with InkHighlight".into());
             if shape_only { continue; }
+            // Code review P3 on b0fc880: drawings whose rectangles overlap on a page are redrawn in different
+            // passes, so each comparison sees only its own drawing's change.
+            let rect_of = |id: &lopdf::ObjectId| crate::annotation_patch::read_foreign_ink(&document, document.get_dictionary(*id).ok()?).ok().map(|ink| ink.rect);
+            let overlaps = |a: crate::editor::CropBox, b: crate::editor::CropBox| a.left < b.right && b.left < a.right && a.bottom < b.top && b.bottom < a.top;
+            let mut passes: Vec<BTreeMap<u32, Vec<lopdf::ObjectId>>> = Vec::new();
+            for (number, list) in &targets {
+                for id in list {
+                    let rect = rect_of(id);
+                    let free = passes.iter().position(|pass| pass.get(number).is_none_or(|placed| placed.iter().all(|other| match (rect, rect_of(other)) { (Some(a), Some(b)) => !overlaps(a, b), _ => true })));
+                    let pass = match free { Some(index) => index, None => { passes.push(BTreeMap::new()); passes.len() - 1 } };
+                    passes[pass].entry(*number).or_default().push(*id);
+                }
+            }
+            add(format!("files by redraw passes needed: {}", match passes.len() { 1 => "1", 2 => "2", 3..=5 => "3-5", _ => "over 5" }));
+            for targets in passes {
             let ids = targets.values().flatten().copied().collect::<Vec<_>>();
             let Ok((redraws, outcomes)) = highlighter_redraws(&document, &ids) else { add("file: could not save the redraws".into()); continue };
             let mut outcomes = outcomes.into_iter();
@@ -707,7 +738,9 @@ fn ink_highlight_render_comparison_real_files() {
                     add(format!("Normal redraw: ink pixels that differ: {}", share(comparison.normal, comparison.ink)));
                     add(format!("Multiply redraw: largest channel difference: {}", level(comparison.max_multiply)));
                     add(format!("Normal redraw: largest channel difference: {}", level(comparison.max_normal)));
+                    add(format!("Multiply redraw: differences away from the stroke edge: {}", if comparison.interior_multiply == 0 { "none" } else { "some" }));
                 },
+            }
             }
         }
     }
@@ -752,6 +785,7 @@ fn form_shape(document: &Document, annotation: &Dictionary, stream: &Stream, dep
     let content = stream.decompressed_content().unwrap_or_else(|_| stream.content.clone());
     let annotation_width = annotation.get(b"BS").ok().and_then(resolve).and_then(|style| style.as_dict().ok().and_then(|style| style.get(b"W").ok()).and_then(|value| value.as_float().ok())).unwrap_or(1.0);
     let annotation_color = annotation.get(b"C").ok().and_then(numbers);
+    let interior_color = annotation.get(b"IC").ok().and_then(numbers);
     let mut forms = Vec::new();
     match lopdf::content::Content::decode(&content) {
         Ok(content) => {
@@ -763,7 +797,8 @@ fn form_shape(document: &Document, annotation: &Dictionary, stream: &Stream, dep
             let float = |value: &Object| value.as_float().ok();
             for operation in &content.operations {
                 match operation.operator.as_str() {
-                    "J" | "j" => out.push(format!("shape {level}: {} {}", operation.operator, operation.operands.first().and_then(|value| value.as_i64().ok()).map_or("non-integer".into(), |value| value.to_string()))),
+                    // SM7 P3-1 on b0fc880: fixed buckets only, never a document integer.
+                    "J" | "j" => out.push(format!("shape {level}: {} {}", operation.operator, match operation.operands.first().and_then(|value| value.as_i64().ok()) { Some(0) => "0", Some(1) => "1", Some(2) => "2", _ => "other" })),
                     "c" | "v" | "y" => profile.curves = true,
                     "w" => {
                         let width = operation.operands.first().and_then(float);
@@ -773,9 +808,12 @@ fn form_shape(document: &Document, annotation: &Dictionary, stream: &Stream, dep
                     }
                     "RG" | "rg" | "G" | "g" | "K" | "k" => {
                         let values = operation.operands.iter().filter_map(float).collect::<Vec<_>>();
-                        let same = annotation_color.as_ref().is_some_and(|color| color.len() == values.len() && color.iter().zip(&values).all(|(a, b)| (a - b).abs() < 0.002));
-                        out.push(format!("shape {level}: {} colour {}", operation.operator, if same { "equals /C" } else { "differs from /C" }));
+                        // Fill operators are compared with /IC when the annotation has one (shapes), else with /C.
+                        let (expected, name) = if matches!(operation.operator.as_str(), "rg" | "g" | "k") && interior_color.is_some() { (&interior_color, "/IC") } else { (&annotation_color, "/C") };
+                        let same = expected.as_ref().is_some_and(|color| color.len() == values.len() && color.iter().zip(&values).all(|(a, b)| (a - b).abs() < 0.002));
+                        out.push(format!("shape {level}: {} colour {} {name}", operation.operator, if same { "equals" } else { "differs from" }));
                     }
+                    "d" => out.push(format!("shape {level}: d with {} dash entries", match operation.operands.first().and_then(|value| value.as_array().ok()).map(Vec::len) { Some(0) => "0", Some(1..=8) => "1-8", Some(_) => "over 8", None => "malformed" })),
                     "cm" => out.push(format!("shape {level}: cm")),
                     "Do" => if let Some(name) = operation.operands.first().and_then(|value| value.as_name().ok()) {
                         let form = resources.get(b"XObject").ok().and_then(resolve).and_then(|value| value.as_dict().ok().and_then(|forms| forms.get(name).ok()).and_then(resolve)).and_then(|value| value.as_stream().ok().cloned());
@@ -803,4 +841,85 @@ fn form_shape(document: &Document, annotation: &Dictionary, stream: &Stream, dep
     out.push(format!("shape {level}: /Group {}", match group { None => "absent".to_owned(), Some(group) => format!("/S {}, /I {}, /K {}", group.get(b"S").and_then(Object::as_name).map_or("other", |name| if name == b"Transparency" { "Transparency" } else { "other" }), group.get(b"I").and_then(Object::as_bool).map_or("absent".into(), |value| value.to_string()), group.get(b"K").and_then(Object::as_bool).map_or("absent".into(), |value| value.to_string())) }));
     out.push(format!("shape {level}: /Matrix {}", match stream.dict.get(b"Matrix").ok().and_then(numbers) { None => "absent", Some(matrix) if matrix.len() == 6 && matrix[..4] == [1.0, 0.0, 0.0, 1.0] && matrix[4] == 0.0 && matrix[5] == 0.0 => "identity", Some(matrix) if matrix.len() == 6 && matrix[..4] == [1.0, 0.0, 0.0, 1.0] => "translation only", Some(_) => "other" }));
     if depth < 2 { for form in forms.iter().take(2) { form_shape(document, annotation, form, depth + 1, out, profile); } }
+}
+
+/// P2-10 census of a shape annotation (Square, Circle, Line, Polygon, PolyLine) against the keys SM7's provisional
+/// ruling names, in fixed buckets prefixed with the subtype. Every key is named if it is in the known list,
+/// otherwise counted as "other key" with its name cut to 24 letters, digits, `:`, `_` or `.`. Never a value from the
+/// file beyond fixed bands.
+fn shape_census(document: &Document, annotation: &Dictionary, subtype: &str, family: &str) -> Vec<String> {
+    let resolve = |value: &Object| document.dereference(value).ok().map(|(_, value)| value.clone());
+    let numbers = |value: &Object| -> Option<Vec<f32>> { let values = resolve(value)?.as_array().ok()?.clone(); values.iter().map(|value| resolve(value).and_then(|value| value.as_float().ok()).filter(|value| value.is_finite())).collect() };
+    let mut out = vec![format!("producer family: {family}")];
+    const KNOWN: &[&str] = &["Type", "Subtype", "Rect", "Contents", "P", "NM", "M", "F", "AP", "AS", "Border", "C", "StructParent", "OC", "T", "Popup", "CA", "ca", "RC", "CreationDate", "IRT", "Subj", "RT", "IT", "ExData", "BS", "IC", "BE", "RD", "L", "LE", "LL", "LLE", "Cap", "LLO", "CP", "Measure", "CO", "Vertices", "Path", "BM", "Rotate", "DA", "DS"];
+    for (key, _) in annotation.iter() {
+        let key = String::from_utf8_lossy(key);
+        out.push(format!("key: {}", if KNOWN.contains(&key.as_ref()) { key.into_owned() } else { format!("other key {}", key.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.')).take(24).collect::<String>()) }));
+    }
+    let rect = annotation.get(b"Rect").ok().and_then(numbers).filter(|rect| rect.len() == 4);
+    out.push(format!("/Rect: {}", if rect.is_some() { "4 finite numbers" } else { "missing or malformed" }));
+    let width = annotation.get(b"BS").ok().and_then(resolve).and_then(|style| style.as_dict().ok().cloned());
+    match &width {
+        None => out.push("/BS: absent".into()),
+        Some(style) => {
+            out.push(format!("/BS /S: {}", match style.get(b"S").ok().map(|value| value.as_name()) { None => "absent", Some(Ok(b"S")) => "S", Some(Ok(b"D")) => "D", Some(Ok(b"B")) => "B", Some(Ok(b"I")) => "I", Some(Ok(b"U")) => "U", Some(Ok(_)) => "other name", Some(Err(_)) => "not a name" }));
+            out.push(format!("/BS /W: {}", match style.get(b"W").ok().and_then(resolve).and_then(|value| value.as_float().ok()) { None => "absent or non-number", Some(0.0) => "0", Some(value) if value <= 1.0 => "up to 1", Some(value) if value <= 3.0 => "1-3", Some(value) if value <= 12.0 => "3-12", Some(value) if value <= 100.0 => "12-100", Some(_) => "over 100 or negative" }));
+            if let Ok(dash) = style.get(b"D") {
+                let direct = matches!(dash, Object::Array(_));
+                let values = numbers(dash);
+                out.push(format!("/BS /D: {}, {}", if direct { "direct" } else { "indirect or not an array" }, match values { None => "malformed".to_owned(), Some(values) => format!("{} entries, {}", match values.len() { 0 => "0", 1..=8 => "1-8", _ => "over 8" }, if values.iter().all(|value| (0.0..=1000.0).contains(value)) && values.iter().any(|value| *value > 0.0) { "in range" } else { "out of range or all zero" }) } ));
+            }
+        }
+    }
+    if let Ok(border) = annotation.get(b"Border") { out.push(format!("/Border: {}", match resolve(border).and_then(|value| value.as_array().ok().map(Vec::len)) { Some(3) => "3 entries", Some(4) => "4 entries (dashed)", Some(_) => "other length", None => "not an array" })); }
+    if let Ok(effect) = annotation.get(b"BE") {
+        let effect = resolve(effect).and_then(|value| value.as_dict().ok().cloned());
+        out.push(format!("/BE: /S {}, /I {}", effect.as_ref().and_then(|effect| effect.get(b"S").ok()).map_or("absent", |value| match value.as_name() { Ok(b"C") => "C", Ok(b"S") => "S", _ => "other" }),
+            effect.as_ref().and_then(|effect| effect.get(b"I").ok()).and_then(|value| value.as_float().ok()).map_or("absent", |value| if value == 0.0 { "0" } else if value <= 1.0 { "up to 1" } else if value <= 2.0 { "1-2" } else { "other" })));
+    }
+    let colour = |key: &[u8]| match annotation.get(key) { Err(_) => "absent".to_owned(), Ok(value) => match numbers(value) { None => "malformed".into(), Some(values) if values.iter().any(|value| !(0.0..=1.0).contains(value)) => "out of range".into(), Some(values) => format!("{} components", match values.len() { 0 | 1 | 3 | 4 => values.len().to_string(), _ => "other".into() }) } };
+    out.push(format!("/C: {}", colour(b"C")));
+    out.push(format!("/IC: {}", colour(b"IC")));
+    if let Ok(value) = annotation.get(b"CA") { out.push(format!("/CA: {}", match resolve(value).and_then(|value| value.as_float().ok()) { Some(1.0) => "1", Some(value) if (0.0..1.0).contains(&value) => "below 1", _ => "out of range or non-number" })); }
+    if let Ok(value) = annotation.get(b"ca") { let same = resolve(value).and_then(|value| value.as_float().ok()) == annotation.get(b"CA").ok().and_then(resolve).and_then(|value| value.as_float().ok()).or(Some(1.0)); out.push(format!("/ca: {}", if same { "equals /CA" } else { "differs from /CA" })); }
+    if let Ok(value) = annotation.get(b"IT") { out.push(format!("/IT: {}", match value.as_name() { Ok(name) if [b"LineArrow".as_slice(), b"LineDimension", b"PolygonCloud", b"PolyLineDimension", b"PolygonDimension"].contains(&name) => String::from_utf8_lossy(name).into_owned(), Ok(_) => "other name".into(), Err(_) => "not a name".into() })); }
+    if let Ok(value) = annotation.get(b"RD") {
+        out.push(format!("/RD: {}", match (numbers(value), &rect) {
+            (Some(rd), Some(rect)) if rd.len() == 4 && rd.iter().all(|value| *value >= 0.0) => {
+                let (w, h) = ((rect[2] - rect[0]).abs(), (rect[3] - rect[1]).abs());
+                if rd.iter().all(|value| *value == 0.0) { "all zero" } else if rd[0] + rd[2] <= w / 2.0 && rd[1] + rd[3] <= h / 2.0 { "within half of /Rect" } else if rd[0] + rd[2] < w && rd[1] + rd[3] < h { "within /Rect, over half" } else { "insets meet or cross" }
+            }
+            _ => "malformed or negative",
+        }));
+    }
+    if subtype == "Line" {
+        out.push(format!("/L: {}", match annotation.get(b"L").ok().and_then(numbers) { Some(line) if line.len() == 4 => "4 finite numbers", Some(_) => "wrong length", None => "missing or malformed" }));
+        for (key, label) in [(b"LL".as_slice(), "/LL"), (b"LLE", "/LLE"), (b"LLO", "/LLO"), (b"CP", "/CP"), (b"CO", "/CO")] {
+            if let Ok(value) = annotation.get(key) { out.push(format!("{label}: {}", match resolve(value).and_then(|value| value.as_float().ok()) { Some(0.0) => "0", Some(_) => "non-zero", None => "non-number" })); }
+        }
+        if let Ok(value) = annotation.get(b"Cap") { out.push(format!("/Cap: {}", match value.as_bool() { Ok(true) => "true", Ok(false) => "false", Err(_) => "not a boolean" })); }
+    }
+    if matches!(subtype, "Polygon" | "PolyLine") {
+        out.push(format!("/Vertices: {}", match annotation.get(b"Vertices").ok().and_then(numbers) { None => "missing or malformed", Some(values) if values.len() % 2 != 0 => "odd count", Some(values) => match values.len() / 2 { 0..=2 => "up to 2 vertices", 3..=10 => "3-10 vertices", 11..=100 => "11-100 vertices", 101..=4096 => "101-4,096 vertices", _ => "over 4,096 vertices" } }));
+    }
+    if let Ok(value) = annotation.get(b"LE") {
+        let names = resolve(value).and_then(|value| value.as_array().ok().cloned());
+        const ENDINGS: &[&[u8]] = &[b"None", b"Square", b"Circle", b"Diamond", b"OpenArrow", b"ClosedArrow", b"Butt", b"ROpenArrow", b"RClosedArrow", b"Slash"];
+        match names {
+            Some(names) if names.len() == 2 => for (side, name) in ["start", "end"].iter().zip(&names) {
+                out.push(format!("/LE {side}: {}", match name.as_name() { Ok(name) if ENDINGS.contains(&name) => String::from_utf8_lossy(name).into_owned(), Ok(_) => "other name".into(), Err(_) => "not a name".into() }));
+            },
+            Some(_) => out.push("/LE: wrong length".into()),
+            None => out.push("/LE: not an array".into()),
+        }
+        out.push(format!("/LE: {}", if matches!(value, Object::Array(_)) { "direct" } else { "indirect" }));
+    }
+    for key in [b"Measure".as_slice(), b"Path", b"BM", b"OC", b"AS", b"Popup", b"IRT", b"RC", b"T", b"Rotate"] { if annotation.has(key) { out.push(format!("has /{}", String::from_utf8_lossy(key))); } }
+    if let Ok(flags) = annotation.get(b"F").and_then(Object::as_i64) {
+        for (bit, name) in [(1, "Invisible"), (2, "Hidden"), (4, "Print"), (8, "NoZoom"), (16, "NoRotate"), (32, "NoView"), (64, "ReadOnly"), (128, "Locked"), (256, "ToggleNoView"), (512, "LockedContents")] { if flags & bit != 0 { out.push(format!("/F flag: {name}")); } }
+    }
+    let ap = annotation.get(b"AP").ok().and_then(resolve).and_then(|value| value.as_dict().ok().cloned());
+    out.push(format!("/AP: {}", match &ap { None => "absent".to_owned(), Some(ap) => { let mut keys = ap.iter().map(|(key, _)| String::from_utf8_lossy(key).into_owned()).filter(|key| ["N", "D", "R"].contains(&key.as_str())).collect::<Vec<_>>(); keys.sort(); format!("keys {}", keys.join(" ")) } }));
+    if ap.is_some() { out.extend(appearance_shape(document, annotation).0); }
+    out.into_iter().map(|bucket| format!("shape census {subtype}: {bucket}")).collect()
 }
