@@ -25,6 +25,7 @@ mod annotation_shape_patch;
 mod annotation_freetext;
 mod annotation_freetext_patch;
 mod annotation_font_metrics;
+mod annotation_rich_text;
 mod comments;
 mod forms;
 mod page_labels;

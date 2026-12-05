@@ -7,9 +7,13 @@
 //!   (`ForeignFreeText::edit`); any reason it cannot be built makes the box move-only:
 //!   - T1: `/DA` passes the strict parser with a standard-14 name or alias, a size of 4 to 144 (never a default size;
 //!     SM7 P3-2 on `e01c686`) and a gray or RGB colour. If `/AcroForm /DR /Font` defines that name, it must be a Type1
-//!     font whose `/BaseFont` is the matching standard name, with no embedded font file.
+//!     font whose `/BaseFont` is the matching standard name, with no embedded font file and an `/Encoding` that is
+//!     absent or the direct name `/WinAnsiEncoding` (SM7 addendum 3).
 //!   - T2: an `AAPL:*` key. T4: `/IT` other than absent or the direct name `FreeText` (exact bytes), or any `/CL`.
-//!     T5: any `/BE`. T6: any `/RC` (until the bounded tokenizer of commit 3b passes SM7). Also any `/BM`.
+//!     T5: any `/BE`. Also any `/BM`.
+//!   - T6 (commit 3b, SM7's 3b ruling): an `/RC` that is a stream, does not decode, falls outside the tokenizer's
+//!     subset or limits (`annotation_rich_text`), or is not one uniform run whose font, size and colour equal the
+//!     typed `/DA`, whose alignment equals `/Q` and whose text equals `/Contents`. Any other `/RC` follows J2.
 //!   - T3: `/Rotate` other than absent or a direct 0, 90, 180 or 270.
 //!   - Limits: `/RD` (4 numbers at least 0, the half rule), `/C` with 0, 1 or 3 components in 0 to 1, `/CA` in 0
 //!     to 1 and a `/ca` equal to it, `/Q` a direct 0, 1 or 2, and `/Contents` a text string of at most 8 KiB whose
@@ -24,6 +28,10 @@
 //!   writes `/Contents` (PDFDocEncoding; UTF-16BE output is held on Q4), `/AP`, `/M` and removes `/AS`. Every other key,
 //!   `/DS`, `/RC`, `/IT`, `/LE`, `/Rotate`, `/Q`, `/BS`, `/Border`, `/CA`, `AAPL:*` and unknown keys included, is
 //!   checked unchanged after each patch.
+//! - On a box whose `/RC` passed the gate (SM7's 3b ruling): a style edit changes the fill only, and a text colour
+//!   change refuses, so `/RC` and `/DS` stay byte-identical; a text edit also writes `/RC`, rebuilt entirely from
+//!   typed values by `write_rich_text`, and keeps `/DS` byte-identical. A text edit never adds `/RC` to a box without
+//!   one. How Acrobat reads the written `/RC` is unverified.
 //!
 //! For the wiring (C6 to C8): the document-level refusals go on the patch path before these functions; a style or
 //! text edit drops saved appearance bytes, so the next save is a full rewrite with prune, failing closed; the UI says
@@ -32,17 +40,20 @@
 use crate::annotation_font_metrics::{standard_metrics, FontMetrics};
 use crate::annotation_freetext::{default_appearance_string, freetext_appearance_with, parse_default_appearance, validate_freetext, Align, DaFont, DefaultAppearance, FreeText, Rotation, MAX_FREETEXT_COORDINATE, MAX_FREETEXT_SIZE, MIN_FREETEXT_SIZE};
 use crate::annotation_model::{valid_pdf_date, MAX_TEXT_BYTES};
+use crate::annotation_rich_text::{parse_rich_text, rc_text_string, rc_uniform_matches, write_rich_text};
 use crate::editor::CropBox;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 
 const MOVE_KEYS: &[&[u8]] = &[b"Rect", b"CL", b"M"];
 const STYLE_KEYS: &[&[u8]] = &[b"C", b"DA", b"AP", b"AS", b"M"];
 const TEXT_KEYS: &[&[u8]] = &[b"Contents", b"AP", b"AS", b"M"];
+const RICH_TEXT_KEYS: &[&[u8]] = &[b"Contents", b"RC", b"AP", b"AS", b"M"];
 
 /// Another app's text box after the strict read. `rect` and `callout` (`/CL`) are what a move shifts; `edit` is the
-/// typed model a style or text edit redraws from, or the reason the box is move-only.
+/// typed model a style or text edit redraws from, or the reason the box is move-only; `rich_text` says the box has an
+/// `/RC` that passed the T6 gate.
 #[derive(Debug)]
-pub(crate) struct ForeignFreeText { pub rect: CropBox, pub callout: Option<Vec<f32>>, pub edit: Result<FreeText, String> }
+pub(crate) struct ForeignFreeText { pub rect: CropBox, pub callout: Option<Vec<f32>>, pub edit: Result<FreeText, String>, pub rich_text: bool }
 
 fn number(document: &Document, value: &Object) -> Result<f32, String> {
     document.dereference(value).ok().and_then(|(_, value)| value.as_float().ok()).filter(|value| value.is_finite()).ok_or_else(|| "The text box has a non-number where a number belongs.".to_owned())
@@ -71,13 +82,26 @@ pub(crate) fn read_foreign_freetext(document: &Document, annotation: &Dictionary
             _ => return Err("The text box's callout line (/CL) is malformed, so the app does not move it.".into()),
         },
     };
-    Ok(ForeignFreeText { rect, callout, edit: editable(document, annotation, rect) })
+    let (edit, rich_text) = match editable(document, annotation, rect) { Ok((freetext, rich_text)) => (Ok(freetext), rich_text), Err(reason) => (Err(reason), false) };
+    Ok(ForeignFreeText { rect, callout, edit, rich_text })
 }
 
-/// The typed model for a style or text edit, or the reason the box is move-only (see the module notes).
-fn editable(document: &Document, annotation: &Dictionary, rect: CropBox) -> Result<FreeText, String> {
+/// T6: whether the box has an `/RC`, and if so, that it is one uniform run matching the typed `/DA`, `/Q` and
+/// `/Contents`. Anything else refuses, which makes the box move-only.
+fn rich_text_gate(document: &Document, annotation: &Dictionary, da: &DefaultAppearance, align: Align, contents: &str) -> Result<bool, String> {
+    const MIXED: &str = "This text box has rich text (/RC) that the app can't redraw without changing how it looks.";
+    let Ok(value) = annotation.get(b"RC") else { return Ok(false) };
+    let (_, value) = document.dereference(value).map_err(|_| MIXED.to_owned())?;
+    let Object::String(bytes, _) = value else { return Err(MIXED.into()) };
+    let rich = rc_text_string(bytes).and_then(|text| parse_rich_text(&text)).map_err(|_| MIXED.to_owned())?;
+    if !rc_uniform_matches(&rich, da, align, contents) { return Err(MIXED.into()); }
+    Ok(true)
+}
+
+/// The typed model for a style or text edit and whether it has a gated `/RC`, or the reason the box is move-only
+/// (see the module notes).
+fn editable(document: &Document, annotation: &Dictionary, rect: CropBox) -> Result<(FreeText, bool), String> {
     if annotation.iter().any(|(key, _)| key.starts_with(b"AAPL:")) { return Err("This text box was made in Apple Preview; edit it there.".into()); }
-    if annotation.has(b"RC") { return Err("This text box has rich text, which the app cannot redraw yet.".into()); }
     match annotation.get(b"IT") { Err(_) => (), Ok(Object::Name(name)) if name == b"FreeText" => (), Ok(_) => return Err("This text box is a callout, typewriter or other kind (/IT) that the app cannot redraw yet.".into()) }
     if annotation.has(b"CL") { return Err("This text box has a callout line, which the app cannot redraw yet.".into()); }
     if annotation.has(b"BE") { return Err("This text box has a border effect (/BE), which the app cannot redraw.".into()); }
@@ -108,14 +132,17 @@ fn editable(document: &Document, annotation: &Dictionary, rect: CropBox) -> Resu
     if let Ok(value) = annotation.get(b"ca") { if number(document, value)? != opacity { return Err("This text box has different stroke and fill opacity, which the app cannot redraw.".into()); } }
     if border_width(document, annotation)? != 0.0 { return Err("This text box has a visible border, whose colour has no standard key, so the app cannot redraw it.".into()); }
     let text = contents_text(document, annotation)?;
+    let rich_text = rich_text_gate(document, annotation, &da, align, &text)?;
     let freetext = FreeText { rect, inset, text, font: da.font, size: da.size, text_colour: da.colour, fill, border_colour: Vec::new(), border_width: 0.0, opacity, align, rotation };
     validate_freetext(&freetext)?;
-    Ok(freetext)
+    Ok((freetext, rich_text))
 }
 
 /// T1's `/DR` cross-check: if `/AcroForm /DR /Font` has an entry under the `/DA` font token, it must be a Type1
-/// font whose `/BaseFont` is the matching standard name, with no `FontFile`, `FontFile2` or `FontFile3`. A form
-/// resource that cannot be read refuses.
+/// font whose `/BaseFont` is the matching standard name, with no `FontFile`, `FontFile2` or `FontFile3`, and an
+/// `/Encoding` that is absent or the direct name `/WinAnsiEncoding` (SM7 addendum 3: a `/Differences` dictionary,
+/// any other dictionary, an indirect value or another base encoding would change the glyphs the WinAnsi bytes draw).
+/// A form resource that cannot be read refuses.
 fn resource_font_matches(document: &Document, font: DaFont) -> Result<(), String> {
     const REDEFINED: &str = "This text box's font is redefined in the form's resources (/DR), so the app cannot be sure how it looks.";
     let catalog = document.catalog().map_err(|_| "The PDF catalog is unreadable.".to_owned())?;
@@ -129,6 +156,7 @@ fn resource_font_matches(document: &Document, font: DaFont) -> Result<(), String
     let entry = dictionary_at(document, entry).ok_or(REDEFINED)?;
     if !matches!(entry.get(b"Subtype"), Ok(Object::Name(name)) if name == b"Type1") { return Err(REDEFINED.into()); }
     if !matches!(entry.get(b"BaseFont"), Ok(Object::Name(name)) if name.as_slice() == font.font.name().as_bytes()) { return Err(REDEFINED.into()); }
+    match entry.get(b"Encoding") { Err(_) => (), Ok(Object::Name(name)) if name == b"WinAnsiEncoding" => (), Ok(_) => return Err(REDEFINED.into()) }
     if let Ok(descriptor) = entry.get(b"FontDescriptor") {
         let descriptor = dictionary_at(document, descriptor).ok_or(REDEFINED)?;
         if [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"].iter().any(|key| descriptor.has(key)) { return Err(REDEFINED.into()); }
@@ -251,11 +279,13 @@ fn restyle_with(document: &mut Document, id: ObjectId, style: &FreeTextStyle, no
     let foreign = read_foreign_freetext(document, &before)?;
     if style.fill.is_none() && style.text_colour.is_none() { return Err("Nothing to change.".into()); }
     let mut freetext = foreign.edit.map_err(|reason| format!("{reason} It can be moved, but its colours stay as they are."))?;
+    let current = freetext.text_colour.clone();
+    if foreign.rich_text && style.text_colour.as_ref().is_some_and(|colour| *colour != current) { return Err("This text box has rich text (/RC), so only its fill colour can change; its text colour stays as it is.".into()); }
     if let Some(fill) = &style.fill { freetext.fill = fill.clone(); }
     if let Some(colour) = &style.text_colour { freetext.text_colour = colour.clone(); }
     let metrics = metrics.ok_or("Text boxes can't be redrawn yet: the font metrics are not included.")?;
     let appearance = freetext_appearance_with(&freetext, metrics).map_err(|error| format!("{error} Nothing was changed."))?;
-    let da = match &style.text_colour { Some(colour) => Some(default_appearance_string(&DefaultAppearance { font: freetext.font, size: freetext.size, colour: colour.clone() })?), None => None };
+    let da = match &style.text_colour { Some(colour) if *colour != current => Some(default_appearance_string(&DefaultAppearance { font: freetext.font, size: freetext.size, colour: colour.clone() })?), _ => None };
     let mut after = before.clone();
     match &style.fill { Some(fill) if fill.is_empty() => { after.remove(b"C"); } Some(fill) => after.set("C", reals(fill)), None => () }
     if let Some(da) = da { after.set("DA", Object::String(da.into_bytes(), StringFormat::Literal)); }
@@ -264,8 +294,9 @@ fn restyle_with(document: &mut Document, id: ObjectId, style: &FreeTextStyle, no
     Ok(appearance.overflow)
 }
 
-/// Replaces the text of another app's text box and redraws it with `metrics`. Only for boxes without `/RC` (T6),
-/// which the strict read already makes move-only. Returns whether the new text overflows its box (J3).
+/// Replaces the text of another app's text box and redraws it with `metrics`. On a box whose `/RC` passed the T6
+/// gate, `/RC` is rewritten from typed values; a box without `/RC` never gains one. Returns whether the new text
+/// overflows its box (J3).
 fn retext_with(document: &mut Document, id: ObjectId, text: &str, now: &str, metrics: Option<&FontMetrics>) -> Result<bool, String> {
     let before = annotation(document, id)?;
     let foreign = read_foreign_freetext(document, &before)?;
@@ -274,12 +305,17 @@ fn retext_with(document: &mut Document, id: ObjectId, text: &str, now: &str, met
     freetext.text = text.to_owned();
     validate_freetext(&freetext)?;
     let contents = pdfdoc_bytes(text)?;
+    let rich_text = if foreign.rich_text {
+        let da = DefaultAppearance { font: freetext.font, size: freetext.size, colour: freetext.text_colour.clone() };
+        Some(write_rich_text(text, &da, freetext.align).map_err(|refusal| format!("This text can't be written as this box's rich text ({}). Nothing was changed.", refusal.label()))?)
+    } else { None };
     let metrics = metrics.ok_or("Text boxes can't be redrawn yet: the font metrics are not included.")?;
     let appearance = freetext_appearance_with(&freetext, metrics).map_err(|error| format!("{error} Nothing was changed."))?;
     let mut after = before.clone();
     after.set("Contents", Object::String(contents, StringFormat::Literal));
+    if let Some(rich_text) = &rich_text { after.set("RC", Object::String(rich_text.clone().into_bytes(), StringFormat::Literal)); }
     after.set("M", date(now)?);
-    commit(document, id, &before, after, TEXT_KEYS, appearance.form, appearance.content)?;
+    commit(document, id, &before, after, if rich_text.is_some() { RICH_TEXT_KEYS } else { TEXT_KEYS }, appearance.form, appearance.content)?;
     Ok(appearance.overflow)
 }
 
@@ -402,8 +438,16 @@ pub(crate) mod tests {
         let font = |subtype: &str, base: &str| dictionary! { "Type" => "Font", "Subtype" => subtype.to_owned(), "BaseFont" => base.to_owned() };
         let cases: Vec<(&str, Change)> = vec![
             ("T2 Apple key", c(|f, _| f.set("AAPL:AKExtras", dictionary! {}))),
-            ("T6 /RC string", c(|f, _| f.set("RC", Object::string_literal("<body/>")))),
-            ("T6 /RC stream reference", c(|f, _| f.set("RC", (999, 0)))),
+            ("T6 /RC outside the subset", c(|f, _| f.set("RC", Object::string_literal("<body/>")))),
+            ("T6 /RC dangling reference", c(|f, _| f.set("RC", (999, 0)))),
+            ("T6 /RC with a bold run", c(|f, _| f.set("RC", Object::string_literal(rc("<p>Hello <b>world</b></p>"))))),
+            ("T6 /RC size differs from /DA", c(|f, _| f.set("RC", Object::string_literal(rc("<p>Hello world</p>").replace("10pt", "11pt"))))),
+            ("T6 /RC colour differs from /DA", c(|f, _| f.set("RC", Object::string_literal(rc("<p>Hello world</p>").replace("#000000", "#ff0000"))))),
+            ("T6 /RC font differs from /DA", c(|f, _| f.set("RC", Object::string_literal(rc("<p>Hello world</p>").replace("Helvetica", "Times"))))),
+            ("T6 /RC alignment differs from /Q", c(|f, _| f.set("RC", Object::string_literal(rc("<p style=\"text-align:center\">Hello world</p>"))))),
+            ("T6 /RC text differs from /Contents", c(|f, _| f.set("RC", Object::string_literal(rc("<p>Hello there</p>"))))),
+            ("T6 /RC underlined", c(|f, _| f.set("RC", Object::string_literal(rc("<p><span style=\"text-decoration:underline\">Hello world</span></p>"))))),
+            ("T6 /RC with br (not in the subset)", c(|f, _| f.set("RC", Object::string_literal(rc("<p>Hello world<br/></p>"))))),
             ("T4 callout intent", c(|f, _| f.set("IT", "FreeTextCallout"))),
             ("T4 typewriter intent", c(|f, _| f.set("IT", "FreeTextTypeWriter"))),
             ("T4 lower-case intent", c(|f, _| f.set("IT", "freetext"))),
@@ -427,6 +471,12 @@ pub(crate) mod tests {
             ("T1 /DR embedded", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("FontDescriptor", dictionary! { "FontFile2" => (999, 0) }); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
             ("T1 /DR entry not a dictionary", c(|_, form| form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => 5 } }))),
             ("T1 /DR not a dictionary", c(|_, form| form.set("DR", 5))),
+            ("T1 /DR /Encoding with /Differences", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", dictionary! { "Type" => "Encoding", "BaseEncoding" => "WinAnsiEncoding", "Differences" => vec![65.into(), Object::Name(b"B".to_vec())] }); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
+            ("T1 /DR /Encoding dictionary without /Differences", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", dictionary! { "Type" => "Encoding", "BaseEncoding" => "WinAnsiEncoding" }); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
+            ("T1 /DR /Encoding indirect", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", (999, 0)); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
+            ("T1 /DR /StandardEncoding", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", "StandardEncoding"); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
+            ("T1 /DR /MacRomanEncoding", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", "MacRomanEncoding"); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
+            ("T1 /DR /Encoding as a string", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", Object::string_literal("WinAnsiEncoding")); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
             ("/Q 3", c(|f, _| f.set("Q", 3))),
             ("/RD negative", c(|f, _| f.set("RD", vec![Object::Real(-1.0), 0.into(), 0.into(), 0.into()]))),
             ("/RD over half", c(|f, _| f.set("RD", vec![60.into(), 0.into(), 41.into(), 0.into()]))),
@@ -465,7 +515,8 @@ pub(crate) mod tests {
             ("/Q 2", c(|f, _| f.set("Q", 2))),
             ("standard name, no /DR entry", c(|f, _| f.set("DA", Object::string_literal("/Times-Bold 12 Tf 0 0 1 rg")))),
             ("no /AcroForm", c(|_, form| { *form = dictionary! {}; })),
-            ("/DR entry with a plain descriptor", c(|_, form| form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica", "FontDescriptor" => dictionary! { "Flags" => 32 } } } }))),
+            ("/DR entry with no /Encoding", c(|_, form| form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica" } } }))),
+            ("/DR entry with a plain descriptor",c(|_, form| form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica", "FontDescriptor" => dictionary! { "Flags" => 32 } } } }))),
             ("legacy /Border [0 0 0]", c(|f, _| { f.remove(b"BS"); f.set("Border", vec![0.into(), 0.into(), 0.into()]); })),
             ("legacy /Border with an empty dash", c(|f, _| { f.remove(b"BS"); f.set("Border", vec![0.into(), 0.into(), 0.into(), Vec::<Object>::new().into()]); })),
             ("/ca equal to /CA", c(|f, _| f.set("ca", Object::Real(0.8)))),
@@ -509,6 +560,28 @@ pub(crate) mod tests {
         same(&before, &after, b"DA");
         assert!(!after.has(b"C"));
         assert!(restyle(&mut document, id, &FreeTextStyle::default(), NOW).is_err(), "nothing to change");
+    }
+
+    #[test]
+    fn an_unchanged_text_colour_keeps_da_byte_identical() {
+        for (da, colour) in [("0 g /Helv 10 Tf", vec![0.0]), ("/Helv 10 Tf 0 0 1 rg", vec![0.0, 0.0, 1.0])] {
+            let (mut document, id, _) = foreign_freetext(|freetext, _| freetext.set("DA", Object::string_literal(da)));
+            restyle(&mut document, id, &FreeTextStyle { fill: Some(vec![0.5]), text_colour: Some(colour) }, NOW).unwrap();
+            assert_eq!(get(&document, id).get(b"DA").unwrap().as_str().unwrap(), da.as_bytes(), "{da}");
+        }
+        let (mut document, id, _) = foreign_freetext(|_, _| {});
+        restyle(&mut document, id, &FreeTextStyle { fill: None, text_colour: Some(vec![0.0, 0.0, 0.0]) }, NOW).unwrap();
+        assert_eq!(get(&document, id).get(b"DA").unwrap().as_str().unwrap(), b"/Helv 10 Tf 0.000000 0.000000 0.000000 rg", "gray to RGB black is a change of form, so /DA is rewritten");
+    }
+
+    #[test]
+    fn contents_over_the_raw_cap_refuse_before_decoding() {
+        let mut bytes = vec![b'a'; MAX_TEXT_BYTES * 2 + 3];
+        bytes.push(0x9f);
+        assert_eq!(bytes.len(), 16_388);
+        let (document, id, _) = foreign_freetext(|freetext, _| freetext.set("Contents", Object::String(bytes, StringFormat::Literal)));
+        let reason = read_foreign_freetext(&document, &get(&document, id)).unwrap().edit.unwrap_err();
+        assert!(reason.contains("more than 8 KiB"), "the cap answers before the undefined byte is decoded: {reason}");
     }
 
     #[test]
@@ -569,5 +642,67 @@ pub(crate) mod tests {
         let (document, id, _) = foreign_freetext(|freetext, _| freetext.set("Contents", Object::String(b"one\r\ntwo\rthree \x8dq\x8e".to_vec(), StringFormat::Literal)));
         assert_eq!(read_foreign_freetext(&document, &get(&document, id)).unwrap().edit.unwrap().text, "one\ntwo\nthree \u{201c}q\u{201d}");
         assert_eq!(pdfdoc_bytes("\u{20ac}\u{2dc}\u{2c6}").unwrap(), [0xa0, 0x1f, 0x1a], "euro and the two WinAnsi accents have PDFDoc codes");
+    }
+
+    /// A synthetic, Acrobat-shaped `/RC` matching the fixture's `/DA` (Helvetica, 10 pt, black, left), around
+    /// `inner`. Written from the spec shape, never copied from a file.
+    fn rc(inner: &str) -> String {
+        format!("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xfa:APIVersion=\"Acrobat:11.0.23\" xfa:spec=\"2.0.2\" style=\"font-size:10pt;text-align:left;color:#000000;font-weight:normal;font-style:normal;font-family:Helvetica,sans-serif;font-stretch:normal\">{inner}</body>")
+    }
+
+    fn gated() -> (Document, ObjectId) {
+        let (document, id, _) = foreign_freetext(|freetext, _| freetext.set("RC", Object::string_literal(rc("<p dir=\"ltr\"><span style=\"font-family:Helvetica\">Hello world</span></p>"))));
+        (document, id)
+    }
+
+    #[test]
+    fn a_uniform_rc_matching_da_q_and_contents_passes_the_gate() {
+        let (document, id) = gated();
+        let read = read_foreign_freetext(&document, &get(&document, id)).unwrap();
+        assert!(read.rich_text && read.edit.is_ok(), "{:?}", read.edit);
+        let (document, id, _) = foreign_freetext(|_, _| {});
+        assert!(!read_foreign_freetext(&document, &get(&document, id)).unwrap().rich_text, "no /RC");
+        let (document, id, _) = foreign_freetext(|freetext, _| { freetext.set("Q", 1); freetext.set("RC", Object::string_literal(rc("<p style=\"text-align:center\">Hello world</p>"))); });
+        assert!(read_foreign_freetext(&document, &get(&document, id)).unwrap().rich_text, "centred /RC and /Q 1");
+    }
+
+    #[test]
+    fn a_style_edit_on_a_gated_box_changes_the_fill_only() {
+        let (mut document, id) = gated();
+        let before = get(&document, id);
+        restyle(&mut document, id, &FreeTextStyle { fill: Some(vec![0.5]), text_colour: Some(vec![0.0]) }, NOW).unwrap();
+        let after = get(&document, id);
+        for key in [b"RC".as_slice(), b"DS", b"DA"] { same(&before, &after, key); }
+        let (before, objects) = (format!("{:?}", after), document.objects.len());
+        let refused = restyle(&mut document, id, &red_text(), NOW).unwrap_err();
+        assert!(refused.contains("only its fill"), "{refused}");
+        assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (before, objects), "nothing changed and nothing added");
+    }
+
+    #[test]
+    fn a_text_edit_on_a_gated_box_rewrites_rc_from_typed_values_and_keeps_ds() {
+        let (mut document, id) = gated();
+        let before = get(&document, id);
+        retext(&mut document, id, "Caf\u{e9} & <co>\nline", NOW).unwrap();
+        let after = get(&document, id);
+        for (key, _) in before.iter().filter(|(key, _)| !RICH_TEXT_KEYS.contains(&key.as_slice())) { same(&before, &after, key); }
+        let written = after.get(b"RC").unwrap().as_str().unwrap();
+        assert_eq!(written, b"<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xfa:spec=\"2.0.2\" style=\"font-family:Helvetica;font-weight:normal;font-style:normal;font-size:10pt;color:#000000;text-align:left\"><p dir=\"ltr\">Caf&#233; &amp; &lt;co&gt;</p><p dir=\"ltr\">line</p></body>".as_slice());
+        let read = read_foreign_freetext(&document, &after).unwrap();
+        assert!(read.rich_text, "the written /RC passes the gate again");
+        assert_eq!(read.edit.unwrap().text, "Caf\u{e9} & <co>\nline");
+        let (mut document, id, _) = foreign_freetext(|_, _| {});
+        retext(&mut document, id, "New", NOW).unwrap();
+        assert!(!get(&document, id).has(b"RC"), "a box without /RC never gains one");
+    }
+
+    #[test]
+    fn a_text_edit_on_a_gated_box_refuses_what_the_writer_cannot_hold() {
+        for (label, text) in [("empty: no run to prove the style", String::new()), ("blank lines only", "\n\n".to_owned()), ("over 8 KiB of /RC", "\u{e9}".repeat(1_500))] {
+            let (mut document, id) = gated();
+            let (before, objects) = (format!("{:?}", get(&document, id)), document.objects.len());
+            assert!(retext(&mut document, id, &text, NOW).is_err(), "{label}");
+            assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (before, objects), "{label}: nothing changed and nothing added");
+        }
     }
 }
