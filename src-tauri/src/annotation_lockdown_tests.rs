@@ -437,6 +437,7 @@ fn annotation_census_real_files() {
                     }
                     if subtype == "FreeText" {
                         for bucket in freetext_census(&document, annotation, family) { add(bucket, 1); }
+                        for bucket in rc_census(&document, annotation) { add(bucket, 1); }
                     }
                 }
             }
@@ -1118,4 +1119,265 @@ fn freetext_census(document: &Document, annotation: &Dictionary, family: &str) -
         Some(_) => out.push("/AP /N: not a stream (state dictionary)".into()),
     }
     out.into_iter().map(|bucket| format!("freetext census: {bucket}")).collect()
+}
+
+/// A PDF text string for the census: UTF-16BE or UTF-8 with a byte order mark, else PDFDocEncoding.
+fn census_text(bytes: &[u8]) -> Option<(&'static str, String)> {
+    if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
+        if rest.len() % 2 != 0 { return None; }
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|pair| u16::from_be_bytes(*pair)).collect();
+        return String::from_utf16(&units).ok().map(|text| ("UTF-16BE", text));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) { return String::from_utf8(rest.to_vec()).ok().map(|text| ("UTF-8 with BOM", text)); }
+    bytes.iter().map(|byte| crate::annotations::pdfdoc(*byte)).collect::<Option<String>>().map(|text| ("PDFDocEncoding", text))
+}
+
+/// One `&` reference in `/RC` text: its kind, the character it stands for, and how many characters it takes.
+fn census_entity(text: &[char], at: usize) -> (&'static str, Option<char>, usize) {
+    let Some(length) = text[at + 1..].iter().take(12).position(|character| *character == ';') else { return ("bare & (no ; within 12)", None, 1) };
+    let body: String = text[at + 1..at + 1 + length].iter().collect();
+    let used = length + 2;
+    let numeric = |digits: &str, radix: u32, kind: &'static str| (kind, u32::from_str_radix(digits, radix).ok().and_then(char::from_u32), used);
+    match body.as_str() {
+        "amp" => ("predefined", Some('&'), used),
+        "lt" => ("predefined", Some('<'), used),
+        "gt" => ("predefined", Some('>'), used),
+        "quot" => ("predefined", Some('"'), used),
+        "apos" => ("predefined", Some('\''), used),
+        _ => match body.strip_prefix('#') {
+            Some(hex) if hex.starts_with('x') && hex.len() > 1 && hex[1..].chars().all(|c| c.is_ascii_hexdigit()) => numeric(&hex[1..], 16, "numeric hex, lowercase x"),
+            Some(hex) if hex.starts_with('X') && hex.len() > 1 && hex[1..].chars().all(|c| c.is_ascii_hexdigit()) => numeric(&hex[1..], 16, "numeric hex, uppercase X"),
+            Some(digits) if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) => numeric(digits, 10, "numeric decimal"),
+            Some(_) => ("malformed numeric", None, used),
+            None => ("other named", None, used),
+        },
+    }
+}
+
+/// The CSS in one `style` attribute, as fixed labels: the property names of the 3b vocabulary (others are "other
+/// property"), the value forms each one uses, and the banned tokens. Never a value or a font name.
+fn rc_style_census(value: &str, out: &mut Vec<String>) {
+    let lower = value.to_ascii_lowercase();
+    for needle in ["\\", "(", ")", "/*", "@", "!important", "url", "expression", "var", "&"] {
+        if lower.contains(needle) { out.push(format!("style contains banned token: {needle}")); }
+    }
+    let declarations: Vec<&str> = value.split(';').map(str::trim).filter(|declaration| !declaration.is_empty()).collect();
+    out.push(format!("style declarations per attribute: {}", if declarations.len() <= 16 { "up to 16" } else { "over 16" }));
+    if value.len() > 1_024 { out.push("style attribute over 1 KiB".into()); }
+    for declaration in declarations {
+        let Some((name, value)) = declaration.split_once(':') else { out.push("style declaration without a colon".into()); continue };
+        let (name, value) = (name.trim().to_ascii_lowercase(), value.trim());
+        let lower = value.to_ascii_lowercase();
+        if value.len() > 256 { out.push("style value over 256 bytes".into()); }
+        let (property, form): (&str, &str) = match name.as_str() {
+            "font-size" => ("font-size", match lower.strip_suffix("pt") {
+                Some(number) if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit() || c == '.') && number.matches('.').count() <= 1 => {
+                    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+                    if whole.len() <= 3 && fraction.len() <= 4 && !whole.is_empty() { "pt, within 3.4 digits" } else { "pt, other digit count" }
+                }
+                Some(_) => "pt, not a plain number",
+                None if lower.ends_with("px") => "px",
+                None if lower.ends_with("em") => "em",
+                None if lower.ends_with('%') => "%",
+                None => "other unit or form",
+            }),
+            "color" => ("color", match lower.strip_prefix('#') {
+                Some(hex) if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) => "#rrggbb",
+                Some(hex) if hex.len() == 3 && hex.chars().all(|c| c.is_ascii_hexdigit()) => "#rgb",
+                Some(_) => "# other length",
+                None if lower.starts_with("rgb(") => "rgb()",
+                None => "other form",
+            }),
+            "font-weight" => ("font-weight", match lower.as_str() { "normal" => "normal", "bold" => "bold", "400" => "400", "700" => "700", _ => "other" }),
+            "font-style" => ("font-style", match lower.as_str() { "normal" => "normal", "italic" => "italic", "oblique" => "oblique", _ => "other" }),
+            "text-align" => ("text-align", match lower.as_str() { "left" => "left", "center" => "center", "right" => "right", "justify" => "justify", _ => "other" }),
+            "text-decoration" => ("text-decoration", match lower.as_str() { "none" => "none", "underline" => "underline", "line-through" => "line-through", _ => "other" }),
+            "font-stretch" => ("font-stretch", if lower == "normal" { "normal" } else { "other" }),
+            "vertical-align" => ("vertical-align", if lower == "baseline" { "baseline" } else { "other" }),
+            "xfa-spacerun" => ("xfa-spacerun", if lower == "yes" { "yes" } else { "other" }),
+            "font-family" => {
+                let names: Vec<&str> = value.split(',').map(str::trim).collect();
+                let unquote = |name: &str| -> Option<String> {
+                    let inner = match name.as_bytes() { [b'"', .., b'"'] | [b'\'', .., b'\''] if name.len() >= 2 => &name[1..name.len() - 1], _ => name };
+                    (!inner.is_empty() && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-')).then(|| inner.to_ascii_lowercase())
+                };
+                out.push(format!("style value: font-family names: {}", match names.len() { 1 => "1", 2..=8 => "2-8", _ => "over 8" }));
+                out.push(format!("style value: font-family characters: {}", if names.iter().all(|name| unquote(name).is_some()) { "all names within letters, digits, space and hyphen" } else { "a name outside that set" }));
+                ("font-family", match unquote(names[0]).as_deref() { Some("helvetica") => "first name Helvetica", Some("times" | "times-roman") => "first name Times", Some("courier") => "first name Courier", _ => "first name other" })
+            }
+            "font" => ("font (shorthand)", ""),
+            _ => ("other property", ""),
+        };
+        out.push(format!("style property: {property}"));
+        if !form.is_empty() { out.push(format!("style value: {property}: {form}")); }
+    }
+}
+
+/// P2-8 3b step 1 (SM7 3b ruling, question 7): the features of each FreeText `/RC`, counted against fixed needles,
+/// so SM7 can see what the 3b subset will meet. Fixed labels only: never `/RC` text, a font name, a value or an
+/// attribute's contents. This is a census scanner, deliberately simpler than the 3b tokenizer; its text extraction
+/// is approximate and is labelled so.
+fn rc_census(document: &Document, annotation: &Dictionary) -> Vec<String> {
+    const ELEMENTS: &[&str] = &["body", "p", "span", "b", "i", "br"];
+    const ATTRIBUTES: &[&str] = &["xmlns", "xmlns:xfa", "xfa:APIVersion", "xfa:spec", "xfa:contentType", "style", "dir", "xml:space", "xml:lang", "class", "id"];
+    let resolve = |value: &Object| document.dereference(value).ok().map(|(_, value)| value.clone());
+    let Ok(value) = annotation.get(b"RC") else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    let bytes = match resolve(value) {
+        Some(Object::String(bytes, _)) => bytes,
+        Some(Object::Stream(_)) => return vec!["rc census: /RC is a stream".into()],
+        _ => return vec!["rc census: /RC is neither a string nor a stream".into()],
+    };
+    out.push(format!("raw bytes: {}", if bytes.len() <= 8_192 { "up to 8 KiB" } else { "over 8 KiB" }));
+    let Some((encoding, text)) = census_text(&bytes) else { out.push("not decodable as a PDF text string".into()); return out.into_iter().map(|bucket| format!("rc census: {bucket}")).collect() };
+    out.push(format!("encoding: {encoding}"));
+    out.push(format!("decoded UTF-8 bytes: {}", if text.len() <= 8_192 { "up to 8 KiB" } else { "over 8 KiB" }));
+    let chars: Vec<char> = text.chars().take(65_536).collect();
+    let starts = |at: usize, needle: &str| chars.len() >= at + needle.chars().count() && chars[at..].iter().copied().take(needle.chars().count()).eq(needle.chars());
+    let find = |from: usize, needle: &str| (from..chars.len()).find(|at| starts(*at, needle)).map_or(chars.len(), |at| at + needle.chars().count());
+    if starts(0, "<?xml") { out.push("XML declaration at offset 0".into()); } else { out.push("no XML declaration at offset 0".into()); }
+    let (mut at, mut depth, mut max_depth, mut open_p, mut elements) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut paragraphs: Vec<String> = Vec::new();
+    while at < chars.len() {
+        if chars[at] != '<' {
+            let end = (at..chars.len()).find(|index| chars[*index] == '<').unwrap_or(chars.len());
+            let segment = &chars[at..end];
+            let mut decoded = String::new();
+            let mut index = 0;
+            while index < segment.len() {
+                if segment[index] == '&' {
+                    let (kind, character, used) = census_entity(segment, index);
+                    out.push(format!("entity: {kind}"));
+                    if let Some(character) = character {
+                        if crate::annotation_freetext::winansi(character).is_none() || character.is_control() { out.push("entity: refers to a control or a character without a WinAnsi code".into()); }
+                        decoded.push(character);
+                    }
+                    index += used;
+                } else { decoded.push(segment[index]); index += 1; }
+            }
+            if open_p > 0 {
+                if segment.iter().any(|c| matches!(c, '\t' | '\n' | '\r')) { out.push("raw TAB, LF or CR in paragraph text".into()); }
+                if segment.windows(2).any(|pair| pair == [' ', ' ']) { out.push("two or more spaces in a row in paragraph text".into()); }
+                if let Some(last) = paragraphs.last_mut() { last.push_str(&decoded); }
+            } else if !segment.iter().all(char::is_ascii_whitespace) { out.push("non-whitespace text outside any p".into()); }
+            if segment.iter().any(|c| !c.is_ascii()) { out.push("non-ASCII characters in text".into()); }
+            if segment.iter().any(|c| *c != '&' && !matches!(c, '\t' | '\n' | '\r') && (c.is_control() || crate::annotation_freetext::winansi(*c).is_none())) { out.push("text characters without a WinAnsi code, or controls".into()); }
+            at = end;
+            continue;
+        }
+        if starts(at, "<!--") { out.push("comment".into()); at = find(at, "-->"); continue; }
+        if starts(at, "<![CDATA[") { out.push("CDATA section".into()); at = find(at, "]]>"); continue; }
+        if starts(at, "<!") { out.push(if starts(at, "<!DOCTYPE") { "DOCTYPE" } else { "other <! declaration" }.into()); at = find(at, ">"); continue; }
+        if starts(at, "<?") { if at != 0 { out.push("processing instruction after offset 0".into()); } at = find(at, "?>"); continue; }
+        if starts(at, "</") {
+            let name: String = chars[at + 2..].iter().take_while(|c| !c.is_ascii_whitespace() && **c != '>').collect();
+            if name == "p" { open_p = open_p.saturating_sub(1); }
+            depth = depth.saturating_sub(1);
+            at = find(at, ">");
+            continue;
+        }
+        at += 1;
+        let name: String = chars[at..].iter().take_while(|c| !c.is_ascii_whitespace() && !matches!(c, '/' | '>')).collect();
+        at += name.chars().count();
+        elements += 1;
+        let element = ELEMENTS.iter().find(|known| **known == name).copied().unwrap_or(if name.contains(':') { "prefixed element" } else if name.chars().any(|c| c.is_ascii_uppercase()) && ELEMENTS.contains(&name.to_ascii_lowercase().as_str()) { "vocabulary element in another case" } else { "other element" });
+        out.push(format!("element: {element}"));
+        let mut self_closing = false;
+        let mut names_seen: Vec<String> = Vec::new();
+        let mut attributes = 0usize;
+        while at < chars.len() {
+            while at < chars.len() && chars[at].is_ascii_whitespace() { at += 1; }
+            if at >= chars.len() { break; }
+            if chars[at] == '>' { at += 1; break; }
+            if starts(at, "/>") { at += 2; self_closing = true; break; }
+            let attribute: String = chars[at..].iter().take_while(|c| !c.is_ascii_whitespace() && !matches!(c, '=' | '>' | '/')).collect();
+            at += attribute.chars().count().max(1);
+            attributes += 1;
+            while at < chars.len() && chars[at].is_ascii_whitespace() { at += 1; }
+            if at >= chars.len() || chars[at] != '=' { out.push("attribute without a value".into()); continue; }
+            at += 1;
+            while at < chars.len() && chars[at].is_ascii_whitespace() { at += 1; }
+            let value: String = match chars.get(at) {
+                Some(quote @ ('"' | '\'')) => {
+                    let quote = *quote;
+                    let value: String = chars[at + 1..].iter().take_while(|c| **c != quote).collect();
+                    at += value.chars().count() + 2;
+                    value
+                }
+                _ => {
+                    out.push("unquoted attribute value".into());
+                    let value: String = chars[at..].iter().take_while(|c| !c.is_ascii_whitespace() && **c != '>').collect();
+                    at += value.chars().count();
+                    value
+                }
+            };
+            let label = ATTRIBUTES.iter().find(|known| **known == attribute).copied().unwrap_or(if attribute.contains(':') { "other prefixed attribute" } else { "other attribute" });
+            out.push(format!("attribute: {element}: {label}"));
+            if names_seen.contains(&attribute) { out.push("duplicate attribute".into()); }
+            names_seen.push(attribute.clone());
+            if value.contains('&') { out.push(format!("attribute value contains &: {label}")); }
+            if value.contains('<') { out.push("attribute value contains <".into()); }
+            match label {
+                "xmlns" => out.push(format!("xmlns value: {}", if value == "http://www.w3.org/1999/xhtml" { "XHTML" } else { "other" })),
+                "xmlns:xfa" => out.push(format!("xmlns:xfa value: {}", if value == "http://www.xfa.org/schema/xfa-data/1.0/" { "XFA data 1.0" } else { "other" })),
+                "xfa:APIVersion" => out.push(format!("xfa:APIVersion length: {}", if value.len() <= 64 { "up to 64" } else { "over 64" })),
+                "xfa:spec" => out.push(format!("xfa:spec length: {}", if value.len() <= 16 { "up to 16" } else { "over 16" })),
+                "dir" => out.push(format!("dir value: {}", match value.as_str() { "ltr" => "ltr", "rtl" => "rtl", _ => "other" })),
+                "style" => rc_style_census(&value, &mut out),
+                _ => {}
+            }
+        }
+        out.push(format!("attributes per element: {}", if attributes <= 8 { "up to 8" } else { "over 8" }));
+        if self_closing {
+            out.push(format!("self-closing element: {element}"));
+            if name == "p" { paragraphs.push(String::new()); }
+        } else {
+            depth += 1;
+            max_depth = max_depth.max(depth);
+            if name == "p" {
+                if open_p > 0 { out.push("p inside p".into()); }
+                open_p += 1;
+                paragraphs.push(String::new());
+            }
+        }
+    }
+    out.push(format!("nesting depth: {}", if max_depth <= 8 { "up to 8" } else { "over 8" }));
+    out.push(format!("elements: {}", if elements <= 512 { "up to 512" } else { "over 512" }));
+    out.push(format!("paragraphs: {}", match paragraphs.len() { 0 => "0", 1 => "1", 2..=256 => "2-256", _ => "over 256" }));
+    let contents = annotation.get(b"Contents").ok().and_then(resolve).and_then(|value| value.as_str().ok().map(<[u8]>::to_vec)).and_then(|bytes| census_text(&bytes)).map(|(_, text)| text.replace("\r\n", "\n").replace('\r', "\n"));
+    let joined = paragraphs.join("\n");
+    let collapse = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    out.push(format!("approximate /RC text vs /Contents: {}", match contents {
+        None => "no readable /Contents",
+        Some(contents) if contents == joined => "equal",
+        Some(contents) if contents.trim_end_matches('\n') == joined.trim_end_matches('\n') => "equal except trailing line breaks",
+        Some(contents) if collapse(&contents) == collapse(&joined) => "equal after collapsing whitespace",
+        Some(_) => "different",
+    }));
+    out.into_iter().map(|bucket| format!("rc census: {bucket}")).collect()
+}
+
+/// The census scanner on synthetic `/RC` (never a real file's): fixed labels come out, and no text, font name or
+/// value does.
+#[test]
+fn rc_census_reports_fixed_labels_only() {
+    let rc = "<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xfa:APIVersion=\"Secret:1\" xfa:spec=\"2.0.2\" style=\"font-size:12.0pt;text-align:left;color:#FF0000;font-weight:normal;font-style:normal;font-family:Helvetica,sans-serif;font-stretch:normal\"><p dir=\"ltr\"><span style=\"font-family:'Zeta Sans'\">Alpha &amp; Beta&#8364;</span></p><p dir=\"ltr\"/><br/><!-- c --></body>";
+    let mut document = Document::with_version("1.7");
+    let mut annotation = Dictionary::new();
+    annotation.set("RC", Object::string_literal(rc));
+    annotation.set("Contents", Object::String(b"Alpha & Beta\xa0\n".to_vec(), lopdf::StringFormat::Literal));
+    document.add_object(annotation.clone());
+    let buckets = rc_census(&document, &annotation);
+    for expected in [
+        "rc census: encoding: PDFDocEncoding", "rc census: XML declaration at offset 0", "rc census: element: body", "rc census: element: br",
+        "rc census: self-closing element: p", "rc census: comment", "rc census: entity: predefined", "rc census: entity: numeric decimal",
+        "rc census: xmlns value: XHTML", "rc census: xmlns:xfa value: XFA data 1.0", "rc census: style value: font-size: pt, within 3.4 digits",
+        "rc census: style value: color: #rrggbb", "rc census: style value: font-family: first name Helvetica", "rc census: style value: font-family: first name other",
+        "rc census: dir value: ltr", "rc census: paragraphs: 2-256", "rc census: approximate /RC text vs /Contents: equal",
+    ] {
+        assert!(buckets.iter().any(|bucket| bucket == expected), "{expected} missing from {buckets:#?}");
+    }
+    for leaked in ["Alpha", "Beta", "Zeta", "Secret", "12.0", "FF0000", "Helvetica,"] {
+        assert!(buckets.iter().all(|bucket| !bucket.contains(leaked)), "{leaked} leaked into {buckets:#?}");
+    }
 }
