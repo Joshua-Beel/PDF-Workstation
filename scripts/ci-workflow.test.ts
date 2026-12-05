@@ -69,7 +69,11 @@ describe('push and pull request CI workflow', () => {
     const prune = workflow.slice(workflow.indexOf('Keep only compiled dependencies'), workflow.indexOf('Save Cargo dependency cache'));
     expect(prune).toContain("'incremental'");
     expect(prune).toContain("-Filter 'pdf?workstation*'");
-    expect(prune).toContain("-Filter 'pdf-workstation-*'");
+    expect(prune).toContain("-Directory -Filter 'pdf-workstation*'");
+    expect(prune).not.toContain("-Filter 'pdf-workstation-*'");
+    expect(prune).toContain('if (Test-Path -LiteralPath $deps -PathType Container)');
+    expect(prune).toContain('if (Test-Path -LiteralPath $parent -PathType Container)');
+    expect(prune).toContain('::warning::');
     expect(prune).toContain('CARGO_CACHE_TARGET_BYTES=');
     expect(workflow).not.toMatch(/uses: actions\/cache@/);
     expect(workflow).not.toMatch(/CARGO_TARGET_DIR/);
