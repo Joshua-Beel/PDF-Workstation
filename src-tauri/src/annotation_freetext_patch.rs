@@ -7,7 +7,8 @@
 //!   (`ForeignFreeText::edit`); any reason it cannot be built makes the box move-only:
 //!   - T1: `/DA` passes the strict parser with a standard-14 name or alias, a size of 4 to 144 (never a default size;
 //!     SM7 P3-2 on `e01c686`) and a gray or RGB colour. If `/AcroForm /DR /Font` defines that name, it must be a Type1
-//!     font whose `/BaseFont` is the matching standard name, with no embedded font file.
+//!     font whose `/BaseFont` is the matching standard name, with no embedded font file and an `/Encoding` that is
+//!     absent or the direct name `/WinAnsiEncoding` (SM7 addendum 3).
 //!   - T2: an `AAPL:*` key. T4: `/IT` other than absent or the direct name `FreeText` (exact bytes), or any `/CL`.
 //!     T5: any `/BE`. T6: any `/RC` (until the bounded tokenizer of commit 3b passes SM7). Also any `/BM`.
 //!   - T3: `/Rotate` other than absent or a direct 0, 90, 180 or 270.
@@ -114,8 +115,10 @@ fn editable(document: &Document, annotation: &Dictionary, rect: CropBox) -> Resu
 }
 
 /// T1's `/DR` cross-check: if `/AcroForm /DR /Font` has an entry under the `/DA` font token, it must be a Type1
-/// font whose `/BaseFont` is the matching standard name, with no `FontFile`, `FontFile2` or `FontFile3`. A form
-/// resource that cannot be read refuses.
+/// font whose `/BaseFont` is the matching standard name, with no `FontFile`, `FontFile2` or `FontFile3`, and an
+/// `/Encoding` that is absent or the direct name `/WinAnsiEncoding` (SM7 addendum 3: a `/Differences` dictionary,
+/// any other dictionary, an indirect value or another base encoding would change the glyphs the WinAnsi bytes draw).
+/// A form resource that cannot be read refuses.
 fn resource_font_matches(document: &Document, font: DaFont) -> Result<(), String> {
     const REDEFINED: &str = "This text box's font is redefined in the form's resources (/DR), so the app cannot be sure how it looks.";
     let catalog = document.catalog().map_err(|_| "The PDF catalog is unreadable.".to_owned())?;
@@ -129,6 +132,7 @@ fn resource_font_matches(document: &Document, font: DaFont) -> Result<(), String
     let entry = dictionary_at(document, entry).ok_or(REDEFINED)?;
     if !matches!(entry.get(b"Subtype"), Ok(Object::Name(name)) if name == b"Type1") { return Err(REDEFINED.into()); }
     if !matches!(entry.get(b"BaseFont"), Ok(Object::Name(name)) if name.as_slice() == font.font.name().as_bytes()) { return Err(REDEFINED.into()); }
+    match entry.get(b"Encoding") { Err(_) => (), Ok(Object::Name(name)) if name == b"WinAnsiEncoding" => (), Ok(_) => return Err(REDEFINED.into()) }
     if let Ok(descriptor) = entry.get(b"FontDescriptor") {
         let descriptor = dictionary_at(document, descriptor).ok_or(REDEFINED)?;
         if [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"].iter().any(|key| descriptor.has(key)) { return Err(REDEFINED.into()); }
@@ -251,11 +255,12 @@ fn restyle_with(document: &mut Document, id: ObjectId, style: &FreeTextStyle, no
     let foreign = read_foreign_freetext(document, &before)?;
     if style.fill.is_none() && style.text_colour.is_none() { return Err("Nothing to change.".into()); }
     let mut freetext = foreign.edit.map_err(|reason| format!("{reason} It can be moved, but its colours stay as they are."))?;
+    let current = freetext.text_colour.clone();
     if let Some(fill) = &style.fill { freetext.fill = fill.clone(); }
     if let Some(colour) = &style.text_colour { freetext.text_colour = colour.clone(); }
     let metrics = metrics.ok_or("Text boxes can't be redrawn yet: the font metrics are not included.")?;
     let appearance = freetext_appearance_with(&freetext, metrics).map_err(|error| format!("{error} Nothing was changed."))?;
-    let da = match &style.text_colour { Some(colour) => Some(default_appearance_string(&DefaultAppearance { font: freetext.font, size: freetext.size, colour: colour.clone() })?), None => None };
+    let da = match &style.text_colour { Some(colour) if *colour != current => Some(default_appearance_string(&DefaultAppearance { font: freetext.font, size: freetext.size, colour: colour.clone() })?), _ => None };
     let mut after = before.clone();
     match &style.fill { Some(fill) if fill.is_empty() => { after.remove(b"C"); } Some(fill) => after.set("C", reals(fill)), None => () }
     if let Some(da) = da { after.set("DA", Object::String(da.into_bytes(), StringFormat::Literal)); }
@@ -427,6 +432,12 @@ pub(crate) mod tests {
             ("T1 /DR embedded", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("FontDescriptor", dictionary! { "FontFile2" => (999, 0) }); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
             ("T1 /DR entry not a dictionary", c(|_, form| form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => 5 } }))),
             ("T1 /DR not a dictionary", c(|_, form| form.set("DR", 5))),
+            ("T1 /DR /Encoding with /Differences", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", dictionary! { "Type" => "Encoding", "BaseEncoding" => "WinAnsiEncoding", "Differences" => vec![65.into(), Object::Name(b"B".to_vec())] }); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
+            ("T1 /DR /Encoding dictionary without /Differences", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", dictionary! { "Type" => "Encoding", "BaseEncoding" => "WinAnsiEncoding" }); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
+            ("T1 /DR /Encoding indirect", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", (999, 0)); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
+            ("T1 /DR /StandardEncoding", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", "StandardEncoding"); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
+            ("T1 /DR /MacRomanEncoding", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", "MacRomanEncoding"); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
+            ("T1 /DR /Encoding as a string", c(move |_, form| { let mut helv = font("Type1", "Helvetica"); helv.set("Encoding", Object::string_literal("WinAnsiEncoding")); form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => helv } }); })),
             ("/Q 3", c(|f, _| f.set("Q", 3))),
             ("/RD negative", c(|f, _| f.set("RD", vec![Object::Real(-1.0), 0.into(), 0.into(), 0.into()]))),
             ("/RD over half", c(|f, _| f.set("RD", vec![60.into(), 0.into(), 41.into(), 0.into()]))),
@@ -465,7 +476,8 @@ pub(crate) mod tests {
             ("/Q 2", c(|f, _| f.set("Q", 2))),
             ("standard name, no /DR entry", c(|f, _| f.set("DA", Object::string_literal("/Times-Bold 12 Tf 0 0 1 rg")))),
             ("no /AcroForm", c(|_, form| { *form = dictionary! {}; })),
-            ("/DR entry with a plain descriptor", c(|_, form| form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica", "FontDescriptor" => dictionary! { "Flags" => 32 } } } }))),
+            ("/DR entry with no /Encoding", c(|_, form| form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica" } } }))),
+            ("/DR entry with a plain descriptor",c(|_, form| form.set("DR", dictionary! { "Font" => dictionary! { "Helv" => dictionary! { "Subtype" => "Type1", "BaseFont" => "Helvetica", "FontDescriptor" => dictionary! { "Flags" => 32 } } } }))),
             ("legacy /Border [0 0 0]", c(|f, _| { f.remove(b"BS"); f.set("Border", vec![0.into(), 0.into(), 0.into()]); })),
             ("legacy /Border with an empty dash", c(|f, _| { f.remove(b"BS"); f.set("Border", vec![0.into(), 0.into(), 0.into(), Vec::<Object>::new().into()]); })),
             ("/ca equal to /CA", c(|f, _| f.set("ca", Object::Real(0.8)))),
@@ -509,6 +521,28 @@ pub(crate) mod tests {
         same(&before, &after, b"DA");
         assert!(!after.has(b"C"));
         assert!(restyle(&mut document, id, &FreeTextStyle::default(), NOW).is_err(), "nothing to change");
+    }
+
+    #[test]
+    fn an_unchanged_text_colour_keeps_da_byte_identical() {
+        for (da, colour) in [("0 g /Helv 10 Tf", vec![0.0]), ("/Helv 10 Tf 0 0 1 rg", vec![0.0, 0.0, 1.0])] {
+            let (mut document, id, _) = foreign_freetext(|freetext, _| freetext.set("DA", Object::string_literal(da)));
+            restyle(&mut document, id, &FreeTextStyle { fill: Some(vec![0.5]), text_colour: Some(colour) }, NOW).unwrap();
+            assert_eq!(get(&document, id).get(b"DA").unwrap().as_str().unwrap(), da.as_bytes(), "{da}");
+        }
+        let (mut document, id, _) = foreign_freetext(|_, _| {});
+        restyle(&mut document, id, &FreeTextStyle { fill: None, text_colour: Some(vec![0.0, 0.0, 0.0]) }, NOW).unwrap();
+        assert_eq!(get(&document, id).get(b"DA").unwrap().as_str().unwrap(), b"/Helv 10 Tf 0.000000 0.000000 0.000000 rg", "gray to RGB black is a change of form, so /DA is rewritten");
+    }
+
+    #[test]
+    fn contents_over_the_raw_cap_refuse_before_decoding() {
+        let mut bytes = vec![b'a'; MAX_TEXT_BYTES * 2 + 3];
+        bytes.push(0x9f);
+        assert_eq!(bytes.len(), 16_388);
+        let (document, id, _) = foreign_freetext(|freetext, _| freetext.set("Contents", Object::String(bytes, StringFormat::Literal)));
+        let reason = read_foreign_freetext(&document, &get(&document, id)).unwrap().edit.unwrap_err();
+        assert!(reason.contains("more than 8 KiB"), "the cap answers before the undefined byte is decoded: {reason}");
     }
 
     #[test]

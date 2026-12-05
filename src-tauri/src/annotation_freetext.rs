@@ -577,6 +577,14 @@ pub(crate) mod tests {
         assert!(draw(&tall).0.overflow, "six lines of 12 points do not fit 56 points");
         let mut wide = sample(); wide.size = 144.0; wide.text = "W".into(); wide.rect.right = 150.0;
         assert!(draw(&wide).0.overflow, "a glyph wider than the box");
+        let mut narrow = sample(); narrow.rect.right = 106.0; narrow.text = "W".into();
+        let (appearance, content) = draw(&narrow);
+        assert!(appearance.overflow, "a 5-point glyph in a 2-point text box overflows though its one 10-point line fits 56 points");
+        assert_eq!(content.matches(" Tj").count(), 1, "{content}");
+        narrow.rect.right = 109.0;
+        assert!(!draw(&narrow).0.overflow, "the same glyph in a 5-point text box fits");
+        let mut lines = sample(); lines.text = "Hello\nworld".into();
+        assert!(!draw(&lines).0.overflow, "two short lines fit both ways");
     }
 
     #[test]
@@ -694,6 +702,22 @@ pub(crate) mod tests {
             assert!(parse_default_appearance(da.as_bytes()).is_err(), "{da:?}");
         }
         assert!(parse_default_appearance(format!("/Helv 12 Tf{}", " ".repeat(MAX_DA_BYTES)).as_bytes()).is_err(), "over 256 bytes");
+    }
+
+    #[test]
+    fn da_refuses_every_byte_outside_printable_ascii_and_pdf_whitespace() {
+        let valid = b"/Helv 12 Tf 0 0 1 rg";
+        assert!(parse_default_appearance(valid).is_ok());
+        let separators = [b' ', b'\t', b'\r', b'\n', 0x0c];
+        for byte in (0u8..=0xff).filter(|byte| !(0x21..=0x7e).contains(byte) && !separators.contains(byte)) {
+            for at in [0, 1, 5, 6, 8, 9, 11, valid.len()] {
+                let mut da = valid.to_vec();
+                da.insert(at, byte);
+                assert!(parse_default_appearance(&da).is_err(), "byte {byte:#04x} at {at}");
+            }
+            assert!(parse_default_appearance(&[b"/Helv 12 Tf ".as_slice(), &[byte]].concat()).is_err(), "byte {byte:#04x} as its own token");
+        }
+        assert!(parse_default_appearance(&[b"/Helv".as_slice(), &[0xa0], b"12 Tf"].concat()).is_err(), "a no-break space is not a separator");
     }
 
     #[test]
