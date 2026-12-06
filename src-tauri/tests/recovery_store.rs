@@ -239,3 +239,125 @@ fn aggregate_byte_budget_accounts_for_replacement_without_mutation() {
     assert!(!root.join(format!("{}.smacrec", "5a".repeat(32))).exists());
     assert_eq!(fs::read(&sentinel).unwrap(), b"preserve me");
 }
+
+fn record_path(root: &std::path::Path) -> PathBuf { root.join(format!("{}.smacrec", "5a".repeat(32))) }
+fn restamped(bytes: &[u8], version: u16) -> Vec<u8> {
+    use sha2::Digest;
+    let mut bytes = bytes.to_vec();
+    bytes[8..10].copy_from_slice(&version.to_le_bytes());
+    let end = bytes.len() - 32;
+    let digest = sha2::Sha256::digest(&bytes[..end]);
+    bytes[end..].copy_from_slice(&digest);
+    bytes
+}
+fn oversized(path: &std::path::Path, version: Option<u16>) {
+    use std::io::Write;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+    match version { Some(version) => { file.write_all(b"SMACREC\0").unwrap(); file.write_all(&version.to_le_bytes()).unwrap(); } None => file.write_all(b"not a record").unwrap() }
+    file.set_len(MAX_RECORD_BYTES + 1).unwrap();
+}
+fn kind(root: &std::path::Path) -> Option<Unreadable> {
+    match read_recovery_classified(root, identity()).unwrap() { StoredRecovery::Unreadable(kind) => Some(kind), _ => None }
+}
+
+#[test]
+fn classifies_unreadable_records_from_the_header_without_loading_them() {
+    let root = fresh_root("classify");
+    assert!(matches!(read_recovery_classified(&root, identity()).unwrap(), StoredRecovery::Missing));
+    let path = write_recovery(&root, &record(1, 1)).unwrap();
+    assert!(matches!(read_recovery_classified(&root, identity()).unwrap(), StoredRecovery::Readable(found) if found == record(1, 1)));
+    let valid = fs::read(&path).unwrap();
+    fs::write(&path, restamped(&valid, NEWEST_VERSION + 1)).unwrap();
+    assert_eq!(kind(&root), Some(Unreadable::Newer));
+    assert!(read_recovery(&root, identity(), None, 0).unwrap_err().contains("version"), "the strict reader is unchanged");
+    let mut corrupt = valid.clone(); corrupt[90] ^= 1; fs::write(&path, corrupt).unwrap();
+    assert_eq!(kind(&root), Some(Unreadable::Damaged));
+    fs::write(&path, b"SMAC").unwrap();
+    assert_eq!(kind(&root), Some(Unreadable::Damaged));
+    for (version, expected) in [(Some(NEWEST_VERSION + 1), Unreadable::Newer), (Some(NEWEST_VERSION), Unreadable::Damaged), (None, Unreadable::Damaged)] {
+        fs::remove_file(&path).unwrap();
+        oversized(&path, version);
+        assert_eq!(kind(&root), Some(expected), "{version:?}");
+    }
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(kind(&root), Some(Unreadable::Damaged));
+    assert!(path.is_dir());
+}
+
+#[test]
+fn one_oversized_unreadable_record_fails_every_documents_journaling_closed() {
+    let root = fresh_root("oversized-other");
+    let other = owned_record_path(&root, 7);
+    oversized(&other, Some(NEWEST_VERSION + 1));
+    assert_eq!(write_recovery(&root, &record(1, 1)).unwrap_err(), STORAGE_BLOCKED_NOTICE);
+    assert!(!record_path(&root).exists());
+    assert_eq!(fs::metadata(&other).unwrap().len(), MAX_RECORD_BYTES + 1);
+    // An unreadable record within the size limit costs only its bytes; other documents still journal.
+    fs::remove_file(&other).unwrap();
+    fs::write(&other, b"SMACREC\0\x09\x00 damaged").unwrap();
+    write_recovery(&root, &record(1, 1)).unwrap();
+    assert_eq!(fs::read(&other).unwrap(), b"SMACREC\0\x09\x00 damaged");
+}
+
+#[test]
+fn quarantined_records_count_against_the_store_and_must_be_plain_files() {
+    let root = fresh_root("quarantine-walk");
+    let quarantine = root.join(QUARANTINE_DIR);
+    fs::create_dir(&quarantine).unwrap();
+    for index in 0..4 { sparse_file(&quarantine.join(format!("{index:064x}.smacrec.1")), MAX_RECORD_BYTES); }
+    assert!(write_recovery(&root, &record(1, 1)).unwrap_err().contains("storage limit"));
+    fs::remove_file(quarantine.join(format!("{:064x}.smacrec.1", 0))).unwrap();
+    write_recovery(&root, &record(1, 1)).unwrap();
+    fs::create_dir(quarantine.join("nested")).unwrap();
+    assert!(write_recovery(&root, &record(2, 2)).unwrap_err().contains("quarantine is unsafe"));
+    fs::remove_dir(quarantine.join("nested")).unwrap();
+    let link = quarantine.join("link");
+    if std::os::windows::fs::symlink_file(record_path(&root), &link).is_ok() {
+        assert!(write_recovery(&root, &record(2, 2)).unwrap_err().contains("quarantine is unsafe"));
+        fs::remove_file(&link).unwrap();
+    }
+    for entry in fs::read_dir(&quarantine).unwrap() { fs::remove_file(entry.unwrap().path()).unwrap(); }
+    fs::remove_dir(&quarantine).unwrap();
+    fs::write(&quarantine, b"not a folder").unwrap();
+    assert!(write_recovery(&root, &record(2, 2)).unwrap_err().contains("quarantine is unsafe"));
+}
+
+#[test]
+fn set_aside_moves_only_unreadable_records_and_never_deletes() {
+    let root = fresh_root("set-aside");
+    assert!(set_aside_unreadable(&root, identity()).unwrap_err().contains("no recovery data"));
+    let path = write_recovery(&root, &record(1, 1)).unwrap();
+    assert!(set_aside_unreadable(&root, identity()).unwrap_err().contains("can be read"));
+    let newer = restamped(&fs::read(&path).unwrap(), NEWEST_VERSION + 1);
+    fs::write(&path, &newer).unwrap();
+    let first = set_aside_unreadable(&root, identity()).unwrap();
+    assert_eq!(first, root.join(QUARANTINE_DIR).join(format!("{}.smacrec.1", "5a".repeat(32))));
+    assert_eq!(fs::read(&first).unwrap(), newer);
+    assert!(!path.exists());
+    write_recovery(&root, &record(1, 1)).unwrap();
+    fs::write(&path, b"damaged").unwrap();
+    let second = set_aside_unreadable(&root, identity()).unwrap();
+    assert!(second.ends_with(format!("{}.smacrec.2", "5a".repeat(32))));
+    assert_eq!(fs::read(&first).unwrap(), newer);
+    assert_eq!(fs::read(&second).unwrap(), b"damaged");
+    oversized(&path, Some(NEWEST_VERSION + 1));
+    let third = set_aside_unreadable(&root, identity()).unwrap();
+    assert_eq!(fs::metadata(&third).unwrap().len(), MAX_RECORD_BYTES + 1);
+    // SM7 P3-1 on 38ad467: a record this build decodes but cannot restore (a patch, drawing or shape) may be set
+    // aside too, byte for byte.
+    let patch = RecoveryPatch { number: 5, generation: 0, subtype: RecoveryPatchSubtype::Square, before: RecoveryRect { left: 10.0, bottom: 10.0, right: 20.0, top: 20.0 }, dx: 4.0, dy: 0.0, stroke: None, interior: None, width: None, endings: None, modified: "D:20261205120000Z".into() };
+    let mut unrestorable = record(1, 1);
+    unrestorable.edit_state.pages[0].patches.push(patch);
+    assert!(!restorable_here(&unrestorable) && restorable_here(&record(1, 1)));
+    write_recovery(&root, &unrestorable).unwrap();
+    let held = fs::read(&path).unwrap();
+    assert_eq!(u16::from_le_bytes([held[8], held[9]]), 4);
+    let fourth = set_aside_unreadable(&root, identity()).unwrap();
+    assert!(fourth.ends_with(format!("{}.smacrec.4", "5a".repeat(32))));
+    assert_eq!(fs::read(&fourth).unwrap(), held);
+    assert!(!path.exists());
+    fs::create_dir(&path).unwrap();
+    assert!(set_aside_unreadable(&root, identity()).unwrap_err().contains("unsafe"));
+    assert!(path.is_dir());
+}
