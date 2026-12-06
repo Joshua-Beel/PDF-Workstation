@@ -240,8 +240,10 @@ pub(crate) fn effective_version(document: &Document) -> Result<(u8, u8), String>
 /// coordinate magnitude, the stroke width range and the largest generated appearance (SM7 ruling condition 1).
 pub const MAX_INK_STROKES: usize = 1_024;
 pub const MAX_INK_POINTS: usize = 131_072;
+/// Drawing points plus shape vertices per document: the recovery journal's per-record budget (Joshua item 169a,
+/// 2026-12-06; SM7 J1), so the journal never refuses an edit the model allowed.
 #[allow(dead_code, reason = "used by the pen tool in P2-7b")]
-pub const MAX_INK_DOCUMENT_POINTS: usize = 4 * 1024 * 1024;
+pub const MAX_INK_DOCUMENT_POINTS: usize = 2_097_152;
 pub const MAX_INK_COORDINATE: f32 = 1.0e7;
 pub const MAX_INK_WIDTH: f32 = 100.0;
 #[allow(dead_code, reason = "used by the pen tool in P2-7b")]
