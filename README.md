@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Recovery journal review follow-ups (tests only): page-label and bookmark changes are now tested as refused on a view-only PDF, and empty lists or explicit nulls in a record are tested as refused.
 - Recovery S0 follow-up: recovery data this version reads but can't restore is no longer offered, and Open Original or Discard can no longer overwrite it; the PDF opens for viewing only, as with a newer version's data.
 - Recovery S0: a PDF whose recovery data this version can't read now opens for viewing only, with editing turned off so the data is kept (notice wording is a placeholder for Joshua); setting the data aside is built but not yet offered.
 - Recovery journal v4 review fix: empty Ink strokes are refused while a record is read, and the canonical check no longer copies the record, so a hostile 32 MiB record stays under the 128 MiB memory budget.
