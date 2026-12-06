@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Shape and drawing review fixes (nothing offered in the app yet): the annotation list maps a page's shapes in one page load and lists a shape with no rectangle instead of failing when mapping fails; more tests (SM3; source and tests only).
 - Recovery journal v4 review fix: empty Ink strokes are refused while a record is read, and the canonical check no longer copies the record, so a hostile 32 MiB record stays under the 128 MiB memory budget.
 - Recovery journal v4 format (nothing writes it yet): drawings, shapes and patches to other apps' shapes and drawings can be recorded, with points stored bit-exact, bounded parsing and a 1M-iteration mutation check; a record holding them refuses restore until wired (SM5, S1; source and tests only).
 - Shape wiring groundwork (nothing offered in the app yet): the annotation list says, for each of another app's shapes, whether it could be moved or restyled and why not, from a fixed list of reasons, and new helpers map page points under rotation and crop (SM3, P2-10 8a; source and tests only).

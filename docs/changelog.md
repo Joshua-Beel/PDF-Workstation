@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Shape and drawing review fixes, from the code review of P2-10 8a and 7c K5 (SM3; branch `sm3/annot-review-fixes` off `241e911`; `annotation_shape_survey.rs`, `service.rs`, `pdf_engine.rs` (test), `annotation_patch.rs` (test)). Nothing is offered in the app yet.
+  - **One page load per page (8a P2):** the annotation list asked the engine to map each of another app's shapes separately, one page load per shape, up to 16,384 per list and outside the survey's read budget, and one mapping error failed the whole list. The new `page_shape_views` maps every offered shape on a page in one call; if that call fails or answers with the wrong count, the page's shapes are listed with no rectangle (their offers unchanged) and the list continues. Nothing is mapped when nothing is offered. A test lists 500 entries and checks one call for its 300 offered shapes, the failure and wrong-count cases, and a document-level refusal.
+  - **Exhausted budget (8a P3):** a test pins that once a read does not fit the survey budget, a later read that would fit what is left is still refused.
+  - **Own crop box (8a P3):** the engine test of `planned_frame` adds a `/Rotate` 90 page whose `/CropBox` differs from its `/MediaBox` (40 cases, was 32).
+  - **Ink restyle messages (7c P3):** the K5 test now asserts each refusal's message, including "This drawing has no colour to redraw it with." for a kept empty `/C` (which also pins the empty-colour filter), and adds NaN and negative infinity to the refused new widths.
+
 - Recovery journal v4, review fix for SM7 P2-1 on `38ad467` (SM5; branch `sm5/journal-v4`; `recovery_journal.rs`, `tests/recovery_journal_peak.rs`, `tests/recovery_journal_v4.rs`). SM7's review `_log/sm7-review-sm5-journal-v4-38ad467.md` in the HQ folder found S1 did not meet J3: a 32 MiB frame of 10,359 drawings with 1,024 empty strokes each peaked at 244.7 MiB above the frame.
   - **Empty strokes refused while parsing:** a stroke's point string must hold at least one point; an empty string is refused before anything is stored. (A shape's vertex list may still be empty: rectangles and ovals have none.)
   - **Canonical check streamed:** the re-encode check now compares bytes with the payload as it writes them instead of building a second copy, which removes up to one payload's size from the peak.
