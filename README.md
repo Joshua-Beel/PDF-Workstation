@@ -118,6 +118,8 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Recovery journal v4 review fix: empty Ink strokes are refused while a record is read, and the canonical check no longer copies the record, so a hostile 32 MiB record stays under the 128 MiB memory budget.
+- Recovery journal v4 format (nothing writes it yet): drawings, shapes and patches to other apps' shapes and drawings can be recorded, with points stored bit-exact, bounded parsing and a 1M-iteration mutation check; a record holding them refuses restore until wired (SM5, S1; source and tests only).
 - Test fix: the shapes render check now draws the current generator's output, the committed shapes fixture must match a fresh build, and rectangles and ovals must stay within 5% of PDFium's own drawing (SM3, P2-10 commit 4 review; tests only).
 - Text box groundwork (not wired yet): a strict reader for a small subset of rich text (`/RC`). A box whose rich text has one style matching its plain appearance can change its fill and its text; the app rewrites `/RC` from typed values. How Acrobat reads that rewritten `/RC` is unverified (SM3, P2-8 3b; source and tests only).
 - Test tooling: the manual annotation census counts the rich-text (`/RC`) elements, attributes, CSS and entities of real text boxes against fixed labels, ahead of the rich-text tokenizer; nothing seen needs a wider subset (SM3, P2-8 3b step 1; tests only).
@@ -131,5 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Test fixes for the P2-7h review notes, plus a census of other apps' shape annotations (Square, Circle, Line, Polygon, PolyLine) in real files, ahead of shape editing (SM3, P2-10 commit 1; tests only).
 - CI fix: the master-only Cargo cache cleanup handles Rust 1.100's new build-folder layout, which has no `debug\deps` folder. That had failed master CI after every test passed (SM0; `ci.yml`; CI only).
 - Ink groundwork (not wired yet): the drawing generator can draw highlighter strokes (Multiply blend), and PDFium render checks compare that redraw against other apps' highlighters. The shipped intent list stays empty pending SM7 (SM3, P2-7h; source and tests only).
-- Ink groundwork review fixes: colour/width edits of other apps' drawings now honour the legacy `/Border` width and refuse dashed borders and highlighter-style intents (`/IT`), which covers every real drawing measured (SM3, P2-7g; source only).
-- Ink groundwork (not wired to editing yet): a drawing model and builders, and typed moves and colour/width edits for other apps' drawings under SM7's rules. pdf.js and qpdf read a new Ink fixture (SM3, P2-7g; tests and source only).

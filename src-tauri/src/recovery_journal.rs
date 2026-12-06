@@ -1,20 +1,42 @@
-use serde::{Deserialize, Serialize};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde::de::{Error as _, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::marker::PhantomData;
 
 const MAGIC: &[u8; 8] = b"SMACREC\0";
-/// The newest record version this build reads. It writes 3 only for records whose annotations carry dates or
-/// a UUID ID (`record_version`), and 2 otherwise.
-const VERSION: u16 = 3;
+/// The newest record version this build reads. A record is written at the lowest version that can hold its
+/// content (`record_version`): 2 for plain page edits and numbered notes, 3 when an annotation carries dates or a
+/// UUID ID, 4 when a page holds an app drawing, an app shape or a patch to another app's object.
+const VERSION: u16 = 4;
 const HEADER_BYTES: usize = 78;
 const DIGEST_BYTES: usize = 32;
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PAGES: usize = 65_536;
-const MAX_ANNOTATIONS: usize = 1_000;
 const MAX_TEXT_BYTES: usize = 8 * 1024;
 const MAX_TOTAL_TEXT_BYTES: usize = 1024 * 1024;
 const MAX_QUADS: usize = 256;
 const MAX_TOTAL_QUADS: usize = 4_096;
+
+/// The journal's share of the editing budget (SM7 J1). These restate the model's limits, because this file is
+/// also compiled alone by `tests/recovery_journal.rs`; `recovery_commands` tests assert they equal the model's.
+/// App objects: notes, highlights, drawings and shapes together.
+pub const MAX_APP_OBJECTS: usize = 1_000;
+pub const MAX_DRAWING_STROKES: usize = 1_024;
+pub const MAX_DRAWING_POINTS: usize = 131_072;
+pub const MAX_SHAPE_VERTICES: usize = 4_096;
+/// Drawing points plus shape vertices in one record: 2 M points is about 21.3 MiB of base64, inside the 32 MiB frame.
+pub const MAX_RECORD_POINTS: usize = 2_097_152;
+pub const MAX_PATCHES: usize = 4_096;
+pub const MAX_DASH_ENTRIES: usize = 8;
+pub const MAX_DASH_VALUE: f32 = 1_000.0;
+pub const MAX_COORDINATE: f32 = 1.0e7;
+/// A net move can carry a point from -1e7 to 1e7.
+pub const MAX_MOVE: f32 = 2.0e7;
+pub const MAX_WIDTH: f32 = 100.0;
+pub const MIN_DRAWING_WIDTH: f32 = 0.1;
+const MAX_COLOUR_COMPONENTS: usize = 4;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SourceIdentity { pub bytes: u64, pub sha256: [u8; 32] }
@@ -34,6 +56,7 @@ pub struct RecoveryAnnotation {
     pub kind: RecoveryAnnotationKind,
     pub rect: RecoveryRect,
     pub contents: String,
+    #[serde(deserialize_with = "quads_seq")]
     pub quads: Vec<RecoveryRect>,
     /// `/CreationDate` and `/M` of the app's annotation (SM3 P2-4), in the app's PDF date form. Absent in
     /// version 1 and 2 records and for notes that never had them; omitted when absent, so those records
@@ -44,18 +67,198 @@ pub struct RecoveryAnnotation {
     pub modified: Option<String>,
 }
 
+/// Points as one base64 string (standard alphabet, canonical padding) of consecutive little-endian f32 pairs, so
+/// they round-trip bit for bit. `MIN` and `MAX` bound how many points the field may hold; a longer string is
+/// refused before it is decoded, and a shorter one while it is parsed (SM7 J3, J4). A stroke needs at least one
+/// point, so an empty stroke costs no memory before `validate` runs (SM7 P2-1 on `38ad467`: 3 bytes of JSON
+/// became a 24-byte list entry). Shape points may be empty (rectangles and ovals have none).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PointBlob<const MIN: usize, const MAX: usize>(pub Vec<(f32, f32)>);
+pub type StrokePoints = PointBlob<1, MAX_DRAWING_POINTS>;
+pub type ShapePoints = PointBlob<0, MAX_SHAPE_VERTICES>;
+
+impl<const MIN: usize, const MAX: usize> Serialize for PointBlob<MIN, MAX> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut bytes = Vec::with_capacity(self.0.len().saturating_mul(8));
+        for &(x, y) in &self.0 { bytes.extend_from_slice(&x.to_le_bytes()); bytes.extend_from_slice(&y.to_le_bytes()); }
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+}
+
+/// The longest base64 text for `points` points: 8 bytes a point, 4 characters per 3 bytes, padded.
+fn blob_text_limit(points: usize) -> Option<usize> { points.checked_mul(8)?.checked_add(2).map(|bytes| bytes / 3)?.checked_mul(4) }
+
+fn finite_coordinate(value: f32) -> bool { value.is_finite() && value.abs() <= MAX_COORDINATE }
+
+fn decode_points(text: &str, min: usize, max: usize) -> Result<Vec<(f32, f32)>, &'static str> {
+    if text.len() > blob_text_limit(max).ok_or("point limit overflows")? { return Err("too many points"); }
+    if text.len() < blob_text_limit(min).ok_or("point limit overflows")? { return Err("too few points"); }
+    let bytes = STANDARD.decode(text).map_err(|_| "points are not canonical base64")?;
+    if bytes.len() % 8 != 0 { return Err("points are not whole f32 pairs"); }
+    let points = bytes.chunks_exact(8).map(|pair| {
+        let x = f32::from_le_bytes([pair[0], pair[1], pair[2], pair[3]]);
+        let y = f32::from_le_bytes([pair[4], pair[5], pair[6], pair[7]]);
+        (x, y)
+    }).collect::<Vec<_>>();
+    if points.len() > max || points.len() < min { return Err("wrong number of points"); }
+    if points.iter().any(|&(x, y)| !(finite_coordinate(x) && finite_coordinate(y))) { return Err("a point is out of range"); }
+    Ok(points)
+}
+
+impl<'de, const MIN: usize, const MAX: usize> Deserialize<'de> for PointBlob<MIN, MAX> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct BlobVisitor<const MIN: usize, const MAX: usize>;
+        impl<const MIN: usize, const MAX: usize> Visitor<'_> for BlobVisitor<MIN, MAX> {
+            type Value = PointBlob<MIN, MAX>;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result { formatter.write_str("base64 points") }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> { decode_points(text, MIN, MAX).map(PointBlob).map_err(E::custom) }
+        }
+        deserializer.deserialize_str(BlobVisitor::<MIN, MAX>)
+    }
+}
+
+/// A list that refuses its `max + 1`th element while it is parsed, so a hostile frame cannot make millions of
+/// small values before `validate` runs (SM7 J3).
+struct Bounded<T>(Vec<T>);
+struct BoundedVisitor<T> { max: usize, marker: PhantomData<T> }
+impl<'de, T: Deserialize<'de>> Visitor<'de> for BoundedVisitor<T> {
+    type Value = Bounded<T>;
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result { write!(formatter, "a list of at most {} entries", self.max) }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(value) = sequence.next_element()? {
+            if values.len() >= self.max { return Err(A::Error::custom("list is too long")); }
+            values.push(value);
+        }
+        Ok(Bounded(values))
+    }
+}
+fn bounded<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D, max: usize) -> Result<Vec<T>, D::Error> {
+    deserializer.deserialize_seq(BoundedVisitor { max, marker: PhantomData }).map(|list| list.0)
+}
+/// An optional bounded list: `null` is `None`.
+fn bounded_option<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D, max: usize) -> Result<Option<Vec<T>>, D::Error> {
+    struct OptionVisitor<T> { max: usize, marker: PhantomData<T> }
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for OptionVisitor<T> {
+        type Value = Option<Vec<T>>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result { write!(formatter, "null or a list of at most {} entries", self.max) }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> { bounded(deserializer, self.max).map(Some) }
+    }
+    deserializer.deserialize_option(OptionVisitor { max, marker: PhantomData })
+}
+fn pages_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryPage>, D::Error> { bounded(deserializer, MAX_PAGES) }
+fn annotations_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryAnnotation>, D::Error> { bounded(deserializer, MAX_APP_OBJECTS) }
+fn quads_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryRect>, D::Error> { bounded(deserializer, MAX_QUADS) }
+fn drawings_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryDrawing>, D::Error> { bounded(deserializer, MAX_APP_OBJECTS) }
+fn shapes_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryShape>, D::Error> { bounded(deserializer, MAX_APP_OBJECTS) }
+fn patches_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryPatch>, D::Error> { bounded(deserializer, MAX_PATCHES) }
+fn strokes_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<StrokePoints>, D::Error> { bounded(deserializer, MAX_DRAWING_STROKES) }
+fn colour_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f32>, D::Error> { bounded(deserializer, MAX_COLOUR_COMPONENTS) }
+fn colour_option<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<f32>>, D::Error> { bounded_option(deserializer, MAX_COLOUR_COMPONENTS) }
+fn dash_option<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<f32>>, D::Error> { bounded_option(deserializer, MAX_DASH_ENTRIES) }
+
+/// An app drawing (Ink, SM3 P2-7b). `/Rect` is not stored: restore derives it from the strokes and width.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryDrawing {
+    pub id: String,
+    #[serde(deserialize_with = "strokes_seq")]
+    pub strokes: Vec<StrokePoints>,
+    pub width: f32,
+    pub color: [f32; 3],
+    pub opacity: f32,
+    pub created: String,
+    pub modified: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecoveryShapeKind { Square, Circle, Line, Polygon, Polyline }
+
+/// `/LE` names, spelled as in the PDF.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum RecoveryLineEnding { None, Square, Circle, Diamond, OpenArrow, ClosedArrow, Butt, ROpenArrow, RClosedArrow, Slash }
+
+/// An app shape (SM3 P2-10 `AppShape`). `inset` is `/RD`, `points` is `/L` or `/Vertices`, `stroke` `/C`,
+/// `interior` `/IC`, `dash` `/BS /D` (`None` for solid), `endings` `/LE`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryShape {
+    pub id: String,
+    pub kind: RecoveryShapeKind,
+    pub rect: RecoveryRect,
+    pub inset: [f32; 4],
+    pub points: ShapePoints,
+    #[serde(deserialize_with = "colour_seq")]
+    pub stroke: Vec<f32>,
+    #[serde(deserialize_with = "colour_seq")]
+    pub interior: Vec<f32>,
+    pub width: f32,
+    pub opacity: f32,
+    #[serde(deserialize_with = "dash_option")]
+    pub dash: Option<Vec<f32>>,
+    pub endings: [RecoveryLineEnding; 2],
+    pub created: String,
+    pub modified: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecoveryPatchSubtype { Ink, Square, Circle, Line, Polygon, Polyline }
+
+/// The net move and restyle of another app's Ink or shape, keyed by its object id in the source bytes. `before`
+/// is the source object's `/Rect` as the strict read normalised it (a fingerprint, compared by f32 bits at
+/// restore). Each `Some` style field replaces that value; `interior: Some([])` removes `/IC`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryPatch {
+    pub number: u32,
+    pub generation: u16,
+    pub subtype: RecoveryPatchSubtype,
+    pub before: RecoveryRect,
+    pub dx: f32,
+    pub dy: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "colour_option")]
+    pub stroke: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "colour_option")]
+    pub interior: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endings: Option<[RecoveryLineEnding; 2]>,
+    pub modified: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryPage {
     pub source: u32,
     pub turns: u8,
     pub crop: Option<RecoveryRect>,
+    #[serde(deserialize_with = "annotations_seq")]
     pub annotations: Vec<RecoveryAnnotation>,
+    /// Version 4 lists, omitted when empty so earlier records stay byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "drawings_seq")]
+    pub drawings: Vec<RecoveryDrawing>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "shapes_seq")]
+    pub shapes: Vec<RecoveryShape>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "patches_seq")]
+    pub patches: Vec<RecoveryPatch>,
+}
+
+impl RecoveryPage {
+    /// True when the page holds content that only a version 4 record can carry.
+    pub fn has_v4_content(&self) -> bool { !self.drawings.is_empty() || !self.shapes.is_empty() || !self.patches.is_empty() }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct RecoveryEditState { pub pages: Vec<RecoveryPage> }
+pub struct RecoveryEditState {
+    #[serde(deserialize_with = "pages_seq")]
+    pub pages: Vec<RecoveryPage>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RecoveryRecord {
@@ -82,10 +285,11 @@ pub fn valid_annotation_date(value: &str) -> bool {
     (1..=9999).contains(&year) && (1..=days).contains(&day) && field(8..10) <= 23 && field(10..12) <= 59 && field(12..14) <= 59
 }
 
-/// Version 3 marks a record that 0.3.x cannot read: one whose annotations carry dates or a UUID ID. Any other
-/// record is written as version 2, byte-identical to what 0.3.x writes.
+/// The lowest version that can hold `state`: 4 when any page holds a drawing, shape or patch; 3 when any
+/// annotation carries dates or a UUID ID (0.3.x reads only numbered IDs, SM7 M-1 on 684b33e); 2 otherwise, which
+/// is byte-identical to what 0.3.x writes.
 fn record_version(state: &RecoveryEditState) -> u16 {
-    // Version 3 also when any ID is a UUID: 0.3.x reads only numbered IDs (SM7 M-1 on 684b33e).
+    if state.pages.iter().any(RecoveryPage::has_v4_content) { return 4; }
     if state.pages.iter().flat_map(|page| &page.annotations).any(|annotation| annotation.created.is_some() || annotation.modified.is_some() || annotation_uuid(&annotation.id)) { 3 } else { 2 }
 }
 
@@ -95,9 +299,18 @@ fn positive_rect(rect: RecoveryRect) -> bool {
         && rect.right > rect.left && rect.top > rect.bottom
 }
 
+fn bounded_rect(rect: RecoveryRect) -> bool {
+    positive_rect(rect) && [rect.left, rect.bottom, rect.right, rect.top].into_iter().all(finite_coordinate)
+}
+
 fn valid_crop(rect: RecoveryRect) -> bool {
     positive_rect(rect) && rect.right - rect.left >= 1.0 && rect.top - rect.bottom >= 1.0
 }
+
+/// 0 (none), 1 (gray), 3 (RGB) or 4 (CMYK) components, each 0 to 1.
+fn valid_colour(colour: &[f32]) -> bool { matches!(colour.len(), 0 | 1 | 3 | 4) && colour.iter().all(|value| (0.0..=1.0).contains(value)) }
+
+fn valid_width(width: f32) -> bool { width.is_finite() && (0.0..=MAX_WIDTH).contains(&width) }
 
 /// An annotation ID of the given kind: a random UUID v4 (lowercase, dashed; SM3 P2-4) for any kind, or the
 /// numbered form with the kind's prefix (the journal's form of `comments::id_matches_kind`). `annotation_uuid`
@@ -122,6 +335,68 @@ fn union(quads: &[RecoveryRect]) -> Option<RecoveryRect> {
     positive_rect(bounds).then_some(bounds)
 }
 
+fn add_points(total: &mut usize, count: usize) -> Result<(), String> {
+    *total = total.checked_add(count).ok_or("Recovery drawing geometry is invalid.")?;
+    if *total > MAX_RECORD_POINTS { return Err("Recovery drawing geometry is invalid.".into()); }
+    Ok(())
+}
+
+/// An app drawing: a UUID, 1 to 1,024 non-empty strokes of at most 131,072 points together, every point finite
+/// and within 1e7, a width of 0.1 to 100, an RGB colour and an opacity above 0 up to 1, and both dates.
+fn validate_drawing(drawing: &RecoveryDrawing, points: &mut usize) -> Result<(), String> {
+    const INVALID: &str = "Recovery drawing state is invalid.";
+    if !annotation_uuid(&drawing.id) || !valid_annotation_date(&drawing.created) || !valid_annotation_date(&drawing.modified) { return Err(INVALID.into()); }
+    if drawing.strokes.is_empty() || drawing.strokes.len() > MAX_DRAWING_STROKES { return Err(INVALID.into()); }
+    let mut own = 0usize;
+    for stroke in &drawing.strokes {
+        if stroke.0.is_empty() || stroke.0.iter().any(|&(x, y)| !(finite_coordinate(x) && finite_coordinate(y))) { return Err(INVALID.into()); }
+        own = own.checked_add(stroke.0.len()).ok_or(INVALID)?;
+        if own > MAX_DRAWING_POINTS { return Err(INVALID.into()); }
+    }
+    if !(drawing.width.is_finite() && (MIN_DRAWING_WIDTH..=MAX_WIDTH).contains(&drawing.width)) { return Err(INVALID.into()); }
+    if !drawing.color.iter().all(|value| (0.0..=1.0).contains(value)) || !(drawing.opacity > 0.0 && drawing.opacity <= 1.0) { return Err(INVALID.into()); }
+    add_points(points, own)
+}
+
+/// An app shape, structurally (the fit inside `/Rect` and the dash period are checked again by the model's
+/// `validate_shape` at restore).
+fn validate_app_shape(shape: &RecoveryShape, points: &mut usize) -> Result<(), String> {
+    const INVALID: &str = "Recovery shape state is invalid.";
+    if !annotation_uuid(&shape.id) || !valid_annotation_date(&shape.created) || !valid_annotation_date(&shape.modified) || !bounded_rect(shape.rect) { return Err(INVALID.into()); }
+    let count = shape.points.0.len();
+    let boxed = matches!(shape.kind, RecoveryShapeKind::Square | RecoveryShapeKind::Circle);
+    let points_ok = match shape.kind {
+        RecoveryShapeKind::Square | RecoveryShapeKind::Circle => count == 0,
+        RecoveryShapeKind::Line => count == 2,
+        RecoveryShapeKind::Polygon => (3..=MAX_SHAPE_VERTICES).contains(&count),
+        RecoveryShapeKind::Polyline => (2..=MAX_SHAPE_VERTICES).contains(&count),
+    };
+    if !points_ok || shape.points.0.iter().any(|&(x, y)| !(finite_coordinate(x) && finite_coordinate(y))) { return Err(INVALID.into()); }
+    if boxed { if shape.inset.iter().any(|value| !(value.is_finite() && *value >= 0.0)) { return Err(INVALID.into()); } }
+    else if shape.inset != [0.0; 4] { return Err(INVALID.into()); }
+    if !valid_colour(&shape.stroke) || !valid_colour(&shape.interior) || !valid_width(shape.width) || !(0.0..=1.0).contains(&shape.opacity) { return Err(INVALID.into()); }
+    if let Some(dash) = &shape.dash {
+        if dash.is_empty() || dash.len() > MAX_DASH_ENTRIES || dash.iter().any(|value| !(value.is_finite() && (0.0..=MAX_DASH_VALUE).contains(value))) || !dash.iter().any(|value| *value > 0.0) { return Err(INVALID.into()); }
+    }
+    let ends = matches!(shape.kind, RecoveryShapeKind::Line | RecoveryShapeKind::Polyline);
+    if !ends && shape.endings != [RecoveryLineEnding::None; 2] { return Err(INVALID.into()); }
+    add_points(points, count)
+}
+
+/// A patch to another app's object: a real object id, a bounded fingerprint, a finite net move, style fields only
+/// where that subtype has them, a valid date, and some change (an empty patch has one encoding: absence).
+fn validate_patch(patch: &RecoveryPatch) -> Result<(), String> {
+    const INVALID: &str = "Recovery patch state is invalid.";
+    if patch.number == 0 || !bounded_rect(patch.before) || !valid_annotation_date(&patch.modified) { return Err(INVALID.into()); }
+    if !(patch.dx.is_finite() && patch.dy.is_finite() && patch.dx.abs() <= MAX_MOVE && patch.dy.abs() <= MAX_MOVE) { return Err(INVALID.into()); }
+    if patch.stroke.as_deref().is_some_and(|colour| !valid_colour(colour)) || patch.interior.as_deref().is_some_and(|colour| !valid_colour(colour)) || patch.width.is_some_and(|width| !valid_width(width)) { return Err(INVALID.into()); }
+    let ends = matches!(patch.subtype, RecoveryPatchSubtype::Line | RecoveryPatchSubtype::Polyline);
+    if patch.subtype == RecoveryPatchSubtype::Ink && patch.interior.is_some() || !ends && patch.endings.is_some() { return Err(INVALID.into()); }
+    let styled = patch.stroke.is_some() || patch.interior.is_some() || patch.width.is_some() || patch.endings.is_some();
+    if patch.dx == 0.0 && patch.dy == 0.0 && !styled { return Err(INVALID.into()); }
+    Ok(())
+}
+
 fn validate(record: &RecoveryRecord) -> Result<(), String> {
     if record.generation == 0 || record.source.bytes == 0 { return Err("Recovery identity is invalid.".into()); }
     let source_pages = usize::try_from(record.source_pages).map_err(|_| "Recovery page count is invalid.")?;
@@ -132,17 +407,20 @@ fn validate(record: &RecoveryRecord) -> Result<(), String> {
     if record.revision == 0 { return Err("Recovery identity is invalid.".into()); }
     if source_pages == 0 || source_pages > MAX_PAGES || record.edit_state.pages.is_empty() || record.edit_state.pages.len() > source_pages || record.current_page as usize >= record.edit_state.pages.len() { return Err("Recovery page count is invalid.".into()); }
     let mut sources = HashSet::new();
-    let mut annotations = 0usize;
+    let mut objects = 0usize;
     let mut text_bytes = 0usize;
     let mut geometry_slots = 0usize;
+    let mut points = 0usize;
+    let mut patches = 0usize;
     let mut ids = HashSet::new();
+    let mut patched = HashSet::new();
     for page in &record.edit_state.pages {
         if page.source as usize >= source_pages || !sources.insert(page.source) || page.turns > 3 || page.crop.is_some_and(|rect| !valid_crop(rect)) { return Err("Recovery page state is invalid.".into()); }
-        annotations = annotations.checked_add(page.annotations.len()).ok_or("Recovery annotation count is invalid.")?;
-        if annotations > MAX_ANNOTATIONS { return Err("Recovery annotation count is invalid.".into()); }
+        objects = objects.checked_add(page.annotations.len()).and_then(|value| value.checked_add(page.drawings.len())).and_then(|value| value.checked_add(page.shapes.len())).ok_or("Recovery annotation count is invalid.")?;
+        if objects > MAX_APP_OBJECTS { return Err("Recovery annotation count is invalid.".into()); }
         for annotation in &page.annotations {
             if [&annotation.created, &annotation.modified].into_iter().flatten().any(|date| !valid_annotation_date(date)) { return Err("Recovery annotation state is invalid.".into()); }
-            if !ids.insert(&annotation.id) || !positive_rect(annotation.rect) || annotation.contents.contains('\0') || annotation.contents.len() > MAX_TEXT_BYTES { return Err("Recovery annotation state is invalid.".into()); }
+            if !ids.insert(annotation.id.as_str()) || !positive_rect(annotation.rect) || annotation.contents.contains('\0') || annotation.contents.len() > MAX_TEXT_BYTES { return Err("Recovery annotation state is invalid.".into()); }
             text_bytes = text_bytes.checked_add(annotation.contents.len()).ok_or("Recovery annotation text is invalid.")?;
             if text_bytes > MAX_TOTAL_TEXT_BYTES { return Err("Recovery annotation text is invalid.".into()); }
             let slots = match annotation.kind {
@@ -153,6 +431,21 @@ fn validate(record: &RecoveryRecord) -> Result<(), String> {
             };
             geometry_slots = geometry_slots.checked_add(slots).ok_or("Recovery annotation geometry is invalid.")?;
             if geometry_slots > MAX_TOTAL_QUADS { return Err("Recovery annotation geometry is invalid.".into()); }
+        }
+        for drawing in &page.drawings {
+            if !ids.insert(drawing.id.as_str()) { return Err("Recovery drawing state is invalid.".into()); }
+            validate_drawing(drawing, &mut points)?;
+        }
+        for shape in &page.shapes {
+            if !ids.insert(shape.id.as_str()) { return Err("Recovery shape state is invalid.".into()); }
+            validate_app_shape(shape, &mut points)?;
+        }
+        patches = patches.checked_add(page.patches.len()).ok_or("Recovery patch state is invalid.")?;
+        if patches > MAX_PATCHES { return Err("Recovery patch state is invalid.".into()); }
+        if page.patches.windows(2).any(|pair| (pair[0].number, pair[0].generation) >= (pair[1].number, pair[1].generation)) { return Err("Recovery patch state is invalid.".into()); }
+        for patch in &page.patches {
+            if !patched.insert((patch.number, patch.generation)) { return Err("Recovery patch state is invalid.".into()); }
+            validate_patch(patch)?;
         }
     }
     Ok(())
@@ -176,6 +469,20 @@ pub fn encode_recovery(record: &RecoveryRecord) -> Result<Vec<u8>, String> {
     output.extend_from_slice(&payload);
     output.extend_from_slice(&Sha256::digest(&output));
     Ok(output)
+}
+
+/// An `io::Write` that accepts only bytes equal to the next bytes of `expected`, so a re-encoding can be compared
+/// with the payload without being stored.
+struct CanonicalWriter<'a> { expected: &'a [u8], matched: usize }
+impl std::io::Write for CanonicalWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let end = self.matched.checked_add(bytes.len()).filter(|end| *end <= self.expected.len());
+        match end {
+            Some(end) if &self.expected[self.matched..end] == bytes => { self.matched = end; Ok(bytes.len()) }
+            _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "not canonical")),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
 fn take<const N: usize>(bytes: &[u8], offset: &mut usize) -> Result<[u8; N], String> {
@@ -204,10 +511,14 @@ pub fn decode_recovery(bytes: &[u8], expected_source: SourceIdentity, prior_gene
     if source != expected_source { return Err("Recovery source identity does not match.".into()); }
     if prior_generation.is_some_and(|prior| generation <= prior) { return Err("Recovery generation is stale or duplicated.".into()); }
     if revision < minimum_revision { return Err("Recovery revision is stale.".into()); }
-    let edit_state: RecoveryEditState = serde_json::from_slice(&bytes[HEADER_BYTES..payload_end]).map_err(|_| "Recovery state is malformed.")?;
-    if serde_json::to_vec(&edit_state).map_err(|_| "Recovery state is malformed.")? != &bytes[HEADER_BYTES..payload_end] { return Err("Recovery state is not canonical.".into()); }
-    // Dates and UUID IDs appear only in version 3, and a version 3 record always has one (otherwise it is written as 2).
-    if version == 1 && record_version(&edit_state) == 3 || version >= 2 && version != record_version(&edit_state) { return Err("Recovery record version does not match its contents.".into()); }
+    let payload = &bytes[HEADER_BYTES..payload_end];
+    let edit_state: RecoveryEditState = serde_json::from_slice(payload).map_err(|_| "Recovery state is malformed.")?;
+    // The canonical check, streamed: the re-encoding is compared with the payload as it is written, so it needs no
+    // second copy of the payload in memory (SM7 J3, P2-1 on 38ad467).
+    let mut canonical = CanonicalWriter { expected: payload, matched: 0 };
+    if serde_json::to_writer(&mut canonical, &edit_state).is_err() || canonical.matched != payload.len() { return Err("Recovery state is not canonical.".into()); }
+    // Each version holds exactly the content `record_version` gives it; version 1 is read as 2.
+    if version.max(2) != record_version(&edit_state) { return Err("Recovery record version does not match its contents.".into()); }
     let active = if version == 1 { true } else { !edit_state.pages.is_empty() };
     let record = RecoveryRecord { active, generation, revision, current_page, source_pages, source, edit_state };
     validate(&record)?;
