@@ -147,13 +147,12 @@ mod tests {
         assert_eq!(journal::MAX_WIDTH, shapes::MAX_SHAPE_WIDTH);
     }
 
-    /// SM7 J1, the shared per-document point budget. Fails today: the model allows 4 M Ink points per document,
-    /// the journal 2,097,152 drawing points plus shape vertices per record. SM3 lowers the model's cap in S2
-    /// (Joshua queue: recoverable drawing size) and un-ignores this; the 4,096-patch cap joins it in S3.
+    /// SM7 J1, the shared per-document point budget: the model's cap on drawing points plus shape vertices is the
+    /// journal's 2,097,152 per record (Joshua item 169a). The 4,096-patch cap joins it in S3.
     #[test]
-    #[ignore = "SM3 S2: the model's per-document Ink cap must come down to the journal's record budget"]
     fn model_document_point_cap_fits_the_journal_record() {
         assert!(crate::annotation_model::MAX_INK_DOCUMENT_POINTS <= crate::recovery_journal::MAX_RECORD_POINTS);
+        assert_eq!(crate::annotation_model::MAX_INK_DOCUMENT_POINTS, 2_097_152);
     }
 
     #[test]
