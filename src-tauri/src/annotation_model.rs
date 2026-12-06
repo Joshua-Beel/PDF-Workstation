@@ -62,9 +62,10 @@ pub struct AnnotationInfo { pub id: String, pub kind: AnnotationKind, pub page: 
 #[serde(rename_all = "camelCase")]
 pub struct AnnotationList { pub document_id: u64, pub revision: u64, pub status: &'static str, pub reason: Option<String>, pub annotations: Vec<AnnotationInfo>, pub view_only: Vec<ViewOnlyInfo>, pub view_only_truncated: usize }
 /// An annotation the app shows and preserves but does not edit (another app's, or a link-free
-/// annotation the strict format does not cover).
+/// annotation the strict format does not cover). `shape` is present for a Square, Circle, Line, Polygon or PolyLine
+/// only (P2-10 8a): what the app may offer for it. It only decides what is offered; a command checks again (S6).
 #[derive(Serialize)]
-pub struct ViewOnlyInfo { pub page: usize, #[serde(flatten)] pub annotation: crate::annotations::Surveyed }
+pub struct ViewOnlyInfo { pub page: usize, #[serde(flatten)] pub annotation: crate::annotations::Surveyed, #[serde(skip_serializing_if = "Option::is_none")] pub shape: Option<crate::annotation_shape_survey::ShapeView> }
 
 pub fn highlight_contents(contents: Option<&str>) -> Result<String, String> {
     let contents = contents.unwrap_or("");

@@ -429,6 +429,88 @@ fn with_planned_page<T>(document: &PdfDocument<'_>, spec: &PageSpec, action: imp
     result.and_then(|value| restore.map(|_| value))
 }
 
+/// How a planned page is shown (SM3 P2-10 8a, SM7 S5): its visible source box (the plan's crop, else the page's own
+/// box) and the clockwise quarter turns it is displayed at (the page's `/Rotate` plus the plan's turns). Displayed
+/// coordinates are fractions of the shown page, x to the right and y down, as `displayed_crop` takes them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code, reason = "used by the shape commands of P2-10 slice 8b")]
+pub(crate) struct PageFrame { visible: CropBox, turns: u8 }
+
+/// The largest displayed move, as a fraction of the shown page on each axis.
+#[allow(dead_code, reason = "used by the shape commands of P2-10 slice 8b")]
+pub(crate) const MAX_DISPLAYED_DELTA: f64 = 1.0;
+
+#[allow(dead_code, reason = "used by the shape commands of P2-10 slice 8b")]
+impl PageFrame {
+    /// A frame from a finite, non-empty visible box and any whole number of quarter turns.
+    pub(crate) fn new(visible: CropBox, turns: i32) -> Result<Self, String> {
+        let width = f64::from(visible.right) - f64::from(visible.left);
+        let height = f64::from(visible.top) - f64::from(visible.bottom);
+        if ![visible.left, visible.bottom, visible.right, visible.top].iter().all(|value| value.is_finite()) || !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return Err("The page's visible box is not usable.".into());
+        }
+        Ok(Self { visible, turns: turns.rem_euclid(4) as u8 })
+    }
+
+    pub(crate) fn turns(&self) -> u8 { self.turns }
+
+    fn size(&self) -> (f64, f64) { (f64::from(self.visible.right) - f64::from(self.visible.left), f64::from(self.visible.top) - f64::from(self.visible.bottom)) }
+
+    /// The source point under displayed fractions (`x`, `y`), each in 0 to 1.
+    pub(crate) fn displayed_point(&self, x: f64, y: f64) -> Result<(f32, f32), String> {
+        if !(x.is_finite() && y.is_finite()) || !(-1e-12..=1.0 + 1e-12).contains(&x) || !(-1e-12..=1.0 + 1e-12).contains(&y) { return Err("Choose a point on the current page.".into()); }
+        let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        let (width, height) = self.size();
+        let (left, bottom, right, top) = (f64::from(self.visible.left), f64::from(self.visible.bottom), f64::from(self.visible.right), f64::from(self.visible.top));
+        let point = match self.turns { 0 => (left + x * width, top - y * height), 1 => (left + y * width, bottom + x * height), 2 => (right - x * width, bottom + y * height), _ => (right - y * width, top - x * height) };
+        finite_point(point)
+    }
+
+    /// The source-space move for a displayed move of (`dx`, `dy`) fractions, each within `MAX_DISPLAYED_DELTA`.
+    pub(crate) fn displayed_delta(&self, dx: f64, dy: f64) -> Result<(f32, f32), String> {
+        if !(dx.is_finite() && dy.is_finite()) || dx.abs() > MAX_DISPLAYED_DELTA || dy.abs() > MAX_DISPLAYED_DELTA { return Err("The move distance is invalid.".into()); }
+        let (width, height) = self.size();
+        let delta = match self.turns { 0 => (dx * width, -dy * height), 1 => (dy * width, dx * height), 2 => (-dx * width, dy * height), _ => (-dy * width, -dx * height) };
+        finite_point(delta)
+    }
+
+    /// The displayed fractions of a source point (the inverse of `displayed_point`; not clamped to the page).
+    pub(crate) fn source_point(&self, x: f32, y: f32) -> Result<(f64, f64), String> {
+        if !(x.is_finite() && y.is_finite()) { return Err("The point is not a finite number.".into()); }
+        let (width, height) = self.size();
+        let (x, y) = (f64::from(x), f64::from(y));
+        let (left, bottom, right, top) = (f64::from(self.visible.left), f64::from(self.visible.bottom), f64::from(self.visible.right), f64::from(self.visible.top));
+        let shown = match self.turns { 0 => ((x - left) / width, (top - y) / height), 1 => ((y - bottom) / height, (x - left) / width), 2 => ((right - x) / width, (y - bottom) / height), _ => ((top - y) / height, (right - x) / width) };
+        if shown.0.is_finite() && shown.1.is_finite() { Ok(shown) } else { Err("The point is not a finite number.".into()) }
+    }
+}
+
+#[allow(dead_code, reason = "used by the shape commands of P2-10 slice 8b")]
+fn finite_point((x, y): (f64, f64)) -> Result<(f32, f32), String> {
+    let point = (x as f32, y as f32);
+    if point.0.is_finite() && point.1.is_finite() { Ok(point) } else { Err("The point is outside the range the app can map.".into()) }
+}
+
+/// The frame of a planned page, from the engine's own mapping (no new engine call): the visible box is
+/// `displayed_crop` of the whole page, and the turns are the one quarter turn under which a probe rectangle in the
+/// source's lower-left corner lands where `displayed_note_rects` shows it. Exactly one must match, or it fails.
+#[allow(dead_code, reason = "used by the shape commands of P2-10 slice 8b")]
+pub(crate) fn planned_frame<D: EngineDocument + ?Sized>(document: &D, spec: &PageSpec) -> Result<PageFrame, String> {
+    let visible = document.displayed_crop(spec, crate::service::CropRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 })?;
+    let frame = PageFrame::new(visible, 0)?;
+    let (width, height) = frame.size();
+    let probe = CropBox { left: visible.left, bottom: visible.bottom, right: (f64::from(visible.left) + width / 4.0) as f32, top: (f64::from(visible.bottom) + height / 4.0) as f32 };
+    let shown = document.displayed_note_rects(spec, &[probe])?.pop().flatten().ok_or("The page's orientation could not be read.")?;
+    let matches = (0..4).filter_map(|turns| {
+        let candidate = PageFrame::new(visible, turns).ok()?;
+        let (a, b) = (candidate.source_point(probe.left, probe.bottom).ok()?, candidate.source_point(probe.right, probe.top).ok()?);
+        let (x, y, right, bottom) = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
+        let close = |p: f64, q: f64| (p - q).abs() <= 1e-3;
+        (close(x, shown.x) && close(y, shown.y) && close(right, shown.x + shown.width) && close(bottom, shown.y + shown.height)).then_some(candidate)
+    }).collect::<Vec<_>>();
+    match matches.as_slice() { [frame] => Ok(*frame), _ => Err("The page's orientation could not be read.".into()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -588,5 +670,107 @@ mod tests {
         }
         assert!(documents >= 10, "{documents} documents compared");
         println!("page-sizes-identical documents={documents} pages={pages} extra_files={} unloadable={unloadable}", extra_paths.len());
+    }
+
+    const PAGE: CropBox = CropBox { left: 10.0, bottom: 20.0, right: 310.0, top: 520.0 };
+    const CROP: CropBox = CropBox { left: 40.0, bottom: 70.0, right: 250.0, top: 400.0 };
+    const GRID: [f64; 5] = [0.0, 0.25, 0.5, 0.8, 1.0];
+
+    /// SM7 S5: each quarter turn (and turns outside 0 to 3), with and without a crop, maps displayed fractions to
+    /// source points and back, puts the displayed top-left corner at the right source corner, and agrees with
+    /// the delta mapping.
+    #[test]
+    fn page_frame_round_trips_every_quarter_turn_with_and_without_a_crop() {
+        for visible in [PAGE, CROP] {
+            for turns in -1..6 {
+                let frame = PageFrame::new(visible, turns).unwrap();
+                assert_eq!(frame.turns(), turns.rem_euclid(4) as u8);
+                let top_left = frame.displayed_point(0.0, 0.0).unwrap();
+                let corner = match turns.rem_euclid(4) { 0 => (visible.left, visible.top), 1 => (visible.left, visible.bottom), 2 => (visible.right, visible.bottom), _ => (visible.right, visible.top) };
+                assert_eq!(top_left, corner, "turns {turns}: the displayed top-left corner");
+                for x in GRID { for y in GRID {
+                    let point = frame.displayed_point(x, y).unwrap();
+                    assert!(point.0 >= visible.left && point.0 <= visible.right && point.1 >= visible.bottom && point.1 <= visible.top, "turns {turns}: {point:?} inside the visible box");
+                    let back = frame.source_point(point.0, point.1).unwrap();
+                    assert!((back.0 - x).abs() < 1e-6 && (back.1 - y).abs() < 1e-6, "turns {turns}: ({x}, {y}) came back as {back:?}");
+                    for (dx, dy) in [(0.1, 0.0), (0.0, -0.2), (-0.15, 0.05)] {
+                        let (to_x, to_y) = (x + dx, y + dy);
+                        if !(0.0..=1.0).contains(&to_x) || !(0.0..=1.0).contains(&to_y) { continue; }
+                        let moved = frame.displayed_point(to_x, to_y).unwrap();
+                        let delta = frame.displayed_delta(dx, dy).unwrap();
+                        assert!((moved.0 - point.0 - delta.0).abs() < 1e-3 && (moved.1 - point.1 - delta.1).abs() < 1e-3, "turns {turns}: delta ({dx}, {dy}) is {delta:?}");
+                    }
+                } }
+            }
+        }
+    }
+
+    /// SM7 S5: non-finite or out-of-range input is an error, never a panic, and a result that would not fit an
+    /// f32 is an error rather than an infinity.
+    #[test]
+    fn page_frame_refuses_non_finite_out_of_range_and_overflowing_values() {
+        for visible in [
+            CropBox { left: f32::NAN, ..PAGE }, CropBox { right: f32::INFINITY, ..PAGE }, CropBox { right: PAGE.left, ..PAGE }, CropBox { top: PAGE.bottom - 1.0, ..PAGE },
+        ] { assert!(PageFrame::new(visible, 0).is_err(), "{visible:?}"); }
+        let frame = PageFrame::new(PAGE, 1).unwrap();
+        for (x, y) in [(f64::NAN, 0.5), (0.5, f64::INFINITY), (-0.01, 0.5), (0.5, 1.01), (f64::NEG_INFINITY, f64::NAN)] { assert!(frame.displayed_point(x, y).is_err(), "point ({x}, {y})"); }
+        for (dx, dy) in [(f64::NAN, 0.0), (0.0, f64::INFINITY), (1.01, 0.0), (0.0, -1.5)] { assert!(frame.displayed_delta(dx, dy).is_err(), "delta ({dx}, {dy})"); }
+        for (x, y) in [(f32::NAN, 0.0), (0.0, f32::INFINITY)] { assert!(frame.source_point(x, y).is_err()); }
+        let huge = PageFrame::new(CropBox { left: -3.0e38, bottom: -3.0e38, right: 3.0e38, top: 3.0e38 }, 0).unwrap();
+        assert!(huge.displayed_point(0.5, 0.5).is_ok(), "a point inside a huge box still fits");
+        assert!(huge.displayed_delta(1.0, 0.0).is_err() && huge.displayed_delta(0.0, -1.0).is_err(), "a move the width of a huge box does not fit an f32");
+    }
+
+    /// SM7 S5, against the engine: on pages with `/Rotate` 0, 90, 180 and 270 and an offset media box, every plan
+    /// turn, with and without a crop, `planned_frame` reads the expected turns, and the frame's mapping agrees with
+    /// PDFium's own `displayed_note_rects` and `displayed_crop`. Runs in a child process (PDFium is bound once).
+    #[test]
+    fn planned_frame_matches_the_engine_at_every_rotation_and_crop() {
+        const CHILD: &str = "SM3_PAGE_FRAME_CHILD";
+        const NAME: &str = "pdf_engine::tests::planned_frame_matches_the_engine_at_every_rotation_and_crop";
+        if std::env::var_os(CHILD).is_none() {
+            let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture", "--test-threads=1"]).env(CHILD, "1")).unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("page-frame-ok"), "child failed:\n{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        use lopdf::{dictionary, Document, Object};
+        let mut pdf = Document::with_version("1.7");
+        let pages = pdf.new_object_id();
+        let box_object = |b: CropBox| vec![Object::Real(b.left), Object::Real(b.bottom), Object::Real(b.right), Object::Real(b.top)];
+        let kids = [0, 90, 180, 270].map(|rotate| Object::Reference(pdf.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => box_object(PAGE), "Rotate" => rotate })));
+        pdf.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids.to_vec(), "Count" => 4 }));
+        let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        pdf.trailer.set("Root", catalog);
+        let mut bytes = Vec::new(); pdf.save_to(&mut bytes).unwrap();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let engine = InProcessEngine::bind(root.join("resources/pdfium/bin/pdfium.dll")).unwrap();
+        let document = engine.load_from_vec(bytes, None).unwrap();
+        let mut checked = 0;
+        for source in 0..4 {
+            for turns in 0..4 {
+                for (crop, visible) in [(None, PAGE), (Some(CROP), CROP)] {
+                    let spec = PageSpec { source, turns, crop, notes: Vec::new() };
+                    let frame = planned_frame(&document, &spec).unwrap();
+                    assert_eq!(i32::from(frame.turns()), (source as i32 + turns) % 4, "page {source} turns {turns} crop {crop:?}");
+                    assert_eq!(frame, PageFrame::new(visible, source as i32 + turns).unwrap());
+                    let inside = CropBox { left: visible.left + 13.0, bottom: visible.bottom + 29.0, right: visible.left + 101.0, top: visible.bottom + 77.0 };
+                    let shown = document.displayed_note_rects(&spec, &[inside]).unwrap().pop().flatten().unwrap();
+                    let (a, b) = (frame.source_point(inside.left, inside.bottom).unwrap(), frame.source_point(inside.right, inside.top).unwrap());
+                    let mapped = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
+                    let engine_rect = (shown.x, shown.y, shown.x + shown.width, shown.y + shown.height);
+                    for (ours, theirs) in [(mapped.0, engine_rect.0), (mapped.1, engine_rect.1), (mapped.2, engine_rect.2), (mapped.3, engine_rect.3)] { assert!((ours - theirs).abs() < 1e-5, "page {source} turns {turns} crop {crop:?}: {mapped:?} vs {engine_rect:?}"); }
+                    let request = crate::service::CropRect { x: 0.2, y: 0.3, width: 0.5, height: 0.4 };
+                    let crop_box = document.displayed_crop(&spec, request).unwrap();
+                    let corners = [(0.2, 0.3), (0.7, 0.7)].map(|(x, y)| frame.displayed_point(x, y).unwrap());
+                    let ours = (corners[0].0.min(corners[1].0), corners[0].1.min(corners[1].1), corners[0].0.max(corners[1].0), corners[0].1.max(corners[1].1));
+                    for (ours, theirs) in [(ours.0, crop_box.left), (ours.1, crop_box.bottom), (ours.2, crop_box.right), (ours.3, crop_box.top)] { assert!((ours - theirs).abs() < 1e-3, "page {source} turns {turns} crop {crop:?}: {ours} vs {theirs}"); }
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 32);
+        println!("page-frame-ok checked={checked}");
     }
 }

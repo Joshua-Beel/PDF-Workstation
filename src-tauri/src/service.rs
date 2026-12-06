@@ -1175,9 +1175,11 @@ impl PdfService {
                             let mut result = crate::comments::AnnotationList { document_id: id, revision, status: "supported", reason: None, annotations: Vec::new(), view_only: Vec::new(), view_only_truncated: 0 };
                             if let Some(survey) = session.view_only_annotations() {
                                 result.view_only_truncated = survey.truncated;
+                                let refused = session.comments_reason().map(|_| crate::annotation_shape_survey::DOCUMENT);
                                 for (index, spec) in session.plan.iter().enumerate() {
                                     for annotation in survey.pages.get(spec.source).into_iter().flatten() {
-                                        result.view_only.push(crate::comments::ViewOnlyInfo { page: index, annotation: annotation.clone() });
+                                        let shape = annotation.shape.as_ref().map(|access| crate::annotation_shape_survey::shape_view(access, refused, |rect| documents.get(&id).ok_or("Document is closed")?.displayed_note_rects(spec, &[rect]).map(|mut shown| shown.pop().flatten()))).transpose()?;
+                                        result.view_only.push(crate::comments::ViewOnlyInfo { page: index, annotation: annotation.clone(), shape });
                                     }
                                 }
                             }
@@ -3039,6 +3041,41 @@ mod tests {
         info = call(&service, |reply| Request::Comment(info.id, info.revision, CommentMutation::Create(0, marker, "Branch".into()), reply)).unwrap(); let next_id = call(&service, |reply| Request::Comments(info.id, info.revision, reply)).unwrap().notes[0].id.clone(); assert_ne!(next_id, id); assert!(!info.can_redo);
         assert!(call(&service, |reply| Request::Comment(info.id, info.revision, CommentMutation::Delete(id), reply)).is_err());
         call(&service, |reply| Request::Close(info.id, reply)).unwrap(); assert!(call(&service, |reply| Request::Comments(info.id, info.revision, reply)).is_err()); assert!(call(&service, |reply| Request::Comment(info.id, info.revision, CommentMutation::Delete(next_id), reply)).is_err());
+    }
+    /// P2-10 8a: the annotation list sends each foreign shape's object, its rectangle on the displayed page and the
+    /// two offers; other annotations carry no `shape`; a document that refuses commenting offers nothing (S6: the
+    /// list only decides what is offered).
+    #[test]
+    fn the_annotation_list_offers_foreign_shapes_with_their_object_and_displayed_rect() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")); let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll")); let folder = tempfile::tempdir().unwrap();
+        for signed in [false, true] {
+            let (mut pdf, id, _) = crate::annotation_shape_patch::tests::foreign_shape(crate::annotation_shapes::ShapeKind::Square, |_| {});
+            let page = pdf.get_pages()[&1];
+            let note = pdf.add_object(lopdf::dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => vec![40.into(), 60.into(), 70.into(), 90.into()] });
+            pdf.get_dictionary_mut(page).unwrap().set("Annots", vec![id.into(), note.into()]);
+            if signed { pdf.catalog_mut().unwrap().set("Perms", lopdf::dictionary! {}); }
+            let path = folder.path().join(format!("shape-offer-{signed}.pdf")); pdf.save(&path).unwrap();
+            let info = call(&service, |reply| Request::Open(path.clone(), reply)).unwrap();
+            let list = call(&service, |reply| Request::Annotations(info.id, 0, reply)).unwrap();
+            assert_eq!(list.status, if signed { "unsupported" } else { "supported" });
+            let json = serde_json::to_value(&list.view_only).unwrap();
+            let entries = json.as_array().unwrap();
+            assert_eq!(entries.len(), 2);
+            let square = entries.iter().find(|entry| entry["subtype"] == "Square").unwrap();
+            let text = entries.iter().find(|entry| entry["subtype"] == "Text").unwrap();
+            assert!(text.get("shape").is_none(), "only shapes carry it: {text}");
+            assert_eq!(square["shape"]["object"], serde_json::json!({ "number": id.0, "generation": id.1 }));
+            if signed {
+                for offer in ["move", "style"] { assert_eq!(square["shape"][offer], serde_json::json!({ "allowed": false, "reason": { "code": "document", "text": crate::annotation_shape_survey::DOCUMENT.text } })); }
+                assert!(square["shape"]["rect"].is_null());
+            } else {
+                for offer in ["move", "style"] { assert_eq!(square["shape"][offer], serde_json::json!({ "allowed": true, "reason": null })); }
+                let rect = &square["shape"]["rect"];
+                let expected = [100.0 / 612.0, (792.0 - 560.0) / 792.0, 100.0 / 612.0, 60.0 / 792.0];
+                for (key, value) in ["x", "y", "width", "height"].into_iter().zip(expected) { assert!((rect[key].as_f64().unwrap() - value).abs() < 1e-5, "{key}: {rect}"); }
+            }
+            call(&service, |reply| Request::Close(info.id, reply)).unwrap();
+        }
     }
     #[test]
     fn comments_signed_forms_tagging_refuse_while_foreign_and_altered_annotations_are_kept() {
