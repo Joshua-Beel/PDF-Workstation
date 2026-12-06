@@ -126,6 +126,33 @@ mod tests {
         assert!(recovery_root(Path::new("relative")).unwrap_err().contains("unavailable"));
     }
 
+    /// SM7 J1: the journal restates the editing model's limits (it is also compiled alone), so they must be the
+    /// same numbers. The model must refuse first; the journal refusing an edit the model allowed is a defect.
+    #[test]
+    fn journal_budget_equals_the_editing_model() {
+        use crate::{annotation_model as model, annotation_shapes as shapes, recovery_journal as journal};
+        assert_eq!(journal::MAX_APP_OBJECTS, model::MAX_NOTES);
+        assert_eq!(journal::MAX_DRAWING_STROKES, model::MAX_INK_STROKES);
+        assert_eq!(journal::MAX_DRAWING_POINTS, model::MAX_INK_POINTS);
+        assert_eq!(journal::MAX_COORDINATE, model::MAX_INK_COORDINATE);
+        assert_eq!(journal::MAX_WIDTH, model::MAX_INK_WIDTH);
+        assert_eq!(journal::MIN_DRAWING_WIDTH, model::MIN_APP_INK_WIDTH);
+        assert_eq!(journal::MAX_SHAPE_VERTICES, shapes::MAX_SHAPE_VERTICES);
+        assert_eq!(journal::MAX_DASH_ENTRIES, shapes::MAX_DASH_ENTRIES);
+        assert_eq!(journal::MAX_DASH_VALUE, shapes::MAX_DASH_VALUE);
+        assert_eq!(journal::MAX_COORDINATE, shapes::MAX_SHAPE_COORDINATE);
+        assert_eq!(journal::MAX_WIDTH, shapes::MAX_SHAPE_WIDTH);
+    }
+
+    /// SM7 J1, the shared per-document point budget. Fails today: the model allows 4 M Ink points per document,
+    /// the journal 2,097,152 drawing points plus shape vertices per record. SM3 lowers the model's cap in S2
+    /// (Joshua queue: recoverable drawing size) and un-ignores this; the 4,096-patch cap joins it in S3.
+    #[test]
+    #[ignore = "SM3 S2: the model's per-document Ink cap must come down to the journal's record budget"]
+    fn model_document_point_cap_fits_the_journal_record() {
+        assert!(crate::annotation_model::MAX_INK_DOCUMENT_POINTS <= crate::recovery_journal::MAX_RECORD_POINTS);
+    }
+
     #[test]
     fn restore_attempt_is_single_flight_and_drop_releases_it() {
         let commands = RecoveryCommands::default();

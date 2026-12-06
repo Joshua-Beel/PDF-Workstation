@@ -1912,7 +1912,7 @@ fn recovery_record(session: &EditSession, source: crate::recovery_journal::Sourc
             };
             Ok(crate::recovery_journal::RecoveryAnnotation { id: note.id.clone(), kind, rect: recovery_rect(note.rect), contents: note.contents.clone(), quads: note.quads.as_deref().unwrap_or(&[]).iter().copied().map(recovery_rect).collect(), created: note.created.clone(), modified: note.modified.clone() })
         }).collect::<Result<Vec<_>, String>>()?;
-        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations })
+        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, drawings: Vec::new(), shapes: Vec::new(), patches: Vec::new() })
     }).collect::<Result<Vec<_>, String>>()?;
     Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages } })
 }
@@ -1992,6 +1992,9 @@ fn restore_crop(rect: crate::recovery_journal::RecoveryRect) -> CropBox {
 }
 fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     if usize::try_from(record.source_pages).ok() != Some(session.plan.len()) { return Err("Recovery source page count changed.".into()); }
+    // Drawings, shapes and patches to other apps' objects are restored only once their wiring is merged and
+    // ruled (SM7 J6). Until then such a record refuses the whole restore and stays on disk; it is never ignored.
+    if record.edit_state.pages.iter().any(crate::recovery_journal::RecoveryPage::has_v4_content) { return Err("This recovery record holds drawings or shapes that this version of the app cannot restore yet. The record was kept.".into()); }
     let plan = record.edit_state.pages.iter().map(|page| {
         let notes = page.annotations.iter().map(|annotation| {
             let (kind, quads) = match annotation.kind {
@@ -5942,6 +5945,27 @@ mod tests {
         assert_eq!(size(clean.id),upright);
         let kept=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).unwrap();assert_eq!((kept.document.id,kept.document.revision,kept.current_page),(clean.id,edited.revision,1));assert_eq!((kept.document.pages[0].width,kept.document.pages[0].height),(edited.pages[0].width,edited.pages[0].height));
         let rotated=size(clean.id);assert_eq!(rotated.0,602);assert!(rotated.1<rotated.0,"page 1 after Keep must render rotated, got {rotated:?}");
+        call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
+    }
+
+    /// SM7 J6: a decodable record holding a patch to another app's object (or a drawing or shape) refuses Keep
+    /// and the explicit restore while that wiring is not merged; the session, the offer and the record are kept.
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn unwired_version_4_content_refuses_restore_and_keeps_the_record(){
+        use crate::recovery_journal::*;
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");std::fs::copy(manifest.join("resources/welcome.pdf"),&source_path).unwrap();
+        let identity=recovery_source_identity(&std::fs::read(&source_path).unwrap()).unwrap();
+        let patch=RecoveryPatch{number:5,generation:0,subtype:RecoveryPatchSubtype::Square,before:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},dx:4.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261205120000Z".into()};
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let pages=opened.pages.len() as u32;call(&service,|reply|Request::Close(opened.id,reply)).unwrap();
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,patches:vec![patch],..Default::default()}]}};
+        let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let before=std::fs::read(&path).unwrap();assert_eq!(u16::from_le_bytes([before[8],before[9]]),4);
+        let (tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let error=rx.blocking_recv().unwrap().err().unwrap();assert!(error.contains("cannot restore yet"),"{error}");
+        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_)}=>document,_=>panic!("a decodable active record is still offered")};
+        for _ in 0..2 { let error=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).err().unwrap();assert!(error.contains("cannot restore yet"),"{error}"); }
+        assert!(call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap().contains("Choose whether to keep"));
+        assert_eq!(std::fs::read(&path).unwrap(),before);
         call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
     }
 

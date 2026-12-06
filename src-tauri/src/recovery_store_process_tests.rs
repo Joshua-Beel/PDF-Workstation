@@ -101,6 +101,7 @@ fn record(seed: u8, generation: u64) -> RecoveryRecord {
                 turns: 0,
                 crop: None,
                 annotations: vec![],
+                ..Default::default()
             }],
         },
     }

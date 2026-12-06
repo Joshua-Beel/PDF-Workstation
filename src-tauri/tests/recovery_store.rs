@@ -47,6 +47,7 @@ fn record(generation: u64, revision: u64) -> RecoveryRecord {
                 turns: 0,
                 crop: None,
                 annotations: vec![],
+                ..Default::default()
             }],
         },
     }
