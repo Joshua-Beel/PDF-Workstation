@@ -12,6 +12,11 @@
 //! - S4: only the strict read and `style_refusal` look at the shape; no appearance stream is opened.
 //! - S6: nothing here authorizes an edit. A command takes an `AnnotationRef` as untrusted input and runs
 //!   `addressable` (plus its own membership check on the page) and the strict read again on a fresh source.
+//!
+//! P2-7c slice 1 (SM7 ruling K6 and K7, Addendum 1) gives other apps' drawings (`/Ink`) the same block through
+//! `ink_access`: S2 with `/Subtype /Ink`, `read_foreign_ink` as the strict read, `ink_style_refusal` as the style dry
+//! run, reasons from `INK_REASONS`, and a separate budget of `MAX_SURVEY_INK_POINTS`. No appearance stream is read.
+use crate::annotation_patch::{ink_style_refusal, read_foreign_ink};
 use crate::annotation_shape_patch::{read_foreign_shape, style_refusal};
 use crate::annotation_shapes::ShapeKind;
 use crate::annotations::{MAX_ENTRIES_PER_PAGE, MAX_ENTRIES_TOTAL};
@@ -22,6 +27,11 @@ use std::collections::{HashMap, HashSet};
 
 /// Array numbers the strict reads of one survey may convert: 131,072 vertices' worth (SM7 S3).
 pub const MAX_SURVEY_SHAPE_NUMBERS: usize = 2 * 131_072;
+
+/// Points the strict reads of other apps' drawings in one survey may convert (SM7 K6, Addendum 1 of 2026-12-06):
+/// about 3.4 times the largest total in one real work PDF (77,774), under the 2,097,152-point ceiling. A separate
+/// budget from the shapes' one, charged in numbers (two per point). Raising it needs a new census and SM7.
+pub const MAX_SURVEY_INK_POINTS: usize = 262_144;
 
 /// A fixed reason: `code` for a plain-words mapping later, `text` as the strict read words it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -39,10 +49,11 @@ pub const APP_OWNED: ShapeReason = reason("app_owned", "This annotation is one o
 pub const NOT_ON_PAGE: ShapeReason = reason("not_on_page", "This shape is not on that page.");
 pub const UNREADABLE: ShapeReason = reason("unreadable", "The app cannot read this shape's values.");
 pub const DOCUMENT: ShapeReason = reason("document", "Shapes in this PDF cannot be edited, because the app cannot comment on it.");
+pub const NOT_A_DRAWING: ShapeReason = reason("not_a_drawing", "This annotation is not a drawing (Ink).");
 
 /// The survey's own reasons, for the closed-set test.
 #[cfg(test)]
-pub const SURVEY_REASONS: &[ShapeReason] = &[INLINE, LISTED_MORE_THAN_ONCE, NOT_COUNTED, BUDGET, MISSING, NOT_A_SHAPE, APP_OWNED, NOT_ON_PAGE, UNREADABLE, DOCUMENT];
+pub const SURVEY_REASONS: &[ShapeReason] = &[INLINE, LISTED_MORE_THAN_ONCE, NOT_COUNTED, BUDGET, MISSING, NOT_A_SHAPE, APP_OWNED, NOT_ON_PAGE, UNREADABLE, DOCUMENT, NOT_A_DRAWING];
 
 /// Every message `read_foreign_shape`, `style_refusal` and the move check can give, with a code. The formatted ones
 /// are listed once per key of the constant lists they take their key from. A test reads `annotation_shape_patch.rs`
@@ -102,8 +113,54 @@ pub const STRICT_REASONS: &[ShapeReason] = &[
 
 const PATH_MOVE: &str = "This shape uses /Path, which the app does not move.";
 
+/// Every message the strict read of another app's drawing (`read_foreign_ink`, with `read_ink_list` and
+/// `validate_strokes`), `ink_style_refusal`, the move check and the restyle command can give, with a code (SM7 K7).
+/// A test reads `annotation_patch.rs` and those two functions in `annotation_model.rs` and fails if a message there
+/// is missing here.
+pub const INK_REASONS: &[ShapeReason] = &[
+    reason("ink_subtype", "Only drawings (Ink annotations) can be patched here."),
+    reason("ink_border_unreadable", "The drawing has an unreadable /Border."),
+    reason("ink_border_malformed", "The drawing has a malformed /Border."),
+    reason("ink_border_dash_malformed", "The drawing has a malformed /Border dash."),
+    reason("ink_not_a_number", "The drawing has a non-number where a number belongs."),
+    reason("ink_array_unreadable", "The drawing has an unreadable array."),
+    reason("ink_not_an_array", "The drawing has a non-array where an array belongs."),
+    reason("ink_border_style_unreadable", "The drawing has an unreadable border style."),
+    reason("ink_rect_missing", "The drawing has no /Rect."),
+    reason("ink_rect_invalid", "The drawing has an invalid /Rect."),
+    reason("ink_rect_empty", "The drawing has an empty /Rect."),
+    reason("ink_list_missing", "The drawing has no /InkList."),
+    reason("ink_stroke_colour_range", "The drawing has an out-of-range /C."),
+    reason("ink_width_range", "The drawing has an out-of-range /BS /W."),
+    reason("ink_opacity_range", "The drawing has an out-of-range /CA."),
+    reason("ink_list_unreadable", "The drawing has an unreadable stroke list."),
+    reason("ink_list_not_an_array", "The drawing stroke list is not an array."),
+    reason("ink_list_strokes", "A drawing needs 1 through 1,024 strokes."),
+    reason("ink_list_points", "A drawing is limited to 131,072 points."),
+    reason("ink_stroke_not_an_array", "A drawing stroke is not an array."),
+    reason("ink_stroke_odd", "A drawing stroke has an odd or empty coordinate list."),
+    reason("ink_stroke_not_a_number", "A drawing stroke has a non-number."),
+    reason("ink_stroke_empty", "A drawing stroke has no points."),
+    reason("ink_point_range", "A drawing has an invalid point."),
+    reason("ink_path_move", "This drawing uses /Path, which the app does not move."),
+    reason("ink_undrawn_be", "This drawing uses /BE, which the app cannot redraw, so its colour and width stay as they are."),
+    reason("ink_undrawn_path", "This drawing uses /Path, which the app cannot redraw, so its colour and width stay as they are."),
+    reason("ink_undrawn_bm", "This drawing uses /BM, which the app cannot redraw, so its colour and width stay as they are."),
+    reason("ink_undrawn_oc", "This drawing uses /OC, which the app cannot redraw, so its colour and width stay as they are."),
+    reason("ink_border_dashed", "This drawing has a dashed border, which the app cannot redraw."),
+    reason("ink_intent", "This drawing has an intent (/IT) whose look the app cannot reproduce, so its colour and width stay as they are."),
+    reason("ink_border_style", "This drawing has a non-solid border style, which the app cannot redraw."),
+    reason("ink_opacity_split", "This drawing has different stroke and fill opacity, which the app cannot redraw."),
+    reason("ink_no_colour", "This drawing has no colour to redraw it with."),
+    reason("ink_new_colour_range", "The new colour is out of range."),
+    reason("ink_new_width_range", "The new width is out of range."),
+    reason("ink_width_fit", "The wider stroke would not fit the drawing's rectangle, which this edit does not change."),
+];
+
+const INK_PATH_MOVE: &str = "This drawing uses /Path, which the app does not move.";
+
 /// The fixed reason for a strict-read or style message: the table entry with exactly that text, else `UNREADABLE`.
-pub fn reason_for(message: &str) -> ShapeReason { STRICT_REASONS.iter().find(|known| known.text == message).copied().unwrap_or(UNREADABLE) }
+pub fn reason_for(message: &str) -> ShapeReason { STRICT_REASONS.iter().chain(INK_REASONS).find(|known| known.text == message).copied().unwrap_or(UNREADABLE) }
 
 /// An annotation object as the frontend names it. Untrusted when it comes back (S6): a command resolves it again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -215,9 +272,18 @@ impl ReferenceCounts {
 /// S2 for one object, apart from which page it is on: a dictionary object at exactly `id` (no reference chain),
 /// one of the five shape subtypes, not one of the app's own, referenced exactly once.
 pub fn addressable(document: &Document, counts: &ReferenceCounts, id: ObjectId, app_owned: &HashSet<ObjectId>) -> Result<(), ShapeReason> {
+    addressable_as(document, counts, id, app_owned, |subtype| ShapeKind::from_subtype(subtype).is_some(), NOT_A_SHAPE)
+}
+
+/// S2 for another app's drawing (SM7 K7): as `addressable`, with `/Subtype /Ink` in place of the shape subtypes.
+pub fn addressable_ink(document: &Document, counts: &ReferenceCounts, id: ObjectId, app_owned: &HashSet<ObjectId>) -> Result<(), ShapeReason> {
+    addressable_as(document, counts, id, app_owned, |subtype| subtype == b"Ink", NOT_A_DRAWING)
+}
+
+fn addressable_as(document: &Document, counts: &ReferenceCounts, id: ObjectId, app_owned: &HashSet<ObjectId>, kind: impl Fn(&[u8]) -> bool, other: ShapeReason) -> Result<(), ShapeReason> {
     if app_owned.contains(&id) { return Err(APP_OWNED); }
     let Some(Object::Dictionary(annotation)) = document.objects.get(&id) else { return Err(MISSING) };
-    if annotation.get(b"Subtype").ok().and_then(|value| value.as_name().ok()).and_then(ShapeKind::from_subtype).is_none() { return Err(NOT_A_SHAPE); }
+    if !annotation.get(b"Subtype").ok().and_then(|value| value.as_name().ok()).is_some_and(kind) { return Err(other); }
     counts.once(id)
 }
 
@@ -226,6 +292,8 @@ pub fn addressable(document: &Document, counts: &ReferenceCounts, id: ObjectId, 
 pub struct ReadBudget { remaining: usize, exhausted: bool }
 impl Default for ReadBudget { fn default() -> Self { Self { remaining: MAX_SURVEY_SHAPE_NUMBERS, exhausted: false } } }
 impl ReadBudget {
+    /// The separate budget for other apps' drawings (K6): `MAX_SURVEY_INK_POINTS` points, as numbers.
+    pub fn ink() -> Self { Self { remaining: 2 * MAX_SURVEY_INK_POINTS, exhausted: false } }
     #[cfg(test)]
     pub fn with(remaining: usize) -> Self { Self { remaining, exhausted: false } }
     /// Takes `cost` from the budget, or spends it for good: once one read does not fit, no later one is made.
@@ -245,6 +313,36 @@ fn read_cost(document: &Document, annotation: &lopdf::Dictionary) -> usize {
     arrays.saturating_add(dash)
 }
 
+/// The numbers the strict read of a drawing could convert (K6): the length of `/InkList`, of each of its strokes,
+/// and of `/Rect`, `/C`, `/Border` and `/BS /D`, each found in constant time, shared arrays counted on every read.
+/// More than 1,024 strokes is refused before the strokes are walked, so working out the charge is bounded too.
+fn ink_read_cost(document: &Document, annotation: &lopdf::Dictionary) -> Result<usize, &'static str> {
+    fn array<'a>(document: &'a Document, value: &'a Object) -> Option<&'a Vec<Object>> { document.dereference(value).ok().and_then(|(_, value)| value.as_array().ok()) }
+    let length = |value: &Object| array(document, value).map_or(0, Vec::len);
+    let list = annotation.get(b"InkList").ok().and_then(|value| array(document, value)).map_or(&[][..], Vec::as_slice);
+    if list.len() > crate::annotation_model::MAX_INK_STROKES { return Err("A drawing needs 1 through 1,024 strokes."); }
+    let strokes = list.iter().map(length).fold(list.len(), usize::saturating_add);
+    let arrays = [b"Rect".as_slice(), b"C", b"Border"].iter().filter_map(|key| annotation.get(key).ok()).map(length).fold(0usize, usize::saturating_add);
+    let dash = annotation.get(b"BS").ok().and_then(|value| document.dereference(value).ok()).and_then(|(_, value)| value.as_dict().ok()).and_then(|style| style.get(b"D").ok()).and_then(|value| value.as_array().ok()).map_or(0, Vec::len);
+    Ok(strokes.saturating_add(arrays).saturating_add(dash))
+}
+
+/// What may be offered for another app's drawing behind `entry` (an `/Annots` entry), with `budget` the survey's
+/// Ink budget (K6, K7). A move needs the strict read and no `/Path`; a colour or width edit needs the strict read and
+/// `ink_style_refusal`. Whether a wider stroke fits is left to the command, which refuses it with a fixed reason.
+pub fn ink_access(document: &Document, entry: &Object, counts: &ReferenceCounts, app_owned: &HashSet<ObjectId>, budget: &mut ReadBudget) -> ShapeAccess {
+    let Object::Reference(id) = entry else { return ShapeAccess::refused(None, INLINE) };
+    let object = Some(AnnotationRef::from(*id));
+    if let Err(reason) = addressable_ink(document, counts, *id, app_owned) { return ShapeAccess::refused(object, reason); }
+    let Some(Object::Dictionary(annotation)) = document.objects.get(id) else { return ShapeAccess::refused(object, MISSING) };
+    let cost = match ink_read_cost(document, annotation) { Ok(cost) => cost, Err(message) => return ShapeAccess::refused(object, reason_for(message)) };
+    if !budget.take(cost) { return ShapeAccess::refused(object, BUDGET); }
+    let ink = match read_foreign_ink(document, annotation) { Ok(ink) => ink, Err(message) => return ShapeAccess::refused(object, reason_for(&message)) };
+    let moving = if annotation.has(b"Path") { Access::refused(reason_for(INK_PATH_MOVE)) } else { Access::ALLOWED };
+    let styling = match ink_style_refusal(document, annotation, &ink) { Ok(_) => Access::ALLOWED, Err(message) => Access::refused(reason_for(message)) };
+    ShapeAccess { object, rect: Some(ink.rect), moving, styling }
+}
+
 /// What may be offered for the listed shape behind `entry` (an `/Annots` entry). `app_owned` are the app's own
 /// annotation objects.
 pub fn shape_access(document: &Document, entry: &Object, counts: &ReferenceCounts, app_owned: &HashSet<ObjectId>, budget: &mut ReadBudget) -> ShapeAccess {
@@ -262,6 +360,8 @@ pub fn shape_access(document: &Document, entry: &Object, counts: &ReferenceCount
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::annotation_patch::tests::foreign_ink;
+    use crate::annotation_patch::{move_foreign_ink, restyle_foreign_ink};
     use crate::annotation_shape_patch::tests::foreign_shape;
     use crate::annotations::survey;
     use lopdf::{dictionary, Dictionary};
@@ -279,7 +379,7 @@ mod tests {
     }
 
     fn closed(access: &ShapeAccess) -> bool {
-        [access.moving.reason, access.styling.reason].into_iter().flatten().all(|reason| STRICT_REASONS.contains(&reason) || SURVEY_REASONS.contains(&reason))
+        [access.moving.reason, access.styling.reason].into_iter().flatten().all(|reason| STRICT_REASONS.contains(&reason) || INK_REASONS.contains(&reason) || SURVEY_REASONS.contains(&reason))
     }
 
     #[test]
@@ -344,7 +444,12 @@ mod tests {
         for (label, kind, extra, moves, styles) in cases {
             let (document, _, _) = foreign_shape(kind, extra);
             let found = shapes(&document);
-            if label == "not a shape" { assert!(found.is_empty(), "an Ink is not offered as a shape"); continue; }
+            if label == "not a shape" {
+                // P2-7c slice 1: an Ink is surveyed as a drawing, never as a shape; this one has no /InkList.
+                let [access] = found.as_slice() else { panic!("{label}: {found:?}") };
+                assert_eq!((access.moving.allowed, access.styling.allowed, access.moving.reason.map(|reason| reason.code)), (false, false, Some("ink_list_missing")), "{label}");
+                continue;
+            }
             let [access] = found.as_slice() else { panic!("{label}: {found:?}") };
             assert_eq!((access.moving.allowed, access.styling.allowed), (moves, styles), "{label}: {access:?}");
             assert!(closed(access), "{label}: {access:?}");
@@ -378,8 +483,36 @@ mod tests {
             }
         }
         let mut codes = HashSet::new();
-        assert!(STRICT_REASONS.iter().chain(SURVEY_REASONS).all(|reason| codes.insert(reason.code)), "codes are unique");
+        assert!(STRICT_REASONS.iter().chain(INK_REASONS).chain(SURVEY_REASONS).all(|reason| codes.insert(reason.code)), "codes are unique");
+        let mut texts = HashSet::new();
+        assert!(STRICT_REASONS.iter().chain(INK_REASONS).all(|reason| texts.insert(reason.text)), "texts are unique");
         assert_eq!(reason_for("The shape has an out-of-range /Secret."), UNREADABLE, "an unknown message never passes through");
+    }
+
+    /// SM7 K7: every message in `annotation_patch.rs` outside its tests, and in `read_ink_list` and
+    /// `validate_strokes` in `annotation_model.rs`, is in `INK_REASONS`, apart from the few only a patch can give.
+    #[test]
+    fn every_drawing_message_is_in_the_closed_table() {
+        let patch = include_str!("annotation_patch.rs");
+        let patch = &patch[..patch.find("pub(crate) mod tests").unwrap()];
+        let model = include_str!("annotation_model.rs");
+        let body = |start: &str| { let from = model.find(start).unwrap(); let rest = &model[from..]; &rest[..rest.find("\n}").unwrap()] };
+        let mut messages = Vec::new();
+        for code in [patch, body("pub fn read_ink_list"), body("pub fn validate_strokes")] {
+            for piece in code.split('"').skip(1).step_by(2) {
+                let message = ["The ", "This ", "Only ", "A drawing"].iter().any(|prefix| piece.starts_with(prefix));
+                if message && piece.ends_with('.') { messages.push(piece.to_owned()); }
+            }
+        }
+        assert!(messages.len() >= 40, "{messages:?}");
+        assert!(messages.iter().all(|message| !message.contains('{')), "no message is formatted: {messages:?}");
+        let patch_time = ["A drawing patch changed a key outside its allow-list. Nothing was changed.", "A drawing patch changed the border style beyond its width. Nothing was changed.", "The drawing is not an annotation dictionary.", "The move distance is invalid.", "The moved drawing would leave the allowed coordinate range.", "The annotation has an invalid date."];
+        for message in &messages {
+            if patch_time.contains(&message.as_str()) { continue; }
+            assert!(INK_REASONS.iter().any(|reason| reason.text == message), "missing from INK_REASONS: {message}");
+        }
+        for reason in INK_REASONS { assert!(messages.iter().any(|message| message == reason.text), "INK_REASONS has a message the code no longer gives: {}", reason.text); }
+        assert_eq!(reason_for("The drawing has an out-of-range /Secret."), UNREADABLE, "an unknown message never passes through");
     }
 
     /// SM7 S2: a shape is offered only through one indirect reference, counted across the whole document.
@@ -532,5 +665,186 @@ mod tests {
         document.get_dictionary_mut(page).unwrap().set("Annots", entries);
         assert_eq!(ReferenceCounts::of(&document).once(id), Err(NOT_COUNTED));
         assert_eq!(only(&document).styling.reason, Some(NOT_COUNTED));
+    }
+
+    const NOW: &str = "D:20261206120000Z";
+
+    fn first_entry(document: &Document) -> Object { document.get_dictionary(document.get_pages()[&1]).unwrap().get(b"Annots").unwrap().as_array().unwrap()[0].clone() }
+
+    /// P2-7c slice 1, SM7 K7: a plain drawing from another app is offered for both edits with its object and rect;
+    /// the census's real highlighters (`/IT /InkHighlight`) are move-only while `INTENT_BLENDS` is empty.
+    #[test]
+    fn a_plain_foreign_drawing_is_offered_for_both_edits_and_a_highlighter_for_a_move_only() {
+        let (document, id, _) = foreign_ink(|_| {});
+        let access = only(&document);
+        assert_eq!(access.object, Some(AnnotationRef::from(id)));
+        assert_eq!(access.rect, Some(CropBox { left: 100.0, bottom: 200.0, right: 200.0, top: 260.0 }));
+        assert_eq!((access.moving, access.styling), (Access::ALLOWED, Access::ALLOWED));
+        let (highlighter, _, _) = foreign_ink(|ink| ink.set("IT", "InkHighlight"));
+        let access = only(&highlighter);
+        assert!(access.moving.allowed);
+        assert_eq!(access.styling.reason.map(|reason| reason.code), Some("ink_intent"));
+        let (mut own, id, _) = foreign_ink(|_| {});
+        assert!(survey(&own, &HashSet::from([id])).pages[0].is_empty(), "the app's own drawing is listed separately");
+        let (entry, page) = (first_entry(&own), own.get_pages()[&1]);
+        own.get_dictionary_mut(page).unwrap().set("Annots", vec![entry.clone(), entry]);
+        assert_eq!(only(&own).moving.reason, Some(LISTED_MORE_THAN_ONCE));
+        let (mut inline, id, _) = foreign_ink(|_| {});
+        let (dictionary, page) = (inline.get_dictionary(id).unwrap().clone(), inline.get_pages()[&1]);
+        inline.get_dictionary_mut(page).unwrap().set("Annots", vec![Object::Dictionary(dictionary)]);
+        assert_eq!(only(&inline), ShapeAccess::refused(None, INLINE));
+        let (square, square_id, _) = foreign_shape(ShapeKind::Square, |_| {});
+        assert_eq!(addressable_ink(&square, &ReferenceCounts::of(&square), square_id, &HashSet::new()), Err(NOT_A_DRAWING));
+    }
+
+    /// SM7 K7 with S1: the 7g hostile drawings each get a reason from the closed table, and the dry run agrees with
+    /// the patch functions: an offer is made exactly when the move or a colour change succeeds, and a refusal names
+    /// the same message the patch gives.
+    #[test]
+    fn every_hostile_drawing_gets_a_closed_reason_and_the_dry_run_agrees_with_the_patch() {
+        type Extra = Box<dyn Fn(&mut Dictionary)>;
+        let set = |key: &'static str, value: Object| -> Extra { Box::new(move |ink: &mut Dictionary| ink.set(key, value.clone())) };
+        let stroke = |count: usize| Object::Array((0..count * 2).map(|index| Object::Real(110.0 + (index % 80) as f32)).collect());
+        let cases: Vec<(&str, Extra, bool, bool)> = vec![
+            ("plain", Box::new(|_: &mut Dictionary| {}), true, true),
+            ("/BE", set("BE", dictionary! { "S" => "C", "I" => 1 }.into()), true, false),
+            ("/Path", set("Path", vec![Object::Array(vec![1.into(), 2.into()])].into()), false, false),
+            ("/BM", set("BM", "Multiply".into()), true, false),
+            ("/OC", set("OC", dictionary! { "Type" => "OCG" }.into()), true, false),
+            ("dashed /BS", set("BS", dictionary! { "W" => 3, "S" => "D", "D" => vec![3.into()] }.into()), true, false),
+            ("bevelled /BS", set("BS", dictionary! { "W" => 3, "S" => "B" }.into()), true, false),
+            ("split opacity", set("ca", Object::Real(0.3)), true, false),
+            ("dashed legacy /Border", set("Border", vec![0.into(), 0.into(), 2.into(), Object::Array(vec![3.into(), 2.into()])].into()), true, false),
+            ("/IT InkHighlight", set("IT", "InkHighlight".into()), true, false),
+            ("/IT as a string", set("IT", Object::string_literal("not a name")), true, false),
+            ("empty /C", set("C", Vec::<Object>::new().into()), true, true),
+            ("/C with 2 components", set("C", vec![0.into(), 1.into()].into()), false, false),
+            ("/C above 1", set("C", vec![Object::Real(1.5), 0.into(), 0.into()].into()), false, false),
+            ("/BS /W negative", set("BS", dictionary! { "W" => -1, "S" => "S" }.into()), false, false),
+            ("/BS /W over 100", set("BS", dictionary! { "W" => 101, "S" => "S" }.into()), false, false),
+            ("/CA above 1", set("CA", Object::Real(1.5)), false, false),
+            ("odd stroke", set("InkList", vec![Object::Array(vec![1.into(), 2.into(), 3.into()])].into()), false, false),
+            ("empty /InkList", set("InkList", Vec::<Object>::new().into()), false, false),
+            ("stroke not an array", set("InkList", vec![Object::from(5)].into()), false, false),
+            ("/InkList not an array", set("InkList", 5.into()), false, false),
+            ("huge coordinate", set("InkList", vec![Object::Array(vec![Object::Real(3.0e7), 2.into()])].into()), false, false),
+            ("text in a stroke", set("InkList", vec![Object::Array(vec![Object::string_literal("secret"), 2.into()])].into()), false, false),
+            ("1,025 strokes", set("InkList", vec![stroke(1); 1_025].into()), false, false),
+            ("131,073 points", set("InkList", vec![stroke(131_073)].into()), false, false),
+            ("no /InkList", Box::new(|ink: &mut Dictionary| { ink.remove(b"InkList"); }), false, false),
+            ("no /Rect", Box::new(|ink: &mut Dictionary| { ink.remove(b"Rect"); }), false, false),
+            ("empty /Rect", set("Rect", vec![100.into(), 200.into(), 100.into(), 260.into()].into()), false, false),
+            ("/Rect with a name", set("Rect", vec![100.into(), 200.into(), Object::Name(b"x".to_vec()), 260.into()].into()), false, false),
+            ("malformed /Border", set("Border", vec![0.into(), Object::string_literal("v"), 1.into()].into()), false, false),
+            ("short /Border", set("Border", vec![0.into(), 0.into()].into()), false, false),
+            ("non-number /ca", set("ca", Object::string_literal("secret")), true, false),
+        ];
+        for (label, extra, moves, styles) in cases {
+            let (document, id, _) = foreign_ink(extra);
+            let found = shapes(&document);
+            let [access] = found.as_slice() else { panic!("{label}: {found:?}") };
+            assert_eq!((access.moving.allowed, access.styling.allowed), (moves, styles), "{label}: {access:?}");
+            assert_eq!(access.rect.is_some(), moves || styles || access.moving.reason.is_some_and(|reason| reason.code == "ink_path_move"), "{label}: the rect comes with a passing strict read");
+            assert!(closed(access), "{label}: {access:?}");
+            for reason in [access.moving.reason, access.styling.reason].into_iter().flatten() {
+                assert_ne!(reason, UNREADABLE, "{label}: the table should name this refusal");
+                assert!(!reason.text.contains("secret"), "{label}: no document text");
+            }
+            let mut moved = document.clone();
+            match move_foreign_ink(&mut moved, id, 1.0, 1.0, NOW) { Ok(()) => assert!(moves, "{label}: moved but not offered"), Err(message) => assert_eq!(Some(reason_for(&message)), access.moving.reason, "{label}: {message}") }
+            let mut restyled = document.clone();
+            match restyle_foreign_ink(&mut restyled, id, Some(&[0.0]), None, NOW) { Ok(()) => assert!(styles, "{label}: restyled but not offered"), Err(message) => assert_eq!(Some(reason_for(&message)), access.styling.reason, "{label}: {message}") }
+        }
+    }
+
+    /// SM7 K6 and Addendum 1: the Ink budget is its own, 262,144 points (524,288 numbers); a shared stroke array is
+    /// charged on every read, once per drawing that reads it, as the census counted; drawings past it are listed with
+    /// the fixed `BUDGET` reason and no rect, and a spent budget stays spent.
+    #[test]
+    fn the_ink_budget_is_separate_charged_per_read_like_the_census_and_stays_spent() {
+        assert_eq!(MAX_SURVEY_INK_POINTS, 262_144, "Addendum 1; raising it needs a new census and SM7");
+        assert_eq!(ReadBudget::ink().remaining, 524_288);
+        let (mut document, first, _) = foreign_ink(|_| {});
+        let points = 3_000;
+        let shared = document.add_object((0..points * 2).map(|index| Object::Real(110.0 + (index % 80) as f32 / 2.0 + if index % 2 == 1 { 100.0 } else { 0.0 })).collect::<Vec<_>>());
+        let template = document.get_dictionary(first).unwrap().clone();
+        let mut entries = Vec::new();
+        for _ in 0..100 {
+            let mut copy = template.clone();
+            copy.set("InkList", vec![Object::Reference(shared)]);
+            entries.push(Object::Reference(document.add_object(copy)));
+        }
+        let page = document.get_pages()[&1];
+        document.get_dictionary_mut(page).unwrap().set("Annots", entries);
+        let found = shapes(&document);
+        assert_eq!(found.len(), 100);
+        let per_read = 1 + points * 2 + 4 + 3;
+        let read = found.iter().filter(|access| access.moving.reason != Some(BUDGET)).count();
+        assert_eq!(read, 2 * MAX_SURVEY_INK_POINTS / per_read, "reads stop at the budget");
+        assert!(found[..read].iter().all(|access| access.moving.allowed && access.styling.allowed), "{:?}", found[0]);
+        assert!(read * points <= MAX_SURVEY_INK_POINTS, "the census way: {points} points for each drawing that reads the shared array");
+        assert!(found[read..].iter().all(|access| access.moving.reason == Some(BUDGET) && access.styling.reason == Some(BUDGET) && access.rect.is_none()));
+        // A shared indirect /InkList is charged on every read too.
+        let (mut two, first, _) = foreign_ink(|_| {});
+        let list = two.add_object(vec![Object::Array(vec![110.into(), 210.into(), 150.into(), 240.into()])]);
+        two.get_dictionary_mut(first).unwrap().set("InkList", list);
+        let mut copy = two.get_dictionary(first).unwrap().clone();
+        copy.set("NM", Object::string_literal("copy"));
+        let second = two.add_object(copy);
+        let page = two.get_pages()[&1];
+        two.get_dictionary_mut(page).unwrap().set("Annots", vec![Object::Reference(first), Object::Reference(second)]);
+        let counts = ReferenceCounts::of(&two);
+        let cost = 1 + 4 + 4 + 3;
+        let mut budget = ReadBudget::with(2 * cost - 1);
+        assert!(ink_access(&two, &Object::Reference(first), &counts, &HashSet::new(), &mut budget).moving.allowed);
+        assert_eq!(budget.remaining, cost - 1);
+        assert_eq!(ink_access(&two, &Object::Reference(second), &counts, &HashSet::new(), &mut budget).moving.reason, Some(BUDGET), "the second read is charged in full");
+        assert_eq!(ink_access(&two, &Object::Reference(first), &counts, &HashSet::new(), &mut ReadBudget::with(0)).moving.reason, Some(BUDGET));
+        // Spent for good: after a read that does not fit, a smaller one that would fit is still refused.
+        let (plain, id, _) = foreign_ink(|_| {});
+        let plain_counts = ReferenceCounts::of(&plain);
+        assert_eq!(ink_access(&two, &Object::Reference(first), &counts, &HashSet::new(), &mut ReadBudget::with(cost)).moving.reason, None, "an exact fit reads");
+        // The plain drawing costs 2 + 6 + 2 + 4 + 3 = 17 numbers and the larger one 1 + 40 + 4 + 3 = 48.
+        let mut spent = ReadBudget::with(20);
+        let (big, big_id, _) = foreign_ink(|ink| ink.set("InkList", vec![Object::Array((0..40).map(|index| Object::Real(110.0 + index as f32)).collect())]));
+        assert_eq!(ink_access(&big, &Object::Reference(big_id), &ReferenceCounts::of(&big), &HashSet::new(), &mut spent).moving.reason, Some(BUDGET));
+        assert_eq!(ink_access(&plain, &Object::Reference(id), &plain_counts, &HashSet::new(), &mut spent).moving.reason, Some(BUDGET), "the plain drawing would fit what is left");
+    }
+
+    /// K6: more than 1,024 strokes is refused before the strokes are walked or anything is charged.
+    #[test]
+    fn too_many_strokes_are_refused_before_any_charge() {
+        let (mut document, id, _) = foreign_ink(|_| {});
+        let huge = document.add_object((0..200_000).map(|_| Object::Real(120.0)).collect::<Vec<_>>());
+        document.get_dictionary_mut(id).unwrap().set("InkList", vec![Object::Reference(huge); 1_025]);
+        let mut budget = ReadBudget::ink();
+        let access = ink_access(&document, &first_entry(&document), &ReferenceCounts::of(&document), &HashSet::new(), &mut budget);
+        assert_eq!(access.moving.reason.map(|reason| reason.code), Some("ink_list_strokes"));
+        assert_eq!((budget.remaining, budget.exhausted), (2 * MAX_SURVEY_INK_POINTS, false), "nothing was charged");
+    }
+
+    /// K6: the two budgets are separate, so shapes that spend theirs leave drawings offered, and the reverse.
+    #[test]
+    fn shapes_and_drawings_spend_separate_budgets() {
+        let (mut document, polygon, _) = foreign_shape(ShapeKind::Polygon, |_| {});
+        let vertices = document.add_object((0..4_096 * 2).map(|index| Object::Real(110.0 + (index % 80) as f32)).collect::<Vec<_>>());
+        document.get_dictionary_mut(polygon).unwrap().set("Rect", vec![100.into(), 500.into(), 200.into(), 600.into()]);
+        let shape = document.get_dictionary(polygon).unwrap().clone();
+        let (ink_document, ink_id, _) = foreign_ink(|_| {});
+        let mut ink = ink_document.get_dictionary(ink_id).unwrap().clone();
+        ink.remove(b"AP");
+        ink.remove(b"AS");
+        let stroke = document.add_object((0..4_000 * 2).map(|index| Object::Real(120.0 + (index % 60) as f32)).collect::<Vec<_>>());
+        ink.set("InkList", vec![Object::Reference(stroke)]);
+        let mut entries = Vec::new();
+        for _ in 0..40 { let mut copy = shape.clone(); copy.set("Vertices", vertices); entries.push(Object::Reference(document.add_object(copy))); }
+        for _ in 0..40 { entries.push(Object::Reference(document.add_object(ink.clone()))); }
+        let page = document.get_pages()[&1];
+        document.get_dictionary_mut(page).unwrap().set("Annots", entries);
+        let found = shapes(&document);
+        assert_eq!(found.len(), 80);
+        let (shape_found, ink_found) = found.split_at(40);
+        assert!(shape_found.iter().any(|access| access.moving.reason == Some(BUDGET)), "the shapes spend their budget");
+        assert!(ink_found.iter().all(|access| access.moving.allowed), "every drawing still reads: {:?}", ink_found.iter().find(|access| !access.moving.allowed));
     }
 }
