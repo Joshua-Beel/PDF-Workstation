@@ -721,8 +721,8 @@ mod tests {
         assert!(huge.displayed_delta(1.0, 0.0).is_err() && huge.displayed_delta(0.0, -1.0).is_err(), "a move the width of a huge box does not fit an f32");
     }
 
-    /// SM7 S5, against the engine: on pages with `/Rotate` 0, 90, 180 and 270 and an offset media box, every plan
-    /// turn, with and without a crop, `planned_frame` reads the expected turns, and the frame's mapping agrees with
+    /// SM7 S5, against the engine: on pages with `/Rotate` 0, 90, 180 and 270 and an offset media box, and a
+    /// `/Rotate` 90 page whose own `/CropBox` differs from its `/MediaBox`, every plan turn, with and without a crop, `planned_frame` reads the expected turns, and the frame's mapping agrees with
     /// PDFium's own `displayed_note_rects` and `displayed_crop`. Runs in a child process (PDFium is bound once).
     #[test]
     fn planned_frame_matches_the_engine_at_every_rotation_and_crop() {
@@ -739,8 +739,12 @@ mod tests {
         let mut pdf = Document::with_version("1.7");
         let pages = pdf.new_object_id();
         let box_object = |b: CropBox| vec![Object::Real(b.left), Object::Real(b.bottom), Object::Real(b.right), Object::Real(b.top)];
-        let kids = [0, 90, 180, 270].map(|rotate| Object::Reference(pdf.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => box_object(PAGE), "Rotate" => rotate })));
-        pdf.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids.to_vec(), "Count" => 4 }));
+        let own_crop = CropBox { left: 25.0, bottom: 45.0, right: 280.0, top: 480.0 };
+        let mut kids = [0, 90, 180, 270].map(|rotate| Object::Reference(pdf.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => box_object(PAGE), "Rotate" => rotate }))).to_vec();
+        kids.push(Object::Reference(pdf.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => box_object(PAGE), "CropBox" => box_object(own_crop), "Rotate" => 90 })));
+        pdf.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 5 }));
+        let page_turns = [0, 1, 2, 3, 1];
+        let page_box = [PAGE, PAGE, PAGE, PAGE, own_crop];
         let catalog = pdf.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
         pdf.trailer.set("Root", catalog);
         let mut bytes = Vec::new(); pdf.save_to(&mut bytes).unwrap();
@@ -748,13 +752,13 @@ mod tests {
         let engine = InProcessEngine::bind(root.join("resources/pdfium/bin/pdfium.dll")).unwrap();
         let document = engine.load_from_vec(bytes, None).unwrap();
         let mut checked = 0;
-        for source in 0..4 {
+        for source in 0..5 {
             for turns in 0..4 {
-                for (crop, visible) in [(None, PAGE), (Some(CROP), CROP)] {
+                for (crop, visible) in [(None, page_box[source]), (Some(CROP), CROP)] {
                     let spec = PageSpec { source, turns, crop, notes: Vec::new() };
                     let frame = planned_frame(&document, &spec).unwrap();
-                    assert_eq!(i32::from(frame.turns()), (source as i32 + turns) % 4, "page {source} turns {turns} crop {crop:?}");
-                    assert_eq!(frame, PageFrame::new(visible, source as i32 + turns).unwrap());
+                    assert_eq!(i32::from(frame.turns()), (page_turns[source] + turns) % 4, "page {source} turns {turns} crop {crop:?}");
+                    assert_eq!(frame, PageFrame::new(visible, page_turns[source] + turns).unwrap(), "page {source} turns {turns} crop {crop:?}");
                     let inside = CropBox { left: visible.left + 13.0, bottom: visible.bottom + 29.0, right: visible.left + 101.0, top: visible.bottom + 77.0 };
                     let shown = document.displayed_note_rects(&spec, &[inside]).unwrap().pop().flatten().unwrap();
                     let (a, b) = (frame.source_point(inside.left, inside.bottom).unwrap(), frame.source_point(inside.right, inside.top).unwrap());
@@ -770,7 +774,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(checked, 32);
+        assert_eq!(checked, 40);
         println!("page-frame-ok checked={checked}");
     }
 }

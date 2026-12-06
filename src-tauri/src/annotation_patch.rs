@@ -363,13 +363,16 @@ pub(crate) mod tests {
         // SM7 K5 on the 7c wiring design.
         let unchanged = |document: &mut Document, id: ObjectId, color: Option<&[f32]>, width: Option<f32>, label: &str| {
             let (before, objects) = (format!("{:?}", get(document, id)), document.objects.len());
-            assert!(restyle_foreign_ink(document, id, color, width, NOW).is_err(), "{label}");
+            let Err(error) = restyle_foreign_ink(document, id, color, width, NOW) else { panic!("{label}: accepted") };
             assert_eq!((format!("{:?}", get(document, id)), document.objects.len()), (before, objects), "{label}: nothing changed and nothing added");
+            error.to_string()
         };
         let (mut document, id, _) = foreign_ink(|_| {});
-        unchanged(&mut document, id, Some(&[]), None, "an empty new colour");
-        unchanged(&mut document, id, Some(&[]), Some(2.0), "an empty new colour with a width");
-        for width in [0.0, 0.05, 0.099, 100.5, f32::INFINITY, -0.1] { unchanged(&mut document, id, None, Some(width), &format!("new width {width}")); }
+        assert_eq!(unchanged(&mut document, id, Some(&[]), None, "an empty new colour"), "The new colour is out of range.");
+        assert_eq!(unchanged(&mut document, id, Some(&[]), Some(2.0), "an empty new colour with a width"), "The new colour is out of range.");
+        for width in [0.0, 0.05, 0.099, 100.5, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -0.1] {
+            assert_eq!(unchanged(&mut document, id, None, Some(width), &format!("new width {width}")), "The new width is out of range.", "new width {width}");
+        }
         for width in [0.1, 20.0] {
             let (mut fresh, id, _) = foreign_ink(|_| {});
             restyle_foreign_ink(&mut fresh, id, None, Some(width), NOW).unwrap_or_else(|reason| panic!("new width {width}: {reason}"));
@@ -388,8 +391,7 @@ pub(crate) mod tests {
         // A drawing whose own /C is empty still reads, but only a new colour can restyle it.
         let (mut empty, id, _) = foreign_ink(|ink| ink.set("C", Vec::<Object>::new()));
         assert_eq!(read_foreign_ink(&empty, &get(&empty, id)).unwrap().color, Some(Vec::new()));
-        unchanged(&mut empty, id, None, Some(2.0), "a kept empty /C");
-        restyle_foreign_ink(&mut empty, id, Some(&[0.0]), Some(2.0), NOW).unwrap();
+        assert_eq!(unchanged(&mut empty, id, None, Some(2.0), "a kept empty /C"), "This drawing has no colour to redraw it with.");        restyle_foreign_ink(&mut empty, id, Some(&[0.0]), Some(2.0), NOW).unwrap();
         assert_eq!(read_foreign_ink(&empty, &get(&empty, id)).unwrap().color, Some(vec![0.0]));
     }
 

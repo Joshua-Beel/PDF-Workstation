@@ -138,15 +138,35 @@ impl ShapeAccess {
 #[derive(Clone, Debug, Serialize)]
 pub struct ShapeView { pub object: Option<AnnotationRef>, pub rect: Option<crate::annotation_model::DisplayRect>, #[serde(rename = "move")] pub moving: Access, #[serde(rename = "style")] pub styling: Access }
 
-/// The list form of `access`. `refused` is a document-level refusal the survey does not see (commenting refused),
-/// which refuses both offers. `display` maps the source `/Rect` to the displayed page; it is only asked when
-/// something is offered.
-pub fn shape_view(access: &ShapeAccess, refused: Option<ShapeReason>, display: impl FnOnce(CropBox) -> Result<Option<crate::annotation_model::DisplayRect>, String>) -> Result<ShapeView, String> {
+/// The list form of `access`, without its displayed rectangle, and the source `/Rect` to display when something is
+/// offered. `refused` is a document-level refusal the survey does not see (commenting refused), which refuses both
+/// offers.
+fn view_without_rect(access: &ShapeAccess, refused: Option<ShapeReason>) -> (ShapeView, Option<CropBox>) {
     let mut access = access.clone();
     if let Some(reason) = refused { access.refuse_all(reason); }
     let offered = access.moving.allowed || access.styling.allowed;
-    let rect = match access.rect { Some(rect) if offered => display(rect)?, _ => None };
-    Ok(ShapeView { object: access.object, rect, moving: access.moving, styling: access.styling })
+    (ShapeView { object: access.object, rect: None, moving: access.moving, styling: access.styling }, access.rect.filter(|_| offered))
+}
+
+/// The list form of one page's entries (`None` where an entry is not a shape). `display` maps every offered shape's
+/// source `/Rect` to the displayed page in one call, so a page is loaded once however many shapes it lists, and it
+/// is not called when nothing is offered. If it fails, or answers with the wrong count, the page's shapes are listed
+/// with no rectangle rather than failing the list.
+pub fn page_shape_views<'a>(accesses: impl IntoIterator<Item = Option<&'a ShapeAccess>>, refused: Option<ShapeReason>, display: impl FnOnce(&[CropBox]) -> Result<Vec<Option<crate::annotation_model::DisplayRect>>, String>) -> Vec<Option<ShapeView>> {
+    let mut wanted = Vec::new();
+    let mut views = accesses.into_iter().enumerate().map(|(index, access)| access.map(|access| {
+        let (view, rect) = view_without_rect(access, refused);
+        if let Some(rect) = rect { wanted.push((index, rect)); }
+        view
+    })).collect::<Vec<_>>();
+    if wanted.is_empty() { return views; }
+    let rects = wanted.iter().map(|(_, rect)| *rect).collect::<Vec<_>>();
+    let Ok(shown) = display(&rects) else { return views };
+    if shown.len() != wanted.len() { return views; }
+    for ((index, _), rect) in wanted.into_iter().zip(shown) {
+        if let Some(view) = views[index].as_mut() { view.rect = rect; }
+    }
+    views
 }
 
 /// How often each object is referenced from every page's `/Annots` (S2), counted once per document within the
@@ -457,6 +477,48 @@ mod tests {
         let entry = square.get_dictionary(square.get_pages()[&1]).unwrap().get(b"Annots").unwrap().as_array().unwrap()[0].clone();
         assert!(shape_access(&square, &entry, &counts, &HashSet::new(), &mut small).moving.allowed, "a square reads 4 + 3 + 3 numbers");
         assert_eq!(shape_access(&square, &entry, &counts, &HashSet::new(), &mut small).moving.reason, Some(BUDGET), "the budget is spent");
+    }
+
+    /// Code review 8a P2: a page's offered shapes are mapped in one call however many it lists, a mapping failure
+    /// lists them with no rectangle instead of failing the list, and nothing is mapped when nothing is offered.
+    #[test]
+    fn a_page_of_shapes_is_mapped_in_one_call_and_a_failure_leaves_rects_empty() {
+        let (document, _, _) = foreign_shape(ShapeKind::Square, |_| {});
+        let offered = only(&document);
+        let mut not_offered = offered.clone();
+        not_offered.refuse_all(BUDGET);
+        let accesses = (0..500).map(|index| if index % 5 == 4 { None } else if index % 5 == 3 { Some(&not_offered) } else { Some(&offered) }).collect::<Vec<_>>();
+        let shown = crate::annotation_model::DisplayRect { x: 0.1, y: 0.2, width: 0.3, height: 0.4 };
+        let mut calls = Vec::new();
+        let views = page_shape_views(accesses.iter().copied(), None, |rects| { calls.push(rects.len()); Ok(vec![Some(shown.clone()); rects.len()]) });
+        assert_eq!(calls, vec![300], "one call for the page's 300 offered shapes");
+        assert_eq!(views.len(), 500);
+        for (index, view) in views.iter().enumerate() {
+            match index % 5 { 4 => assert!(view.is_none()), 3 => assert!(view.as_ref().unwrap().rect.is_none()), _ => assert_eq!(format!("{:?}", view.as_ref().unwrap().rect), format!("{:?}", Some(&shown))) }
+        }
+        for failing in [Err("The point is outside the range the app can map.".to_owned()), Ok(vec![Some(shown.clone()); 299])] {
+            let views = page_shape_views(accesses.iter().copied(), None, |_| failing.clone());
+            assert_eq!(views.len(), 500);
+            assert!(views.iter().flatten().all(|view| view.rect.is_none()), "no rectangle, and the list still holds every shape");
+            assert_eq!(views.iter().flatten().filter(|view| view.moving.allowed && view.styling.allowed).count(), 300, "the offers are kept");
+        }
+        let views = page_shape_views(accesses.iter().copied(), Some(DOCUMENT), |_| panic!("nothing is offered, so nothing is mapped"));
+        assert!(views.iter().flatten().all(|view| view.rect.is_none() && view.moving.reason == Some(DOCUMENT) && view.styling.reason == Some(DOCUMENT)));
+    }
+
+    /// S3: once one read does not fit, the budget stays spent, so a later read that would fit what is left is still
+    /// refused.
+    #[test]
+    fn an_exhausted_budget_stays_exhausted() {
+        let entry_of = |document: &Document| document.get_dictionary(document.get_pages()[&1]).unwrap().get(b"Annots").unwrap().as_array().unwrap()[0].clone();
+        let (large, _, _) = foreign_shape(ShapeKind::Polygon, |shape| shape.set("Vertices", (0..40).map(|index| Object::Real(110.0 + index as f32)).collect::<Vec<_>>()));
+        let (square, _, _) = foreign_shape(ShapeKind::Square, |_| {});
+        let mut budget = ReadBudget::with(15);
+        assert_eq!(shape_access(&large, &entry_of(&large), &ReferenceCounts::of(&large), &HashSet::new(), &mut budget).moving.reason, Some(BUDGET), "40 vertex numbers do not fit 15");
+        let access = shape_access(&square, &entry_of(&square), &ReferenceCounts::of(&square), &HashSet::new(), &mut budget);
+        assert_eq!((access.moving.reason, access.styling.reason, access.rect), (Some(BUDGET), Some(BUDGET), None), "a square's 10 numbers would fit, but the budget is spent");
+        let mut fresh = ReadBudget::with(15);
+        assert!(shape_access(&square, &entry_of(&square), &ReferenceCounts::of(&square), &HashSet::new(), &mut fresh).moving.allowed, "the same square reads on a fresh budget of 15");
     }
 
     /// The counts are incomplete, and nothing is offered, when a page has more `/Annots` entries than the survey

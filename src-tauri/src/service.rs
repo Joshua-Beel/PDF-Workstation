@@ -1193,8 +1193,9 @@ impl PdfService {
                                 result.view_only_truncated = survey.truncated;
                                 let refused = session.comments_reason().map(|_| crate::annotation_shape_survey::DOCUMENT);
                                 for (index, spec) in session.plan.iter().enumerate() {
-                                    for annotation in survey.pages.get(spec.source).into_iter().flatten() {
-                                        let shape = annotation.shape.as_ref().map(|access| crate::annotation_shape_survey::shape_view(access, refused, |rect| documents.get(&id).ok_or("Document is closed")?.displayed_note_rects(spec, &[rect]).map(|mut shown| shown.pop().flatten()))).transpose()?;
+                                    let listed = survey.pages.get(spec.source).map_or(&[][..], Vec::as_slice);
+                                    let shapes = crate::annotation_shape_survey::page_shape_views(listed.iter().map(|annotation| annotation.shape.as_ref()), refused, |rects| documents.get(&id).ok_or("Document is closed")?.displayed_note_rects(spec, rects));
+                                    for (annotation, shape) in listed.iter().zip(shapes) {
                                         result.view_only.push(crate::comments::ViewOnlyInfo { page: index, annotation: annotation.clone(), shape });
                                     }
                                 }
