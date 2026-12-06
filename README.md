@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Recovery S0 follow-up: recovery data this version reads but can't restore is no longer offered, and Open Original or Discard can no longer overwrite it; the PDF opens for viewing only, as with a newer version's data.
 - Recovery S0: a PDF whose recovery data this version can't read now opens for viewing only, with editing turned off so the data is kept (notice wording is a placeholder for Joshua); setting the data aside is built but not yet offered.
 - Recovery journal v4 review fix: empty Ink strokes are refused while a record is read, and the canonical check no longer copies the record, so a hostile 32 MiB record stays under the 128 MiB memory budget.
 - Recovery journal v4 format (nothing writes it yet): drawings, shapes and patches to other apps' shapes and drawings can be recorded, with points stored bit-exact, bounded parsing and a 1M-iteration mutation check; a record holding them refuses restore until wired (SM5, S1; source and tests only).

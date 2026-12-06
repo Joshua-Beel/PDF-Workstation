@@ -353,6 +353,15 @@ fn set_aside_moves_only_unreadable_records_and_never_deletes() {
     write_recovery(&root, &unrestorable).unwrap();
     let held = fs::read(&path).unwrap();
     assert_eq!(u16::from_le_bytes([held[8], held[9]]), 4);
+    // It reads as unrestorable, not as an offer, and nothing replaces it: not a tombstone (Open Original,
+    // Discard), not a newer active record.
+    assert!(matches!(read_recovery_classified(&root, identity()).unwrap(), StoredRecovery::Unreadable(Unreadable::Unrestorable)));
+    let mut tombstone = record(2, 1);
+    tombstone.active = false;
+    tombstone.edit_state.pages.clear();
+    assert_eq!(write_recovery(&root, &tombstone).unwrap_err(), UNRESTORABLE_RECORD_NOTICE);
+    assert_eq!(write_recovery(&root, &record(2, 2)).unwrap_err(), UNRESTORABLE_RECORD_NOTICE);
+    assert_eq!(fs::read(&path).unwrap(), held);
     let fourth = set_aside_unreadable(&root, identity()).unwrap();
     assert!(fourth.ends_with(format!("{}.smacrec.4", "5a".repeat(32))));
     assert_eq!(fs::read(&fourth).unwrap(), held);

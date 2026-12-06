@@ -257,6 +257,9 @@ fn write_recovery_inner(root: &Path, record: &RecoveryRecord, published: &mut bo
     };
     if replacing {
         let current = decode_recovery(&read_bounded(&destination)?, record.source, None, 0)?;
+        // A record this build cannot restore is never replaced, by a tombstone or anything else, so Open
+        // Original, Discard and every other write path keep it (SM7 P3-1). Setting it aside is the only way out.
+        if !restorable_here(&current) { return Err(UNRESTORABLE_RECORD_NOTICE.into()); }
         if record.generation <= current.generation || (record.active && current.active && record.revision < current.revision) {
             return Err("Recovery record is stale.".into());
         }
@@ -307,9 +310,11 @@ pub fn read_recovery(
 
 /// Why a record on disk cannot be used (S0). `Newer`: its header names a version above this build's.
 /// `Damaged`: anything else (truncated, corrupt, malformed, wrong source, not a plain file, or too large for a
-/// version this build reads).
+/// version this build reads). `Unrestorable`: it decodes, but holds content this build cannot restore
+/// (`restorable_here`); it is handled at open exactly like a newer record, so it is never offered and never
+/// replaced by a tombstone (SM7 P3-1 on `38ad467`, closed on `b41e2fb`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Unreadable { Newer, Damaged }
+pub(crate) enum Unreadable { Newer, Damaged, Unrestorable }
 
 /// The record for a source as the open path sees it.
 #[derive(Debug)]
@@ -319,7 +324,7 @@ pub(crate) enum StoredRecovery { Missing, Readable(RecoveryRecord), Unreadable(U
 // the PDF opens for viewing only, with no recovery offer, and every edit is refused until the record is resolved.
 pub(crate) const NEWER_RECORD_NOTICE: &str = "This PDF has recovery data for unsaved edits that was made by a newer version of PDF Workstation. Open it in that version to recover those edits. Here the PDF opens for viewing only, and editing is turned off so the recovery data is kept.";
 pub(crate) const DAMAGED_RECORD_NOTICE: &str = "This PDF has recovery data for unsaved edits that can't be read. The PDF opens for viewing only, and editing is turned off so the recovery data is kept.";
-pub(crate) const UNRESTORABLE_RECORD_NOTICE: &str = "This PDF has recovery data for unsaved edits that was made by a newer version of PDF Workstation, and this version can't restore it. Open the PDF in that version to recover those edits. The recovery data was kept.";
+pub(crate) const UNRESTORABLE_RECORD_NOTICE: &str = "This PDF has recovery data for unsaved edits that was made by a newer version of PDF Workstation, and this version can't restore it. Open the PDF in that version to recover those edits. Here the PDF opens for viewing only, and editing is turned off so the recovery data is kept.";
 pub(crate) const STORAGE_BLOCKED_NOTICE: &str = "Recovery data that this version of PDF Workstation can't read is taking up the recovery storage, so edits can't be protected against a crash and are turned off. Open the PDF in the version that made that data, or contact support.";
 
 /// Whether this build can restore a record it decoded. Drawings, shapes and patches to other apps' objects are
@@ -330,7 +335,7 @@ pub(crate) fn restorable_here(record: &RecoveryRecord) -> bool {
 }
 
 pub(crate) fn unreadable_notice(kind: Unreadable) -> &'static str {
-    match kind { Unreadable::Newer => NEWER_RECORD_NOTICE, Unreadable::Damaged => DAMAGED_RECORD_NOTICE }
+    match kind { Unreadable::Newer => NEWER_RECORD_NOTICE, Unreadable::Damaged => DAMAGED_RECORD_NOTICE, Unreadable::Unrestorable => UNRESTORABLE_RECORD_NOTICE }
 }
 
 fn classify_prefix(prefix: &[u8]) -> Unreadable {
@@ -360,6 +365,7 @@ pub(crate) fn read_recovery_classified(root: &Path, source: SourceIdentity) -> R
     if metadata.len() > MAX_RECORD_BYTES { return Ok(StoredRecovery::Unreadable(classify_file(&path))); }
     let bytes = read_bounded(&path)?;
     Ok(match decode_recovery(&bytes, source, None, 0) {
+        Ok(record) if !restorable_here(&record) => StoredRecovery::Unreadable(Unreadable::Unrestorable),
         Ok(record) => StoredRecovery::Readable(record),
         Err(_) => StoredRecovery::Unreadable(classify_prefix(&bytes[..bytes.len().min(HEADER_BYTES)])),
     })
@@ -381,7 +387,6 @@ pub(crate) fn set_aside_unreadable(root: &Path, source: SourceIdentity) -> Resul
     match read_recovery_classified(root, source)? {
         StoredRecovery::Unreadable(_) => {}
         StoredRecovery::Missing => return Err("There is no recovery data to set aside.".into()),
-        StoredRecovery::Readable(record) if !restorable_here(&record) => {}
         StoredRecovery::Readable(_) => return Err("This recovery data can be read, so it is not set aside.".into()),
     }
     let name = record_name(source);

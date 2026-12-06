@@ -6014,8 +6014,10 @@ mod tests {
         call(&service,|reply|Request::Close(document.id,reply)).unwrap();
     }
 
-    /// SM7 J6: a decodable record holding a patch to another app's object (or a drawing or shape) refuses Keep
-    /// and the explicit restore while that wiring is not merged; the session, the offer and the record are kept.
+    /// SM7 J6 and P3-1: a decodable record holding a patch to another app's object (or a drawing or shape) is
+    /// refused by the explicit restore while that wiring is not merged. At open it is treated like a newer
+    /// build's record: no offer, every edit refused with the unrestorable notice, and Open Original, Discard and
+    /// Keep all leave it byte for byte.
     #[test]
     #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
     fn unwired_version_4_content_refuses_restore_and_keeps_the_record(){
@@ -6028,9 +6030,13 @@ mod tests {
         let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,patches:vec![patch],..Default::default()}]}};
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let before=std::fs::read(&path).unwrap();assert_eq!(u16::from_le_bytes([before[8],before[9]]),4);
         let (tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let error=rx.blocking_recv().unwrap().err().unwrap();assert_eq!(error,crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
-        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_)}=>document,_=>panic!("a decodable active record is still offered")};
-        for _ in 0..2 { let error=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).err().unwrap();assert_eq!(error,crate::recovery_store::UNRESTORABLE_RECORD_NOTICE); }
-        assert!(call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap().contains("Choose whether to keep"));
+        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:None}=>document,_=>panic!("an unrestorable record must not be offered")};
+        assert!(call(&service,|reply|Request::Render(clean.id,0,240,reply)).is_ok());
+        assert!(call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).is_err());
+        assert!(call(&service,|reply|Request::OpenOriginal(clean.id,clean.revision,reply)).is_err());
+        assert!(call(&service,|reply|Request::DiscardRecovery(clean.id,clean.revision,reply)).is_err());
+        assert_eq!(call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
+        assert_eq!(call(&service,|reply|Request::ResetCrops(clean.id,vec![0],0,reply)).err().unwrap(),crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
         assert_eq!(std::fs::read(&path).unwrap(),before);
         call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
     }
