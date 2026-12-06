@@ -2,6 +2,20 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Drawing survey, P2-7c slice 1, under SM7's 7c ruling K6 and K7 and its Addendum 1 (SM3; branch `sm3/annot-p2-7c-1` off `60083c5`; `annotation_shape_survey.rs`, `annotation_patch.rs`, `annotations.rs`). Read-only groundwork: no command, plan entry or UI uses it, so nothing is offered in the app yet.
+  - **Survey block for drawings:** each listed Ink annotation from another app now carries the same block as shapes (object, displayed rect, move and style offers with fixed reasons), sent as the existing `shape` field. S2 applies with `/Subtype /Ink` (`addressable_ink`). A move needs the strict read (`read_foreign_ink`) and no `/Path`. A colour or width edit also needs `ink_style_refusal`.
+  - **One style check for the survey and the patch:** `ink_style_refusal` is split out of the restyle and shared by it, returning fixed strings (undrawn keys, dashed or non-solid border, `/IT`, split opacity). The `/BE`, `/Path`, `/BM` and `/OC` messages are now one fixed string per key.
+  - **Not part of the style offer:** whether a wider stroke fits, and whether a drawing with an empty `/C` gets a new colour. Both depend on the values the user picks, and the restyle refuses them with fixed reasons.
+  - **Closed reasons:** `INK_REASONS` lists every message of the drawing strict read (including `read_ink_list` and `validate_strokes`), the style check, the move check and the restyle; anything else becomes `unreadable`. A source-scan test fails if a message is missing from the table, or if the table keeps one the code no longer gives.
+  - **Separate read budget:** `MAX_SURVEY_INK_POINTS` = 262,144 points (524,288 numbers) per survey, separate from the shapes' budget. The figure is from the real-file census (largest file 77,774 points; HQ log `sm3-p2-7c-k6-census-2026-12-06.md`). It is charged before each read from the lengths of `/InkList`, each stroke, `/Rect`, `/C`, `/Border` and `/BS /D`, with shared arrays charged on every read. More than 1,024 strokes is refused before the strokes are walked. Once spent, the budget stays spent, and later drawings get the fixed `budget` reason.
+  - **Tests:**
+    - a plain drawing is offered for both edits and a highlighter for a move only;
+    - 32 hostile drawings each get a closed reason, and each offer matches what `move_foreign_ink` and `restyle_foreign_ink` actually do, with the same message;
+    - the budget is charged per read the way the census counted, a shared `/InkList` is charged on every read, and a spent budget stays spent;
+    - too many strokes are refused before any charge;
+    - shapes and drawings spend separate budgets.
+  - **Small fix:** two statements that had been joined on one line in the K5 test are split (SM7 nit on `60083c5`).
+
 - Shape and drawing review fixes, from the code review of P2-10 8a and 7c K5 (SM3; branch `sm3/annot-review-fixes` off `241e911`; `annotation_shape_survey.rs`, `service.rs`, `pdf_engine.rs` (test), `annotation_patch.rs` (test)). Nothing is offered in the app yet.
   - **One page load per page (8a P2):** the annotation list asked the engine to map each of another app's shapes separately, one page load per shape, up to 16,384 per list and outside the survey's read budget, and one mapping error failed the whole list. The new `page_shape_views` maps every offered shape on a page in one call; if that call fails or answers with the wrong count, the page's shapes are listed with no rectangle (their offers unchanged) and the list continues. Nothing is mapped when nothing is offered. A test lists 500 entries and checks one call for its 300 offered shapes, the failure and wrong-count cases, and a document-level refusal.
   - **Exhausted budget (8a P3):** a test pins that once a read does not fit the survey budget, a later read that would fit what is left is still refused.

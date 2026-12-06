@@ -140,8 +140,13 @@ pub(crate) fn move_foreign_ink(document: &mut Document, id: ObjectId, dx: f32, d
 }
 
 /// Keys that change how a drawing looks in ways the app's generator does not draw (SM7 condition 2): a colour or
-/// width edit is refused when any is present.
-const UNDRAWN_KEYS: &[&[u8]] = &[b"BE", b"Path", b"BM", b"OC"];
+/// width edit is refused when any is present, each with its own fixed message (SM7 K7).
+const UNDRAWN_KEYS: &[(&[u8], &str)] = &[
+    (b"BE", "This drawing uses /BE, which the app cannot redraw, so its colour and width stay as they are."),
+    (b"Path", "This drawing uses /Path, which the app cannot redraw, so its colour and width stay as they are."),
+    (b"BM", "This drawing uses /BM, which the app cannot redraw, so its colour and width stay as they are."),
+    (b"OC", "This drawing uses /OC, which the app cannot redraw, so its colour and width stay as they are."),
+];
 
 /// Ink intents (`/IT`) whose look the generator reproduces, each with the blend its redrawn appearance uses; any
 /// other intent refuses a colour or width edit (code review P2 on 4e51eff). A drawing without `/IT` is redrawn
@@ -154,10 +159,31 @@ const INTENT_BLENDS: &[(&[u8], InkBlend)] = &[];
 pub(crate) const CANDIDATE_INTENT_BLENDS: &[(&[u8], InkBlend)] = &[(b"InkHighlight", InkBlend::Multiply)];
 
 /// The blend for a drawing's typed `/IT`: Normal when absent, the listed blend when listed, else refused.
-fn intent_blend(annotation: &Dictionary, intents: &[(&[u8], InkBlend)]) -> Result<InkBlend, String> {
+fn intent_blend(annotation: &Dictionary, intents: &[(&[u8], InkBlend)]) -> Result<InkBlend, &'static str> {
     let Ok(intent) = annotation.get(b"IT") else { return Ok(InkBlend::Normal) };
     intent.as_name().ok().and_then(|intent| intents.iter().find(|(listed, _)| *listed == intent)).map(|(_, blend)| *blend)
-        .ok_or_else(|| "This drawing has an intent (/IT) whose look the app cannot reproduce, so its colour and width stay as they are.".to_owned())
+        .ok_or("This drawing has an intent (/IT) whose look the app cannot reproduce, so its colour and width stay as they are.")
+}
+
+/// The colour and width refusals that do not depend on the new values (SM7 K7): an undrawn key, a dashed or
+/// non-solid border, an intent the app cannot redraw, or different stroke and fill opacity. `restyle` runs it, and
+/// the survey runs it as a dry run, so the two cannot disagree. `ink` is `annotation`'s strict read. On success it
+/// gives the blend the redrawn appearance uses. Every message is a fixed string.
+pub(crate) fn ink_style_refusal(document: &Document, annotation: &Dictionary, ink: &ForeignInk) -> Result<InkBlend, &'static str> {
+    ink_style_refusal_with(document, annotation, ink, INTENT_BLENDS)
+}
+
+fn ink_style_refusal_with(document: &Document, annotation: &Dictionary, ink: &ForeignInk, intents: &[(&[u8], InkBlend)]) -> Result<InkBlend, &'static str> {
+    if let Some((_, message)) = UNDRAWN_KEYS.iter().find(|(key, _)| annotation.has(key)) { return Err(message); }
+    let style = border_style(document, annotation).map_err(|_| "The drawing has an unreadable border style.")?;
+    if ink.dashed_border { return Err("This drawing has a dashed border, which the app cannot redraw."); }
+    let blend = intent_blend(annotation, intents)?;
+    if style.as_ref().and_then(|style| style.get(b"S").ok()).is_some_and(|value| value.as_name().ok() != Some(b"S")) { return Err("This drawing has a non-solid border style, which the app cannot redraw."); }
+    if let Ok(value) = annotation.get(b"ca") {
+        let fill = number(document, value).map_err(|_| "The drawing has a non-number where a number belongs.")?;
+        if (fill - ink.opacity).abs() > f32::EPSILON { return Err("This drawing has different stroke and fill opacity, which the app cannot redraw."); }
+    }
+    Ok(blend)
 }
 
 /// Changes the colour and/or width of another app's drawing (SM7 ruling (a)). `/AP` becomes exactly
@@ -181,12 +207,8 @@ fn restyle(document: &mut Document, id: ObjectId, color: Option<&[f32]>, width: 
     let before = annotation(document, id)?;
     let ink = read_foreign_ink(document, &before)?;
     if color.is_none() && width.is_none() { return Err("Nothing to change.".into()); }
-    if let Some(key) = UNDRAWN_KEYS.iter().find(|key| before.has(key)) { return Err(format!("This drawing uses /{}, which the app cannot redraw, so its colour and width stay as they are.", String::from_utf8_lossy(key))); }
+    let blend = ink_style_refusal_with(document, &before, &ink, intents)?;
     let style = border_style(document, &before)?;
-    if ink.dashed_border { return Err("This drawing has a dashed border, which the app cannot redraw.".into()); }
-    let blend = intent_blend(&before, intents)?;
-    if style.as_ref().and_then(|style| style.get(b"S").ok()).is_some_and(|value| value.as_name().ok() != Some(b"S")) { return Err("This drawing has a non-solid border style, which the app cannot redraw.".into()); }
-    if let Ok(value) = before.get(b"ca") { if (number(document, value)? - ink.opacity).abs() > f32::EPSILON { return Err("This drawing has different stroke and fill opacity, which the app cannot redraw.".into()); } }
     // SM7 K5: never an empty colour. `/C []` draws nothing in many viewers while the new appearance still strokes,
     // so a new colour needs 1, 3 or 4 components, and a kept `/C []` counts as no colour.
     let color = match color {
@@ -391,7 +413,8 @@ pub(crate) mod tests {
         // A drawing whose own /C is empty still reads, but only a new colour can restyle it.
         let (mut empty, id, _) = foreign_ink(|ink| ink.set("C", Vec::<Object>::new()));
         assert_eq!(read_foreign_ink(&empty, &get(&empty, id)).unwrap().color, Some(Vec::new()));
-        assert_eq!(unchanged(&mut empty, id, None, Some(2.0), "a kept empty /C"), "This drawing has no colour to redraw it with.");        restyle_foreign_ink(&mut empty, id, Some(&[0.0]), Some(2.0), NOW).unwrap();
+        assert_eq!(unchanged(&mut empty, id, None, Some(2.0), "a kept empty /C"), "This drawing has no colour to redraw it with.");
+        restyle_foreign_ink(&mut empty, id, Some(&[0.0]), Some(2.0), NOW).unwrap();
         assert_eq!(read_foreign_ink(&empty, &get(&empty, id)).unwrap().color, Some(vec![0.0]));
     }
 

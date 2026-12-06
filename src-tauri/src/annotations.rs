@@ -35,8 +35,9 @@ pub struct Surveyed {
     pub modified: Option<String>,
     /// Has `/IRT`: a reply to another annotation.
     pub reply: bool,
-    /// For a Square, Circle, Line, Polygon or PolyLine: what the app may offer for it (P2-10 8a). Sent to the
-    /// frontend by the annotation list, mapped to the displayed page there, not with these fields.
+    /// For a Square, Circle, Line, Polygon or PolyLine (P2-10 8a), or an Ink drawing (P2-7c slice 1): what the app
+    /// may offer for it. Sent to the frontend by the annotation list, mapped to the displayed page there, not with
+    /// these fields.
     #[serde(skip)]
     pub shape: Option<crate::annotation_shape_survey::ShapeAccess>,
 }
@@ -119,11 +120,13 @@ fn date(document: &Document, dict: &Dictionary, cache: &mut Decoded) -> Option<S
 
 /// The survey of every page, in `get_pages` order, leaving out the annotation objects in `skip` (the app's
 /// own editable annotations, listed separately). Bounded by the limits above; never fails. Each listed shape also
-/// gets `shape_access` (P2-10 8a): the object counts are taken once per survey and the strict reads share one budget.
+/// gets `shape_access` (P2-10 8a), and each listed drawing (`/Ink`) gets `ink_access` (P2-7c slice 1): the object
+/// counts are taken once per survey, the shapes' strict reads share one budget and the drawings' another.
 pub fn survey(document: &Document, skip: &std::collections::HashSet<lopdf::ObjectId>) -> Survey {
     let mut result = Survey::default();
     let counts = crate::annotation_shape_survey::ReferenceCounts::of(document);
     let mut shape_budget = crate::annotation_shape_survey::ReadBudget::default();
+    let mut ink_budget = crate::annotation_shape_survey::ReadBudget::ink();
     let (mut listed, mut text_bytes, mut examined) = (0usize, 0usize, 0usize);
     let (mut seen_arrays, mut seen_annotations) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     let mut cache = Decoded::new();
@@ -157,7 +160,10 @@ pub fn survey(document: &Document, skip: &std::collections::HashSet<lopdf::Objec
             let (author, subject) = (within_budget(b"T", MAX_LABEL_CHARS, false), within_budget(b"Subj", MAX_LABEL_CHARS, false));
             let contents = within_budget(b"Contents", MAX_CONTENTS_CHARS, true);
             let modified = date(document, dict, &mut cache);
-            let shape = subtype_name.as_deref().and_then(crate::annotation_shapes::ShapeKind::from_subtype).map(|_| crate::annotation_shape_survey::shape_access(document, entry, &counts, skip, &mut shape_budget));
+            let shape = match subtype_name.as_deref() {
+                Some(b"Ink") => Some(crate::annotation_shape_survey::ink_access(document, entry, &counts, skip, &mut ink_budget)),
+                subtype => subtype.and_then(crate::annotation_shapes::ShapeKind::from_subtype).map(|_| crate::annotation_shape_survey::shape_access(document, entry, &counts, skip, &mut shape_budget)),
+            };
             page_list.push(Surveyed {
                 subtype,
                 author,
