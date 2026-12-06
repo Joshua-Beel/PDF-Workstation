@@ -505,6 +505,18 @@ pub(crate) mod tests {
             assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (before, objects), "{label}: nothing changed and nothing added");
             assert!(move_foreign_freetext(&mut document, id, 1.0, 1.0, NOW).is_ok(), "{label}: still moves");
         }
+        let (document, id, _) = foreign_freetext(|freetext, _| freetext.set("RC", Object::string_literal(rc("<p>Hello world</p>"))));
+        assert!(read_foreign_freetext(&document, &get(&document, id)).unwrap().edit.is_ok(), "the same /RC as a string passes the gate");
+        let (mut document, id, _) = foreign_freetext(|_, _| ());
+        let stream = document.add_object(Stream::new(dictionary! {}, rc("<p>Hello world</p>").into_bytes()));
+        document.get_object_mut(id).unwrap().as_dict_mut().unwrap().set("RC", stream);
+        let read = read_foreign_freetext(&document, &get(&document, id)).unwrap();
+        assert!(read.edit.is_err(), "T6 /RC as a stream object: move-only");
+        let (before, objects) = (format!("{:?}", get(&document, id)), document.objects.len());
+        assert!(restyle(&mut document, id, &red_text(), NOW).is_err(), "stream /RC: style edit");
+        assert!(retext(&mut document, id, "New", NOW).is_err(), "stream /RC: text edit");
+        assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (before, objects), "stream /RC: nothing changed and nothing added");
+        assert!(move_foreign_freetext(&mut document, id, 1.0, 1.0, NOW).is_ok(), "stream /RC: still moves");
     }
 
     #[test]

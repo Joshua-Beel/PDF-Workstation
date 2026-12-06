@@ -17,6 +17,18 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **P2:** the shapes render check now draws a fresh in-memory build of the fixture, not the committed `shapes.pdf`. Before, a change to the generator could not fail it. The fixture test now also requires the committed file to equal a fresh build byte for byte, so a generator change forces a fixture refresh.
   - **Mutation check:** every Line, Polygon and PolyLine point was shifted by 1.5 pt in the generator. Both tests then failed: the render check found 657 pixels differing away from the line's ends, where at most 1% of ink is allowed, and the byte comparison failed. The shift was then reverted.
   - **P3:** a Square or Circle must now differ from PDFium's own appearance on at most 5% of its ink pixels. Measured: 0% and 2.5%.
+- P2-8 3b code-review fixes (SM3; branch `sm3/annot-p2-8` on `1ec9ad2`; `annotation_rich_text.rs`, `annotation_freetext_patch.rs`; source and tests, not wired). The review of `1f4dc2c..1ec9ad2` was APPROVE WITH NITS.
+  - **P2, alignment gate:** a paragraph whose `/RC` sets no `text-align` (not on `p`, not on `body`) passed the gate for any `/Q`. It now counts as left, CSS's initial value, so it passes only for `/Q 0`. The gate test covers left, centre and right on an unaligned body.
+  - **P3-1, step bound:** `STEP_FACTOR` is now 4 (was 8), the ruling's `4 x len + 64`. The worst cases measure at most 3.35 steps per byte. A release fuzz at factor 4 passed 20,000,000 iterations: seeds `0x1`, `0x2fa9c3d7e5b1`, `0x9e3779b97f4a7c15` and `0xc0ffee5eed0bad`, 5,000,000 each, about 191 s in all.
+  - **P3-2, refusals are counted too:** `parse_rich_text_counted` now returns its step count with a refusal as well as with a parse. The fuzz asserts the bound before it looks at the result.
+
+    New worst cases: 8 KiB of plain ASCII text (2.02 steps per byte) and 8 KiB of 2-byte UTF-8 (2.02). Each worst case is also run unclosed, so it refuses as malformed at full length, and that refusal is held to the same bound. The gate's steps are checked on each worst case.
+  - **P3-3:** `xfa:APIVersion="a&amp;b"` and `"a&lt;b"` must refuse as a value.
+  - **P3-4:** a FreeText whose `/RC` is a stream object, holding text that passes the gate as a string, is move-only. Style and text edits refuse and change nothing; a move still works. `RcRefusal::Stream` stays unused: the read refuses a non-string `/RC` before the tokenizer.
+  - **Mutation proofs:** each mutation was applied alone, the `annotation_rich_text` tests were run, and the file was restored byte-exact (SHA-256 checked).
+    - The old `is_some_and` alignment check fails `the_gate_needs_every_condition` ("no text-align is not centred").
+    - Adding `at * at` steps on the unclosed-body refusal fails both `steps_stay_linear_on_the_worst_cases` and `rich_text_fuzz`.
+    - Dropping `b'&'` from `quoted()` fails `attribute_rows`.
 - P2-8 3b, the rich-text (`/RC`) tokenizer, gate and writer (SM3; branch `sm3/annot-p2-8` on `b0292d4`; new `annotation_rich_text.rs`, `annotation_freetext_patch.rs`, `main.rs`, `annotation_lockdown_tests.rs`; source and tests, not wired). Built to SM7's 3b ruling.
   - **Tokenizer:** a hand-written, fail-closed reader for a small XHTML subset, with no new dependency. It accepts:
     - an optional XML declaration at offset 0;

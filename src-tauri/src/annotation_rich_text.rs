@@ -44,7 +44,7 @@ pub const MAX_RC_ENTITY: usize = 10;
 pub const MAX_RC_PARAGRAPHS: usize = 256;
 pub const MAX_RC_FAMILY_NAMES: usize = 8;
 /// The linear bound every pass is held to: `steps <= STEP_FACTOR * input bytes + STEP_SLACK`.
-pub const STEP_FACTOR: usize = 8;
+pub const STEP_FACTOR: usize = 4;
 pub const STEP_SLACK: usize = 64;
 
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
@@ -189,7 +189,7 @@ impl<'a> Parser<'a> {
         Ok(value)
     }
 
-    fn parse(mut self) -> Result<(RichText, usize), RcRefusal> {
+    fn parse(&mut self) -> Result<RichText, RcRefusal> {
         if self.input.len() > MAX_RC_BYTES { return Err(RcRefusal::TooLong); }
         if self.starts(b"<?xml") { self.declaration()?; }
         loop {
@@ -200,7 +200,7 @@ impl<'a> Parser<'a> {
             }
         }
         if self.root != Root::Closed { return Err(RcRefusal::Malformed); }
-        Ok((RichText { paragraphs: self.paragraphs }, self.steps))
+        Ok(RichText { paragraphs: std::mem::take(&mut self.paragraphs) })
     }
 
     /// `<?xml version="1.0" [encoding="UTF-8" | "UTF-16"]?>`, only at offset 0.
@@ -462,13 +462,15 @@ fn apply_style(value: &str, frame: &mut Frame) -> Result<usize, RcRefusal> {
     Ok(steps)
 }
 
-/// Parses decoded `/RC` text with the step count (see the module notes).
-pub(crate) fn parse_rich_text_counted(input: &str) -> Result<(RichText, usize), RcRefusal> {
-    Parser { input, at: 0, steps: 0, stack: [EMPTY_FRAME; MAX_RC_DEPTH], depth: 0, elements: 0, runs: 0, root: Root::Before, paragraphs: Vec::new() }.parse()
+/// Parses decoded `/RC` text, with the steps taken whether it parses or refuses (see the module notes).
+pub(crate) fn parse_rich_text_counted(input: &str) -> (Result<RichText, RcRefusal>, usize) {
+    let mut parser = Parser { input, at: 0, steps: 0, stack: [EMPTY_FRAME; MAX_RC_DEPTH], depth: 0, elements: 0, runs: 0, root: Root::Before, paragraphs: Vec::new() };
+    let result = parser.parse();
+    (result, parser.steps)
 }
 
 /// Parses decoded `/RC` text into typed runs, or refuses (see the module notes).
-pub(crate) fn parse_rich_text(input: &str) -> Result<RichText, RcRefusal> { parse_rich_text_counted(input).map(|(rich, _)| rich) }
+pub(crate) fn parse_rich_text(input: &str) -> Result<RichText, RcRefusal> { parse_rich_text_counted(input).0 }
 
 /// The standard font a family, weight and slant name; `None` for `Family::Other`.
 fn standard_font(family: Family, bold: bool, italic: bool) -> Option<StandardFont> {
@@ -503,8 +505,8 @@ fn colour_bytes(colour: &[f32]) -> Option<[u8; 3]> {
 
 fn rc_align(align: Align) -> RcAlign { match align { Align::Left => RcAlign::Left, Align::Centre => RcAlign::Center, Align::Right => RcAlign::Right } }
 
-/// The T6 gate with its step count: one uniform style equal to the typed `/DA` and `/Q`, no decoration, and text
-/// equal to `contents` (paragraphs joined with LF). One pass over the runs and one over the text, so linear.
+/// The T6 gate with its step count: one uniform style equal to the typed `/DA` and `/Q` (a paragraph with no
+/// `text-align` is left-aligned, CSS's initial value), no decoration, and text equal to `contents` (paragraphs joined with LF). One pass over the runs and one over the text, so linear.
 pub(crate) fn rc_gate_counted(rich: &RichText, da: &DefaultAppearance, q: Align, contents: &str) -> (bool, usize) {
     let mut steps = 0usize;
     let Some(style) = rich.paragraphs.iter().flat_map(|paragraph| paragraph.runs.first()).map(|run| run.style).next() else { return (false, 1) };
@@ -517,7 +519,7 @@ pub(crate) fn rc_gate_counted(rich: &RichText, da: &DefaultAppearance, q: Align,
     let mut at = 0usize;
     for (index, paragraph) in rich.paragraphs.iter().enumerate() {
         steps += 1;
-        if paragraph.align.is_some_and(|value| value != align) { return (false, steps); }
+        if paragraph.align.unwrap_or(RcAlign::Left) != align { return (false, steps); }
         if index > 0 {
             if contents.get(at) != Some(&b'\n') { return (false, steps); }
             at += 1;
@@ -570,7 +572,8 @@ pub(crate) fn write_rich_text_counted(text: &str, da: &DefaultAppearance, q: Ali
     }
     out.push_str("</body>");
     if out.len() > MAX_RC_BYTES { return Err(RcRefusal::TooLong); }
-    let (parsed, parse_steps) = parse_rich_text_counted(&out)?;
+    let (parsed, parse_steps) = parse_rich_text_counted(&out);
+    let parsed = parsed?;
     let (passes, gate_steps) = rc_gate_counted(&parsed, da, q, text);
     steps += out.len() + parse_steps + gate_steps;
     if !passes { return Err(RcRefusal::NotUniform); }
@@ -590,8 +593,9 @@ pub(crate) fn fuzz_one(bytes: &[u8]) {
     let first = parse_rich_text_counted(&text);
     let second = parse_rich_text_counted(&text);
     assert_eq!(first, second, "parsing is deterministic");
-    let (rich, steps) = match first { Ok(result) => result, Err(refusal) => { assert_ne!(refusal, RcRefusal::NotUniform); return; } };
-    assert!(steps <= STEP_FACTOR * text.len() + STEP_SLACK, "{steps} steps for {} bytes", text.len());
+    let (first, steps) = first;
+    assert!(steps <= STEP_FACTOR * text.len() + STEP_SLACK, "{steps} steps for {} bytes, refused or not", text.len());
+    let rich = match first { Ok(rich) => rich, Err(refusal) => { assert_ne!(refusal, RcRefusal::NotUniform); return; } };
     assert!(rich.paragraphs.len() <= MAX_RC_PARAGRAPHS);
     let runs: Vec<&RichRun> = rich.paragraphs.iter().flat_map(|paragraph| &paragraph.runs).collect();
     assert!(runs.len() <= MAX_RC_RUNS);
@@ -708,6 +712,8 @@ mod tests {
             ("xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:svg=\"http://www.w3.org/2000/svg\"", RcRefusal::Attribute),
             ("xmlns=\"http://www.w3.org/1999/xhtml\" xfa:contentType=\"text/html\"", RcRefusal::Attribute), ("xmlns=\"http://www.w3.org/1999/xhtml\" xsi:schemaLocation=\"x\"", RcRefusal::Attribute),
             ("xmlns=\"http://www.w3.org/1999/xhtml\" xml:base=\"x\"", RcRefusal::Attribute),
+            ("xmlns=\"http://www.w3.org/1999/xhtml\" xfa:APIVersion=\"a&amp;b\"", RcRefusal::Value),
+            ("xmlns=\"http://www.w3.org/1999/xhtml\" xfa:APIVersion=\"a&lt;b\"", RcRefusal::Value),
             (format!("xmlns=\"http://www.w3.org/1999/xhtml\" xfa:APIVersion=\"{}\"", "a".repeat(MAX_RC_API_VERSION + 1)).as_str(), RcRefusal::Value),
             (format!("xmlns=\"http://www.w3.org/1999/xhtml\" xfa:spec=\"{}\"", "1".repeat(MAX_RC_SPEC + 1)).as_str(), RcRefusal::Value),
             (format!("xmlns=\"http://www.w3.org/1999/xhtml\" {}=\"x\"", "a".repeat(MAX_RC_ATTRIBUTE_NAME + 1)).as_str(), RcRefusal::Attribute),
@@ -843,11 +849,24 @@ mod tests {
         let entities = format!("<p>{}</p>", "&#x20ac;".repeat(900));
         let style = format!("<p>{}</p>", "<span style=\"font-family:'a',b,c,d,e,f,g,h;color:#000;font-size:1.5pt\">x</span>".repeat(80));
         let runs = format!("<p>{}</p>", "<b>x</b><i>y</i>".repeat(128));
-        for inner in [elements, deep, entities, style, runs] {
+        let room = MAX_RC_BYTES - rc("<p></p>").len();
+        let ascii = format!("<p>{}</p>", "x".repeat(room));
+        let two_byte = format!("<p>{}</p>", "\u{e9}".repeat(room / 2));
+        for inner in [elements, deep, entities, style, runs, ascii, two_byte] {
             let input = rc(&inner);
-            let (_, steps) = parse_rich_text_counted(&input).unwrap_or_else(|refusal| panic!("{refusal:?} at {} bytes", input.len()));
+            assert!(input.len() <= MAX_RC_BYTES);
+            let (parsed, steps) = parse_rich_text_counted(&input);
+            let rich = parsed.unwrap_or_else(|refusal| panic!("{refusal:?} at {} bytes", input.len()));
             eprintln!("worst case: {steps} steps for {} bytes ({:.2} per byte)", input.len(), steps as f64 / input.len() as f64);
             assert!(steps <= STEP_FACTOR * input.len() + STEP_SLACK, "{steps} steps for {} bytes", input.len());
+            let contents: String = rich.paragraphs.iter().map(|paragraph| paragraph.runs.iter().map(|run| run.text.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n");
+            let (_, gate_steps) = rc_gate_counted(&rich, &helv(), Align::Left, &contents);
+            assert!(gate_steps <= STEP_FACTOR * input.len() + STEP_SLACK, "gate: {gate_steps} steps for {} bytes", input.len());
+            let unclosed = &input[..input.len() - "</body>".len()];
+            let (refused, steps) = parse_rich_text_counted(unclosed);
+            assert_eq!(refused, Err(RcRefusal::Malformed), "refusal path at {} bytes", unclosed.len());
+            eprintln!("worst case refused: {steps} steps for {} bytes ({:.2} per byte)", unclosed.len(), steps as f64 / unclosed.len() as f64);
+            assert!(steps <= STEP_FACTOR * unclosed.len() + STEP_SLACK, "refused: {steps} steps for {} bytes", unclosed.len());
         }
     }
 
@@ -868,6 +887,11 @@ mod tests {
         assert!(!rc_uniform_matches(&one("<p><span style=\"text-decoration:underline\">Hi</span></p>"), &helv(), Align::Left, "Hi"), "decoration");
         assert!(!rc_uniform_matches(&good, &helv(), Align::Centre, "Hi"), "alignment");
         assert!(!rc_uniform_matches(&one("<p style=\"text-align:justify\">Hi</p>"), &helv(), Align::Left, "Hi"), "justify");
+        let unaligned = parse_rich_text("<body xmlns=\"http://www.w3.org/1999/xhtml\" style=\"font-family:Helvetica;font-size:12pt;color:#000\"><p>Hi</p></body>").unwrap();
+        assert_eq!(unaligned.paragraphs[0].align, None);
+        assert!(rc_uniform_matches(&unaligned, &helv(), Align::Left, "Hi"), "no text-align is left");
+        assert!(!rc_uniform_matches(&unaligned, &helv(), Align::Centre, "Hi"), "no text-align is not centred");
+        assert!(!rc_uniform_matches(&unaligned, &helv(), Align::Right, "Hi"), "no text-align is not right");
         assert!(!rc_uniform_matches(&good, &helv(), Align::Left, "Ho"), "text");
         assert!(!rc_uniform_matches(&good, &helv(), Align::Left, "Hi\n"), "trailing line");
         assert!(!rc_uniform_matches(&good, &helv(), Align::Left, "H"), "short text");
