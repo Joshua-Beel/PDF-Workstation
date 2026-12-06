@@ -1,4 +1,4 @@
-use crate::recovery_journal::{decode_recovery, encode_recovery, RecoveryRecord, SourceIdentity};
+use crate::recovery_journal::{decode_recovery, encode_recovery, header_version, RecoveryRecord, SourceIdentity, HEADER_BYTES, NEWEST_VERSION};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -23,6 +23,8 @@ pub(crate) const MAX_PERSISTENT_RECORDS: usize = 512;
 pub(crate) const MAX_PERSISTENT_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 4096;
 const WRITER_LOCK_NAME: &str = ".smacrec-writer.lock";
+/// Where an unreadable record is moved when the user sets it aside (S0, SM7 J11). Never deleted.
+pub(crate) const QUARANTINE_DIR: &str = "quarantine";
 const REPARSE_POINT: u32 = 0x400;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 static WRITER: OnceLock<Mutex<()>> = OnceLock::new();
@@ -65,6 +67,14 @@ pub(crate) fn admit_persistent(root: &Path, destination: &Path, candidate_bytes:
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
         if !is_record_name(&name) { continue; }
         let path = entry.path();
+        // A record over the size limit is not this build's to read: classify it from its header and fail closed
+        // with a notice, rather than the generic "unsafe" (SM7 J9). Every document's journaling stays blocked
+        // until it is gone, because the store cannot account for it within its budget.
+        if let Ok(metadata) = fs::symlink_metadata(&path) {
+            if metadata.is_file() && metadata.file_attributes() & REPARSE_POINT == 0 && metadata.len() > MAX_RECORD_BYTES {
+                return Err(STORAGE_BLOCKED_NOTICE.into());
+            }
+        }
         ensure_plain_file(&path)?;
         let file = OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(&path).map_err(|_| "Recovery record could not be opened.")?;
         let metadata = file.metadata().map_err(|_| "Recovery record is unsafe.")?;
@@ -73,11 +83,38 @@ pub(crate) fn admit_persistent(root: &Path, destination: &Path, candidate_bytes:
         bytes = bytes.checked_add(metadata.len()).ok_or("Recovery storage limit was reached.")?;
         if path == destination { replaced_bytes = Some(metadata.len()); }
     }
+    // Records set aside in `quarantine\` still take space, so they count against the same totals (SM7 J9).
+    let quarantine = root.join(QUARANTINE_DIR);
+    match fs::symlink_metadata(&quarantine) {
+        Ok(metadata) if !metadata.is_dir() || metadata.file_attributes() & REPARSE_POINT != 0 => return Err("Recovery quarantine is unsafe.".into()),
+        Ok(_) => {
+            for entry in fs::read_dir(&quarantine).map_err(|_| "Recovery quarantine is unavailable.")? {
+                entries = entries.checked_add(1).ok_or("Recovery directory entry limit was reached.")?;
+                if entries > MAX_DIRECTORY_ENTRIES { return Err("Recovery directory entry limit was reached.".into()); }
+                let path = entry.map_err(|_| "Recovery quarantine is unavailable.")?.path();
+                let len = plain_file_len(&path).ok_or("Recovery quarantine is unsafe.")?;
+                records = records.checked_add(1).ok_or("Recovery storage limit was reached.")?;
+                bytes = bytes.checked_add(len).ok_or("Recovery storage limit was reached.")?;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("Recovery quarantine is unavailable.".into()),
+    }
     if records > MAX_PERSISTENT_RECORDS || bytes > MAX_PERSISTENT_BYTES { return Err("Recovery storage limit was reached.".into()); }
     let projected_records = records.checked_add(usize::from(replaced_bytes.is_none())).ok_or("Recovery storage limit was reached.")?;
     let projected_bytes = bytes.checked_sub(replaced_bytes.unwrap_or(0)).and_then(|value| value.checked_add(candidate_bytes)).ok_or("Recovery storage limit was reached.")?;
     if projected_records > MAX_PERSISTENT_RECORDS || projected_bytes > MAX_PERSISTENT_BYTES { return Err("Recovery storage limit was reached.".into()); }
     Ok(())
+}
+
+/// The length of a plain file (not a directory, link or other reparse point), checked on the path and again on an
+/// open handle that does not follow reparse points. No size limit: the caller counts it.
+fn plain_file_len(path: &Path) -> Option<u64> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 { return None; }
+    let file = OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    (metadata.is_file() && metadata.file_attributes() & REPARSE_POINT == 0).then(|| metadata.len())
 }
 
 fn ensure_plain_directory(root: &Path) -> Result<(), String> {
@@ -220,6 +257,9 @@ fn write_recovery_inner(root: &Path, record: &RecoveryRecord, published: &mut bo
     };
     if replacing {
         let current = decode_recovery(&read_bounded(&destination)?, record.source, None, 0)?;
+        // A record this build cannot restore is never replaced, by a tombstone or anything else, so Open
+        // Original, Discard and every other write path keep it (SM7 P3-1). Setting it aside is the only way out.
+        if !restorable_here(&current) { return Err(UNRESTORABLE_RECORD_NOTICE.into()); }
         if record.generation <= current.generation || (record.active && current.active && record.revision < current.revision) {
             return Err("Recovery record is stale.".into());
         }
@@ -266,6 +306,113 @@ pub fn read_recovery(
     }
     let bytes = read_bounded(&path)?;
     decode_recovery(&bytes, source, prior_generation, minimum_revision).map(Some)
+}
+
+/// Why a record on disk cannot be used (S0). `Newer`: its header names a version above this build's.
+/// `Damaged`: anything else (truncated, corrupt, malformed, wrong source, not a plain file, or too large for a
+/// version this build reads). `Unrestorable`: it decodes, but holds content this build cannot restore
+/// (`restorable_here`); it is handled at open exactly like a newer record, so it is never offered and never
+/// replaced by a tombstone (SM7 P3-1 on `38ad467`, closed on `b41e2fb`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Unreadable { Newer, Damaged, Unrestorable }
+
+/// The record for a source as the open path sees it.
+#[derive(Debug)]
+pub(crate) enum StoredRecovery { Missing, Readable(RecoveryRecord), Unreadable(Unreadable) }
+
+// PLACEHOLDER wording, for Joshua (queue item 169 and SM7's flagged item 1). The behaviour is the safe default:
+// the PDF opens for viewing only, with no recovery offer, and every edit is refused until the record is resolved.
+pub(crate) const NEWER_RECORD_NOTICE: &str = "This PDF has recovery data for unsaved edits that was made by a newer version of PDF Workstation. Open it in that version to recover those edits. Here the PDF opens for viewing only, and editing is turned off so the recovery data is kept.";
+pub(crate) const DAMAGED_RECORD_NOTICE: &str = "This PDF has recovery data for unsaved edits that can't be read. The PDF opens for viewing only, and editing is turned off so the recovery data is kept.";
+pub(crate) const UNRESTORABLE_RECORD_NOTICE: &str = "This PDF has recovery data for unsaved edits that was made by a newer version of PDF Workstation, and this version can't restore it. Open the PDF in that version to recover those edits. Here the PDF opens for viewing only, and editing is turned off so the recovery data is kept.";
+pub(crate) const STORAGE_BLOCKED_NOTICE: &str = "Recovery data that this version of PDF Workstation can't read is taking up the recovery storage, so edits can't be protected against a crash and are turned off. Open the PDF in the version that made that data, or contact support.";
+
+/// Whether this build can restore a record it decoded. Drawings, shapes and patches to other apps' objects are
+/// restored only once their wiring is merged and ruled (SM7 J6); SM3's S2/S3 narrow this as they land. A record
+/// that fails it is refused whole and kept, never ignored, and may be set aside like an unreadable one (SM7 P3-1).
+pub(crate) fn restorable_here(record: &RecoveryRecord) -> bool {
+    !record.edit_state.pages.iter().any(crate::recovery_journal::RecoveryPage::has_v4_content)
+}
+
+pub(crate) fn unreadable_notice(kind: Unreadable) -> &'static str {
+    match kind { Unreadable::Newer => NEWER_RECORD_NOTICE, Unreadable::Damaged => DAMAGED_RECORD_NOTICE, Unreadable::Unrestorable => UNRESTORABLE_RECORD_NOTICE }
+}
+
+fn classify_prefix(prefix: &[u8]) -> Unreadable {
+    match header_version(prefix) { Some(version) if version > NEWEST_VERSION => Unreadable::Newer, _ => Unreadable::Damaged }
+}
+
+/// Classifies a record from at most its 78-byte header (SM7 J10), so an oversized record is never loaded.
+fn classify_file(path: &Path) -> Unreadable {
+    let Some(_) = plain_file_len(path) else { return Unreadable::Damaged };
+    let Ok(file) = OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(path) else { return Unreadable::Damaged };
+    let mut header = Vec::with_capacity(HEADER_BYTES);
+    if file.take(HEADER_BYTES as u64).read_to_end(&mut header).is_err() { return Unreadable::Damaged; }
+    classify_prefix(&header)
+}
+
+/// The record for `source`, with a decode failure reported as `Unreadable` instead of an error, so the caller can
+/// still open the PDF (S0). Directory and I/O problems stay errors, as in `read_recovery`.
+pub(crate) fn read_recovery_classified(root: &Path, source: SourceIdentity) -> Result<StoredRecovery, String> {
+    ensure_plain_directory(root)?;
+    let path = root.join(record_name(source));
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(StoredRecovery::Missing),
+        Err(_) => return Err("Recovery record is unavailable.".into()),
+    };
+    if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 { return Ok(StoredRecovery::Unreadable(Unreadable::Damaged)); }
+    if metadata.len() > MAX_RECORD_BYTES { return Ok(StoredRecovery::Unreadable(classify_file(&path))); }
+    let bytes = read_bounded(&path)?;
+    Ok(match decode_recovery(&bytes, source, None, 0) {
+        Ok(record) if !restorable_here(&record) => StoredRecovery::Unreadable(Unreadable::Unrestorable),
+        Ok(record) => StoredRecovery::Readable(record),
+        Err(_) => StoredRecovery::Unreadable(classify_prefix(&bytes[..bytes.len().min(HEADER_BYTES)])),
+    })
+}
+
+/// SEAM, not wired to any command or UI: sets an unreadable record, or a readable one this build cannot restore
+/// (`restorable_here`, SM7 P3-1 on `38ad467`), aside so the PDF can be edited again. It waits
+/// on Joshua's ruling (queue item 169) on whether the user may do this. Under the writer locks, it moves the record
+/// with `MoveFileExW(WRITE_THROUGH)` and no replace into `quarantine\`, under the record's own name plus a counter
+/// chosen by the app, never anything from the record's contents. It never deletes. A missing record, or a readable
+/// one this build can restore, is refused; so is a record that is not a plain file. On any failure the record stays
+/// where it was (SM7 J11).
+#[allow(dead_code, reason = "S0 seam: wired once Joshua rules on setting aside unreadable recovery data (queue item 169)")]
+pub(crate) fn set_aside_unreadable(root: &Path, source: SourceIdentity) -> Result<PathBuf, String> {
+    let _guard = writer().lock().map_err(|_| "Recovery writer is unavailable.")?;
+    ensure_plain_directory(root)?;
+    let _process_guard = acquire_writer_lock(root)?;
+    ensure_plain_directory(root)?;
+    match read_recovery_classified(root, source)? {
+        StoredRecovery::Unreadable(_) => {}
+        StoredRecovery::Missing => return Err("There is no recovery data to set aside.".into()),
+        StoredRecovery::Readable(_) => return Err("This recovery data can be read, so it is not set aside.".into()),
+    }
+    let name = record_name(source);
+    let path = root.join(&name);
+    plain_file_len(&path).ok_or("Recovery record is unsafe.")?;
+    let quarantine = root.join(QUARANTINE_DIR);
+    match fs::symlink_metadata(&quarantine) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&quarantine).map_err(|_| "Recovery quarantine could not be created.")?,
+        Err(_) => return Err("Recovery quarantine is unavailable.".into()),
+    }
+    ensure_plain_directory(&quarantine).map_err(|_| "Recovery quarantine is unsafe.")?;
+    let held = fs::read_dir(&quarantine).map_err(|_| "Recovery quarantine is unavailable.")?.take(MAX_DIRECTORY_ENTRIES + 1).count();
+    if held >= MAX_DIRECTORY_ENTRIES { return Err("Recovery quarantine is full.".into()); }
+    for counter in 1..=MAX_DIRECTORY_ENTRIES {
+        let target = quarantine.join(format!("{name}.{counter}"));
+        match fs::symlink_metadata(&target) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                publish(&path, &target, false)?;
+                return Ok(target);
+            }
+            Err(_) => return Err("Recovery quarantine is unavailable.".into()),
+            Ok(_) => continue,
+        }
+    }
+    Err("Recovery quarantine is full.".into())
 }
 
 #[cfg(test)]

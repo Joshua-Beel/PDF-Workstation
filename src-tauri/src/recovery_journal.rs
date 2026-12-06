@@ -10,7 +10,10 @@ const MAGIC: &[u8; 8] = b"SMACREC\0";
 /// content (`record_version`): 2 for plain page edits and numbered notes, 3 when an annotation carries dates or a
 /// UUID ID, 4 when a page holds an app drawing, an app shape or a patch to another app's object.
 const VERSION: u16 = 4;
-const HEADER_BYTES: usize = 78;
+/// The newest record version this build reads; a record stamped higher was written by a newer build.
+pub const NEWEST_VERSION: u16 = VERSION;
+/// The fixed header every version shares: magic, version, generation, revision, page, page count, source, length.
+pub const HEADER_BYTES: usize = 78;
 const DIGEST_BYTES: usize = 32;
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PAGES: usize = 65_536;
@@ -483,6 +486,12 @@ impl std::io::Write for CanonicalWriter<'_> {
         }
     }
     fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+/// The version stamped in a record's first bytes, or `None` when they do not start with the record magic. Reads
+/// only the first 10 bytes, so a caller can classify an unreadable record from its header alone (SM7 J10).
+pub fn header_version(prefix: &[u8]) -> Option<u16> {
+    (prefix.len() >= 10 && &prefix[..8] == MAGIC).then(|| u16::from_le_bytes([prefix[8], prefix[9]]))
 }
 
 fn take<const N: usize>(bytes: &[u8], offset: &mut usize) -> Result<[u8; N], String> {
