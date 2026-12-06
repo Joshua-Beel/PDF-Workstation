@@ -172,8 +172,10 @@ pub(crate) fn read_foreign_shape(document: &Document, annotation: &Dictionary) -
 
 /// Why a style edit is refused, if it is (C2, F1, F2, F4): an undrawn key, a leader line or caption on a Line, an
 /// intent outside `SHAPE_INTENTS`, a `/Rotate` other than a direct 0, an Apple Preview key, a `/ca` that differs
-/// from `/CA`, or a border the generator does not draw. `/DA`, `/DS` and unknown keys refuse nothing (F3).
-fn style_refusal(document: &Document, annotation: &Dictionary, foreign: &ForeignShape) -> Result<Option<String>, String> {
+/// from `/CA`, or a border the generator does not draw. `/DA`, `/DS` and unknown keys refuse nothing (F3). The survey
+/// (`annotation_shape_survey`) calls it too, and maps each message to a fixed reason, so a new message here needs an
+/// entry in its `STRICT_REASONS` (a test there checks).
+pub(crate) fn style_refusal(document: &Document, annotation: &Dictionary, foreign: &ForeignShape) -> Result<Option<String>, String> {
     let kind = foreign.shape.kind;
     if let Some(key) = UNDRAWN_KEYS.iter().find(|key| annotation.has(key)) { return Ok(Some(format!("This shape uses /{}, which the app cannot redraw.", String::from_utf8_lossy(key)))); }
     if kind == ShapeKind::Line {

@@ -22,6 +22,7 @@ mod annotation_write;
 mod annotation_patch;
 mod annotation_shapes;
 mod annotation_shape_patch;
+mod annotation_shape_survey;
 mod annotation_freetext;
 mod annotation_freetext_patch;
 mod annotation_font_metrics;
