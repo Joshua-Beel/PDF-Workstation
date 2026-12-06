@@ -31,6 +31,20 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **No appearance content is read (S4).** The survey uses only the strict read and `style_refusal`.
   - **Page frame (S5):** `PageFrame` maps displayed fractions to source points and displayed moves to source moves, for any quarter turn, with or without a crop. It rejects non-finite or out-of-range input, and refuses a result that would not fit an f32. `planned_frame` reads a page's visible box and turns from the engine's existing `displayed_crop` and `displayed_note_rects`, so the helper-process protocol is unchanged.
   - **Tests:** round trips of every quarter turn with and without a crop. A PDFium cross-check covers pages with `/Rotate` 0, 90, 180 and 270, every plan turn, and with and without a crop (32 cases). It agrees with the engine's own rectangles within 1e-5 of the page, and with its crop mapping within 0.001 pt.
+- P2-7c K6, a census of Ink points per file (SM3; branch `sm3/annot-p2-7c`; `annotation_lockdown_tests.rs`; tests only). SM7's K6 sets the survey's Ink read budget at no less than twice the largest total Ink points in one real file, with a ceiling of 2,097,152 points.
+  - **`ink_points_in_document`** counts Ink drawings listed in every page's `/Annots`, indirect or inline, and their `/InkList` points. It counts a shared array once per drawing that reads it, as the budget would charge it.
+  - **Unit test:** a shared array read by a drawing listed on two pages, an inline drawing, a broken `/InkList` and a Square give 5 drawings, 1 unreadable and 33 points.
+  - **`ink_points_per_file_census_real_files`** is ignored and opt-in through `SM3_ANNOT_CENSUS_DIR`. It reads one file at a time on its own thread, with a 2-minute limit; a file past the limit counts as skipped. It prints:
+    - fixed buckets of points per file;
+    - a progress count every 500 files;
+    - the largest points and drawings in one file.
+
+    It never prints a name or path. The figure is recorded in the HQ log, not here.
+
+- P2-7c K5, colour and width limits for other apps' drawings (SM3; branch `sm3/annot-p2-7c` off master `4c3a4ce`; `annotation_patch.rs`; source and tests, not wired, so no behaviour ships). This applies SM7's K5 from the 7c wiring ruling.
+  - **Empty colour refused.** `restyle_foreign_ink` used to accept an empty colour and write `/C []`. Many viewers draw nothing for that, while the regenerated appearance still strokes. A new colour must now have 1, 3 or 4 components. A drawing whose own `/C` is empty still passes the strict read, but a width-only edit of it refuses ("no colour to redraw it with") until a colour is given.
+  - **New width within the pen's range.** A new width must be 0.1 to 100 (`MIN_APP_INK_WIDTH`). An existing width outside that range, such as 0, still reads, and a colour-only edit keeps it.
+  - **Tests:** an empty colour, with and without a width, refuses with nothing changed and nothing added. New widths 0, 0.05, 0.099, 100.5, infinity and -0.1 refuse; 0.1 and 20 apply. 1-, 3- and 4-component colours apply. A width-0 drawing reads and keeps its width on a colour edit. An empty-`/C` drawing refuses a width-only edit and accepts a new colour.
 - P2-10 commit 4 review fix, render test (SM3; `annotation_lockdown_tests.rs`, `annotations.rs`; tests only). This fixes two code-review notes on `2414cbc`.
   - **P2:** the shapes render check now draws a fresh in-memory build of the fixture, not the committed `shapes.pdf`. Before, a change to the generator could not fail it. The fixture test now also requires the committed file to equal a fresh build byte for byte, so a generator change forces a fixture refresh.
   - **Mutation check:** every Line, Polygon and PolyLine point was shifted by 1.5 pt in the generator. Both tests then failed: the render check found 657 pixels differing away from the line's ends, where at most 1% of ink is allowed, and the byte comparison failed. The shift was then reverted.

@@ -472,6 +472,103 @@ fn annotation_census_real_files() {
     println!("ink maxima: {ink_max_strokes} strokes and {ink_max_points} points in one annotation, {ink_max_file_points} points in one file");
 }
 
+/// P2-7c K6: Ink in one document as a survey's Ink read budget would charge it: the drawings listed in every page's
+/// `/Annots` (indirect or inline), and their `/InkList` points, a shared array counted once per drawing that
+/// reads it. Returns (drawings, drawings whose `/InkList` is not an array of arrays, points).
+fn ink_points_in_document(document: &Document) -> (usize, usize, usize) {
+    let (mut drawings, mut unreadable, mut points) = (0usize, 0usize, 0usize);
+    for (_, page) in document.get_pages() {
+        let Ok(page) = document.get_dictionary(page) else { continue };
+        let Some(annots) = page.get(b"Annots").ok().and_then(|value| document.dereference(value).ok()).and_then(|(_, value)| value.as_array().ok()) else { continue };
+        for entry in annots {
+            let Some(annotation) = document.dereference(entry).ok().and_then(|(_, value)| value.as_dict().ok()) else { continue };
+            if annotation.get(b"Subtype").and_then(Object::as_name).ok() != Some(b"Ink") { continue; }
+            drawings += 1;
+            let list = annotation.get(b"InkList").ok().and_then(|value| document.dereference(value).ok()).and_then(|(_, value)| value.as_array().ok());
+            let strokes = list.map(|list| list.iter().map(|stroke| document.dereference(stroke).ok().and_then(|(_, stroke)| stroke.as_array().ok()).map(Vec::len)).collect::<Option<Vec<_>>>());
+            match strokes.flatten() { Some(lengths) => points += lengths.iter().map(|length| length / 2).sum::<usize>(), None => unreadable += 1 }
+        }
+    }
+    (drawings, unreadable, points)
+}
+
+#[test]
+fn ink_points_in_document_counts_every_listed_drawing_and_each_read_of_a_shared_array() {
+    let mut document = Document::with_version("1.7");
+    let pages = document.new_object_id();
+    let shared = document.add_object(Object::Array((0..20).map(Object::from).collect()));
+    let ink = |list: Object| dictionary! { "Type" => "Annot", "Subtype" => "Ink", "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()], "InkList" => list };
+    let first = document.add_object(ink(vec![Object::Reference(shared), vec![Object::from(1), 2.into(), 3.into(), 4.into()].into()].into()));
+    let second = document.add_object(ink(vec![Object::Reference(shared)].into()));
+    let broken = document.add_object(ink(vec![Object::from(5)].into()));
+    let square = document.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Square", "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()] });
+    let annots = document.add_object(Object::Array(vec![first.into(), second.into(), square.into()]));
+    let page_one = document.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()], "Annots" => annots });
+    let page_two = document.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+        "Annots" => vec![Object::Reference(second), broken.into(), Object::Dictionary(ink(vec![vec![Object::from(0), 0.into()].into()].into()))] });
+    document.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => vec![page_one.into(), page_two.into()], "Count" => 2 }));
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    document.trailer.set("Root", catalog);
+    // Page 1: 10 + 2 and 10; page 2: the second drawing again (10), the broken one, and an inline one (1).
+    assert_eq!(ink_points_in_document(&document), (5, 1, 33));
+}
+
+/// P2-7c K6 (SM7): the largest total Ink points in one real file, to set the survey's Ink read budget at no less
+/// than twice that, under the 2,097,152-point ceiling. Reads one file at a time with a 2-minute limit per file.
+/// Prints fixed buckets, a progress count every 500 files and the maxima only: never a file name, path or
+/// document value other than those counts.
+/// `SM3_ANNOT_CENSUS_DIR=<folder> cargo test --release --bins ink_points_per_file_census -- --ignored --nocapture`
+#[test]
+#[ignore = "manual read-only census: set SM3_ANNOT_CENSUS_DIR"]
+fn ink_points_per_file_census_real_files() {
+    let Ok(folder) = std::env::var("SM3_ANNOT_CENSUS_DIR") else { return };
+    let started = std::time::Instant::now();
+    let mut pending = vec![PathBuf::from(folder)];
+    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let (mut files, mut loaded, mut max_points, mut max_drawings) = (0usize, 0usize, 0usize, 0usize);
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = entry.metadata() else { *counts.entry("unreadable entry").or_insert(0) += 1; continue };
+            if is_reparse_point(&metadata) { *counts.entry("skipped: reparse point").or_insert(0) += 1; continue; }
+            if metadata.is_dir() { pending.push(path); continue; }
+            if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) { continue; }
+            files += 1;
+            if files % 500 == 0 { println!("  progress: {files} PDF files, {:?}", started.elapsed()); }
+            if metadata.len() > 512 * 1024 * 1024 { *counts.entry("skipped: over 512 MiB").or_insert(0) += 1; continue; }
+            // One file at a time, on its own thread with a 2-minute limit. A file past the limit is counted as
+            // skipped and its thread is left to finish on its own, so one file never holds up the walk.
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let result = match read_bounded(&path, 512 * 1024 * 1024) {
+                    Err(_) => Err("unreadable file"),
+                    Ok(bytes) => crate::pdf_load::load(&bytes).map(|document| ink_points_in_document(&document)).map_err(|_| "refused by pdf_load"),
+                };
+                let _ = sender.send(result);
+            });
+            let (drawings, unreadable, points) = match receiver.recv_timeout(std::time::Duration::from_secs(120)) {
+                Ok(Ok(found)) => found,
+                Ok(Err(label)) => { *counts.entry(label).or_insert(0) += 1; continue; }
+                Err(_) => { *counts.entry("skipped: over 2 minutes").or_insert(0) += 1; continue; }
+            };
+            loaded += 1;
+            *counts.entry("drawings with an unreadable /InkList").or_insert(0) += unreadable;
+            if drawings == 0 { continue; }
+            *counts.entry("files with Ink").or_insert(0) += 1;
+            *counts.entry("drawings").or_insert(0) += drawings;
+            max_points = max_points.max(points);
+            max_drawings = max_drawings.max(drawings);
+            let band = [(1_000usize, "points per file: 1-1,000"), (10_000, "points per file: 1,001-10,000"), (100_000, "points per file: 10,001-100,000"), (262_144, "points per file: 100,001-262,144"),
+                (1_048_576, "points per file: 262,145-1,048,576"), (2_097_152, "points per file: 1,048,577-2,097,152")].into_iter().find(|(limit, _)| points <= *limit).map_or("points per file: over 2,097,152", |(_, label)| label);
+            *counts.entry(band).or_insert(0) += 1;
+        }
+    }
+    println!("ink points census: {files} PDF files, {loaded} loaded by pdf_load, {:?}", started.elapsed());
+    for (key, value) in counts { println!("  {key}: {value}"); }
+    println!("ink per-file maxima: {max_points} points and {max_drawings} drawings in one file");
+}
+
 /// P2-7h: how one drawing's pixels compare inside its displayed rectangle. `ink`: pixels the drawings change on
 /// the original (against a copy with them flagged Hidden; PDFium's page-only render still draws annotations
 /// with an appearance); `multiply` and `normal`: pixels where the
