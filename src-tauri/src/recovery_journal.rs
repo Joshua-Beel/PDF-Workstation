@@ -68,14 +68,16 @@ pub struct RecoveryAnnotation {
 }
 
 /// Points as one base64 string (standard alphabet, canonical padding) of consecutive little-endian f32 pairs, so
-/// they round-trip bit for bit. `MAX` is the most points the field may hold; a longer string is refused before
-/// it is decoded (SM7 J3, J4).
+/// they round-trip bit for bit. `MIN` and `MAX` bound how many points the field may hold; a longer string is
+/// refused before it is decoded, and a shorter one while it is parsed (SM7 J3, J4). A stroke needs at least one
+/// point, so an empty stroke costs no memory before `validate` runs (SM7 P2-1 on `38ad467`: 3 bytes of JSON
+/// became a 24-byte list entry). Shape points may be empty (rectangles and ovals have none).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct PointBlob<const MAX: usize>(pub Vec<(f32, f32)>);
-pub type StrokePoints = PointBlob<MAX_DRAWING_POINTS>;
-pub type ShapePoints = PointBlob<MAX_SHAPE_VERTICES>;
+pub struct PointBlob<const MIN: usize, const MAX: usize>(pub Vec<(f32, f32)>);
+pub type StrokePoints = PointBlob<1, MAX_DRAWING_POINTS>;
+pub type ShapePoints = PointBlob<0, MAX_SHAPE_VERTICES>;
 
-impl<const MAX: usize> Serialize for PointBlob<MAX> {
+impl<const MIN: usize, const MAX: usize> Serialize for PointBlob<MIN, MAX> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut bytes = Vec::with_capacity(self.0.len().saturating_mul(8));
         for &(x, y) in &self.0 { bytes.extend_from_slice(&x.to_le_bytes()); bytes.extend_from_slice(&y.to_le_bytes()); }
@@ -88,8 +90,9 @@ fn blob_text_limit(points: usize) -> Option<usize> { points.checked_mul(8)?.chec
 
 fn finite_coordinate(value: f32) -> bool { value.is_finite() && value.abs() <= MAX_COORDINATE }
 
-fn decode_points(text: &str, max: usize) -> Result<Vec<(f32, f32)>, &'static str> {
+fn decode_points(text: &str, min: usize, max: usize) -> Result<Vec<(f32, f32)>, &'static str> {
     if text.len() > blob_text_limit(max).ok_or("point limit overflows")? { return Err("too many points"); }
+    if text.len() < blob_text_limit(min).ok_or("point limit overflows")? { return Err("too few points"); }
     let bytes = STANDARD.decode(text).map_err(|_| "points are not canonical base64")?;
     if bytes.len() % 8 != 0 { return Err("points are not whole f32 pairs"); }
     let points = bytes.chunks_exact(8).map(|pair| {
@@ -97,20 +100,20 @@ fn decode_points(text: &str, max: usize) -> Result<Vec<(f32, f32)>, &'static str
         let y = f32::from_le_bytes([pair[4], pair[5], pair[6], pair[7]]);
         (x, y)
     }).collect::<Vec<_>>();
-    if points.len() > max { return Err("too many points"); }
+    if points.len() > max || points.len() < min { return Err("wrong number of points"); }
     if points.iter().any(|&(x, y)| !(finite_coordinate(x) && finite_coordinate(y))) { return Err("a point is out of range"); }
     Ok(points)
 }
 
-impl<'de, const MAX: usize> Deserialize<'de> for PointBlob<MAX> {
+impl<'de, const MIN: usize, const MAX: usize> Deserialize<'de> for PointBlob<MIN, MAX> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct BlobVisitor<const MAX: usize>;
-        impl<const MAX: usize> Visitor<'_> for BlobVisitor<MAX> {
-            type Value = PointBlob<MAX>;
+        struct BlobVisitor<const MIN: usize, const MAX: usize>;
+        impl<const MIN: usize, const MAX: usize> Visitor<'_> for BlobVisitor<MIN, MAX> {
+            type Value = PointBlob<MIN, MAX>;
             fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result { formatter.write_str("base64 points") }
-            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> { decode_points(text, MAX).map(PointBlob).map_err(E::custom) }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> { decode_points(text, MIN, MAX).map(PointBlob).map_err(E::custom) }
         }
-        deserializer.deserialize_str(BlobVisitor::<MAX>)
+        deserializer.deserialize_str(BlobVisitor::<MIN, MAX>)
     }
 }
 
@@ -468,6 +471,20 @@ pub fn encode_recovery(record: &RecoveryRecord) -> Result<Vec<u8>, String> {
     Ok(output)
 }
 
+/// An `io::Write` that accepts only bytes equal to the next bytes of `expected`, so a re-encoding can be compared
+/// with the payload without being stored.
+struct CanonicalWriter<'a> { expected: &'a [u8], matched: usize }
+impl std::io::Write for CanonicalWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let end = self.matched.checked_add(bytes.len()).filter(|end| *end <= self.expected.len());
+        match end {
+            Some(end) if &self.expected[self.matched..end] == bytes => { self.matched = end; Ok(bytes.len()) }
+            _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "not canonical")),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
 fn take<const N: usize>(bytes: &[u8], offset: &mut usize) -> Result<[u8; N], String> {
     let end = offset.checked_add(N).ok_or("Recovery record is truncated.")?;
     let value: [u8; N] = bytes.get(*offset..end).ok_or("Recovery record is truncated.")?.try_into().map_err(|_| "Recovery record is truncated.")?;
@@ -496,11 +513,10 @@ pub fn decode_recovery(bytes: &[u8], expected_source: SourceIdentity, prior_gene
     if revision < minimum_revision { return Err("Recovery revision is stale.".into()); }
     let payload = &bytes[HEADER_BYTES..payload_end];
     let edit_state: RecoveryEditState = serde_json::from_slice(payload).map_err(|_| "Recovery state is malformed.")?;
-    // The canonical check, written into a buffer sized for the payload so it does not grow by doubling (SM7 J3).
-    let mut canonical = Vec::with_capacity(payload.len());
-    serde_json::to_writer(&mut canonical, &edit_state).map_err(|_| "Recovery state is malformed.")?;
-    if canonical != payload { return Err("Recovery state is not canonical.".into()); }
-    drop(canonical);
+    // The canonical check, streamed: the re-encoding is compared with the payload as it is written, so it needs no
+    // second copy of the payload in memory (SM7 J3, P2-1 on 38ad467).
+    let mut canonical = CanonicalWriter { expected: payload, matched: 0 };
+    if serde_json::to_writer(&mut canonical, &edit_state).is_err() || canonical.matched != payload.len() { return Err("Recovery state is not canonical.".into()); }
     // Each version holds exactly the content `record_version` gives it; version 1 is read as 2.
     if version.max(2) != record_version(&edit_state) { return Err("Recovery record version does not match its contents.".into()); }
     let active = if version == 1 { true } else { !edit_state.pages.is_empty() };

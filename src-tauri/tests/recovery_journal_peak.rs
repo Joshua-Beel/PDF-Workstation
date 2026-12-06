@@ -74,7 +74,31 @@ fn decode_peak_stays_under_128_mib_at_the_cap_and_for_hostile_frames() {
     let hostile_pages = { let mut payload = b"{\"pages\":[".to_vec(); while payload.len() + page.len() < 32 * MIB - 200 { payload.extend_from_slice(page); } payload.pop(); payload.extend_from_slice(b"]}"); payload };
     let stroke = br#""AAAAAAAAAAA=","#;
     let hostile_strokes = { let mut payload = br#"{"pages":[{"source":0,"turns":0,"crop":null,"annotations":[],"drawings":[{"id":"00000000-0000-4000-8000-000000000001","strokes":["#.to_vec(); while payload.len() + stroke.len() < 32 * MIB - 300 { payload.extend_from_slice(stroke); } payload.pop(); payload.extend_from_slice(br#"],"width":1.0,"color":[0.0,0.0,0.0],"opacity":1.0,"created":"D:20261205120000Z","modified":"D:20261205120000Z"}]}]}"#); payload };
-    for (name, payload, version) in [("pages", hostile_pages, 2u16), ("strokes", hostile_strokes, 4u16)] {
+    // SM7 P2-1 on 38ad467: many drawings, each holding a full list of strokes, so no single list passes its cap
+    // and only the frame bounds the total. Empty strokes are refused at the first one; one-point strokes parse.
+    let many = |stroke: &[u8]| {
+        let mut payload = b"{\"pages\":[".to_vec();
+        let (mut source, mut drawings, mut done) = (0u32, 0usize, false);
+        while !done {
+            if source > 0 { payload.push(b','); }
+            payload.extend_from_slice(format!(r#"{{"source":{source},"turns":0,"crop":null,"annotations":[],"drawings":["#).as_bytes());
+            for index in 0..1_000 {
+                if payload.len() + 1_024 * stroke.len() + 400 > 32 * MIB - 400 { done = true; break; }
+                if index > 0 { payload.push(b','); }
+                payload.extend_from_slice(format!(r#"{{"id":"00000000-0000-4000-8000-{drawings:012x}","strokes":["#).as_bytes());
+                for at in 0..1_024 { if at > 0 { payload.push(b','); } payload.extend_from_slice(stroke); }
+                payload.extend_from_slice(br#"],"width":1.0,"color":[0.0,0.0,0.0],"opacity":1.0,"created":"D:20261205120000Z","modified":"D:20261205120000Z"}"#);
+                drawings += 1;
+            }
+            payload.extend_from_slice(b"]}");
+            source += 1;
+        }
+        payload.extend_from_slice(b"]}");
+        payload
+    };
+    let many_empty = many(br#""""#);
+    let many_points = many(br#""AAAAAAAAAAA=""#);
+    for (name, payload, version) in [("pages", hostile_pages, 2u16), ("strokes", hostile_strokes, 4u16), ("many drawings x empty strokes", many_empty, 4u16), ("many drawings x one-point strokes", many_points, 4u16)] {
         let frame = signed(&payload, version);
         drop(payload);
         let mut refused = false;

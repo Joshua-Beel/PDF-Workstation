@@ -240,7 +240,7 @@ fn ids_are_unique_across_notes_drawings_and_shapes_and_objects_share_one_budget(
 fn non_canonical_and_out_of_range_point_text_is_refused() {
     let base = record(vec![RecoveryPage { drawings: vec![drawing(1, vec![PointBlob(vec![(1.0, 2.0), (3.0, 4.0)])])], ..page(0) }]);
     let json = String::from_utf8(serde_json::to_vec(&base.edit_state).unwrap()).unwrap();
-    let good = PointBlob::<8>(vec![(1.0, 2.0), (3.0, 4.0)]);
+    let good = PointBlob::<0, 8>(vec![(1.0, 2.0), (3.0, 4.0)]);
     let good_text = serde_json::to_value(&good).unwrap().as_str().unwrap().to_owned();
     assert!(json.contains(&good_text));
     assert!(decode(&frame(json.as_bytes(), 4, 3)).is_ok());

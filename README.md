@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Recovery journal v4 review fix: empty Ink strokes are refused while a record is read, and the canonical check no longer copies the record, so a hostile 32 MiB record stays under the 128 MiB memory budget.
 - Recovery journal v4 format (nothing writes it yet): drawings, shapes and patches to other apps' shapes and drawings can be recorded, with points stored bit-exact, bounded parsing and a 1M-iteration mutation check; a record holding them refuses restore until wired (SM5, S1; source and tests only).
 - Test fix: the shapes render check now draws the current generator's output, the committed shapes fixture must match a fresh build, and rectangles and ovals must stay within 5% of PDFium's own drawing (SM3, P2-10 commit 4 review; tests only).
 - Text box groundwork (not wired yet): typed moves, colour edits and text edits for other apps' text boxes, with opacity; anything the app can't redraw exactly stays move-only, under SM7's P2-8 ruling (SM3, P2-8 commit 2; source and tests only).
