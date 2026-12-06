@@ -2,6 +2,16 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- P2-7c K6, a census of Ink points per file (SM3; branch `sm3/annot-p2-7c`; `annotation_lockdown_tests.rs`; tests only). SM7's K6 sets the survey's Ink read budget at no less than twice the largest total Ink points in one real file, with a ceiling of 2,097,152 points.
+  - **`ink_points_in_document`** counts Ink drawings listed in every page's `/Annots`, indirect or inline, and their `/InkList` points. It counts a shared array once per drawing that reads it, as the budget would charge it.
+  - **Unit test:** a shared array read by a drawing listed on two pages, an inline drawing, a broken `/InkList` and a Square give 5 drawings, 1 unreadable and 33 points.
+  - **`ink_points_per_file_census_real_files`** is ignored and opt-in through `SM3_ANNOT_CENSUS_DIR`. It reads one file at a time on its own thread, with a 2-minute limit; a file past the limit counts as skipped. It prints:
+    - fixed buckets of points per file;
+    - a progress count every 500 files;
+    - the largest points and drawings in one file.
+
+    It never prints a name or path. The figure is recorded in the HQ log, not here.
+
 - P2-7c K5, colour and width limits for other apps' drawings (SM3; branch `sm3/annot-p2-7c` off master `4c3a4ce`; `annotation_patch.rs`; source and tests, not wired, so no behaviour ships). This applies SM7's K5 from the 7c wiring ruling.
   - **Empty colour refused.** `restyle_foreign_ink` used to accept an empty colour and write `/C []`. Many viewers draw nothing for that, while the regenerated appearance still strokes. A new colour must now have 1, 3 or 4 components. A drawing whose own `/C` is empty still passes the strict read, but a width-only edit of it refuses ("no colour to redraw it with") until a colour is given.
   - **New width within the pen's range.** A new width must be 0.1 to 100 (`MIN_APP_INK_WIDTH`). An existing width outside that range, such as 0, still reads, and a colour-only edit keeps it.
