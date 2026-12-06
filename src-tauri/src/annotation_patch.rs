@@ -15,7 +15,7 @@
 //! The colour and width UI must say the stroke will be redrawn from its saved path data and that Undo restores it.
 //! Condition 6: these functions check only the annotation itself. 7c must apply the document-level refusals
 //! (signed, encrypted, forms, tagged, page labels, threads) on the patch path before calling them.
-use crate::annotation_model::{read_ink_list, ink_bounds, valid_pdf_date, MAX_INK_COORDINATE, MAX_INK_WIDTH};
+use crate::annotation_model::{read_ink_list, ink_bounds, valid_pdf_date, MAX_INK_COORDINATE, MAX_INK_WIDTH, MIN_APP_INK_WIDTH};
 use crate::annotation_write::{ink_appearance, ink_list, InkBlend};
 use crate::editor::CropBox;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
@@ -164,7 +164,8 @@ fn intent_blend(annotation: &Dictionary, intents: &[(&[u8], InkBlend)]) -> Resul
 /// `<< /N new >>`, a new stream generated from the typed `/InkList`, colour, width, `/CA` and the blend of its
 /// `/IT`, with the drawing's `/Rect` as its BBox; the old appearance objects are left as they are. Refused when a
 /// key in `UNDRAWN_KEYS` is present, the intent is not in `INTENT_BLENDS`, the border style is not solid, `/ca`
-/// differs from `/CA`, or the wider stroke would not fit `/Rect`.
+/// differs from `/CA`, or the wider stroke would not fit `/Rect`. A new colour must have 1, 3 or 4 components and a
+/// new width must be 0.1 to 100 (SM7 K5); a drawing whose own `/C` is empty needs a new colour.
 #[allow(dead_code, reason = "wired to journalled editing in P2-7c")]
 pub(crate) fn restyle_foreign_ink(document: &mut Document, id: ObjectId, color: Option<&[f32]>, width: Option<f32>, now: &str) -> Result<(), String> {
     restyle(document, id, color, width, now, INTENT_BLENDS)
@@ -186,8 +187,15 @@ fn restyle(document: &mut Document, id: ObjectId, color: Option<&[f32]>, width: 
     let blend = intent_blend(&before, intents)?;
     if style.as_ref().and_then(|style| style.get(b"S").ok()).is_some_and(|value| value.as_name().ok() != Some(b"S")) { return Err("This drawing has a non-solid border style, which the app cannot redraw.".into()); }
     if let Ok(value) = before.get(b"ca") { if (number(document, value)? - ink.opacity).abs() > f32::EPSILON { return Err("This drawing has different stroke and fill opacity, which the app cannot redraw.".into()); } }
-    let color = match color { Some(color) => color.to_vec(), None => ink.color.clone().ok_or("This drawing has no colour to redraw it with.")? };
-    if !matches!(color.len(), 0 | 1 | 3 | 4) || color.iter().any(|value| !(0.0..=1.0).contains(value)) { return Err("The new colour is out of range.".into()); }
+    // SM7 K5: never an empty colour. `/C []` draws nothing in many viewers while the new appearance still strokes,
+    // so a new colour needs 1, 3 or 4 components, and a kept `/C []` counts as no colour.
+    let color = match color {
+        Some(color) => color.to_vec(),
+        None => ink.color.clone().filter(|color| !color.is_empty()).ok_or("This drawing has no colour to redraw it with.")?,
+    };
+    if !matches!(color.len(), 1 | 3 | 4) || color.iter().any(|value| !(0.0..=1.0).contains(value)) { return Err("The new colour is out of range.".into()); }
+    // SM7 K5: a new width is within the app pen's range; a kept width only has to be one the strict read accepts.
+    if width.is_some_and(|width| !(width.is_finite() && (MIN_APP_INK_WIDTH..=MAX_INK_WIDTH).contains(&width))) { return Err("The new width is out of range.".into()); }
     let width = width.unwrap_or(ink.width);
     if !(width.is_finite() && (0.0..=MAX_INK_WIDTH).contains(&width)) { return Err("The new width is out of range.".into()); }
     let needed = ink_bounds(&ink.strokes, width);
@@ -348,6 +356,41 @@ pub(crate) mod tests {
         let points = (0..131_073).map(|index| Object::Real(index as f32 % 50.0 + 110.0)).collect::<Vec<_>>();
         let (mut large, id, _) = foreign_ink(move |ink| ink.set("InkList", vec![Object::Array(points.iter().cloned().chain(points.iter().cloned()).collect())]));
         assert!(restyle_foreign_ink(&mut large, id, Some(&[0.0]), None, NOW).is_err(), "over 131,072 points");
+    }
+
+    #[test]
+    fn a_style_edit_refuses_an_empty_colour_and_a_new_width_outside_the_pen_range() {
+        // SM7 K5 on the 7c wiring design.
+        let unchanged = |document: &mut Document, id: ObjectId, color: Option<&[f32]>, width: Option<f32>, label: &str| {
+            let (before, objects) = (format!("{:?}", get(document, id)), document.objects.len());
+            assert!(restyle_foreign_ink(document, id, color, width, NOW).is_err(), "{label}");
+            assert_eq!((format!("{:?}", get(document, id)), document.objects.len()), (before, objects), "{label}: nothing changed and nothing added");
+        };
+        let (mut document, id, _) = foreign_ink(|_| {});
+        unchanged(&mut document, id, Some(&[]), None, "an empty new colour");
+        unchanged(&mut document, id, Some(&[]), Some(2.0), "an empty new colour with a width");
+        for width in [0.0, 0.05, 0.099, 100.5, f32::INFINITY, -0.1] { unchanged(&mut document, id, None, Some(width), &format!("new width {width}")); }
+        for width in [0.1, 20.0] {
+            let (mut fresh, id, _) = foreign_ink(|_| {});
+            restyle_foreign_ink(&mut fresh, id, None, Some(width), NOW).unwrap_or_else(|reason| panic!("new width {width}: {reason}"));
+            assert_eq!(read_foreign_ink(&fresh, &get(&fresh, id)).unwrap().width, width);
+        }
+        for color in [vec![0.5], vec![0.0, 0.5, 1.0], vec![0.0, 0.0, 0.0, 1.0]] {
+            let (mut fresh, id, _) = foreign_ink(|_| {});
+            restyle_foreign_ink(&mut fresh, id, Some(&color), None, NOW).unwrap_or_else(|reason| panic!("{color:?}: {reason}"));
+            assert_eq!(read_foreign_ink(&fresh, &get(&fresh, id)).unwrap().color, Some(color));
+        }
+        // An existing width outside the pen range still reads, and a colour-only edit keeps it.
+        let (mut hairline, id, _) = foreign_ink(|ink| ink.set("BS", dictionary! { "W" => 0, "S" => "S" }));
+        assert_eq!(read_foreign_ink(&hairline, &get(&hairline, id)).unwrap().width, 0.0);
+        restyle_foreign_ink(&mut hairline, id, Some(&[1.0, 0.0, 0.0]), None, NOW).unwrap();
+        assert_eq!(read_foreign_ink(&hairline, &get(&hairline, id)).unwrap().width, 0.0);
+        // A drawing whose own /C is empty still reads, but only a new colour can restyle it.
+        let (mut empty, id, _) = foreign_ink(|ink| ink.set("C", Vec::<Object>::new()));
+        assert_eq!(read_foreign_ink(&empty, &get(&empty, id)).unwrap().color, Some(Vec::new()));
+        unchanged(&mut empty, id, None, Some(2.0), "a kept empty /C");
+        restyle_foreign_ink(&mut empty, id, Some(&[0.0]), Some(2.0), NOW).unwrap();
+        assert_eq!(read_foreign_ink(&empty, &get(&empty, id)).unwrap().color, Some(vec![0.0]));
     }
 
     #[test]

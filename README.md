@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Drawing groundwork (not wired yet): a colour or width edit of another app's drawing now refuses an empty colour and a new width outside 0.1-100; existing widths still read (SM3, P2-7c K5; source and tests only).
 - Test fix: the shapes render check now draws the current generator's output, the committed shapes fixture must match a fresh build, and rectangles and ovals must stay within 5% of PDFium's own drawing (SM3, P2-10 commit 4 review; tests only).
 - Text box groundwork (not wired yet): a strict reader for a small subset of rich text (`/RC`). A box whose rich text has one style matching its plain appearance can change its fill and its text; the app rewrites `/RC` from typed values. How Acrobat reads that rewritten `/RC` is unverified (SM3, P2-8 3b; source and tests only).
 - Test tooling: the manual annotation census counts the rich-text (`/RC`) elements, attributes, CSS and entities of real text boxes against fixed labels, ahead of the rich-text tokenizer; nothing seen needs a wider subset (SM3, P2-8 3b step 1; tests only).
