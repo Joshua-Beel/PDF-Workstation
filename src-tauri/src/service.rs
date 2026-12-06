@@ -2283,7 +2283,7 @@ mod tests {
     macro_rules! accepted_reply_values {
         ($($value:ty),* $(,)?) => { $(impl TestReplyValue for $value { type Accepted = Self; fn accept(self) -> Self { self } })* };
     }
-    accepted_reply_values!((), Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, RasterRedactionPreflight, SearchableOcrPreflight, PageImageReceipt, BookmarkList, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields);
+    accepted_reply_values!((), Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, RasterRedactionPreflight, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields);
     fn call<T: TestReplyValue>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) -> Result<T::Accepted, String> {
         let (tx, rx) = oneshot::channel(); service.sender.send(request(tx)).unwrap(); rx.blocking_recv().unwrap().map(TestReplyValue::accept)
     }
@@ -6034,6 +6034,14 @@ mod tests {
             assert!(call(&service,|reply|Request::Render(document.id,0,240,reply)).is_ok());
             assert_eq!(call(&service,|reply|Request::Edit(document.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),notice);
             assert_eq!(call(&service,|reply|Request::ResetCrops(document.id,vec![0],0,reply)).err().unwrap(),notice);
+            // The label and bookmark gates are the only refusal on those paths (S0 code review P3 1 and 2): a read
+            // still works, a change gets the exact notice, and the labels and bookmarks are unchanged.
+            let labels=call(&service,|reply|Request::PageLabelEdit(document.id,0,None,reply)).unwrap();let labels_before=serde_json::to_value(&labels.view).unwrap();
+            assert_eq!(call(&service,|reply|Request::PageLabelEdit(document.id,0,Some((labels.view.version,crate::page_label_edit::LabelOp::Set{start_page:0,style:Some(crate::page_labels::Style::Decimal),prefix:"A-".into(),first:1})),reply)).err().unwrap(),notice);
+            assert_eq!(serde_json::to_value(&call(&service,|reply|Request::PageLabelEdit(document.id,0,None,reply)).unwrap().view).unwrap(),labels_before);
+            let bookmarks=call(&service,|reply|Request::BookmarkEdit(document.id,0,None,reply)).unwrap();let bookmarks_before=serde_json::to_value(&bookmarks.view).unwrap();
+            assert_eq!(call(&service,|reply|Request::BookmarkEdit(document.id,0,Some((bookmarks.view.version,crate::outline_edit::BookmarkOp::Add{page:0,title:"Added".into(),after:None})),reply)).err().unwrap(),notice);
+            assert_eq!(serde_json::to_value(&call(&service,|reply|Request::BookmarkEdit(document.id,0,None,reply)).unwrap().view).unwrap(),bookmarks_before);
             let copy=folder.path().join("copy.pdf");let _=std::fs::remove_file(&copy);
             call(&service,|reply|Request::Save(document.id,None,copy.clone(),reply)).unwrap();assert!(copy.is_file());
             assert_eq!(std::fs::read(&record_path).unwrap(),frame,"the record is untouched");

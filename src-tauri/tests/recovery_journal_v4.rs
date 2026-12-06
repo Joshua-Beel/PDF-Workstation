@@ -269,6 +269,32 @@ fn non_canonical_and_out_of_range_point_text_is_refused() {
     assert!(decode(&with_text(&over_long)).unwrap_err().contains("malformed"));
 }
 
+/// S1 code review P3 3: an empty list or an explicit null that the encoder omits is not canonical, so it is
+/// refused even though it parses, and the record version check is never reached with it.
+#[test]
+fn empty_lists_and_explicit_nulls_are_refused_as_non_canonical() {
+    let base = record(vec![RecoveryPage { drawings: vec![drawing(1, vec![stroke(2)])], patches: vec![patch(5, RecoveryPatchSubtype::Square)], ..page(0) }]);
+    let json = String::from_utf8(serde_json::to_vec(&base.edit_state).unwrap()).unwrap();
+    assert!(decode(&frame(json.as_bytes(), 4, 3)).is_ok());
+    assert!(json.contains(r#""patches":["#) && !json.contains(r#""stroke":"#) && !json.contains(r#""shapes":"#));
+    let hostile = [
+        json.replacen(r#""drawings":["#, r#""shapes":[],"drawings":["#, 1),
+        json.replacen(r#""patches":["#, r#""shapes":[],"patches":["#, 1),
+        json.replacen(r#""dx":"#, r#""stroke":null,"dx":"#, 1),
+        json.replacen(r#""dx":"#, r#""endings":null,"dx":"#, 1),
+    ];
+    for text in &hostile {
+        assert_ne!(text, &json, "the probe must change the payload");
+        assert!(decode(&frame(text.as_bytes(), 4, 3)).is_err(), "{text}");
+    }
+    let plain = record(vec![RecoveryPage { turns: 1, ..page(0) }]);
+    let plain_json = String::from_utf8(serde_json::to_vec(&plain.edit_state).unwrap()).unwrap();
+    assert!(decode(&frame(plain_json.as_bytes(), 2, 3)).is_ok());
+    let empty_drawings = plain_json.replacen(r#""turns":1"#, r#""turns":1,"drawings":[]"#, 1);
+    assert_ne!(empty_drawings, plain_json);
+    for version in [2, 4] { assert!(decode(&frame(empty_drawings.as_bytes(), version, 3)).is_err(), "version {version}"); }
+}
+
 fn base64_of(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
@@ -318,7 +344,7 @@ fn mutated_frames_never_panic_and_never_decode_to_an_invalid_record() {
     v3.edit_state.pages[0].annotations.push(RecoveryAnnotation { id: uuid(70), kind: RecoveryAnnotationKind::TextHighlight, rect: rect(1.0, 1.0, 4.0, 4.0), contents: String::new(), quads: vec![rect(1.0, 1.0, 2.0, 4.0), rect(2.0, 1.0, 4.0, 4.0)], created: Some(DATE.into()), modified: Some(DATE.into()) });
     let bases = [encode_recovery(&v4_record()).unwrap(), encode_recovery(&v3).unwrap()];
     const TOKENS: &[&[u8]] = &[b"[", b"]", b"{", b"}", b"\"", b",", b":", b"null", b"-", b"0", b"1e39", b"-0.0", b"NaN", b"\"AAAAAAAAAAA=\"", b"\"AACAfwAAgD8=\"", b"\\u0000", b"\"ink\"", b"\"square\"", b"[[]]", b"999999999999"];
-    let (mut accepted, mut total) = (0u64, 0u64);
+    let (mut accepted, mut accepted_v4, mut total) = (0u64, 0u64, 0u64);
     for seed in seeds {
         let mut rng = Rng(seed | 1);
         for _ in 0..iterations {
@@ -344,9 +370,10 @@ fn mutated_frames_never_panic_and_never_decode_to_an_invalid_record() {
             total += 1;
             if let Ok(record) = decode_recovery(&bytes, identity(), None, 0) {
                 accepted += 1;
+                if record.edit_state.pages.iter().any(RecoveryPage::has_v4_content) { accepted_v4 += 1; }
                 assert!(encode_recovery(&record).is_ok(), "seed {seed:#x}: decoded a record that validate refuses");
             }
         }
     }
-    eprintln!("journal mutation loop: {total} frames, {accepted} decoded to valid records");
+    eprintln!("journal mutation loop: {total} frames, {accepted} decoded to valid records, {accepted_v4} of them with version 4 content");
 }
