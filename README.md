@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Text box groundwork review fixes: rich text with no alignment now counts as left-aligned, the step bound is tightened to 4 per byte and also checked on refusals, plus tests for a stream `/RC` and `&` in attributes (SM3, P2-8 3b; tests and source only).
 - Text box groundwork (not wired yet): a strict reader for a small subset of rich text (`/RC`). A box whose rich text has one style matching its plain appearance can change its fill and its text; the app rewrites `/RC` from typed values. How Acrobat reads that rewritten `/RC` is unverified (SM3, P2-8 3b; source and tests only).
 - Test tooling: the manual annotation census counts the rich-text (`/RC`) elements, attributes, CSS and entities of real text boxes against fixed labels, ahead of the rich-text tokenizer; nothing seen needs a wider subset (SM3, P2-8 3b step 1; tests only).
 - Text box groundwork review fixes: a form font with any encoding other than WinAnsi keeps the box move-only (SM7), an unchanged text colour leaves `/DA` as it was, and new tests pin overflow from width, the `/DA` byte filter and the 8 KiB text cap (SM3, P2-8 review P3s; source and tests only).
@@ -132,4 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Ink groundwork (not wired yet): the drawing generator can draw highlighter strokes (Multiply blend), and PDFium render checks compare that redraw against other apps' highlighters. The shipped intent list stays empty pending SM7 (SM3, P2-7h; source and tests only).
 - Ink groundwork review fixes: colour/width edits of other apps' drawings now honour the legacy `/Border` width and refuse dashed borders and highlighter-style intents (`/IT`), which covers every real drawing measured (SM3, P2-7g; source only).
 - Ink groundwork (not wired to editing yet): a drawing model and builders, and typed moves and colour/width edits for other apps' drawings under SM7's rules. pdf.js and qpdf read a new Ink fixture (SM3, P2-7g; tests and source only).
-- Code structure: the annotation code is split into a model (`annotation_model.rs`), a writer (`annotation_write.rs`) and the reader (`comments.rs`), ahead of Ink. No behaviour change (SM3, P2-7a; source build).
