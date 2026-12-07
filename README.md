@@ -118,9 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
-- Test only: the "pause answers promptly while a render is stuck" test no longer uses a 300 ms sleep or a 2.4 s wall-clock cap; it pauses once the render is stuck and checks that the stop gave up before the render returned (SM4, review P3).
-- Test only: the pause test also asserts every hung engine call returned through cancellation (calls == ended) after the job returns, since `run_job` gives up on a stuck worker after 2 s (SM4, review P2).
-- Test only: the pause test (now `a_hanging_engine_is_stopped_by_pause`) asserts `next_page` equals the first hung page, runs the job on a thread with a 120 s limit, and its helper fails if it never reaches the call count (SM4, review P3s).
+- Test only: both OCR pause tests are now event-driven with no wall-clock margins; they assert the exact `next_page`, that every hung call ended through cancellation, and a 120 s hard limit (SM4, review rounds).
 - Test only: the OCR runner's "timeout and unwind reap the child" test runs its last case with an explicit 120 s timeout instead of the 30 s default, and shows the error if it fails (SM4).
 - Test only: the large-OCR "hanging engine is stopped by pause" test no longer races a 200 ms sleep and a 1 s clock; it pauses once both workers hang and allows 60 s (SM4).
 - Saved-drawing ownership: a drawing's ID must be unique among every /NM in the file, including inline and unlisted annotations (SM3, D6 review follow-up).
@@ -135,4 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Recovery journal review follow-ups (tests only): page-label and bookmark changes are now tested as refused on a view-only PDF, and empty lists or explicit nulls in a record are tested as refused.
 - Recovery S0 follow-up: recovery data this version reads but can't restore is no longer offered, and Open Original or Discard can no longer overwrite it; the PDF opens for viewing only, as with a newer version's data.
 - Recovery S0: a PDF whose recovery data this version can't read now opens for viewing only, with editing turned off so the data is kept (notice wording is a placeholder for Joshua); setting the data aside is built but not yet offered.
-- Drawing survey groundwork (nothing offered in the app yet): the annotation list now says, for each of another app's drawings, whether it could be moved or recoloured and why not, from a fixed list of reasons, within its own read budget (SM3, P2-7c slice 1; source and tests only).
