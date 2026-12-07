@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Native commands to create and delete the app's own pen drawings (several strokes each), journalled for crash recovery; no pen tool in the UI yet (SM3, P2-7b commit 4).
 - Crash recovery can hold and restore the app's own drawings; records with shapes or patches to other apps' objects are still kept untouched and not restored (SM3, P2-7b commit 3, journal S2).
 - The editing plan can hold the app's own drawings: caps shared with notes, one 2,097,152-point document total, written after the page's notes (nothing creates one yet) (SM3, P2-7b commit 2).
 - Drawing size limit set to the crash-recovery budget: 2,097,152 drawing points per document, down from 4 M (Joshua item 169a; the pen tool does not exist yet, so nothing changes in the app) (SM3, P2-7b).

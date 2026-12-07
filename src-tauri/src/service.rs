@@ -15,7 +15,7 @@ pub struct CropRect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
 pub struct CropInsets { pub top: f64, pub right: f64, pub bottom: f64, pub left: f64 }
 #[derive(Clone, Copy, Deserialize)]
 pub struct CombineSource { pub id: u64, pub revision: u64 }
-enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String) }
+enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String) }
 
 #[derive(Clone, Serialize)]
 pub struct DocumentInfo { id: u64, name: String, path: String, pages: Vec<PageSize>, revision: u64, dirty: bool, can_undo: bool, can_redo: bool }
@@ -1188,7 +1188,7 @@ impl PdfService {
                         let result = (|| {
                             let session = &sessions.get(&id).ok_or("Document is closed")?.0;
                             if session.revision != revision { return Err("Document changed. Refresh annotations.".into()); }
-                            let mut result = crate::comments::AnnotationList { document_id: id, revision, status: "supported", reason: None, annotations: Vec::new(), view_only: Vec::new(), view_only_truncated: 0 };
+                            let mut result = crate::comments::AnnotationList { document_id: id, revision, status: "supported", reason: None, annotations: Vec::new(), drawings: Vec::new(), view_only: Vec::new(), view_only_truncated: 0 };
                             if let Some(survey) = session.view_only_annotations() {
                                 result.view_only_truncated = survey.truncated;
                                 let refused = session.comments_reason().map(|_| crate::annotation_shape_survey::DOCUMENT);
@@ -1216,6 +1216,11 @@ impl PdfService {
                                         Ok((rect, Some(quads)))
                                     })()?;
                                     result.annotations.push(crate::comments::AnnotationInfo { id: note.id.clone(), kind: note.kind, page: index, rect, contents: (!note.contents.is_empty()).then(|| note.contents.clone()), quads });
+                                }
+                                for drawing in &spec.drawings {
+                                    let bounds = crate::comments::ink_bounds(&drawing.ink.strokes, drawing.ink.width);
+                                    let rect = document.displayed_note_rects(spec, std::slice::from_ref(&bounds))?.pop().flatten();
+                                    result.drawings.push(crate::comments::DrawingInfo { id: drawing.id.clone(), page: index, rect });
                                 }
                             }
                             Ok(result)
@@ -1257,6 +1262,16 @@ impl PdfService {
                                     let quads = document.text_geometry_with_source(PageTarget::Planned(spec), id, page, revision)?.highlight_bounds(start, end)?;
                                     session.proposed_text_highlight(page as usize, quads, contents.as_deref())?
                                 }
+                                // The app's own drawings (P2-7b, SM7 B3-B6): points map through the page's frame
+                                // (plan rotation and crop); a point off the page refuses the whole drawing.
+                                CommentMutation::CreateDrawing(page, strokes, style) => {
+                                    style.validate()?;
+                                    let spec = session.plan.get(page as usize).ok_or("Page is out of range")?;
+                                    let frame = crate::pdf_engine::planned_frame(&**document, spec)?;
+                                    let strokes = crate::drawing_input::source_strokes(&frame, &strokes)?;
+                                    session.proposed_drawing(page as usize, crate::comments::Ink { strokes, width: style.width, color: style.color, opacity: style.opacity })?
+                                }
+                                CommentMutation::DeleteDrawing(drawing_id) => session.proposed_drawing_delete(&drawing_id)?,
                             };
                             if next == session.plan { return current_info(session, original, document); }
                             let rendered = load_note_document(pdfium.as_ref().map_err(Clone::clone)?, document, session, &next)?;
@@ -1741,6 +1756,12 @@ impl PdfService {
     }
     pub async fn delete_highlight(&self, id: u64, revision: u64, annotation_id: String, current_page: u32) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::DeleteHighlight(annotation_id), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn create_drawing(&self, id: u64, revision: u64, page: u16, strokes: crate::drawing_input::DrawingStrokes, style: crate::drawing_input::DrawingStyleInput, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::CreateDrawing(page, strokes, style), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn delete_drawing(&self, id: u64, revision: u64, drawing_id: String, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::DeleteDrawing(drawing_id), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     pub async fn create_comment(&self, id: u64, revision: u64, page: u16, rect: CropRect, contents: String, current_page: u32) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::Create(page, rect, contents), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
@@ -6198,6 +6219,47 @@ mod tests {
         assert!(call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).err().unwrap().contains("4 MiB"));
         assert_eq!(std::fs::read(&path).unwrap(),held);
         call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
+        assert_eq!(std::fs::read(&source_path).unwrap(),source);
+    }
+
+    /// P2-7b commit 4 (SM7 B3-B6): `create_drawing` and `delete_drawing` go through the durable path. A created
+    /// drawing is journalled on its source page, listed by UUID, and restores to the same render; a journal
+    /// failure (the source changed on disk) rolls the drawing back with the revision unchanged; an off-page point
+    /// refuses the whole drawing; delete journals the removal.
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn drawings_are_created_and_deleted_durably_and_roll_back_when_the_journal_fails(){
+        use crate::drawing_input::{DrawingStrokes,DrawingStyleInput};
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");let source=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();std::fs::write(&source_path,&source).unwrap();
+        let identity=recovery_source_identity(&source).unwrap();
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let style=DrawingStyleInput{color:[1.0,0.0,0.0],width:2.0,opacity:1.0};let strokes=||DrawingStrokes(vec![vec![(0.2,0.2),(0.5,0.4),(0.6,0.7)],vec![(0.1,0.9)]]);
+        let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let unedited=call(&service,|reply|Request::Render(opened.id,1,240,reply)).unwrap();
+        let created=call(&service,|reply|Request::DurableComment(opened.id,opened.revision,CommentMutation::CreateDrawing(1,strokes(),style),1,reply)).unwrap();
+        assert_eq!(created.revision,opened.revision+1);assert!(created.dirty);
+        let drawn=call(&service,|reply|Request::Render(created.id,1,240,reply)).unwrap();assert_ne!(drawn,unedited,"the drawing shows");
+        let list=call(&service,|reply|Request::Annotations(created.id,created.revision,reply)).unwrap();assert_eq!(list.drawings.len(),1);assert_eq!(list.drawings[0].page,1);assert!(list.drawings[0].rect.is_some());let drawing_id=list.drawings[0].id.clone();
+        let durable=crate::recovery_store::read_recovery(&recovery,identity,None,created.revision).unwrap().unwrap();let page_one=durable.edit_state.pages.iter().find(|page|page.source==1).unwrap();
+        assert_eq!(page_one.drawings.len(),1);assert_eq!(page_one.drawings[0].id,drawing_id);assert_eq!(page_one.drawings[0].strokes.len(),2);assert_eq!(page_one.drawings[0].strokes[0].0.len(),3);
+        assert!(durable.edit_state.pages.iter().filter(|page|page.source!=1).all(|page|page.drawings.is_empty()));
+        // An off-page point refuses the whole drawing; nothing changes.
+        let off=call(&service,|reply|Request::DurableComment(created.id,created.revision,CommentMutation::CreateDrawing(1,DrawingStrokes(vec![vec![(0.5,0.5),(1.5,0.5)]]),style),1,reply)).err().unwrap();assert!(off.contains("on the page"),"{off}");
+        // The journal fails (source changed on disk): the drawing is rolled back and the revision stays.
+        std::fs::write(&source_path,b"changed").unwrap();
+        let failed=call(&service,|reply|Request::DurableComment(created.id,created.revision,CommentMutation::CreateDrawing(1,strokes(),style),1,reply));assert!(failed.is_err());
+        std::fs::write(&source_path,&source).unwrap();
+        let list=call(&service,|reply|Request::Annotations(created.id,created.revision,reply)).unwrap();assert_eq!(list.drawings.len(),1,"the failed drawing was rolled back and the revision is unchanged");
+        assert_eq!(call(&service,|reply|Request::Render(created.id,1,240,reply)).unwrap(),drawn);
+        // Crash and restore: the drawing comes back and renders the same.
+        call(&service,|reply|Request::Close(created.id,reply)).unwrap();
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let restored=rx.blocking_recv().unwrap().unwrap().unwrap().accept();
+        assert_eq!(call(&service,|reply|Request::Render(restored.document.id,1,240,reply)).unwrap(),drawn,"render after restore equals render before the crash");
+        // Delete by UUID journals the removal; a note-shaped or unknown ID refuses.
+        assert!(call(&service,|reply|Request::DurableComment(restored.document.id,restored.document.revision,CommentMutation::DeleteDrawing("00000000-0000-4000-8000-000000000000".into()),1,reply)).is_err());
+        let deleted=call(&service,|reply|Request::DurableComment(restored.document.id,restored.document.revision,CommentMutation::DeleteDrawing(drawing_id.clone()),1,reply)).unwrap();
+        assert_eq!(call(&service,|reply|Request::Render(deleted.id,1,240,reply)).unwrap(),unedited);
+        let durable=crate::recovery_store::read_recovery(&recovery,identity,None,deleted.revision).unwrap();assert!(durable.map_or(true,|record|record.edit_state.pages.iter().all(|page|page.drawings.is_empty())));
+        call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();
         assert_eq!(std::fs::read(&source_path).unwrap(),source);
     }
 
