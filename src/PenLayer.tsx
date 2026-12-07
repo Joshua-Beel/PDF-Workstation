@@ -49,9 +49,11 @@ export default function PenLayer({ page, pageWidth, pageHeight, view, imageBound
     live.current = { pointerId: event.pointerId, bounds, points: [point] };
     redraw();
   };
+  const refresh = (stroke: Live) => { const bounds = imageBounds(); if (bounds && bounds.width > 0 && bounds.height > 0) stroke.bounds = bounds; };
   const move = (event: PointerEvent<HTMLDivElement>) => {
     const stroke = live.current;
     if (!stroke || stroke.pointerId !== event.pointerId) return;
+    refresh(stroke);
     const events = typeof event.nativeEvent?.getCoalescedEvents === 'function' ? event.nativeEvent.getCoalescedEvents() : [];
     let changed = false;
     for (const sample of events.length ? events : [event]) {
@@ -63,6 +65,7 @@ export default function PenLayer({ page, pageWidth, pageHeight, view, imageBound
   const up = (event: PointerEvent<HTMLDivElement>) => {
     const stroke = live.current;
     if (!stroke || stroke.pointerId !== event.pointerId) return;
+    refresh(stroke);
     const point = at(event, stroke.bounds);
     if (point) appendPoint(stroke.points, point, pageWidth, pageHeight);
     live.current = null; redraw();

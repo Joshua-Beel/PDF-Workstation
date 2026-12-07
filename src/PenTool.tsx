@@ -9,7 +9,12 @@ type Mutate = (operation: (document: DocumentInfo, currentPage: number) => Promi
 type Group = { docId: number; page: number; size: { width: number; height: number }; strokes: DrawingPoint[][]; style: DrawingStyle };
 export type PenTool = ReturnType<typeof usePenTool>;
 
-const sameStyle = (first: DrawingStyle, second: DrawingStyle) => first.width === second.width && first.opacity === second.opacity && first.color.every((value, index) => value === second.color[index]);
+const near = (first: number, second: number, tolerance: number) => Math.abs(first - second) <= tolerance;
+/** Equal within the native f32 round trip: half an 8-bit colour step, and 1e-4 for width and opacity. */
+export const sameStyle = (first: DrawingStyle, second: DrawingStyle) => near(first.width, second.width, 1e-4) && near(first.opacity, second.opacity, 1e-4) && first.color.every((value, index) => near(value, second.color[index], 1 / 510));
+const MODIFIER_KEYS = new Set(['Control', 'Meta', 'Alt', 'Shift', 'AltGraph', 'OS']);
+const TEXT_EDIT_KEYS = new Set(['a', 'c', 'v', 'x', 'y', 'z']);
+const editable = (target: EventTarget | null) => target instanceof Element && (target.matches('input,select,textarea') || (target as HTMLElement).isContentEditable === true);
 const widthLabel = (width: number) => `${Number(width.toFixed(2))} pt`;
 
 /**
@@ -81,7 +86,9 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
     const inside = (target: EventTarget | null) => target instanceof Element && target.closest('[data-pen-surface]') !== null;
     const click = (event: MouseEvent) => { if (inside(event.target)) return; event.preventDefault(); event.stopPropagation(); flush(); };
     const key = (event: KeyboardEvent) => {
+      if (MODIFIER_KEYS.has(event.key)) return;
       const command = event.ctrlKey || event.metaKey;
+      if (command && !event.altKey && TEXT_EDIT_KEYS.has(event.key.toLowerCase()) && editable(event.target)) return;
       if (command && !event.shiftKey && event.key.toLowerCase() === 'z') { event.preventDefault(); event.stopPropagation(); undoStroke(); return; }
       if (event.key === 'Escape' || command || event.altKey || ((event.key === 'Enter' || event.key === ' ') && !inside(event.target))) { event.preventDefault(); event.stopPropagation(); flush(); }
     };
@@ -93,7 +100,7 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
   const available = active && !!doc && supported;
   const view = useMemo<PenView | undefined>(() => !doc || !supported ? undefined : { active: available && !busy, style, pending: pending ?? committing, drawings, selectable: selecting && !busy, onStroke, onSelect: select, onMove: move }, [doc, supported, available, busy, style, pending, committing, drawings, selecting, onStroke, select, move]);
   return {
-    active, available, busy, style, setStyle, view, flush,
+    active, available, busy, style, setStyle, view, flush, undoStroke,
     pending: pending ? { page: pending.page, strokes: pending.strokes.length, points: pointCount(pending.strokes) } : null,
     reason: !active || !doc || !annotations || supported ? null :`Drawing is unavailable. ${annotations.reason || 'This PDF has annotations or structure this build does not change.'}`,
     selected, select, closeEditor: () => setSelectedId(null),

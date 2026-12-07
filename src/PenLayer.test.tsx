@@ -40,6 +40,22 @@ describe('PenLayer', () => {
     expect(vi.mocked(pen.onStroke).mock.calls[0][1]).toEqual([[0, 0], [50 / 612, 0], [1, 0]]);
   });
 
+  it('reads the page position again on every move, so scrolling mid-stroke does not skew the rest of it', () => {
+    const pen = view();
+    let current = { left: 10, top: 20, width: 612, height: 792 } as DOMRect;
+    let ui!: ReactTestRenderer;
+    act(() => { ui = create(<PenLayer page={1} pageWidth={612} pageHeight={792} view={pen} imageBounds={() => current} layoutKey="k" />); });
+    const layer = ui.root.findByProps({ 'data-testid': 'pen-layer' });
+    const at = (x: number, y: number) => ({ button: 0, pointerId: 4, clientX: x, clientY: y, preventDefault: vi.fn(), currentTarget: { setPointerCapture: vi.fn() }, nativeEvent: {} });
+    act(() => layer.props.onPointerDown(at(10 + 61.2, 20 + 79.2)));
+    current = { left: 10, top: -380, width: 612, height: 792 } as DOMRect;
+    act(() => layer.props.onPointerMove(at(10 + 122.4, -380 + 158.4)));
+    current = { left: 10, top: -780, width: 612, height: 792 } as DOMRect;
+    act(() => layer.props.onPointerUp(at(10 + 183.6, -780 + 237.6)));
+    const points = vi.mocked(pen.onStroke).mock.calls[0][1];
+    expect(points.map(([x, y]) => [Number(x.toFixed(6)), Number(y.toFixed(6))])).toEqual([[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]]);
+  });
+
   it('does not draw while the pen is not active, and cancels a stroke on pointer cancel', () => {
     const idle = view({ active: false });
     const ui = render(idle);

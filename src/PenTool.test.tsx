@@ -1,7 +1,8 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrawing, deleteDrawing, moveDrawing, restyleDrawing, type DocumentAnnotations, type Drawing } from './bridge';
-import { DrawingEditor, PenOptions, usePenTool, type PenTool } from './PenTool';
+import { DrawingEditor, PenOptions, sameStyle, usePenTool, type PenTool } from './PenTool';
+import { hexToColor } from './drawingInput';
 import type { DocumentInfo } from './model';
 
 vi.mock('./bridge', () => ({ createDrawing: vi.fn(), deleteDrawing: vi.fn(), moveDrawing: vi.fn(), restyleDrawing: vi.fn() }));
@@ -28,7 +29,7 @@ function harness(props: Props = {}) {
 
 type Listener = (event: object) => void;
 let listeners: Map<string, Listener>;
-class FakeElement { constructor(private surface: boolean) {} closest(selector: string) { return selector === '[data-pen-surface]' && this.surface ? this : null; } }
+class FakeElement { constructor(private surface: boolean, private field: 'input' | 'editable' | null = null) {} get isContentEditable() { return this.field === 'editable'; } matches(selector: string) { return this.field === 'input' && selector.includes('input'); } closest(selector: string) { return selector === '[data-pen-surface]' && this.surface ? this : null; } }
 beforeEach(() => {
   vi.clearAllMocks(); listeners = new Map();
   vi.stubGlobal('Element', FakeElement);
@@ -78,6 +79,52 @@ describe('usePenTool', () => {
     act(() => listeners.get('keydown')!(event({ key: 'z', ctrlKey: true })));
     expect(tool.current!.pending).toBeNull();
     expect(createDrawing).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a modifier key pressed on its own, so a real Ctrl+Z (Control, then z) takes back one held stroke', async () => {
+    const { tool } = harness();
+    act(() => tool.current!.view!.onStroke(1, [[0.1, 0.1], [0.2, 0.2]], 400, 200));
+    act(() => tool.current!.view!.onStroke(1, [[0.3, 0.3], [0.4, 0.4]], 400, 200));
+    for (const modifier of ['Control', 'Meta', 'Alt', 'Shift']) {
+      const down = event({ key: modifier, ctrlKey: modifier === 'Control', metaKey: modifier === 'Meta', altKey: modifier === 'Alt', shiftKey: modifier === 'Shift' });
+      await act(async () => listeners.get('keydown')!(down));
+      expect(down.preventDefault).not.toHaveBeenCalled();
+      expect(down.stopPropagation).not.toHaveBeenCalled();
+    }
+    expect(tool.current!.pending).toMatchObject({ strokes: 2 });
+    const undo = event({ key: 'z', ctrlKey: true });
+    await act(async () => listeners.get('keydown')!(undo));
+    expect(undo.stopPropagation).toHaveBeenCalled();
+    expect(tool.current!.pending).toMatchObject({ strokes: 1 });
+    expect(createDrawing).not.toHaveBeenCalled();
+  });
+
+  it('leaves text-editing shortcuts in an editable field to that field and keeps the strokes held', async () => {
+    const { tool } = harness();
+    act(() => tool.current!.view!.onStroke(1, [[0.1, 0.1], [0.2, 0.2]], 400, 200));
+    for (const field of ['input', 'editable'] as const) {
+      for (const letter of ['z', 'y', 'a', 'c', 'v', 'x']) {
+        const typed = event({ key: letter, ctrlKey: true, target: new FakeElement(false, field) });
+        await act(async () => listeners.get('keydown')!(typed));
+        expect(typed.preventDefault).not.toHaveBeenCalled();
+        expect(typed.stopPropagation).not.toHaveBeenCalled();
+      }
+    }
+    expect(tool.current!.pending).toMatchObject({ strokes: 1 });
+    expect(createDrawing).not.toHaveBeenCalled();
+    const find = event({ key: 'f', ctrlKey: true, target: new FakeElement(false, 'input') });
+    await act(async () => listeners.get('keydown')!(find));
+    expect(find.stopPropagation).toHaveBeenCalled();
+    expect(createDrawing).toHaveBeenCalledOnce();
+  });
+
+  it('treats a style read back through f32 as the same style', () => {
+    const picked = { color: hexToColor('#0060ff')!, width: 1, opacity: 0.75 };
+    const listed = { color: picked.color.map(value => Math.fround(value)) as [number, number, number], width: Math.fround(1), opacity: Math.fround(0.75) };
+    expect(listed.color).not.toEqual(picked.color);
+    expect(sameStyle(picked, listed)).toBe(true);
+    expect(sameStyle(picked, { ...listed, color: hexToColor('#0061ff')! })).toBe(false);
+    expect(sameStyle(picked, { ...listed, width: 1.5 })).toBe(false);
   });
 
   it('waits until the app is not busy to add a group held when the pen is left', async () => {

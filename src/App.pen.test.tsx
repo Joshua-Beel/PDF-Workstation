@@ -8,6 +8,7 @@ import type { DocumentInfo } from './model';
 
 vi.mock('./bridge', () => ({ native: false, openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), editPages: vi.fn(), saveCopy: vi.fn(), documentAnnotations: vi.fn(), createPdfFromImage: vi.fn(), documentPageLabels: vi.fn(), createComment: vi.fn(), updateComment: vi.fn(), deleteComment: vi.fn(), createHighlight: vi.fn(), createTextHighlight: vi.fn(), updateHighlight: vi.fn(), deleteHighlight: vi.fn(), createDrawing: vi.fn(), deleteDrawing: vi.fn(), moveDrawing: vi.fn(), restyleDrawing: vi.fn() }));
 vi.mock('./Viewer', () => ({ default: () => <div /> }));
+vi.mock('./Organizer', () => ({ default: () => <div aria-label="Organize pages workspace" /> }));
 
 const document = (revision = 0): DocumentInfo => ({ id: 1, name: 'drawn.pdf', path: 'C:/drawn.pdf', pages: [{ width: 612, height: 792 }, { width: 612, height: 792 }], revision, dirty: revision > 0, can_undo: revision > 0, can_redo: false });
 const annotations = (revision = 0, status: 'supported' | 'unsupported' = 'supported') => ({ documentId: 1, revision, status, reason: status === 'supported' ? null : 'The PDF is signed.', annotations: [], drawings: [], viewOnly: [], viewOnlyTruncated: 0 });
@@ -145,4 +146,43 @@ it('leaves the pen for another tool and offers no drawing where commenting is re
   expect(pen(refused)).toBeUndefined();
   expect(JSON.stringify(refused.toJSON())).toContain('Drawing is unavailable. The PDF is signed.');
   act(() => refused.unmount());
+});
+
+it('leaves D and H to editable fields, including contenteditable, and ignores D in Organize', async () => {
+  let ui!: ReactTestRenderer; act(() => { ui = create(<App />); });
+  await open(ui);
+  await act(async () => button(ui, 'Select text on page').props.onClick());
+  for (const target of [{ matches: () => true }, { matches: () => false, isContentEditable: true }]) {
+    const preventDefault = vi.fn();
+    key('d', { target, preventDefault });
+    key('h', { target });
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(button(ui, 'Draw (D)').props['aria-pressed']).toBeFalsy();
+    expect(button(ui, 'Pan document').props['aria-pressed']).toBeFalsy();
+  }
+  act(() => ui.root.findByProps({ 'aria-expanded': false }).props.onClick());
+  await act(async () => ui.root.findAllByType('button').find(item => item.children.includes('Organize pages'))!.props.onClick());
+  expect(ui.root.findByProps({ 'aria-label': 'Organize pages workspace' })).toBeTruthy();
+  key('d');
+  await act(async () => {});
+  expect(ui.root.findByProps({ 'aria-label': 'Organize pages workspace' })).toBeTruthy();
+  expect(ui.root.findAllByProps({ 'aria-label': 'Draw (D)' })).toHaveLength(0);
+  act(() => ui.unmount());
+});
+
+it('takes back the last held stroke with the toolbar Undo, as Ctrl+Z does, without adding the drawing', async () => {
+  vi.mocked(createDrawing).mockResolvedValue(document(1));
+  const ui = await start();
+  expect(button(ui, 'Undo').props.disabled).toBe(true);
+  await stroke(ui, 0, [[0.1, 0.1], [0.2, 0.2]]);
+  await stroke(ui, 0, [[0.3, 0.3], [0.4, 0.4]]);
+  expect(button(ui, 'Undo').props.disabled).toBe(false);
+  expect(button(ui, 'Undo').props['data-pen-surface']).toBe('');
+  await act(async () => button(ui, 'Undo').props.onClick());
+  expect(pen(ui)!.pending?.strokes).toHaveLength(1);
+  await act(async () => button(ui, 'Undo').props.onClick());
+  expect(pen(ui)!.pending).toBeNull();
+  expect(button(ui, 'Undo').props['data-pen-surface']).toBeUndefined();
+  expect(createDrawing).not.toHaveBeenCalled();
+  act(() => ui.unmount());
 });
