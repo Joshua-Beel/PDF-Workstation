@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- D6 review follow-ups (SM3; branch `sm3/annot-p2-7b`; `comments.rs`, `annotation_drawing_owned.rs`, `annotation_drawing_owned_tests.rs`, `drawing_input.rs`). These are the code-review P3s on `4064010` plus SM7's optional P3.
+  - **`/NM` uniqueness (P3-1):** `read_owned` now counts the `/NM` of every dictionary object in the document, plus every inline annotation in an `/Annots` array, each once. Before, it counted only listed indirect entries. A duplicate inline on another page, or on an annotation no page lists, now keeps the drawing foreign; a test covers both cases and a fresh ID elsewhere.
+  - **Indirect `/Length` (P3-2), a note only:** an appearance whose `/Length` is not a direct integer makes the drawing foreign. That fails safe. It sits beside the generator contract: `ink_appearance` and the annotation key order are an ownership contract (SM7 standing rule). Changing either turns older saved drawings foreign, and needs a changelog version note, plus SM7 if those drawings are to stay owned.
+  - **Through a parsed value (SM7 optional P3):** a test runs the strokes visitor through `serde_json::from_value`, as Tauri delivers the argument. The 1,024-stroke and 131,072-point limits hold there too.
+
 - P2-7b review follow-ups (SM3; branch `sm3/annot-p2-7b`; `drawing_input.rs`, `annotation_model.rs`, `annotation_drawing_tests.rs`). Code-review P3s on commits 4 and 5, passed on by SM0.
   - **Refused before read:** past 1,024 strokes or 131,072 points, the next element now goes to a seed that errors without touching the deserializer. Before, `IgnoredAny` parsed and skipped it, despite what the comment said. Read time is now bounded too: a test puts an endless string there and the reader stops at its first byte.
   - **One `/Rect` check:** `validate_ink` now refuses a drawing whose derived `/Rect` (`ink_bounds`) passes 1e7, so create, move and restyle agree. Before, only a move checked it. A test widens a stroke at 9,999,990 from 2 to 40 points; the plain check, a restyle and a create all refuse it.
