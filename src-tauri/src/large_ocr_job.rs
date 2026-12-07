@@ -974,6 +974,10 @@ pub(crate) mod tests {
         let received = receiver.recv_timeout(Duration::from_secs(120));
         let Ok((outcome, stopped)) = received else { panic!("pause did not stop a hanging engine within 120 s; hung pages {hung:?}") };
         runner.join().unwrap();
+        // run_job gives up on a worker after STOP_WAIT and returns anyway, so
+        // equality here is what shows the cancellation reached every hung call.
+        let (calls, ended) = (engine.calls.load(Ordering::Acquire), engine.ended.load(Ordering::Acquire));
+        assert_eq!(ended, calls, "{} engine call(s) were still running after the job returned; hung pages {hung:?}", calls - ended);
         let JobOutcome::Paused { reason: PauseReason::User, next_page, .. } = outcome else { panic!("{outcome:?}") };
         let first_hung = *hung.iter().min().unwrap();
         assert_eq!(next_page, first_hung, "every page before the first hanging one returned and must be saved; hung pages {hung:?}");
