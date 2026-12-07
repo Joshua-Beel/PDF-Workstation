@@ -313,28 +313,38 @@ pub fn subject(shape: &Shape) -> &'static str {
 
 fn reals(values: &[f32]) -> Object { Object::Array(values.iter().map(|value| Object::Real(*value)).collect()) }
 
-/// A new app shape on `page_id` (not called by `write` yet): the annotation and its appearance, added to
-/// `document`. A Line, Polygon or PolyLine gets the smallest `/Rect` that holds what is drawn. Acrobat-style keys:
-/// `/Subj`, a UUID `/NM`, `/CreationDate` and `/M`, `/BS`, `/C`, `/IC`, `/CA`, `/RD`, `/L`, `/Vertices`, `/LE`.
-/// No `/IT` (an arrow is drawn from `/LE` alone; SM7 F1 lists only `/IT /LineArrow` on another app's Line) and
-/// no `/T` until Joshua rules on Q1.
-#[allow(dead_code, reason = "groundwork: called by the shape drawing tools when they are wired")]
+/// A new app shape on `page_id`: the annotation and its appearance, added to `document`, with `created` as both
+/// `/CreationDate` and `/M`. See `prepare_shape`.
+#[cfg(test)]
 pub fn new_shape(document: &mut Document, page_id: ObjectId, id: &str, shape: &Shape, created: Option<&str>) -> Result<ObjectId, String> {
+    Ok(add_shape(document, page_id, prepare_shape(id, shape, created, created)?))
+}
+
+/// An app shape checked and built but not yet in a document: the annotation without `/P` and `/AP`, and its
+/// appearance form and content.
+pub(crate) struct PreparedShape { annotation: Dictionary, form: Dictionary, content: Vec<u8> }
+
+/// Every check of an app shape and its appearance, done before anything is added to a document (the `2414cbc` rule).
+/// A Line, Polygon or PolyLine gets the smallest `/Rect` that holds what is drawn. Acrobat-style keys: `/Subj`, a
+/// UUID `/NM`, `/CreationDate` and `/M` (`modified`), `/BS`, `/C`, `/IC`, `/CA`, `/RD`, `/L`, `/Vertices`, `/LE`.
+/// No `/IT` (an arrow is drawn from `/LE` alone; SM7 F1 lists only `/IT /LineArrow` on another app's Line) and
+/// no `/T` (Q1: empty by default).
+pub(crate) fn prepare_shape(id: &str, shape: &Shape, created: Option<&str>, modified: Option<&str>) -> Result<PreparedShape, String> {
     if !is_uuid(id) { return Err("A shape needs a UUID annotation ID.".into()); }
-    if created.is_some_and(|date| !valid_pdf_date(date)) { return Err("The annotation has an invalid date.".into()); }
+    if [created, modified].into_iter().flatten().any(|date| !valid_pdf_date(date)) { return Err("The annotation has an invalid date.".into()); }
     if shape.stroke.is_empty() && shape.interior.is_empty() { return Err("A new shape needs a stroke or fill colour.".into()); }
     if shape.opacity.is_nan() || shape.opacity <= 0.0 { return Err("A new shape needs an opacity above 0.".into()); }
     let mut shape = shape.clone();
     shape.rect = fitted_rect(&shape)?;
     let (form, content) = shape_appearance(&shape)?;
-    let appearance = document.add_object(Stream::new(form, content));
     let rect = shape.rect;
     let mut border = dictionary! { "Type" => "Border", "W" => Object::Real(shape.width), "S" => if shape.dash.is_some() { "D" } else { "S" } };
     if let Some(dash) = &shape.dash { border.set("D", reals(dash)); }
+    // `/P` and `/AP` are filled by `add_shape`; set here so the key order is the generator's.
     let mut annotation = dictionary! { "Type" => "Annot", "Subtype" => shape.kind.subtype(),
         "Rect" => vec![Object::Real(rect.left), Object::Real(rect.bottom), Object::Real(rect.right), Object::Real(rect.top)],
         "BS" => border, "C" => reals(&shape.stroke), "CA" => Object::Real(shape.opacity),
-        "NM" => Object::String(id.as_bytes().to_vec(), StringFormat::Literal), "F" => 4, "P" => page_id, "AP" => dictionary! { "N" => appearance },
+        "NM" => Object::String(id.as_bytes().to_vec(), StringFormat::Literal), "F" => 4, "P" => Object::Null, "AP" => Object::Null,
         "Subj" => Object::String(subject(&shape).as_bytes().to_vec(), StringFormat::Literal) };
     if !shape.interior.is_empty() { annotation.set("IC", reals(&shape.interior)); }
     if shape.inset != [0.0; 4] { annotation.set("RD", reals(&shape.inset)); }
@@ -344,11 +354,19 @@ pub fn new_shape(document: &mut Document, page_id: ObjectId, id: &str, shape: &S
         _ => (),
     }
     if shape.kind.has_endings() && shape.endings != [LineEnding::None; 2] { annotation.set("LE", Object::Array(shape.endings.iter().map(|ending| Object::Name(ending.name().as_bytes().to_vec())).collect())); }
-    if let Some(created) = created {
-        annotation.set("CreationDate", Object::String(created.as_bytes().to_vec(), StringFormat::Literal));
-        annotation.set("M", Object::String(created.as_bytes().to_vec(), StringFormat::Literal));
-    }
-    Ok(document.add_object(Object::Dictionary(annotation)))
+    if let Some(created) = created { annotation.set("CreationDate", Object::String(created.as_bytes().to_vec(), StringFormat::Literal)); }
+    if let Some(modified) = modified { annotation.set("M", Object::String(modified.as_bytes().to_vec(), StringFormat::Literal)); }
+    Ok(PreparedShape { annotation, form, content })
+}
+
+/// Adds a prepared shape to `document` on `page_id` (its appearance first, then the annotation); it cannot fail.
+/// `set` keeps each key's place.
+pub(crate) fn add_shape(document: &mut Document, page_id: ObjectId, prepared: PreparedShape) -> ObjectId {
+    let PreparedShape { mut annotation, form, content } = prepared;
+    let appearance = document.add_object(Stream::new(form, content));
+    annotation.set("P", page_id);
+    annotation.set("AP", dictionary! { "N" => appearance });
+    document.add_object(Object::Dictionary(annotation))
 }
 
 #[cfg(test)]

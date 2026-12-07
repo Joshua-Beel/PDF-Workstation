@@ -394,7 +394,7 @@ mod tests {
     use lopdf::{dictionary, StringFormat};
 
     fn spec(source: usize) -> PageSpec {
-        PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() }
+        PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new() }
     }
 
     fn direct_document(page_labels: Object) -> Document {

@@ -1,5 +1,5 @@
-//! Typed patches to other apps' shapes (Square, Circle, Line, Polygon, PolyLine; SM3 P2-10 commit 3). Not wired to
-//! editing, the editing plan or the recovery journal yet: the wiring comes back to SM7 as its own slice.
+//! Typed patches to other apps' shapes (Square, Circle, Line, Polygon, PolyLine; SM3 P2-10 commit 3). Replayed by
+//! `annotation_write::write` from the editing plan's `ShapePatch` entries (P2-10 8b, `annotation_shape_plan.rs`).
 //!
 //! The rules are SM7's ruling `sm7-ruling-annot-p2-10-shapes` (provisional 2026-12-05, final after the census):
 //! - C1, C6: `read_foreign_shape` is the strict editable read. Every value the generator uses is typed and bounded:
@@ -230,7 +230,6 @@ fn points_array(points: &[(f32, f32)]) -> Object { reals(&points.iter().flat_map
 /// old `/AP` stay byte-identical. `/Rect` is written normalised (left, bottom, right, top, as reals), so a reversed
 /// or integer `/Rect` changes form but not area (SM7 P3-2 on 52c2a78). Refused when `/Path` is present or the
 /// result would leave 1e7.
-#[allow(dead_code, reason = "wired to journalled editing in a later P2-10 slice")]
 pub(crate) fn move_foreign_shape(document: &mut Document, id: ObjectId, dx: f32, dy: f32, now: &str) -> Result<(), String> {
     let before = annotation(document, id)?;
     let foreign = read_foreign_shape(document, &before)?;
@@ -255,15 +254,13 @@ pub(crate) fn move_foreign_shape(document: &mut Document, id: ObjectId, dx: f32,
 
 /// A style edit: each `Some` replaces that value. `stroke` is `/C` and `interior` `/IC` (an empty colour removes
 /// `/IC`), `width` is `/BS /W`, `endings` is `/LE` (Line and PolyLine only).
-#[derive(Clone, Debug, Default)]
-#[allow(dead_code, reason = "wired to journalled editing in a later P2-10 slice")]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ShapeStyle { pub stroke: Option<Vec<f32>>, pub interior: Option<Vec<f32>>, pub width: Option<f32>, pub endings: Option<[LineEnding; 2]> }
 
 /// Changes the colours, width or line endings of another app's shape (C1 to C5). `/AP` becomes exactly
 /// `<< /N new >>`, generated from the typed values with `/Rect` as its BBox; the old appearance objects are left as
 /// they are, and `/AS` goes with the old `/AP`. Refused for the reasons in `style_refusal`, for a value out of
 /// range, or when the drawn result would not fit `/Rect`, which this edit does not change.
-#[allow(dead_code, reason = "wired to journalled editing in a later P2-10 slice")]
 pub(crate) fn restyle_foreign_shape(document: &mut Document, id: ObjectId, style: &ShapeStyle, now: &str) -> Result<(), String> {
     let before = annotation(document, id)?;
     let foreign = read_foreign_shape(document, &before)?;

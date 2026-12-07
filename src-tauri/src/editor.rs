@@ -4,12 +4,29 @@ use std::{collections::{HashSet, VecDeque}, io::Write, path::Path};
 
 const HISTORY_BUDGET: usize = 32 * 1024 * 1024;
 
-fn snapshot_bytes(snapshot: &Vec<PageSpec>) -> usize {
+pub(crate) fn snapshot_bytes(snapshot: &Vec<PageSpec>) -> usize {
     std::mem::size_of::<Vec<PageSpec>>() + snapshot.capacity() * std::mem::size_of::<PageSpec>()
         + snapshot.iter().map(|page| page.notes.capacity() * std::mem::size_of::<crate::comments::Note>()
             + page.notes.iter().map(|note| note.id.capacity() + note.contents.capacity() + note.quads.as_ref().map_or(0, |quads| quads.capacity() * std::mem::size_of::<CropBox>())).sum::<usize>()
             + page.drawings.capacity() * std::mem::size_of::<crate::comments::AppDrawing>()
-            + page.drawings.iter().map(drawing_bytes).sum::<usize>()).sum::<usize>()
+            + page.drawings.iter().map(drawing_bytes).sum::<usize>()
+            + page.shapes.capacity() * std::mem::size_of::<crate::annotation_shape_plan::AppShape>()
+            + page.shapes.iter().map(shape_bytes).sum::<usize>()
+            + page.shape_patches.capacity() * std::mem::size_of::<crate::annotation_shape_plan::ShapePatch>()
+            + page.shape_patches.iter().map(patch_bytes).sum::<usize>()).sum::<usize>()
+}
+
+/// The heap an app shape holds: its strings, vertex, colour and dash capacity (SM7 S16).
+fn shape_bytes(shape: &crate::annotation_shape_plan::AppShape) -> usize {
+    let float = std::mem::size_of::<f32>();
+    shape.id.capacity() + shape.created.capacity() + shape.modified.capacity()
+        + shape.shape.points.capacity() * std::mem::size_of::<(f32, f32)>()
+        + (shape.shape.stroke.capacity() + shape.shape.interior.capacity() + shape.shape.dash.as_ref().map_or(0, Vec::capacity)) * float
+}
+
+/// The heap a shape patch holds: its date and its colour capacity (SM7 S16).
+fn patch_bytes(patch: &crate::annotation_shape_plan::ShapePatch) -> usize {
+    patch.modified.capacity() + (patch.style.stroke.as_ref().map_or(0, Vec::capacity) + patch.style.interior.as_ref().map_or(0, Vec::capacity)) * std::mem::size_of::<f32>()
 }
 
 /// The heap a drawing holds: its strings and its stroke capacity (SM7 B2).
@@ -28,6 +45,11 @@ pub struct PageSpec {
     /// The app's own drawings on this page (P2-7b), written after the notes in this order. A source never
     /// contributes any until the app recognises its saved drawings (7b-2), so they are all added in this session.
     pub drawings: Vec<crate::comments::AppDrawing>,
+    /// The app's own shapes on this page (P2-10 8b), all made in this session, written after the drawings in this
+    /// order.
+    pub shapes: Vec<crate::annotation_shape_plan::AppShape>,
+    /// Net patches to other apps' shapes on this source page (P2-10 8b, SM7 S11), ascending by object id.
+    pub shape_patches: Vec<crate::annotation_shape_plan::ShapePatch>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -175,7 +197,7 @@ impl EditSession {
         // commenting is refused); the survey must see the same pages.
         let view_only = parsed.as_ref().ok().map(|document| crate::annotations::survey(document, &app_objects)).filter(|survey| survey.pages.len() == count);
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
-        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone() }).collect();
+        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: Vec::new(), shape_patches: Vec::new() }).collect();
         let original_size = source.len();
         Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false }
     }
@@ -365,14 +387,16 @@ impl EditSession {
     fn fresh_id(&self) -> Result<String, String> {
         let plans = || std::iter::once(&self.plan).chain(self.undo.iter()).chain(self.redo.iter()).flatten();
         let used = |id: &str| self.source_notes.iter().chain(plans().map(|spec| &spec.notes)).flatten().any(|note| note.id == id)
-            || self.source_drawings.iter().flatten().chain(plans().flat_map(|spec| &spec.drawings)).any(|drawing| drawing.id == id);
+            || self.source_drawings.iter().flatten().chain(plans().flat_map(|spec| &spec.drawings)).any(|drawing| drawing.id == id)
+            || plans().flat_map(|spec| &spec.shapes).any(|shape| shape.id == id);
         for _ in 0..8 { let id = crate::comments::new_id()?; if !used(&id) { return Ok(id); } }
         Err("No unused annotation ID could be made. Nothing was changed.".into())
     }
     /// Whether `plan` changes the app's annotations: notes or drawings (SM7 B7), each compared with what the
-    /// source holds on that page (its saved drawings since D6).
+    /// source holds on that page (its saved drawings since D6), or any app shape or shape patch (P2-10 8b, S9: the
+    /// source contributes none).
     fn notes_changed(&self, plan: &[PageSpec]) -> bool {
-        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes) || self.source_drawings.get(spec.source) != Some(&spec.drawings))
+        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes) || self.source_drawings.get(spec.source) != Some(&spec.drawings) || !spec.shapes.is_empty() || !spec.shape_patches.is_empty())
     }
     /// Whether the current plan deletes or replaces an annotation that is in the file on disk. SM2's
     /// save-in-place design (`_log/sm2-save-in-place-design-2026-11-06.md` §11.2) makes such a save a full
@@ -384,7 +408,10 @@ impl EditSession {
         let kept: Vec<&crate::comments::Note> = self.plan.iter().flat_map(|spec| &spec.notes).collect();
         // SM7 D6 O7: deleting, moving or restyling a saved drawing replaces a saved object too.
         let drawings: Vec<&crate::comments::AppDrawing> = self.plan.iter().flat_map(|spec| &spec.drawings).collect();
+        // SM7 C7, S18: any patch to another app's shape (a move too) replaces that saved dictionary, so the old one
+        // must not stay in an earlier revision. App shapes alone only add objects.
         self.source_notes.iter().flatten().any(|note| !kept.contains(&note)) || self.source_drawings.iter().flatten().any(|drawing| !drawings.contains(&drawing))
+            || self.plan.iter().any(|spec| !spec.shape_patches.is_empty())
     }
     pub fn note_source(&self, plan: &[PageSpec]) -> Result<Option<Vec<u8>>, String> {
         if !self.notes_changed(plan) { return Ok(None); }
@@ -833,7 +860,7 @@ mod tests {
         let plan = session.proposed_comment(Some((0, bounds)), None, Some(&"x".repeat(8192))).unwrap(); session.commit_comments(plan); session.mark_saved();
         let plan = session.proposed_highlight(Some((0, bounds)), None, Some(&"z".repeat(8192)), false).unwrap(); session.commit_comments(plan); session.mark_saved();
         let saved = session.saved.clone(); let source = session.source.clone(); let id = session.plan[0].notes[0].id.clone();
-        assert!(snapshot_bytes(&session.plan) >= 16384 + snapshot_bytes(&vec![PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() }]));
+        assert!(snapshot_bytes(&session.plan) >= 16384 + snapshot_bytes(&vec![PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new() }]));
         session.history_budget = snapshot_bytes(&session.plan) * 2;
         for value in 0..6 { let plan = session.proposed_comment(None, Some(&id), Some(&format!("{value}{}", "y".repeat(8191)))).unwrap(); session.commit_comments(plan); assert_history_budget(&session); }
         assert_eq!(session.saved, saved); assert_eq!(session.source, source); assert_eq!(session.plan[0].notes[0].contents.len(), 8192);
@@ -1127,7 +1154,7 @@ mod tests {
     fn history_accounts_for_reserved_capacity_and_both_stacks() {
         let mut session = EditSession::new(sample(), 6);
         let mut roomy = Vec::with_capacity(100);
-        roomy.push(PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() });
+        roomy.push(PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new() });
         let roomy_bytes = snapshot_bytes(&roomy);
         assert!(roomy_bytes > std::mem::size_of::<PageSpec>() * roomy.len());
         let small = session.plan.clone();
