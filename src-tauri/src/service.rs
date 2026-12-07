@@ -15,7 +15,7 @@ pub struct CropRect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
 pub struct CropInsets { pub top: f64, pub right: f64, pub bottom: f64, pub left: f64 }
 #[derive(Clone, Copy, Deserialize)]
 pub struct CombineSource { pub id: u64, pub revision: u64 }
-enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String), MoveDrawing(String, f64, f64), RestyleDrawing(String, crate::drawing_input::DrawingStyleInput) }
+enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String), MoveDrawing(String, f64, f64), RestyleDrawing(String, crate::drawing_input::DrawingStyleInput), CreateShape(u16, crate::shape_input::ShapeInput), UpdateShape(String, crate::shape_input::ShapeInput), DeleteShape(String), MoveOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, f64, f64), RestyleOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, crate::shape_input::ShapeStyleInput) }
 
 #[derive(Clone, Serialize)]
 pub struct DocumentInfo { id: u64, name: String, path: String, pages: Vec<PageSize>, revision: u64, dirty: bool, can_undo: bool, can_redo: bool }
@@ -1312,6 +1312,31 @@ impl PdfService {
                                     style.validate()?;
                                     session.proposed_drawing_change(&drawing_id, |ink| Ok(crate::comments::Ink { color: style.color, width: style.width, opacity: style.opacity, ..ink.clone() }))?
                                 }
+                                // The app's own shapes (P2-10 8b, SM7 S5, S15): the box and points map through the
+                                // frame of the page that holds the shape; anything off the page refuses the shape.
+                                CommentMutation::CreateShape(page, input) => {
+                                    let spec = session.plan.get(page as usize).ok_or("Page is out of range")?;
+                                    let frame = crate::pdf_engine::planned_frame(&**document, spec)?;
+                                    session.proposed_shape(page as usize, crate::shape_input::source_shape(&frame, &input)?)?
+                                }
+                                CommentMutation::UpdateShape(shape_id, input) => {
+                                    let page = session.shape_page(&shape_id)?;
+                                    let frame = crate::pdf_engine::planned_frame(&**document, &session.plan[page])?;
+                                    session.proposed_shape_update(&shape_id, crate::shape_input::source_shape(&frame, &input)?)?
+                                }
+                                CommentMutation::DeleteShape(shape_id) => session.proposed_shape_delete(&shape_id)?,
+                                // Another app's shape (S2, S6, S11 to S13): the reference is untrusted and resolved
+                                // again on a fresh source; a displayed move maps through the page's frame.
+                                CommentMutation::MoveOtherShape(page, object, dx, dy) => {
+                                    let spec = session.plan.get(page as usize).ok_or("Page is out of range")?;
+                                    let frame = crate::pdf_engine::planned_frame(&**document, spec)?;
+                                    let (dx, dy) = frame.displayed_delta(dx, dy)?;
+                                    session.proposed_shape_patch(page as usize, object.object_id(), crate::annotation_shape_plan::PatchChange::Move(dx, dy))?
+                                }
+                                CommentMutation::RestyleOtherShape(page, object, style) => {
+                                    let style = style.style()?;
+                                    session.proposed_shape_patch(page as usize, object.object_id(), crate::annotation_shape_plan::PatchChange::Style(style))?
+                                }
                             };
                             if next == session.plan { return current_info(session, original, document); }
                             let rendered = load_note_document(pdfium.as_ref().map_err(Clone::clone)?, document, session, &next)?;
@@ -1812,6 +1837,21 @@ impl PdfService {
     pub async fn restyle_drawing(&self, id: u64, revision: u64, drawing_id: String, style: crate::drawing_input::DrawingStyleInput, current_page: u32) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::RestyleDrawing(drawing_id, style), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
+    pub async fn create_shape(&self, id: u64, revision: u64, page: u16, shape: crate::shape_input::ShapeInput, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::CreateShape(page, shape), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn update_shape(&self, id: u64, revision: u64, shape_id: String, shape: crate::shape_input::ShapeInput, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::UpdateShape(shape_id, shape), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn delete_shape(&self, id: u64, revision: u64, shape_id: String, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::DeleteShape(shape_id), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn move_other_shape(&self, id: u64, revision: u64, page: u16, object: crate::annotation_shape_survey::AnnotationRef, dx: f64, dy: f64, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::MoveOtherShape(page, object, dx, dy), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn restyle_other_shape(&self, id: u64, revision: u64, page: u16, object: crate::annotation_shape_survey::AnnotationRef, style: crate::shape_input::ShapeStyleInput, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::RestyleOtherShape(page, object, style), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
     pub async fn create_comment(&self, id: u64, revision: u64, page: u16, rect: CropRect, contents: String, current_page: u32) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::Create(page, rect, contents), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
@@ -2022,7 +2062,10 @@ fn recovery_record(session: &EditSession, source: crate::recovery_journal::Sourc
             Ok(crate::recovery_journal::RecoveryAnnotation { id: note.id.clone(), kind, rect: recovery_rect(note.rect), contents: note.contents.clone(), quads: note.quads.as_deref().unwrap_or(&[]).iter().copied().map(recovery_rect).collect(), created: note.created.clone(), modified: note.modified.clone() })
         }).collect::<Result<Vec<_>, String>>()?;
         let drawings = page.drawings.iter().map(recovery_drawing).collect();
-        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, drawings, shapes: Vec::new(), patches: Vec::new() })
+        // S3 (P2-10 8b): app shapes and shape patches, one for one.
+        let shapes = page.shapes.iter().map(crate::annotation_shape_plan::journal::shape).collect();
+        let patches = page.shape_patches.iter().map(crate::annotation_shape_plan::journal::patch).collect();
+        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, drawings, shapes, patches })
     }).collect::<Result<Vec<_>, String>>()?;
     Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages } })
 }
@@ -2111,9 +2154,9 @@ fn restore_crop(rect: crate::recovery_journal::RecoveryRect) -> CropBox {
 }
 fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     if usize::try_from(record.source_pages).ok() != Some(session.plan.len()) { return Err("Recovery source page count changed.".into()); }
-    // App drawings are restored (S2, SM7 B8 and B9). Shapes and patches to other apps' objects are restored only
-    // once their wiring is merged and ruled (SM7 J6); until then such a record refuses the whole restore and stays
-    // on disk; it is never ignored.
+    // App drawings (S2, SM7 B8 and B9), app shapes and patches to other apps' shapes (S3, P2-10 8b) are restored.
+    // Patches to other apps' drawings wait for P2-7c (SM7 J6); such a record refuses the whole restore and stays on
+    // disk; it is never ignored.
     if !crate::recovery_store::restorable_here(record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
     let plan = record.edit_state.pages.iter().map(|page| {
         let notes = page.annotations.iter().map(|annotation| {
@@ -2124,9 +2167,13 @@ fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_
             };
             crate::comments::Note { id: annotation.id.clone(), rect: restore_crop(annotation.rect), contents: annotation.contents.clone(), kind, quads, created: annotation.created.clone(), modified: annotation.modified.clone() }
         }).collect();
-        Ok(PageSpec { source: usize::try_from(page.source).map_err(|_| "Recovery page mapping is invalid.")?, turns: i32::from(page.turns), crop: page.crop.map(restore_crop), notes, drawings: page.drawings.iter().map(restore_drawing).collect() })
+        Ok(PageSpec { source: usize::try_from(page.source).map_err(|_| "Recovery page mapping is invalid.")?, turns: i32::from(page.turns), crop: page.crop.map(restore_crop), notes, drawings: page.drawings.iter().map(restore_drawing).collect(),
+            shapes: page.shapes.iter().map(crate::annotation_shape_plan::journal::restored_shape).collect(), shape_patches: page.patches.iter().map(crate::annotation_shape_plan::journal::restored_patch).collect::<Result<_, _>>()? })
     }).collect::<Result<Vec<_>, String>>()?;
     crate::comments::validate_plan(&plan)?;
+    // S3, SM7 S20: every patch is checked against the source as the writer checks it (S8: on that page, addressable,
+    // same subtype and `/Rect`), and replayed; a failure refuses the whole restore with that reason (Joshua 169c).
+    if plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty()) { session.verify_plan(&plan)?; }
     if plan == session.plan { return Err("Recovery record contains no unsaved edits.".into()); }
     session.revision = record.revision.checked_sub(1).ok_or("Recovery revision is invalid.")?;
     session.commit_comments(plan);
@@ -2212,7 +2259,7 @@ fn checked_image_replacement(session: &EditSession, document: &EngineDoc<'_>, re
     if !document.is_unprotected() { return Err("Image replacement does not support encrypted or restricted PDFs.".into()); }
     session.page_image_export_guard()?;
     session.overlay_guard()?;
-    if session.plan.len() != document.page_count() || session.plan.iter().enumerate().any(|(index, spec)| spec.source != index || spec.turns != 0 || spec.crop.is_some() || !spec.notes.is_empty() || !spec.drawings.is_empty()) {
+    if session.plan.len() != document.page_count() || session.plan.iter().enumerate().any(|(index, spec)| spec.source != index || spec.turns != 0 || spec.crop.is_some() || !spec.notes.is_empty() || !spec.drawings.is_empty() || !spec.shapes.is_empty() || !spec.shape_patches.is_empty()) {
         return Err("Image replacement requires the original unedited page order, geometry, and annotations.".into());
     }
     if usize::from(page) >= session.plan.len() { return Err("Image replacement page is out of range.".into()); }
@@ -2237,7 +2284,7 @@ fn text_replacement_geometry(document:&EngineDoc<'_>,id:u64,revision:u64,page:u1
 #[cfg(windows)]
 pub(crate) fn checked_text_replacement(session:&EditSession,document:&EngineDoc<'_>,id:u64,revision:u64,page:u16)->Result<TextReplacementInspection,String>{
     if session.revision!=revision{return Err("Document changed. Inspect the text again.".into())}if !document.is_unprotected(){return Err("Text replacement does not support encrypted or restricted PDFs.".into())}text_extraction_permission(session,document)?;session.page_image_export_guard()?;session.overlay_guard()?;
-    if session.plan.len()!=document.page_count()||session.plan.iter().enumerate().any(|(i,s)|s.source!=i||s.turns!=0||s.crop.is_some()||!s.notes.is_empty()||!s.drawings.is_empty()){return Err("Text replacement requires the original unedited page order, geometry, and annotations.".into())}if usize::from(page)>=session.plan.len(){return Err("Text replacement page is out of range.".into())}let target=crate::text_edit::inspect_text_run(&session.source,u32::from(page)+1)?;text_replacement_geometry(document,id,revision,page,target)
+    if session.plan.len()!=document.page_count()||session.plan.iter().enumerate().any(|(i,s)|s.source!=i||s.turns!=0||s.crop.is_some()||!s.notes.is_empty()||!s.drawings.is_empty()||!s.shapes.is_empty()||!s.shape_patches.is_empty()){return Err("Text replacement requires the original unedited page order, geometry, and annotations.".into())}if usize::from(page)>=session.plan.len(){return Err("Text replacement page is out of range.".into())}let target=crate::text_edit::inspect_text_run(&session.source,u32::from(page)+1)?;text_replacement_geometry(document,id,revision,page,target)
 }
 
 #[cfg(windows)]
@@ -6198,22 +6245,63 @@ mod tests {
         let mut fresh=EditSession::new(source,6);let before=fresh.plan.clone();assert!(restore_recovery_session(&mut fresh,&clash).is_err());assert_eq!(fresh.plan,before);
     }
 
-    /// SM7 B9: `restorable_here` now accepts drawings, alone or beside notes; a shape or a patch still refuses.
+    /// S3 (P2-10 8b): app shapes and patches to another app's shape map one for one into the journal, floats bit
+    /// for bit; restore maps them back, runs `validate_plan` and the writer's own checks on the source (S8), and a
+    /// restored session journals the same record. A patch whose fingerprint no longer matches its target refuses the
+    /// whole restore and leaves the session as it was (S20).
     #[test]
-    fn restorable_here_accepts_drawing_only_records_and_still_refuses_shapes_and_patches(){
+    fn shapes_and_shape_patches_map_into_the_journal_bit_for_bit_and_restore_through_the_writer(){
+        use crate::annotation_shape_patch::ShapeStyle;
+        use crate::annotation_shape_plan::{AppShape,ShapePatch};
+        use crate::annotation_shapes::{fitted_rect,LineEnding,ShapeKind};
+        use crate::recovery_journal::*;
+        let (mut document,object,_)=crate::annotation_shape_patch::tests::foreign_shape(ShapeKind::Square,|_|());
+        let mut source=Vec::new();document.save_to(&mut source).unwrap();let identity=recovery_source_identity(&source).unwrap();
+        let mut session=EditSession::new(source.clone(),1);
+        let mut shape=crate::annotation_shapes::tests::line([LineEnding::ClosedArrow,LineEnding::None]);
+        shape.points=vec![(50.0,f32::from_bits(0x4248_0001)),(250.1,150.3)];shape.stroke=vec![0.1,0.2,0.3];shape.opacity=0.35;shape.rect=fitted_rect(&shape).unwrap();
+        let app=AppShape{id:"5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(),shape,created:"D:20261207120000Z".into(),modified:"D:20261207120500Z".into()};
+        let patch=ShapePatch{object,kind:ShapeKind::Square,before:CropBox{left:100.0,bottom:500.0,right:200.0,top:560.0},dx:0.1,dy:-7.25,style:ShapeStyle{stroke:Some(vec![1.0,0.0,0.0]),width:Some(0.5),..ShapeStyle::default()},modified:"D:20261207120500Z".into()};
+        let mut next=session.plan.clone();next[0].shapes.push(app.clone());next[0].shape_patches.push(patch.clone());session.commit_comments(next);
+        let record=recovery_record(&session,identity,1,0,1).unwrap();
+        assert_eq!(record.edit_state.pages[0].shapes.len(),1);assert_eq!(record.edit_state.pages[0].shapes[0].points.0[0].1.to_bits(),0x4248_0001);
+        assert_eq!(record.edit_state.pages[0].shapes[0].endings,[RecoveryLineEnding::ClosedArrow,RecoveryLineEnding::None]);
+        assert_eq!(record.edit_state.pages[0].patches,vec![RecoveryPatch{number:object.0,generation:object.1,subtype:RecoveryPatchSubtype::Square,before:RecoveryRect{left:100.0,bottom:500.0,right:200.0,top:560.0},dx:0.1,dy:-7.25,stroke:Some(vec![1.0,0.0,0.0]),interior:None,width:Some(0.5),endings:None,modified:"D:20261207120500Z".into()}]);
+        let encoded=encode_recovery(&record).unwrap();assert_eq!(u16::from_le_bytes([encoded[8],encoded[9]]),4);
+        let decoded=decode_recovery(&encoded,identity,None,0).unwrap();assert!(crate::recovery_store::restorable_here(&decoded));
+        let mut fresh=EditSession::new(source.clone(),1);restore_recovery_session(&mut fresh,&decoded).unwrap();
+        assert_eq!(fresh.plan,session.plan);assert_eq!(fresh.plan[0].shapes,vec![app]);assert_eq!(fresh.plan[0].shape_patches,vec![patch]);
+        assert_eq!(recovery_record(&fresh,identity,1,0,1).unwrap(),record,"a restored session journals the same record");
+        // A fingerprint that no longer matches the source's shape fails the writer's check (S8): nothing changes.
+        let mut stale=decoded.clone();stale.edit_state.pages[0].patches[0].before.left=101.0;
+        let mut fresh=EditSession::new(source.clone(),1);let before=fresh.plan.clone();assert!(restore_recovery_session(&mut fresh,&stale).is_err());assert_eq!(fresh.plan,before);
+        // A patch naming an object that is not on the page is refused the same way.
+        let mut missing=decoded.clone();missing.edit_state.pages[0].patches[0].number=object.0+100;
+        let mut fresh=EditSession::new(source.clone(),1);assert!(restore_recovery_session(&mut fresh,&missing).is_err());assert_eq!(fresh.plan,before);
+        // An Ink patch has no shape form: restore refuses it whole even past `restorable_here`.
+        let mut ink=decoded.clone();ink.edit_state.pages[0].patches[0].subtype=RecoveryPatchSubtype::Ink;assert!(!crate::recovery_store::restorable_here(&ink));
+        let mut fresh=EditSession::new(source,1);assert_eq!(restore_recovery_session(&mut fresh,&ink).unwrap_err(),crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);assert_eq!(fresh.plan,before);
+    }
+
+    /// SM7 B9 and S3 (slice 8b): `restorable_here` accepts drawings, app shapes and shape patches; an Ink patch
+    /// (moving or restyling another app's drawing, not yet wired) still refuses.
+    #[test]
+    fn restorable_here_accepts_drawings_and_shapes_and_still_refuses_ink_patches(){
         use crate::recovery_journal::*;
         let identity=SourceIdentity{bytes:1,sha256:[1;32]};
         let page=|drawings:bool,shape:bool,patch:bool|RecoveryPage{source:0,drawings:if drawings{vec![journal_drawing("0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a")]}else{Vec::new()},shapes:if shape{vec![RecoveryShape{id:"5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(),kind:RecoveryShapeKind::Square,rect:RecoveryRect{left:50.0,bottom:50.0,right:150.0,top:120.0},inset:[0.0;4],points:PointBlob(Vec::new()),stroke:vec![1.0,0.0,0.0],interior:Vec::new(),width:1.0,opacity:1.0,dash:None,endings:[RecoveryLineEnding::None;2],created:"D:20261205120000Z".into(),modified:"D:20261205120000Z".into()}]}else{Vec::new()},patches:if patch{vec![RecoveryPatch{number:5,generation:0,subtype:RecoveryPatchSubtype::Ink,before:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},dx:4.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261205120000Z".into()}]}else{Vec::new()},..Default::default()};
         let record=|pages:Vec<RecoveryPage>|RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:2,source:identity,edit_state:RecoveryEditState{pages}};
         assert!(crate::recovery_store::restorable_here(&record(vec![page(true,false,false)])));
         assert!(crate::recovery_store::restorable_here(&record(vec![page(false,false,false)])));
-        for (drawings,shape,patch) in [(true,true,false),(true,false,true),(false,true,false),(false,false,true)]{assert!(!crate::recovery_store::restorable_here(&record(vec![page(drawings,shape,patch)])),"{drawings} {shape} {patch}");}
+        for (drawings,shape) in [(true,true),(false,true)]{assert!(crate::recovery_store::restorable_here(&record(vec![page(drawings,shape,false)])),"{drawings} {shape}");}
+        let mut square=page(false,true,true);square.patches[0].subtype=RecoveryPatchSubtype::Square;assert!(crate::recovery_store::restorable_here(&record(vec![square])),"a shape patch is restorable");
+        for (drawings,shape,patch) in [(true,false,true),(false,true,true),(false,false,true)]{assert!(!crate::recovery_store::restorable_here(&record(vec![page(drawings,shape,patch)])),"{drawings} {shape} {patch}");}
         let mut split=vec![page(true,false,false),page(false,false,true)];split[1].source=1;assert!(!crate::recovery_store::restorable_here(&record(split)),"content on another page counts");
     }
 
-    /// SM7 J6 and P3-1, narrowed by S2 (SM7 B9): a decodable record holding a patch to another app's object or an
-    /// app shape, alone or beside an app drawing, is refused by the explicit restore while that wiring is not
-    /// merged. At open it is treated like a newer build's record: no offer, every edit refused with the
+    /// SM7 J6 and P3-1, narrowed by S2 (SM7 B9) and S3 (slice 8b): a decodable record holding an Ink patch (moving
+    /// or restyling another app's drawing), alone or beside an app drawing or shape, is refused by the explicit
+    /// restore while that wiring is not merged. At open it is treated like a newer build's record: no offer, every edit refused with the
     /// damaged-data notice, and Open Original, Discard and Keep all leave it byte for byte. Set aside then moves
     /// it to quarantine and editing works (SM5, Joshua 169 e).
     #[test]
@@ -6221,11 +6309,11 @@ mod tests {
     fn unwired_version_4_content_refuses_restore_and_keeps_the_record(){
         use crate::recovery_journal::*;
         let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();
-        let patch=RecoveryPatch{number:5,generation:0,subtype:RecoveryPatchSubtype::Square,before:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},dx:4.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261205120000Z".into()};
+        let patch=RecoveryPatch{number:5,generation:0,subtype:RecoveryPatchSubtype::Ink,before:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},dx:4.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261205120000Z".into()};
         let shape=RecoveryShape{id:"5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(),kind:RecoveryShapeKind::Square,rect:RecoveryRect{left:50.0,bottom:50.0,right:150.0,top:120.0},inset:[0.0;4],points:PointBlob(Vec::new()),stroke:vec![1.0,0.0,0.0],interior:Vec::new(),width:1.0,opacity:1.0,dash:None,endings:[RecoveryLineEnding::None;2],created:"D:20261205120000Z".into(),modified:"D:20261205120000Z".into()};
         let drawing=journal_drawing("0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a");
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
-        let variants=[("patch",RecoveryPage{source:0,patches:vec![patch.clone()],..Default::default()}),("drawing and patch",RecoveryPage{source:0,drawings:vec![drawing.clone()],patches:vec![patch],..Default::default()}),("drawing and shape",RecoveryPage{source:0,drawings:vec![drawing],shapes:vec![shape],..Default::default()})];
+        let variants=[("patch",RecoveryPage{source:0,patches:vec![patch.clone()],..Default::default()}),("drawing and patch",RecoveryPage{source:0,drawings:vec![drawing.clone()],patches:vec![patch.clone()],..Default::default()}),("shape and patch",RecoveryPage{source:0,drawings:vec![drawing],shapes:vec![shape],patches:vec![patch],..Default::default()})];
         for (index,(label,page)) in variants.into_iter().enumerate(){
         // Each variant has its own source (a trailing comment changes its identity), because the record of an
         // earlier variant can never be replaced.
@@ -6341,6 +6429,97 @@ mod tests {
         let durable=crate::recovery_store::read_recovery(&recovery,identity,None,deleted.revision).unwrap();assert!(durable.map_or(true,|record|record.edit_state.pages.iter().all(|page|page.drawings.is_empty())));
         call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();
         assert_eq!(std::fs::read(&source_path).unwrap(),source);
+    }
+
+    /// P2-10 8b (SM7 S6, S12, S14, S20): the five shape commands go through the durable comment path. Each edit is
+    /// journaled (app shapes and the net patch to the other app's shape), renders, undoes and redoes as one step, and
+    /// restores to the same render. No-ops keep the revision; an off-page shape, an unknown object, a stale revision
+    /// and a journal failure each refuse with the render, the journal and the revision unchanged.
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn shapes_are_edited_durably_and_roll_back_when_the_journal_fails(){
+        use crate::annotation_shape_survey::AnnotationRef;
+        use crate::shape_input::{ShapeInput,ShapeStyleInput};
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");
+        let (mut document,object,_)=crate::annotation_shape_patch::tests::foreign_shape(crate::annotation_shapes::ShapeKind::Square,|_|());let mut source=Vec::new();document.save_to(&mut source).unwrap();std::fs::write(&source_path,&source).unwrap();
+        let identity=recovery_source_identity(&source).unwrap();
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let input=|x:f64|serde_json::from_value::<ShapeInput>(serde_json::json!({"kind":"square","rect":{"x":x,"y":0.6,"width":0.3,"height":0.2},"stroke":[1,0,0],"width":1,"opacity":1})).unwrap();
+        let green=||serde_json::from_value::<ShapeStyleInput>(serde_json::json!({"stroke":[0,0.5,0],"width":3})).unwrap();
+        let journal=|revision:u64|crate::recovery_store::read_recovery(&recovery,identity,None,revision).unwrap().unwrap().edit_state.pages.remove(0);
+        let render=|id:u64|call(&service,|reply|Request::Render(id,0,240,reply)).unwrap();
+        let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let unedited=render(opened.id);
+        let created=call(&service,|reply|Request::DurableComment(opened.id,opened.revision,CommentMutation::CreateShape(0,input(0.1)),0,reply)).unwrap();
+        assert_eq!(created.revision,opened.revision+1);let drawn=render(created.id);assert_ne!(drawn,unedited,"the shape shows");
+        let page=journal(created.revision);assert_eq!(page.shapes.len(),1);let shape_id=page.shapes[0].id.clone();let first_left=page.shapes[0].rect.left;assert_eq!(page.shapes[0].created,page.shapes[0].modified);
+        let updated=call(&service,|reply|Request::DurableComment(created.id,created.revision,CommentMutation::UpdateShape(shape_id.clone(),input(0.2)),0,reply)).unwrap();assert_eq!(updated.revision,created.revision+1);
+        let page=journal(updated.revision);assert_eq!((page.shapes.len(),&page.shapes[0].id),(1,&shape_id));assert!(page.shapes[0].rect.left>first_left);
+        assert_eq!(call(&service,|reply|Request::DurableComment(updated.id,updated.revision,CommentMutation::UpdateShape(shape_id.clone(),input(0.2)),0,reply)).unwrap().revision,updated.revision,"the same shape is a no-op");
+        let moved=call(&service,|reply|Request::DurableComment(updated.id,updated.revision,CommentMutation::MoveOtherShape(0,AnnotationRef::from(object),0.05,-0.02),0,reply)).unwrap();assert_eq!(moved.revision,updated.revision+1);
+        let restyled=call(&service,|reply|Request::DurableComment(moved.id,moved.revision,CommentMutation::RestyleOtherShape(0,AnnotationRef::from(object),green()),0,reply)).unwrap();assert_eq!(restyled.revision,moved.revision+1);
+        let page=journal(restyled.revision);assert_eq!(page.patches.len(),1,"one net patch");let patch=&page.patches[0];
+        assert_eq!((patch.number,patch.generation),object);assert!(patch.dx>0.0&&patch.dy>0.0,"right and up on an unrotated page");assert_eq!((patch.stroke.clone(),patch.width),(Some(vec![0.0,0.5,0.0]),Some(3.0)));
+        let live=render(restyled.id);assert_ne!(live,drawn);
+        assert_eq!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::MoveOtherShape(0,AnnotationRef::from(object),0.0,0.0),0,reply)).unwrap().revision,restyled.revision,"a zero move is a no-op");
+        assert_eq!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::RestyleOtherShape(0,AnnotationRef::from(object),green()),0,reply)).unwrap().revision,restyled.revision,"the same style is a no-op");
+        // Refusals: nothing changes.
+        let refusals:Vec<(&str,CommentMutation,u64)>=vec![
+            ("off the page",CommentMutation::CreateShape(0,input(0.9)),restyled.revision),
+            ("an unknown object",CommentMutation::MoveOtherShape(0,AnnotationRef{number:object.0+100,generation:0},0.1,0.0),restyled.revision),
+            ("a move past one page",CommentMutation::MoveOtherShape(0,AnnotationRef::from(object),1.5,0.0),restyled.revision),
+            ("an unknown shape",CommentMutation::DeleteShape("00000000-0000-4000-8000-000000000000".into()),restyled.revision),
+            ("a stale revision",CommentMutation::DeleteShape(shape_id.clone()),moved.revision),
+        ];
+        for (label,mutation,revision) in refusals{assert!(call(&service,|reply|Request::DurableComment(restyled.id,revision,mutation,0,reply)).is_err(),"{label}");}
+        assert_eq!(render(restyled.id),live);assert_eq!(journal(restyled.revision),page);
+        // The journal fails (the source changed on disk): every command rolls back, revision unchanged (S20).
+        std::fs::write(&source_path,b"changed").unwrap();
+        let failing=vec![CommentMutation::CreateShape(0,input(0.3)),CommentMutation::UpdateShape(shape_id.clone(),input(0.4)),CommentMutation::DeleteShape(shape_id.clone()),CommentMutation::MoveOtherShape(0,AnnotationRef::from(object),0.01,0.0),CommentMutation::RestyleOtherShape(0,AnnotationRef::from(object),serde_json::from_value(serde_json::json!({"width":5})).unwrap())];
+        for mutation in failing{assert!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,mutation,0,reply)).is_err());}
+        std::fs::write(&source_path,&source).unwrap();
+        assert_eq!(render(restyled.id),live);assert_eq!(journal(restyled.revision),page);
+        // Undo and redo are whole steps; delete by UUID journals the removal and the other app's patch stays.
+        let undone=call(&service,|reply|Request::Edit(restyled.id,PageEdit::Undo,reply)).unwrap();assert_eq!(undone.revision,restyled.revision+1);assert_ne!(render(undone.id),live);
+        let redone=call(&service,|reply|Request::Edit(undone.id,PageEdit::Redo,reply)).unwrap();assert_eq!(render(redone.id),live);
+        let deleted=call(&service,|reply|Request::DurableComment(redone.id,redone.revision,CommentMutation::DeleteShape(shape_id.clone()),0,reply)).unwrap();
+        let page=journal(deleted.revision);assert!(page.shapes.is_empty());assert_eq!(page.patches.len(),1);let kept=render(deleted.id);assert_ne!(kept,live);
+        // Crash and restore: the same render as the live session.
+        call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let restored=rx.blocking_recv().unwrap().unwrap().unwrap().accept();
+        assert_eq!(render(restored.document.id),kept,"render after restore equals render before the crash");
+        call(&service,|reply|Request::Close(restored.document.id,reply)).unwrap();
+        assert_eq!(std::fs::read(&source_path).unwrap(),source);
+    }
+
+    /// SM7 S17: through the worker, each document-level refusal refuses every shape command with the commenting
+    /// reason, and the document's revision and render are unchanged. Encrypted sources are covered at the session
+    /// level (`editor::shape_tests`), because opening one asks for a password first.
+    #[test]
+    #[ignore = "uses a PDFium worker and must run alone because PDFium binding is process-global"]
+    fn every_shape_command_refuses_on_each_document_level_refusal(){
+        use crate::annotation_shape_survey::AnnotationRef;
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,None);
+        let changes:[(&str,fn(&mut lopdf::Document));5]=[
+            ("signed",|document|document.catalog_mut().unwrap().set("Perms",lopdf::dictionary!{"DocMDP"=>lopdf::Object::Reference((9999,0))})),
+            ("form",|document|document.catalog_mut().unwrap().set("AcroForm",lopdf::dictionary!{"Fields"=>Vec::<lopdf::Object>::new()})),
+            ("tagged",|document|document.catalog_mut().unwrap().set("StructTreeRoot",lopdf::dictionary!{"Type"=>"StructTreeRoot"})),
+            ("labels",|document|document.catalog_mut().unwrap().set("PageLabels",lopdf::dictionary!{"Nums"=>vec![lopdf::Object::Integer(0),lopdf::Object::Dictionary(lopdf::dictionary!{"S"=>"D"})]})),
+            ("threads",|document|document.catalog_mut().unwrap().set("Threads",Vec::<lopdf::Object>::new())),
+        ];
+        let input=||serde_json::from_value::<crate::shape_input::ShapeInput>(serde_json::json!({"kind":"square","rect":{"x":0.1,"y":0.1,"width":0.3,"height":0.2},"stroke":[1,0,0],"width":1,"opacity":1})).unwrap();
+        let style=||serde_json::from_value::<crate::shape_input::ShapeStyleInput>(serde_json::json!({"width":3})).unwrap();
+        for (label,change) in changes{
+            let (mut document,object,_)=crate::annotation_shape_patch::tests::foreign_shape(crate::annotation_shapes::ShapeKind::Square,|_|());change(&mut document);
+            let path=folder.path().join(format!("{label}.pdf"));let mut bytes=Vec::new();document.save_to(&mut bytes).unwrap();std::fs::write(&path,&bytes).unwrap();
+            let opened=call(&service,|reply|Request::Open(path.clone(),reply)).unwrap();let before=call(&service,|reply|Request::Render(opened.id,0,240,reply)).unwrap();
+            let mutations=vec![CommentMutation::CreateShape(0,input()),CommentMutation::UpdateShape("00000000-0000-4000-8000-000000000001".into(),input()),CommentMutation::DeleteShape("00000000-0000-4000-8000-000000000001".into()),CommentMutation::MoveOtherShape(0,AnnotationRef::from(object),0.1,0.0),CommentMutation::RestyleOtherShape(0,AnnotationRef::from(object),style())];
+            for (index,mutation) in mutations.into_iter().enumerate(){let error=call(&service,|reply|Request::Comment(opened.id,opened.revision,mutation,reply)).err().unwrap();assert!(error.contains("cannot be commented on")||error.contains("not supported"),"{label} {index}: {error}");}
+            // The revision is unchanged: another edit at the same revision still gets the commenting reason, not a stale-revision refusal.
+            assert!(!call(&service,|reply|Request::Comment(opened.id,opened.revision,CommentMutation::DeleteShape("x".into()),reply)).err().unwrap().contains("Document changed"),"{label}");
+            assert_eq!(call(&service,|reply|Request::Render(opened.id,0,240,reply)).unwrap(),before,"{label}");
+            call(&service,|reply|Request::Close(opened.id,reply)).unwrap();assert_eq!(std::fs::read(&path).unwrap(),bytes,"{label}");
+        }
     }
 
     /// P2-7b commit 5 (SM7 B10): `move_drawing` maps a displayed delta through the page frame and shifts every

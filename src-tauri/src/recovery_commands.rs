@@ -233,11 +233,13 @@ mod tests {
     }
 
     /// SM7 J1, the shared per-document point budget: the model's cap on drawing points plus shape vertices is the
-    /// journal's 2,097,152 per record (Joshua item 169a). The 4,096-patch cap joins it in S3.
+    /// journal's 2,097,152 per record (Joshua item 169a). Since S3 (P2-10 8b) the plan's 4,096 shape patches are the
+    /// journal's 4,096 too.
     #[test]
     fn model_document_point_cap_fits_the_journal_record() {
         assert!(crate::annotation_model::MAX_INK_DOCUMENT_POINTS <= crate::recovery_journal::MAX_RECORD_POINTS);
         assert_eq!(crate::annotation_model::MAX_INK_DOCUMENT_POINTS, 2_097_152);
+        assert_eq!(crate::annotation_shape_plan::MAX_SHAPE_PATCHES, crate::recovery_journal::MAX_PATCHES);
     }
 
     #[test]

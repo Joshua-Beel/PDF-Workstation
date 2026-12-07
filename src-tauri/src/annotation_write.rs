@@ -149,10 +149,17 @@ pub(crate) fn new_annotation(document: &mut Document, page_id: ObjectId, note: &
 /// is kept, in order; each kept app annotation is regenerated in its place, deleted ones are dropped with
 /// their appearance, and new ones are appended. A page left with no entries loses its `/Annots`. An
 /// indirect `/Annots` array is replaced by a direct one on a touched page; the old array object is left for
-/// `prune_unreachable`. Foreign objects are never modified. The app's drawings (P2-7b): a saved one the plan keeps
-/// is regenerated in its place, like a note (SM7 D6 O7); new ones follow the page's notes, in plan order; a page
-/// whose only change is a drawing is touched too (SM7 B7). Every drawing of a touched page is checked and built
+/// `prune_unreachable`. The app's drawings (P2-7b): a saved one the plan keeps is regenerated in its place, like a
+/// note (SM7 D6 O7); new ones follow the page's notes, in plan order; a page whose only change is a drawing is
+/// touched too (SM7 B7). The app's shapes (P2-10 8b) follow the drawings, in plan order; a page whose only change is
+/// a shape or a shape patch is touched too (SM7 S9). Every drawing and shape of a touched page is checked and built
 /// before the document is changed at all.
+///
+/// Foreign objects (SM7 S7, S8): they are modified only by a `ShapePatch` that `move_foreign_shape` and
+/// `restyle_foreign_shape` accept here, at write time, replayed by `annotation_shape_plan::replay` after its target
+/// check (in that page's `/Annots`, addressable under S2, same subtype and `/Rect` as when the patch was made). No
+/// other code here replaces a foreign dictionary, and Ink and FreeText patches are not covered. A refused patch fails
+/// the whole write; the caller discards the document. Old appearance objects are never removed here (S10).
 pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
     let owned = read_owned(document)?; validate_plan(plan)?;
     let page_ids = document.get_pages().into_values().collect::<Vec<ObjectId>>();
@@ -161,10 +168,20 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
         if spec.source >= page_ids.len() { return Err("Source page mapping is invalid.".into()); }
         if planned.insert(spec.source, spec).is_some() { return Err("Source page mapping is invalid.".into()); }
     }
-    let touched = |spec: &PageSpec| spec.notes != owned.notes[spec.source] || spec.drawings != owned.drawings[spec.source];
+    let touched = |spec: &PageSpec| spec.notes != owned.notes[spec.source] || spec.drawings != owned.drawings[spec.source] || !spec.shapes.is_empty() || !spec.shape_patches.is_empty();
     let mut drawings: std::collections::HashMap<usize, Vec<(String, PreparedInk)>> = std::collections::HashMap::new();
+    let mut shapes: std::collections::HashMap<usize, Vec<crate::annotation_shapes::PreparedShape>> = std::collections::HashMap::new();
     for spec in plan.iter().filter(|spec| touched(spec)) {
         drawings.insert(spec.source, spec.drawings.iter().map(|drawing| prepare_ink(&drawing.id, &drawing.ink, Some(&drawing.created), Some(&drawing.modified)).map(|prepared| (drawing.id.clone(), prepared))).collect::<Result<_, _>>()?);
+        shapes.insert(spec.source, spec.shapes.iter().map(|shape| crate::annotation_shapes::prepare_shape(&shape.id, &shape.shape, Some(&shape.created), Some(&shape.modified))).collect::<Result<_, _>>()?);
+    }
+    // S8, S13: patches replay in plan order (ascending object id per page), each checked against the document as it
+    // was read, before any page's `/Annots` changes.
+    if plan.iter().any(|spec| !spec.shape_patches.is_empty()) {
+        let targets = crate::annotation_shape_plan::PatchTargets::of(document, &owned);
+        for spec in plan {
+            for patch in &spec.shape_patches { crate::annotation_shape_plan::replay(document, page_ids[spec.source], patch, &targets)?; }
+        }
     }
     let version = effective_version(document)?.max((1, 4)); document.version = format!("{}.{}", version.0, version.1);
     for (index, page_id) in page_ids.iter().copied().enumerate() {
@@ -192,6 +209,7 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
         }
         for note in notes.iter().filter(|note| !emitted.contains(&note.id)) { output.extend(new_annotation(document, page_id, note)?); }
         for (_, drawing) in prepared { output.push(Object::Reference(add_ink(document, page_id, drawing))); }
+        for shape in shapes.remove(&index).unwrap_or_default() { output.push(Object::Reference(crate::annotation_shapes::add_shape(document, page_id, shape))); }
         let page = document.get_dictionary_mut(page_id).map_err(|error| error.to_string())?;
         if output.is_empty() { page.remove(b"Annots"); } else { page.set("Annots", output); }
     }

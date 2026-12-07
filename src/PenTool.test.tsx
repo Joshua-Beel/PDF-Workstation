@@ -29,7 +29,7 @@ function harness(props: Props = {}) {
 
 type Listener = (event: object) => void;
 let listeners: Map<string, Listener>;
-class FakeElement { constructor(private surface: boolean, private field: 'input' | 'editable' | null = null) {} get isContentEditable() { return this.field === 'editable'; } matches(selector: string) { return this.field === 'input' && selector.includes('input'); } closest(selector: string) { return selector === '[data-pen-surface]' && this.surface ? this : null; } }
+class FakeElement { constructor(private surface: boolean, private field: 'input' | 'editable' | 'control' | null = null) {} get isContentEditable() { return this.field === 'editable'; } matches(selector: string) { return (this.field === 'input' && selector.includes('input')) || (this.field === 'control' && selector.includes('select')); } closest(selector: string) { return selector === '[data-pen-surface]' && this.surface ? this : null; } }
 beforeEach(() => {
   vi.clearAllMocks(); listeners = new Map();
   vi.stubGlobal('Element', FakeElement);
@@ -85,8 +85,8 @@ describe('usePenTool', () => {
     const { tool } = harness();
     act(() => tool.current!.view!.onStroke(1, [[0.1, 0.1], [0.2, 0.2]], 400, 200));
     act(() => tool.current!.view!.onStroke(1, [[0.3, 0.3], [0.4, 0.4]], 400, 200));
-    for (const modifier of ['Control', 'Meta', 'Alt', 'Shift']) {
-      const down = event({ key: modifier, ctrlKey: modifier === 'Control', metaKey: modifier === 'Meta', altKey: modifier === 'Alt', shiftKey: modifier === 'Shift' });
+    for (const modifier of ['Control', 'Meta', 'Alt', 'Shift', 'AltGraph']) {
+      const down = event({ key: modifier, ctrlKey: modifier === 'Control' || modifier === 'AltGraph', metaKey: modifier === 'Meta', altKey: modifier === 'Alt' || modifier === 'AltGraph', shiftKey: modifier === 'Shift' });
       await act(async () => listeners.get('keydown')!(down));
       expect(down.preventDefault).not.toHaveBeenCalled();
       expect(down.stopPropagation).not.toHaveBeenCalled();
@@ -116,6 +116,35 @@ describe('usePenTool', () => {
     await act(async () => listeners.get('keydown')!(find));
     expect(find.stopPropagation).toHaveBeenCalled();
     expect(createDrawing).toHaveBeenCalledOnce();
+  });
+
+  it('leaves a printable AltGr character in a text field to that field, and adds the drawing for one typed anywhere else', async () => {
+    const { tool } = harness();
+    act(() => tool.current!.view!.onStroke(1, [[0.1, 0.1], [0.2, 0.2]], 400, 200));
+    for (const field of ['input', 'editable'] as const) {
+      for (const typed of [event({ key: '@', ctrlKey: true, altKey: true, target: new FakeElement(false, field) }), event({ key: '{', getModifierState: (name: string) => name === 'AltGraph', target: new FakeElement(false, field) })]) {
+        await act(async () => listeners.get('keydown')!(typed));
+        expect(typed.preventDefault).not.toHaveBeenCalled();
+        expect(typed.stopPropagation).not.toHaveBeenCalled();
+      }
+    }
+    expect(tool.current!.pending).toMatchObject({ strokes: 1 });
+    expect(createDrawing).not.toHaveBeenCalled();
+    const outside = event({ key: '@', ctrlKey: true, altKey: true });
+    await act(async () => listeners.get('keydown')!(outside));
+    expect(outside.stopPropagation).toHaveBeenCalled();
+    expect(createDrawing).toHaveBeenCalledOnce();
+  });
+
+  it("takes back a held stroke with Ctrl+Z while focus is on the pen's own width select or colour input", async () => {
+    const { tool } = harness();
+    act(() => tool.current!.view!.onStroke(1, [[0.1, 0.1], [0.2, 0.2]], 400, 200));
+    act(() => tool.current!.view!.onStroke(1, [[0.3, 0.3], [0.4, 0.4]], 400, 200));
+    const undo = event({ key: 'z', ctrlKey: true, target: new FakeElement(false, 'control') });
+    await act(async () => listeners.get('keydown')!(undo));
+    expect(undo.stopPropagation).toHaveBeenCalled();
+    expect(tool.current!.pending).toMatchObject({ strokes: 1 });
+    expect(createDrawing).not.toHaveBeenCalled();
   });
 
   it('treats a style read back through f32 as the same style', () => {

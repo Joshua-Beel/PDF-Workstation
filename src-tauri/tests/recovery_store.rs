@@ -362,8 +362,8 @@ fn set_aside_moves_only_unreadable_records_and_never_deletes() {
     let third = set_aside_unreadable(&root, identity()).unwrap();
     assert_eq!(fs::metadata(&third).unwrap().len(), MAX_RECORD_BYTES + 1);
     // SM7 P3-1 on 38ad467: a record this build decodes but cannot restore (a patch, drawing or shape) may be set
-    // aside too, byte for byte.
-    let patch = RecoveryPatch { number: 5, generation: 0, subtype: RecoveryPatchSubtype::Square, before: RecoveryRect { left: 10.0, bottom: 10.0, right: 20.0, top: 20.0 }, dx: 4.0, dy: 0.0, stroke: None, interior: None, width: None, endings: None, modified: "D:20261205120000Z".into() };
+    // aside too, byte for byte. Since slice 8b only an Ink patch is still unrestorable here.
+    let patch = RecoveryPatch { number: 5, generation: 0, subtype: RecoveryPatchSubtype::Ink, before: RecoveryRect { left: 10.0, bottom: 10.0, right: 20.0, top: 20.0 }, dx: 4.0, dy: 0.0, stroke: None, interior: None, width: None, endings: None, modified: "D:20261205120000Z".into() };
     let mut unrestorable = record(1, 1);
     unrestorable.edit_state.pages[0].patches.push(patch);
     assert!(!restorable_here(&unrestorable) && restorable_here(&record(1, 1)));
@@ -388,10 +388,11 @@ fn set_aside_moves_only_unreadable_records_and_never_deletes() {
     assert!(path.is_dir());
 }
 
-/// SM3 S2 (SM7 B9): a record whose only version 4 content is app drawings reads as an offer and may be replaced
-/// like any other; drawings beside an app shape or a patch still read as unrestorable and are never replaced.
+/// SM3 S2 (SM7 B9) and S3 (slice 8b): a record whose version 4 content is app drawings, app shapes or shape
+/// patches reads as an offer and may be replaced like any other; a record with an Ink patch still reads as
+/// unrestorable and is never replaced.
 #[test]
-fn drawing_only_records_are_restorable_and_drawings_beside_shapes_or_patches_are_not() {
+fn drawing_and_shape_records_are_restorable_and_ink_patches_are_not() {
     let drawing = RecoveryDrawing { id: "0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a".into(), strokes: vec![PointBlob(vec![(10.0, 20.0), (30.0, 40.0)])], width: 2.0, color: [1.0, 0.0, 0.0], opacity: 1.0, created: "D:20261206120000Z".into(), modified: "D:20261206120000Z".into() };
     let root = fresh_root("drawing-only");
     let mut only = record(1, 1);
@@ -405,11 +406,22 @@ fn drawing_only_records_are_restorable_and_drawings_beside_shapes_or_patches_are
 
     let shape = RecoveryShape { id: "5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(), kind: RecoveryShapeKind::Square, rect: RecoveryRect { left: 50.0, bottom: 50.0, right: 150.0, top: 120.0 }, inset: [0.0; 4], points: PointBlob(Vec::new()), stroke: vec![1.0, 0.0, 0.0], interior: Vec::new(), width: 1.0, opacity: 1.0, dash: None, endings: [RecoveryLineEnding::None; 2], created: "D:20261205120000Z".into(), modified: "D:20261205120000Z".into() };
     let patch = RecoveryPatch { number: 5, generation: 0, subtype: RecoveryPatchSubtype::Ink, before: RecoveryRect { left: 10.0, bottom: 10.0, right: 20.0, top: 20.0 }, dx: 4.0, dy: 0.0, stroke: None, interior: None, width: None, endings: None, modified: "D:20261205120000Z".into() };
-    for (label, with_shape) in [("drawing and shape", true), ("drawing and patch", false)] {
-        let root = fresh_root(if with_shape { "drawing-shape" } else { "drawing-patch" });
+    let mut shape_patch = patch.clone();
+    shape_patch.subtype = RecoveryPatchSubtype::Square;
+    let mut restorable = record(1, 1);
+    restorable.edit_state.pages[0].drawings.push(drawing.clone());
+    restorable.edit_state.pages[0].shapes.push(shape.clone());
+    restorable.edit_state.pages[0].patches.push(shape_patch);
+    assert!(restorable_here(&restorable));
+    let root_shapes = fresh_root("drawing-shape-patch");
+    write_recovery(&root_shapes, &restorable).unwrap();
+    assert!(matches!(read_recovery_classified(&root_shapes, identity()).unwrap(), StoredRecovery::Readable(found) if found == restorable));
+    write_recovery(&root_shapes, &tombstone(2, 1)).unwrap();
+    for (label, with_shape) in [("ink patch beside a shape", true), ("ink patch beside a drawing", false)] {
+        let root = fresh_root(if with_shape { "shape-ink-patch" } else { "drawing-ink-patch" });
         let mut mixed = record(1, 1);
-        mixed.edit_state.pages[0].drawings.push(drawing.clone());
-        if with_shape { mixed.edit_state.pages[0].shapes.push(shape.clone()); } else { mixed.edit_state.pages[0].patches.push(patch.clone()); }
+        if with_shape { mixed.edit_state.pages[0].shapes.push(shape.clone()); } else { mixed.edit_state.pages[0].drawings.push(drawing.clone()); }
+        mixed.edit_state.pages[0].patches.push(patch.clone());
         assert!(!restorable_here(&mixed), "{label}");
         let path = write_recovery(&root, &mixed).unwrap();
         let held = fs::read(&path).unwrap();

@@ -106,7 +106,10 @@ pub fn validate_plan(plan: &[PageSpec]) -> Result<(), String> {
         count += 1;
         add_document_points(&mut points, drawing.ink.strokes.iter().try_fold(0usize, |sum, stroke| sum.checked_add(stroke.len())).ok_or("A drawing is limited to 131,072 points.")?)?;
     }
-    if count > MAX_NOTES { return Err("This document is limited to 1,000 notes, highlights and drawings in total.".into()); }
+    // App shapes and patches to other apps' shapes (P2-10 8b, SM7 S11 and S16): shapes join the count, the ID set
+    // and the point total.
+    crate::annotation_shape_plan::validate_plan_shapes(plan, &mut ids, &mut count, &mut points)?;
+    if count > MAX_NOTES { return Err("This document is limited to 1,000 notes, highlights, drawings and shapes in total.".into()); }
     if total > MAX_TOTAL_BYTES { return Err("This document is limited to 1 MiB of total annotation text.".into()); }
     if slots > MAX_GEOMETRY_SLOTS { return Err("This document is limited to 4,096 annotation geometry slots; each text-highlight character uses one slot and each note or area highlight uses one.".into()); }
     Ok(())
@@ -256,8 +259,8 @@ pub const MAX_INK_STROKES: usize = 1_024;
 pub const MAX_INK_POINTS: usize = 131_072;
 /// Drawing points plus shape vertices per document: the recovery journal's per-record budget (Joshua item 169a,
 /// 2026-12-06; SM7 J1). `validate_plan` counts both into one total through `add_document_points`, as the journal's
-/// `add_points` does, so the journal never refuses an edit the model allowed. Shapes are not in the plan yet; when
-/// P2-10 8b adds them, their vertices go through the same `add_document_points` total.
+/// `add_points` does, so the journal never refuses an edit the model allowed. App shapes' vertices (P2-10 8b) go
+/// through the same total.
 pub const MAX_INK_DOCUMENT_POINTS: usize = 2_097_152;
 pub const MAX_INK_COORDINATE: f32 = 1.0e7;
 pub const MAX_INK_WIDTH: f32 = 100.0;

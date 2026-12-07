@@ -1,0 +1,91 @@
+//! Tests for the shape commands' input (P2-10 8b; SM7 S5, S15).
+use super::*;
+use serde_json::json;
+
+fn frame(turns: i32) -> PageFrame { PageFrame::new(CropBox { left: 0.0, bottom: 0.0, right: 600.0, top: 800.0 }, turns).unwrap() }
+fn input(value: serde_json::Value) -> Result<ShapeInput, serde_json::Error> { serde_json::from_value(value) }
+fn square() -> serde_json::Value { json!({ "kind": "square", "rect": { "x": 0.1, "y": 0.25, "width": 0.5, "height": 0.25 }, "stroke": [1, 0, 0], "width": 1, "opacity": 1 }) }
+
+#[test]
+fn shape_input_is_typed_bounded_and_refuses_unknown_fields_and_names() {
+    let parsed = input(square()).unwrap();
+    assert_eq!((parsed.kind, parsed.stroke.0.clone(), parsed.interior.0.len(), parsed.dash.clone(), parsed.endings), (ShapeKindInput::Square, vec![1.0, 0.0, 0.0], 0, None, None));
+    let mut unknown = square(); unknown["author"] = json!("x");
+    assert!(input(unknown).is_err(), "unknown field");
+    let mut nested = square(); nested["rect"]["rotation"] = json!(90);
+    assert!(input(nested).is_err(), "unknown field in the box");
+    assert!(input(json!({ "kind": "ink", "width": 1, "opacity": 1 })).is_err(), "unknown kind");
+    assert!(input(json!({ "kind": "Square", "width": 1, "opacity": 1 })).is_err(), "kinds are lower case");
+    let line = |endings: serde_json::Value| input(json!({ "kind": "line", "points": [[0.1, 0.1], [0.5, 0.5]], "stroke": [0], "width": 1, "opacity": 1, "endings": endings }));
+    assert_eq!(line(json!(["OpenArrow", "None"])).unwrap().endings, Some([EndingName(LineEnding::OpenArrow), EndingName(LineEnding::None)]));
+    for bad in [json!(["openarrow", "None"]), json!(["Arrow", "None"]), json!(["None"]), json!(["None", "None", "None"]), json!([1, 2])] { assert!(line(bad.clone()).is_err(), "{bad}"); }
+    // Bounds hold through a parsed value (Tauri hands the command one) and refuse one past the limit.
+    let points = |count: usize| input(json!({ "kind": "polyline", "points": vec![json!([0.5, 0.5]); count], "stroke": [0], "width": 1, "opacity": 1 }));
+    assert_eq!(points(MAX_SHAPE_VERTICES).unwrap().points.unwrap().0.len(), MAX_SHAPE_VERTICES);
+    assert!(points(MAX_SHAPE_VERTICES + 1).unwrap_err().to_string().contains("4096"));
+    let mut colour = square(); colour["stroke"] = json!([0, 0, 0, 0, 0]);
+    assert!(input(colour).is_err(), "five colour components");
+    let mut dash = square(); dash["dash"] = json!(vec![1; MAX_DASH_ENTRIES + 1]);
+    assert!(input(dash).is_err(), "nine dash entries");
+    let text = format!(r#"{{"kind":"polygon","points":[{}],"stroke":[0],"width":1,"opacity":1}}"#, vec!["[0.5,0.5]"; MAX_SHAPE_VERTICES + 1].join(","));
+    assert!(serde_json::from_str::<ShapeInput>(&text).is_err(), "and through text");
+}
+
+#[test]
+fn a_shape_maps_through_every_quarter_turn_and_refuses_off_page_points() {
+    let parsed = input(square()).unwrap();
+    // Displayed box x 0.1..0.6, y 0.25..0.5 of the shown page.
+    let expected = [
+        CropBox { left: 60.0, bottom: 400.0, right: 360.0, top: 600.0 },
+        CropBox { left: 150.0, bottom: 80.0, right: 300.0, top: 480.0 },
+        CropBox { left: 240.0, bottom: 200.0, right: 540.0, top: 400.0 },
+        CropBox { left: 300.0, bottom: 320.0, right: 450.0, top: 720.0 },
+    ];
+    for turns in 0..4 {
+        let shape = source_shape(&frame(turns), &parsed).unwrap();
+        let rect = shape.rect;
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(close(rect.left, expected[turns as usize].left) && close(rect.bottom, expected[turns as usize].bottom) && close(rect.right, expected[turns as usize].right) && close(rect.top, expected[turns as usize].top), "{turns}: {rect:?}");
+        assert_eq!((shape.kind, shape.inset, shape.endings), (ShapeKind::Square, [0.0; 4], [LineEnding::None; 2]));
+    }
+    let mut off = square(); off["rect"]["width"] = json!(0.95);
+    assert_eq!(source_shape(&frame(0), &input(off).unwrap()).unwrap_err(), "Every point of a shape must be on the page.");
+    for (field, value) in [("width", json!(0)), ("height", json!(-0.1))] { let mut bad = square(); bad["rect"][field] = value; assert!(source_shape(&frame(0), &input(bad).unwrap()).is_err(), "{field}"); }
+    let line = input(json!({ "kind": "line", "points": [[0.25, 0.5], [0.75, 0.25]], "stroke": [0, 0, 1], "width": 2, "opacity": 1, "endings": ["None", "ClosedArrow"] })).unwrap();
+    let shape = source_shape(&frame(0), &line).unwrap();
+    assert_eq!(shape.points, vec![(150.0, 400.0), (450.0, 600.0)]);
+    assert_eq!(shape.rect, fitted_rect(&shape).unwrap(), "a line gets the box it is drawn in");
+    assert!(shape.rect.left < 150.0 && shape.rect.top > 600.0);
+    let off_line = json!({ "kind": "line", "points": [[0.25, 0.5], [1.5, 0.25]], "stroke": [0], "width": 1, "opacity": 1 });
+    assert!(source_shape(&frame(0), &input(off_line).unwrap()).is_err());
+    assert!(input(json!({ "kind": "line", "points": [[0.25, 0.5], [null, 0.25]], "stroke": [0], "width": 1, "opacity": 1 })).is_err());
+}
+
+#[test]
+fn every_value_is_checked_after_mapping() {
+    let shape = |value: serde_json::Value| source_shape(&frame(1), &input(value).unwrap());
+    assert!(shape(json!({ "kind": "square", "points": [[0.1, 0.1], [0.2, 0.2]], "rect": { "x": 0.1, "y": 0.1, "width": 0.2, "height": 0.2 }, "stroke": [0], "width": 1, "opacity": 1 })).is_err(), "a box with points");
+    assert!(shape(json!({ "kind": "circle", "stroke": [0], "width": 1, "opacity": 1 })).is_err(), "an oval without a box");
+    assert!(shape(json!({ "kind": "line", "rect": { "x": 0.1, "y": 0.1, "width": 0.2, "height": 0.2 }, "stroke": [0], "width": 1, "opacity": 1 })).is_err(), "a line with a box");
+    assert!(shape(json!({ "kind": "line", "points": [[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]], "stroke": [0], "width": 1, "opacity": 1 })).is_err(), "a line has two points");
+    assert!(shape(json!({ "kind": "polygon", "points": [[0.1, 0.1], [0.2, 0.2]], "stroke": [0], "width": 1, "opacity": 1 })).is_err(), "a polygon has three");
+    let mut square = square();
+    for (field, value) in [("stroke", json!([2, 0, 0])), ("interior", json!([0, 0])), ("width", json!(101)), ("width", json!(-1)), ("opacity", json!(1.5)), ("dash", json!([0, 0])), ("dash", json!([1001])), ("endings", json!(["OpenArrow", "None"]))] {
+        let mut bad = square.clone(); bad[field] = value.clone();
+        assert!(shape(bad).is_err(), "{field} {value}");
+    }
+    square["dash"] = json!([3, 2]); square["interior"] = json!([1, 1, 0]);
+    let dashed = shape(square).unwrap();
+    assert_eq!((dashed.dash, dashed.interior), (Some(vec![3.0, 2.0]), vec![1.0, 1.0, 0.0]));
+}
+
+#[test]
+fn a_style_change_takes_only_colours_width_and_endings() {
+    let style = |value: serde_json::Value| serde_json::from_value::<ShapeStyleInput>(value);
+    assert_eq!(style(json!({ "stroke": [1, 0, 0], "width": 0.5 })).unwrap().style().unwrap(), ShapeStyle { stroke: Some(vec![1.0, 0.0, 0.0]), width: Some(0.5), ..ShapeStyle::default() });
+    assert_eq!(style(json!({ "interior": [], "endings": ["None", "OpenArrow"] })).unwrap().style().unwrap(), ShapeStyle { interior: Some(Vec::new()), endings: Some([LineEnding::None, LineEnding::OpenArrow]), ..ShapeStyle::default() });
+    for field in ["opacity", "dash", "modified", "rect"] { assert!(style(json!({ "width": 1, field: 1 })).is_err(), "{field} is not a style value for another app's shape (C5)"); }
+    assert_eq!(style(json!({})).unwrap().style().unwrap_err(), "Choose a colour, width or line ending to change.");
+    for bad in [json!({ "stroke": [0, 0] }), json!({ "interior": [1.5] }), json!({ "width": 100.5 }), json!({ "width": -0.1 })] { assert!(style(bad.clone()).unwrap().style().is_err(), "{bad}"); }
+    assert!(style(json!({ "stroke": [0, 0, 0, 0, 0] })).is_err());
+}

@@ -15,7 +15,7 @@ pub(crate) fn drawing(strokes: usize, points: usize) -> AppDrawing {
     AppDrawing { id: new_id().unwrap(), ink: Ink { strokes, width: 2.0, color: [1.0, 0.0, 0.0], opacity: 1.0 }, created: CREATED.into(), modified: MODIFIED.into() }
 }
 
-fn plan(pages: usize) -> Vec<PageSpec> { (0..pages).map(|source| PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() }).collect() }
+fn plan(pages: usize) -> Vec<PageSpec> { (0..pages).map(|source| PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new() }).collect() }
 
 fn note(value: u64) -> Note {
     Note { quads: None, created: None, modified: None, id: if value % 2 == 0 { highlight_id(value) } else { id(value) }, kind: if value % 2 == 0 { AnnotationKind::Highlight } else { AnnotationKind::Note }, rect: crate::editor::CropBox { left: 10.0, bottom: 10.0, right: 20.0, top: 20.0 }, contents: "x".into() }
@@ -142,7 +142,7 @@ fn a_drawing_that_cannot_be_written_refuses_the_write_before_any_change() {
     plan[0].drawings.push(drawing(1, 3));
     let mut huge = drawing(1, 1);
     huge.ink.strokes = vec![vec![(-9_999_999.0, -9_999_999.0); MAX_INK_POINTS]];
-    validate_plan(&[PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: vec![huge.clone()] }]).unwrap();
+    validate_plan(&[PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: vec![huge.clone()], shapes: Vec::new(), shape_patches: Vec::new() }]).unwrap();
     plan[1].drawings.push(huge);
     let before = format!("{:?}", document.objects);
     let version = document.version.clone();
