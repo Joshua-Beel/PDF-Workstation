@@ -28,8 +28,9 @@ impl<'de> Deserialize<'de> for DrawingStrokes {
                 let mut points = 0usize;
                 loop {
                     if strokes.len() == MAX_INK_STROKES {
-                        // One more element of any kind is refused without being parsed.
-                        return match sequence.next_element::<serde::de::IgnoredAny>() { Ok(None) => Ok(DrawingStrokes(strokes)), _ => Err(A::Error::custom(TOO_MANY_STROKES)) };
+                        // One more element of any kind is refused before it is read: `Refuse` errors without
+                        // touching the deserializer, so the reader stops at the element's first byte.
+                        return match sequence.next_element_seed(Refuse(TOO_MANY_STROKES))? { None => Ok(DrawingStrokes(strokes)), Some(never) => match never {} };
                     }
                     match sequence.next_element_seed(StrokeSeed { points: &mut points })? { Some(stroke) => strokes.push(stroke), None => return Ok(DrawingStrokes(strokes)) }
                 }
@@ -37,6 +38,13 @@ impl<'de> Deserialize<'de> for DrawingStrokes {
         }
         deserializer.deserialize_seq(StrokesVisitor)
     }
+}
+
+/// A seed that refuses any element with its message, without reading it (code review P3 on commit 4).
+struct Refuse(&'static str);
+impl<'de> DeserializeSeed<'de> for Refuse {
+    type Value = std::convert::Infallible;
+    fn deserialize<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> { Err(D::Error::custom(self.0)) }
 }
 
 /// One stroke, adding its points to the drawing's running count.
@@ -52,7 +60,7 @@ impl<'de> Visitor<'de> for StrokeSeed<'_> {
         let mut stroke = Vec::new();
         loop {
             if *self.points == MAX_INK_POINTS {
-                return match sequence.next_element::<serde::de::IgnoredAny>() { Ok(None) => Ok(stroke), _ => Err(A::Error::custom(TOO_MANY_POINTS)) };
+                return match sequence.next_element_seed(Refuse(TOO_MANY_POINTS))? { None => Ok(stroke), Some(never) => match never {} };
             }
             match sequence.next_element::<(f64, f64)>()? { Some(point) => { stroke.push(point); *self.points += 1; } None => return Ok(stroke) }
         }
@@ -146,6 +154,21 @@ mod tests {
             let error = serde_json::from_reader::<_, DrawingStrokes>(Endless { head, item, at: 0, read: read.clone() }).unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
             assert!(read.get() <= head.len() + (limit + 1) * item.len() + 64 * 1024, "read {} bytes", read.get());
+        }
+    }
+
+    /// Code review P3 on commit 4: the element past either limit is refused before it is read, so even an endless
+    /// string there does not keep the reader going.
+    #[test]
+    fn the_element_past_a_limit_is_refused_before_it_is_read() {
+        let strokes_head = format!("[{},\"", vec!["[[0.5,0.5]]"; MAX_INK_STROKES].join(","));
+        let points_head = format!("[[{},\"", vec!["[0.5,0.5]"; MAX_INK_POINTS].join(","));
+        for (head, message) in [(strokes_head, "1,024"), (points_head, "131,072")] {
+            let head: &'static [u8] = Box::leak(head.into_bytes().into_boxed_slice());
+            let read = std::rc::Rc::new(std::cell::Cell::new(0));
+            let error = serde_json::from_reader::<_, DrawingStrokes>(Endless { head, item: b"x", at: 0, read: read.clone() }).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+            assert!(read.get() <= head.len() + 64 * 1024, "read {} bytes", read.get());
         }
     }
 
