@@ -303,11 +303,14 @@ pub fn validate_strokes(strokes: &[Vec<(f32, f32)>]) -> Result<(), String> {
 }
 
 /// Checks an app drawing: its strokes, a width from 0.1 to 100 points, colour components and an opacity in 0 to 1
-/// (opacity above 0).
+/// (opacity above 0), and a derived `/Rect` (`ink_bounds`) within 1e7, so create, move and restyle all agree
+/// (code review P3 on commit 5: a wider stroke can push the `/Rect` out even when every point is in range).
 pub fn validate_ink(ink: &Ink) -> Result<(), String> {
     validate_strokes(&ink.strokes)?;
     if !(MIN_APP_INK_WIDTH..=MAX_INK_WIDTH).contains(&ink.width) { return Err("The drawing width is out of range.".into()); }
     if ink.color.iter().any(|value| !(0.0..=1.0).contains(value)) || !(ink.opacity > 0.0 && ink.opacity <= 1.0) { return Err("The drawing colour or opacity is out of range.".into()); }
+    let bounds = ink_bounds(&ink.strokes, ink.width);
+    if ![bounds.left, bounds.bottom, bounds.right, bounds.top].iter().all(|value| value.is_finite() && value.abs() <= MAX_INK_COORDINATE) { return Err("The drawing is outside the range the app can map.".into()); }
     Ok(())
 }
 

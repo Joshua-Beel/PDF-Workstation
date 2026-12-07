@@ -149,8 +149,9 @@ pub(crate) fn new_annotation(document: &mut Document, page_id: ObjectId, note: &
 /// is kept, in order; each kept app annotation is regenerated in its place, deleted ones are dropped with
 /// their appearance, and new ones are appended. A page left with no entries loses its `/Annots`. An
 /// indirect `/Annots` array is replaced by a direct one on a touched page; the old array object is left for
-/// `prune_unreachable`. Foreign objects are never modified. The app's drawings (P2-7b) follow the page's notes, in
-/// plan order; a page whose only change is a drawing is touched too (SM7 B7). Every drawing is checked and built
+/// `prune_unreachable`. Foreign objects are never modified. The app's drawings (P2-7b): a saved one the plan keeps
+/// is regenerated in its place, like a note (SM7 D6 O7); new ones follow the page's notes, in plan order; a page
+/// whose only change is a drawing is touched too (SM7 B7). Every drawing of a touched page is checked and built
 /// before the document is changed at all.
 pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
     let owned = read_owned(document)?; validate_plan(plan)?;
@@ -160,16 +161,17 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
         if spec.source >= page_ids.len() { return Err("Source page mapping is invalid.".into()); }
         if planned.insert(spec.source, spec).is_some() { return Err("Source page mapping is invalid.".into()); }
     }
-    let mut drawings: std::collections::HashMap<usize, Vec<PreparedInk>> = std::collections::HashMap::new();
-    for spec in plan.iter().filter(|spec| !spec.drawings.is_empty()) {
-        drawings.insert(spec.source, spec.drawings.iter().map(|drawing| prepare_ink(&drawing.id, &drawing.ink, Some(&drawing.created), Some(&drawing.modified))).collect::<Result<_, _>>()?);
+    let touched = |spec: &PageSpec| spec.notes != owned.notes[spec.source] || spec.drawings != owned.drawings[spec.source];
+    let mut drawings: std::collections::HashMap<usize, Vec<(String, PreparedInk)>> = std::collections::HashMap::new();
+    for spec in plan.iter().filter(|spec| touched(spec)) {
+        drawings.insert(spec.source, spec.drawings.iter().map(|drawing| prepare_ink(&drawing.id, &drawing.ink, Some(&drawing.created), Some(&drawing.modified)).map(|prepared| (drawing.id.clone(), prepared))).collect::<Result<_, _>>()?);
     }
     let version = effective_version(document)?.max((1, 4)); document.version = format!("{}.{}", version.0, version.1);
     for (index, page_id) in page_ids.iter().copied().enumerate() {
         let Some(spec) = planned.get(&index).copied() else { continue };
+        if !touched(spec) { continue; }
         let notes = spec.notes.as_slice();
-        let prepared = drawings.remove(&index).unwrap_or_default();
-        if notes == owned.notes[index].as_slice() && prepared.is_empty() { continue; }
+        let mut prepared = drawings.remove(&index).unwrap_or_default();
         let entries = page_annots(document, page_id)?.map(|(_, entries)| entries.to_vec()).unwrap_or_default();
         let mut emitted = HashSet::new();
         let mut output = Vec::with_capacity(entries.len() + 2 * notes.len());
@@ -184,10 +186,12 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
             if let Some(note) = notes.iter().find(|note| note.id == note_id) {
                 output.extend(new_annotation(document, page_id, note)?);
                 emitted.insert(note_id);
+            } else if let Some(position) = prepared.iter().position(|(id, _)| *id == note_id) {
+                output.push(Object::Reference(add_ink(document, page_id, prepared.remove(position).1)));
             }
         }
         for note in notes.iter().filter(|note| !emitted.contains(&note.id)) { output.extend(new_annotation(document, page_id, note)?); }
-        for drawing in prepared { output.push(Object::Reference(add_ink(document, page_id, drawing))); }
+        for (_, drawing) in prepared { output.push(Object::Reference(add_ink(document, page_id, drawing))); }
         let page = document.get_dictionary_mut(page_id).map_err(|error| error.to_string())?;
         if output.is_empty() { page.remove(b"Annots"); } else { page.set("Annots", output); }
     }

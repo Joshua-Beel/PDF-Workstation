@@ -150,3 +150,18 @@ fn a_drawing_that_cannot_be_written_refuses_the_write_before_any_change() {
     assert_eq!(format!("{:?}", document.objects), before);
     assert_eq!(document.version, version);
 }
+
+/// Code review P3 on commit 5: `validate_ink` checks the derived `/Rect` too, so a restyle that only widens the
+/// stroke cannot push it past 1e7, and create, move and restyle refuse alike.
+#[test]
+fn a_wider_stroke_that_pushes_the_rect_past_the_range_is_refused() {
+    let mut ink = Ink { strokes: vec![vec![(9_999_990.0, 100.0)]], width: 2.0, color: [1.0, 0.0, 0.0], opacity: 1.0 };
+    validate_ink(&ink).unwrap();
+    ink.width = 40.0;
+    assert!(validate_ink(&ink).unwrap_err().contains("range"));
+    let mut session = EditSession::new(sample(), 6);
+    let next = session.proposed_drawing(0, Ink { width: 2.0, ..ink.clone() }).unwrap(); session.commit_comments(next);
+    let id = session.plan[0].drawings[0].id.clone();
+    assert!(session.proposed_drawing_change(&id, |ink| Ok(Ink { width: 40.0, ..ink.clone() })).unwrap_err().contains("range"));
+    assert!(session.proposed_drawing(0, ink).unwrap_err().contains("range"));
+}
