@@ -120,6 +120,10 @@ Full history: [docs/changelog.md](docs/changelog.md)
 
 - Pen frontend, part 2: a Draw tool (D) beside the comment tools draws freehand; strokes made without leaving it become one drawing. Red, 1 pt, 100% by default; preset palette and custom colour; drawings can be moved, restyled and deleted (SM3, P2-7b UI).
 - Pen frontend, part 1: bridge types and calls for the four drawing commands, and the drawing list now reports each drawing's colour, width and opacity (SM3, P2-7b UI).
+- Test only: both OCR pause tests are now event-driven with no wall-clock margins; they assert the exact `next_page`, that every hung call ended through cancellation, and a 120 s hard limit (SM4, review rounds).
+- Test only: the OCR runner's "timeout and unwind reap the child" test runs its last case with an explicit 120 s timeout instead of the 30 s default, and shows the error if it fails (SM4).
+- Test only: the large-OCR "hanging engine is stopped by pause" test no longer races a 200 ms sleep and a 1 s clock; it pauses once both workers hang and allows 60 s (SM4).
+- Saved-drawing ownership: a drawing's ID must be unique among every /NM in the file, including inline and unlisted annotations (SM3, D6 review follow-up).
 - Drawing review follow-ups: an over-limit stroke list is refused before the extra element is read, and every drawing's derived /Rect is checked against 1e7 (SM3, P2-7b P3s).
 - Pen drawings the app saved are its own again after reopening (exact-format check), so they can be deleted, moved or restyled; any other Ink stays untouched (SM3, P2-7b commit 6, SM7 D6).
 - Native commands to move and restyle the app's own drawings, journalled like create and delete; still no pen tool in the UI (SM3, P2-7b commit 5).
@@ -131,7 +135,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Recovery journal review follow-ups (tests only): page-label and bookmark changes are now tested as refused on a view-only PDF, and empty lists or explicit nulls in a record are tested as refused.
 - Recovery S0 follow-up: recovery data this version reads but can't restore is no longer offered, and Open Original or Discard can no longer overwrite it; the PDF opens for viewing only, as with a newer version's data.
 - Recovery S0: a PDF whose recovery data this version can't read now opens for viewing only, with editing turned off so the data is kept (notice wording is a placeholder for Joshua); setting the data aside is built but not yet offered.
-- Drawing survey groundwork (nothing offered in the app yet): the annotation list now says, for each of another app's drawings, whether it could be moved or recoloured and why not, from a fixed list of reasons, within its own read budget (SM3, P2-7c slice 1; source and tests only).
-- Shape and drawing review fixes (nothing offered in the app yet): the annotation list maps a page's shapes in one page load and lists a shape with no rectangle instead of failing when mapping fails; more tests (SM3; source and tests only).
-- Recovery journal v4 review fix: empty Ink strokes are refused while a record is read, and the canonical check no longer copies the record, so a hostile 32 MiB record stays under the 128 MiB memory budget.
-- Recovery journal v4 format (nothing writes it yet): drawings, shapes and patches to other apps' shapes and drawings can be recorded, with points stored bit-exact, bounded parsing and a 1M-iteration mutation check; a record holding them refuses restore until wired (SM5, S1; source and tests only).

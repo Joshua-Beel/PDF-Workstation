@@ -132,6 +132,18 @@ mod tests {
         for bad in ["{}", "[[0.5,0.5]]", "[[[0.5]]]", "[[[0.5,0.5,0.5]]]", "[[\"x\"]]", "[[[null,0]]]"] { assert!(strokes(bad).is_err(), "{bad}"); }
     }
 
+    /// SM7 optional P3: Tauri hands the command a parsed `serde_json::Value`, so the visitor's limits must hold
+    /// through `from_value` too.
+    #[test]
+    fn the_limits_hold_through_a_parsed_value() {
+        let value = |strokes: usize, each: usize| serde_json::Value::Array(vec![serde_json::Value::Array(vec![serde_json::json!([0.5, 0.25]); each]); strokes]);
+        assert_eq!(serde_json::from_value::<DrawingStrokes>(value(MAX_INK_STROKES, 1)).unwrap().0.len(), MAX_INK_STROKES);
+        assert!(serde_json::from_value::<DrawingStrokes>(value(MAX_INK_STROKES + 1, 1)).unwrap_err().to_string().contains("1,024"));
+        assert_eq!(serde_json::from_value::<DrawingStrokes>(value(128, 1_024)).unwrap().0.iter().map(Vec::len).sum::<usize>(), MAX_INK_POINTS);
+        assert!(serde_json::from_value::<DrawingStrokes>(value(2, MAX_INK_POINTS / 2 + 1)).unwrap_err().to_string().contains("131,072"));
+        assert!(serde_json::from_value::<DrawingStrokes>(serde_json::json!([[[0.5, "x"]]])).is_err());
+    }
+
     /// An endless JSON stroke list that counts the bytes it hands out.
     struct Endless { head: &'static [u8], item: &'static [u8], at: usize, read: std::rc::Rc<std::cell::Cell<usize>> }
     impl Read for Endless {

@@ -1396,7 +1396,12 @@ fn main() {
         assert_process_reaped(wait_for_pid(&directory));
 
         let recovered = fake_case("exact");
-        assert_eq!(recovered.runner.recognize_p6(TEST_P6, &OcrCancellation::default()).unwrap().text, "recognized text\n");
+        let recovered_run = recovered.runner.recognize_with_options(
+            TEST_P6,
+            &OcrCancellation::default(),
+            RunOptions { timeout: Duration::from_secs(120), before_resume: None, after_resume: None, before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
+        );
+        assert_eq!(recovered_run.map(|output| output.text), Ok("recognized text\n".to_string()));
     }
 
     #[test]
