@@ -6283,7 +6283,7 @@ mod tests {
         call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
         // A drawing the writer refuses (its appearance passes 4 MiB) refuses the whole restore; the record stays.
         let other_path=folder.path().join("other.pdf");let mut other=source.clone();other.extend_from_slice(b"%other\n");std::fs::write(&other_path,&other).unwrap();let other_identity=recovery_source_identity(&other).unwrap();
-        let mut huge=journal_drawing("7e1d2c3b-4a5f-4e6d-9c8b-7a6f5e4d3c2b");huge.strokes=vec![PointBlob(vec![(-9_999_999.0,-9_999_999.0);MAX_DRAWING_POINTS])];
+        let mut huge=journal_drawing("7e1d2c3b-4a5f-4e6d-9c8b-7a6f5e4d3c2b");huge.strokes=vec![PointBlob(vec![(-9_999_999.0,-9_999_999.0);MAX_DRAWING_POINTS])];huge.width=1.0;
         let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:other_identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,drawings:vec![huge],..Default::default()}]}};
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let held=std::fs::read(&path).unwrap();
         let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),other_path.clone(),tx)).unwrap();assert!(rx.blocking_recv().unwrap().err().unwrap().contains("4 MiB"));
@@ -6376,6 +6376,36 @@ mod tests {
         let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let restored=rx.blocking_recv().unwrap().unwrap().unwrap().accept();
         assert_eq!(call(&service,|reply|Request::Render(restored.document.id,1,240,reply)).unwrap(),live);
         call(&service,|reply|Request::Close(restored.document.id,reply)).unwrap();
+        assert_eq!(std::fs::read(&source_path).unwrap(),source);
+    }
+
+    /// P2-7b commit 6 (SM7 D6, O7 and O8; Joshua 170 item 4): a drawing the app saved is the app's after reopening.
+    /// It is listed as a drawing, not view-only, renders as saved, and can be deleted, moved or restyled; the
+    /// saved result has no Ink left after a delete.
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn a_saved_drawing_reopens_as_the_apps_own_and_can_be_deleted(){
+        use crate::drawing_input::{DrawingStrokes,DrawingStyleInput};
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");let source=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();std::fs::write(&source_path,&source).unwrap();
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let style=DrawingStyleInput{color:[1.0,0.0,0.0],width:2.0,opacity:1.0};
+        let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let unedited=call(&service,|reply|Request::Render(opened.id,1,240,reply)).unwrap();
+        let created=call(&service,|reply|Request::DurableComment(opened.id,opened.revision,CommentMutation::CreateDrawing(1,DrawingStrokes(vec![vec![(0.2,0.2),(0.5,0.4)],vec![(0.3,0.6)]]),style),1,reply)).unwrap();
+        let drawn=call(&service,|reply|Request::Render(created.id,1,240,reply)).unwrap();
+        let drawing_id=call(&service,|reply|Request::Annotations(created.id,created.revision,reply)).unwrap().drawings[0].id.clone();
+        let copy=folder.path().join("copy.pdf");call(&service,|reply|Request::Save(created.id,None,copy.clone(),reply)).unwrap();call(&service,|reply|Request::Close(created.id,reply)).unwrap();
+        let reopened=call(&service,|reply|Request::Open(copy.clone(),reply)).unwrap();assert!(!reopened.dirty);
+        let list=call(&service,|reply|Request::Annotations(reopened.id,reopened.revision,reply)).unwrap();
+        assert_eq!(list.status,"supported");assert_eq!(list.drawings.len(),1);assert_eq!((list.drawings[0].id.as_str(),list.drawings[0].page),(drawing_id.as_str(),1));assert!(list.view_only.is_empty(),"the app's own drawing is not view-only");
+        assert_eq!(call(&service,|reply|Request::Render(reopened.id,1,240,reply)).unwrap(),drawn);
+        // Restyle and move the saved drawing, then delete it.
+        let restyled=call(&service,|reply|Request::DurableComment(reopened.id,reopened.revision,CommentMutation::RestyleDrawing(drawing_id.clone(),DrawingStyleInput{color:[0.0,0.0,1.0],..style}),1,reply)).unwrap();assert_eq!(restyled.revision,reopened.revision+1);
+        let moved=call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::MoveDrawing(drawing_id.clone(),0.05,0.05),1,reply)).unwrap();assert_eq!(moved.revision,restyled.revision+1);
+        let deleted=call(&service,|reply|Request::DurableComment(moved.id,moved.revision,CommentMutation::DeleteDrawing(drawing_id.clone()),1,reply)).unwrap();
+        assert_eq!(call(&service,|reply|Request::Render(deleted.id,1,240,reply)).unwrap(),unedited);
+        let cleaned=folder.path().join("cleaned.pdf");call(&service,|reply|Request::Save(deleted.id,None,cleaned.clone(),reply)).unwrap();call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();
+        let written=lopdf::Document::load_mem(&std::fs::read(&cleaned).unwrap()).unwrap();
+        assert!(!written.objects.values().any(|object|object.as_dict().is_ok_and(|dict|dict.get(b"Subtype").is_ok_and(|value|value.as_name().ok()==Some(b"Ink".as_slice())))),"no Ink is left");
         assert_eq!(std::fs::read(&source_path).unwrap(),source);
     }
 

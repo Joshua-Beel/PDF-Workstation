@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Pen drawings the app saved are its own again after reopening (exact-format check), so they can be deleted, moved or restyled; any other Ink stays untouched (SM3, P2-7b commit 6, SM7 D6).
 - Native commands to move and restyle the app's own drawings, journalled like create and delete; still no pen tool in the UI (SM3, P2-7b commit 5).
 - Native commands to create and delete the app's own pen drawings (several strokes each), journalled for crash recovery; no pen tool in the UI yet (SM3, P2-7b commit 4).
 - Crash recovery can hold and restore the app's own drawings; records with shapes or patches to other apps' objects are still kept untouched and not restored (SM3, P2-7b commit 3, journal S2).

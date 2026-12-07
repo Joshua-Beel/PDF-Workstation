@@ -119,6 +119,8 @@ pub struct EditSession {
     saved: Vec<PageSpec>,
     pub revision: u64,
     source_notes: Vec<Vec<crate::comments::Note>>,
+    /// The app's own saved drawings in the source (SM7 D6), by source page.
+    source_drawings: Vec<Vec<crate::comments::AppDrawing>>,
     comments_reason: Option<String>,
     /// Read-only survey of the source's annotations other than the app's editable ones, by source page.
     view_only: Option<crate::annotations::Survey>,
@@ -164,18 +166,18 @@ impl EditSession {
             parsed.as_ref().map_err(|_| "The PDF extraction permission could not be verified.".into()).and_then(|document| source_text_extraction_permission(document))
         };
         let imported = parsed.as_ref().map_err(Clone::clone).and_then(crate::comments::read_owned);
-        let (source_notes, comments_reason, app_objects, max_number) = match imported {
-            Ok(owned) if owned.notes.len() == count => (owned.notes, None, owned.app.keys().copied().collect(), owned.max_number),
-            Ok(_) => (vec![Vec::new(); count], Some("The PDF engines disagree about the page count.".into()), HashSet::new(), 0),
-            Err(reason) => (vec![Vec::new(); count], Some(reason), HashSet::new(), 0),
+        let (source_notes, source_drawings, comments_reason, app_objects, max_number) = match imported {
+            Ok(owned) if owned.notes.len() == count && owned.drawings.len() == count => (owned.notes, owned.drawings, None, owned.app.keys().copied().collect(), owned.max_number),
+            Ok(_) => (vec![Vec::new(); count], vec![Vec::new(); count], Some("The PDF engines disagree about the page count.".into()), HashSet::new(), 0),
+            Err(reason) => (vec![Vec::new(); count], vec![Vec::new(); count], Some(reason), HashSet::new(), 0),
         };
         // Every annotation that is not the app's own editable one is listed read-only (all of them when
         // commenting is refused); the survey must see the same pages.
         let view_only = parsed.as_ref().ok().map(|document| crate::annotations::survey(document, &app_objects)).filter(|survey| survey.pages.len() == count);
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
-        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: Vec::new() }).collect();
+        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone() }).collect();
         let original_size = source.len();
-        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, comments_reason, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false }
+        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false }
     }
     /// Marks a session built from the decrypted copy a correct owner password produced. Its `source` no longer matches the file on disk.
     pub(crate) fn mark_owner_unlocked(&mut self, original_size: usize) { self.original_size = original_size; self.owner_unlocked = true; }
@@ -363,14 +365,14 @@ impl EditSession {
     fn fresh_id(&self) -> Result<String, String> {
         let plans = || std::iter::once(&self.plan).chain(self.undo.iter()).chain(self.redo.iter()).flatten();
         let used = |id: &str| self.source_notes.iter().chain(plans().map(|spec| &spec.notes)).flatten().any(|note| note.id == id)
-            || plans().flat_map(|spec| &spec.drawings).any(|drawing| drawing.id == id);
+            || self.source_drawings.iter().flatten().chain(plans().flat_map(|spec| &spec.drawings)).any(|drawing| drawing.id == id);
         for _ in 0..8 { let id = crate::comments::new_id()?; if !used(&id) { return Ok(id); } }
         Err("No unused annotation ID could be made. Nothing was changed.".into())
     }
-    /// Whether `plan` changes the app's annotations: notes or drawings (SM7 B7). Every planned drawing is a change,
-    /// since the source contributes none.
+    /// Whether `plan` changes the app's annotations: notes or drawings (SM7 B7), each compared with what the
+    /// source holds on that page (its saved drawings since D6).
     fn notes_changed(&self, plan: &[PageSpec]) -> bool {
-        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes) || !spec.drawings.is_empty())
+        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes) || self.source_drawings.get(spec.source) != Some(&spec.drawings))
     }
     /// Whether the current plan deletes or replaces an annotation that is in the file on disk. SM2's
     /// save-in-place design (`_log/sm2-save-in-place-design-2026-11-06.md` §11.2) makes such a save a full
@@ -380,7 +382,9 @@ impl EditSession {
     #[allow(dead_code)]
     pub(crate) fn removes_saved_annotation(&self) -> bool {
         let kept: Vec<&crate::comments::Note> = self.plan.iter().flat_map(|spec| &spec.notes).collect();
-        self.source_notes.iter().flatten().any(|note| !kept.contains(&note))
+        // SM7 D6 O7: deleting, moving or restyling a saved drawing replaces a saved object too.
+        let drawings: Vec<&crate::comments::AppDrawing> = self.plan.iter().flat_map(|spec| &spec.drawings).collect();
+        self.source_notes.iter().flatten().any(|note| !kept.contains(&note)) || self.source_drawings.iter().flatten().any(|drawing| !drawings.contains(&drawing))
     }
     pub fn note_source(&self, plan: &[PageSpec]) -> Result<Option<Vec<u8>>, String> {
         if !self.notes_changed(plan) { return Ok(None); }

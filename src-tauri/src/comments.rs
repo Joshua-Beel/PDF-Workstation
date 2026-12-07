@@ -23,7 +23,9 @@ pub(crate) fn page_annots(document: &Document, page_id: ObjectId) -> Result<Opti
 pub struct Owned {
     /// The app's editable notes and highlights, per page in `get_pages` order, in `/Annots` order.
     pub notes: Vec<Vec<Note>>,
-    /// Annotation object id of each editable note, mapped to its id and its appearance stream's id.
+    /// The app's own saved drawings (SM7 D6), per page in `get_pages` order, in `/Annots` order.
+    pub drawings: Vec<Vec<AppDrawing>>,
+    /// Annotation object id of each editable note or drawing, mapped to its id and its appearance stream's id.
     pub app: std::collections::HashMap<ObjectId, (String, ObjectId)>,
     /// The popup annotation of an editable sticky note (note object id to popup object id). The note and its
     /// popup are one unit: the popup's `/Parent` points back at the note, which is not a foreign reference.
@@ -115,9 +117,14 @@ pub(crate) fn app_number(document: &Document, entry: &Object) -> Option<u64> {
     number(std::str::from_utf8(bytes).ok()?).ok()
 }
 
+/// The document-level refusal when the app's own drawings pass its limits (SM7 D6 O5).
+pub(crate) const OWNED_DRAWINGS_LIMIT: &str = "The PDF has more of the app's own drawings than this build edits (1,000 annotations or 2,097,152 drawing points). Commenting is unavailable.";
+
 /// Reads every page's annotations. The app's own notes and highlights (the strict format of `app_note`,
 /// referenced once from one page's `/Annots`, with an appearance no other annotation shares, a unique
-/// `/NM`, and no other object referring to either) are editable. Everything else is foreign: it is counted
+/// `/NM`, and no other object referring to either) are editable, and so are the app's own saved drawings
+/// (SM7 D6: `annotation_drawing_owned`, under the same reference rules, with a `/NM` unique in the document and
+/// an appearance stream no note uses). Everything else is foreign: it is counted
 /// and left exactly as it is by `write`. Only document-level conditions refuse: encryption, signatures,
 /// an unsupported version, forms, tagged structure, page labels, threads, a malformed `/Annots`, or more
 /// app annotations than the app's limits.
@@ -138,6 +145,13 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     // several pages, so none of them is editable.
     let mut array_pages: std::collections::HashMap<ObjectId, usize> = std::collections::HashMap::new();
     let mut inline_entries: Vec<&Object> = Vec::new();
+    // The app's saved drawings (SM7 D6): (page index, annotation id, drawing, appearance id, /Annots array).
+    let mut drawings: Vec<(usize, ObjectId, AppDrawing, ObjectId, Option<ObjectId>)> = Vec::new();
+    // Every direct `/NM` string on a referenced annotation, so a drawing's UUID must be unique in the document (O4).
+    let mut all_names: std::collections::HashMap<Vec<u8>, usize> = std::collections::HashMap::new();
+    // O5: drawings passing O1 and O2 count toward `MAX_NOTES` and the document point cap before any appearance
+    // is regenerated.
+    let (mut drawing_candidates, mut drawing_points) = (0usize, 0usize);
     for (index, page_id) in pages.iter().enumerate() {
         let Some((array_id, entries)) = page_annots(document, *page_id)? else { continue };
         if let Some(array_id) = array_id {
@@ -152,8 +166,16 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
             *reference_counts.entry(*id).or_insert(0) += 1;
             entry_page.entry(*id).or_insert(index);
             if reference_counts[id] > 1 { continue; }
-            if let Ok((note, appearance, popup)) = document.get_dictionary(*id).map_err(|error| error.to_string()).and_then(|dict| app_note(document, *page_id, *id, dict)) {
+            let Ok(dict) = document.get_dictionary(*id) else { continue };
+            if let Ok(Object::String(name, _)) = dict.get(b"NM") { *all_names.entry(name.clone()).or_insert(0) += 1; }
+            if let Ok((note, appearance, popup)) = app_note(document, *page_id, *id, dict) {
                 candidates.push((index, *id, note, appearance, array_id, popup));
+            } else if let Ok((drawing, appearance)) = crate::annotation_drawing_owned::app_ink(*page_id, dict) {
+                drawing_candidates += 1;
+                if drawing_candidates > MAX_NOTES { return Err(OWNED_DRAWINGS_LIMIT.into()); }
+                let points = drawing.ink.strokes.iter().map(Vec::len).sum::<usize>();
+                add_document_points(&mut drawing_points, points).map_err(|_| OWNED_DRAWINGS_LIMIT)?;
+                if crate::annotation_drawing_owned::appearance_matches(document, &drawing, appearance).is_ok() { drawings.push((index, *id, drawing, appearance, array_id)); }
             }
         }
     }
@@ -165,11 +187,15 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     let mut appearances = std::collections::HashMap::new();
     let mut popup_uses = std::collections::HashMap::new();
     for (_, _, note, appearance, _, popup) in &candidates { *names.entry(note.id.clone()).or_insert(0usize) += 1; *appearances.entry(*appearance).or_insert(0usize) += 1; if let Some(popup) = popup { *popup_uses.entry(*popup).or_insert(0usize) += 1; } }
-    let note_ids: HashSet<ObjectId> = candidates.iter().map(|(_, id, ..)| *id).collect();
+    // Drawings share the ID and appearance counts with notes: a clash makes both foreign (O4).
+    for (_, _, drawing, appearance, _) in &drawings { *names.entry(drawing.id.clone()).or_insert(0usize) += 1; *appearances.entry(*appearance).or_insert(0usize) += 1; }
+    let note_ids: HashSet<ObjectId> = candidates.iter().map(|(_, id, ..)| *id).chain(drawings.iter().map(|(_, id, ..)| *id)).collect();
+    drawings.retain(|(_, id, drawing, appearance, array)| reference_counts[id] == 1 && names[&drawing.id] == 1 && all_names.get(drawing.id.as_bytes()) == Some(&1) && appearances[appearance] == 1 && !reference_counts.contains_key(appearance) && array.is_none_or(|array| array_pages[&array] == 1) && !popup_uses.contains_key(id) && !popup_uses.contains_key(appearance));
     candidates.retain(|(index, id, note, appearance, array, popup)| reference_counts[id] == 1 && names[&note.id] == 1 && appearances[appearance] == 1 && !reference_counts.contains_key(appearance) && array.is_none_or(|array| array_pages[&array] == 1)
         && popup.is_none_or(|popup| popup_uses[&popup] == 1 && reference_counts.get(&popup) == Some(&1) && entry_page.get(&popup) == Some(index) && !appearances.contains_key(&popup) && !note_ids.contains(&popup)));
     let mut targets: HashSet<ObjectId> = candidates.iter().flat_map(|(_, id, _, appearance, _, popup)| [Some(*id), Some(*appearance), *popup]).flatten().collect();
     targets.extend(candidates.iter().filter_map(|(_, _, _, _, array, _)| *array));
+    targets.extend(drawings.iter().flat_map(|(_, id, _, appearance, array)| [Some(*id), Some(*appearance), *array]).flatten());
     let page_set: HashSet<ObjectId> = pages.iter().copied().collect();
     let mut referenced = HashSet::new();
     for (id, object) in &document.objects {
@@ -187,6 +213,7 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     // The popups' own `/Parent` links back to their notes are skipped above (they are targets); any other
     // reference to a note, its appearance, its popup or its /Annots array keeps the unit foreign.
     candidates.retain(|(_, id, _, appearance, array, popup)| !referenced.contains(id) && !referenced.contains(appearance) && array.is_none_or(|array| !referenced.contains(&array)) && popup.is_none_or(|popup| !referenced.contains(&popup)));
+    drawings.retain(|(_, id, _, appearance, array)| !referenced.contains(id) && !referenced.contains(appearance) && array.is_none_or(|array| !referenced.contains(&array)));
     let (mut count, mut text_bytes, mut geometry_slots) = (0usize, 0usize, 0usize);
     let mut notes = vec![Vec::new(); pages.len()];
     let mut app = std::collections::HashMap::new();
@@ -199,7 +226,14 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
         if let Some(popup) = popup { popups.insert(id, popup); }
         notes[index].push(note);
     }
-    Ok(Owned { notes, foreign: entries_total - app.len() - popups.len(), app, popups, max_number })
+    let mut owned_drawings = vec![Vec::new(); pages.len()];
+    for (index, id, drawing, appearance, _) in drawings {
+        count += 1;
+        if count > MAX_NOTES { return Err(OWNED_DRAWINGS_LIMIT.into()); }
+        app.insert(id, (drawing.id.clone(), appearance));
+        owned_drawings[index].push(drawing);
+    }
+    Ok(Owned { notes, drawings: owned_drawings, foreign: entries_total - app.len() - popups.len(), app, popups, max_number })
 }
 
 /// The app's editable notes and highlights per page (see `read_owned`).
@@ -747,3 +781,7 @@ mod lockdown_tests;
 #[cfg(test)]
 #[path = "annotation_drawing_tests.rs"]
 pub(crate) mod drawing_tests;
+
+#[cfg(test)]
+#[path = "annotation_drawing_owned_tests.rs"]
+mod drawing_owned_tests;

@@ -29,6 +29,7 @@ mod annotation_font_metrics;
 mod annotation_rich_text;
 mod comments;
 mod drawing_input;
+mod annotation_drawing_owned;
 mod forms;
 mod page_labels;
 mod page_label_edit;
