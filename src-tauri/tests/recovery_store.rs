@@ -372,3 +372,35 @@ fn set_aside_moves_only_unreadable_records_and_never_deletes() {
     assert!(set_aside_unreadable(&root, identity()).unwrap_err().contains("unsafe"));
     assert!(path.is_dir());
 }
+
+/// SM3 S2 (SM7 B9): a record whose only version 4 content is app drawings reads as an offer and may be replaced
+/// like any other; drawings beside an app shape or a patch still read as unrestorable and are never replaced.
+#[test]
+fn drawing_only_records_are_restorable_and_drawings_beside_shapes_or_patches_are_not() {
+    let drawing = RecoveryDrawing { id: "0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a".into(), strokes: vec![PointBlob(vec![(10.0, 20.0), (30.0, 40.0)])], width: 2.0, color: [1.0, 0.0, 0.0], opacity: 1.0, created: "D:20261206120000Z".into(), modified: "D:20261206120000Z".into() };
+    let root = fresh_root("drawing-only");
+    let mut only = record(1, 1);
+    only.edit_state.pages[0].drawings.push(drawing.clone());
+    assert!(restorable_here(&only));
+    let path = write_recovery(&root, &only).unwrap();
+    assert_eq!(u16::from_le_bytes(fs::read(&path).unwrap()[8..10].try_into().unwrap()), 4);
+    assert!(matches!(read_recovery_classified(&root, identity()).unwrap(), StoredRecovery::Readable(found) if found == only));
+    write_recovery(&root, &tombstone(2, 1)).unwrap();
+    assert!(matches!(read_recovery_classified(&root, identity()).unwrap(), StoredRecovery::Readable(found) if !found.active));
+
+    let shape = RecoveryShape { id: "5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(), kind: RecoveryShapeKind::Square, rect: RecoveryRect { left: 50.0, bottom: 50.0, right: 150.0, top: 120.0 }, inset: [0.0; 4], points: PointBlob(Vec::new()), stroke: vec![1.0, 0.0, 0.0], interior: Vec::new(), width: 1.0, opacity: 1.0, dash: None, endings: [RecoveryLineEnding::None; 2], created: "D:20261205120000Z".into(), modified: "D:20261205120000Z".into() };
+    let patch = RecoveryPatch { number: 5, generation: 0, subtype: RecoveryPatchSubtype::Ink, before: RecoveryRect { left: 10.0, bottom: 10.0, right: 20.0, top: 20.0 }, dx: 4.0, dy: 0.0, stroke: None, interior: None, width: None, endings: None, modified: "D:20261205120000Z".into() };
+    for (label, with_shape) in [("drawing and shape", true), ("drawing and patch", false)] {
+        let root = fresh_root(if with_shape { "drawing-shape" } else { "drawing-patch" });
+        let mut mixed = record(1, 1);
+        mixed.edit_state.pages[0].drawings.push(drawing.clone());
+        if with_shape { mixed.edit_state.pages[0].shapes.push(shape.clone()); } else { mixed.edit_state.pages[0].patches.push(patch.clone()); }
+        assert!(!restorable_here(&mixed), "{label}");
+        let path = write_recovery(&root, &mixed).unwrap();
+        let held = fs::read(&path).unwrap();
+        assert!(matches!(read_recovery_classified(&root, identity()).unwrap(), StoredRecovery::Unreadable(Unreadable::Unrestorable)), "{label}");
+        assert_eq!(write_recovery(&root, &tombstone(2, 1)).unwrap_err(), UNRESTORABLE_RECORD_NOTICE, "{label}");
+        assert_eq!(write_recovery(&root, &record(2, 2)).unwrap_err(), UNRESTORABLE_RECORD_NOTICE, "{label}");
+        assert_eq!(fs::read(&path).unwrap(), held, "{label}");
+    }
+}

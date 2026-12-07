@@ -15,7 +15,7 @@ pub struct CropRect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
 pub struct CropInsets { pub top: f64, pub right: f64, pub bottom: f64, pub left: f64 }
 #[derive(Clone, Copy, Deserialize)]
 pub struct CombineSource { pub id: u64, pub revision: u64 }
-enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String) }
+enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String), MoveDrawing(String, f64, f64), RestyleDrawing(String, crate::drawing_input::DrawingStyleInput) }
 
 #[derive(Clone, Serialize)]
 pub struct DocumentInfo { id: u64, name: String, path: String, pages: Vec<PageSize>, revision: u64, dirty: bool, can_undo: bool, can_redo: bool }
@@ -1208,7 +1208,7 @@ impl PdfService {
                         let result = (|| {
                             let session = &sessions.get(&id).ok_or("Document is closed")?.0;
                             if session.revision != revision { return Err("Document changed. Refresh annotations.".into()); }
-                            let mut result = crate::comments::AnnotationList { document_id: id, revision, status: "supported", reason: None, annotations: Vec::new(), view_only: Vec::new(), view_only_truncated: 0 };
+                            let mut result = crate::comments::AnnotationList { document_id: id, revision, status: "supported", reason: None, annotations: Vec::new(), drawings: Vec::new(), view_only: Vec::new(), view_only_truncated: 0 };
                             if let Some(survey) = session.view_only_annotations() {
                                 result.view_only_truncated = survey.truncated;
                                 let refused = session.comments_reason().map(|_| crate::annotation_shape_survey::DOCUMENT);
@@ -1236,6 +1236,11 @@ impl PdfService {
                                         Ok((rect, Some(quads)))
                                     })()?;
                                     result.annotations.push(crate::comments::AnnotationInfo { id: note.id.clone(), kind: note.kind, page: index, rect, contents: (!note.contents.is_empty()).then(|| note.contents.clone()), quads });
+                                }
+                                for drawing in &spec.drawings {
+                                    let bounds = crate::comments::ink_bounds(&drawing.ink.strokes, drawing.ink.width);
+                                    let rect = document.displayed_note_rects(spec, std::slice::from_ref(&bounds))?.pop().flatten();
+                                    result.drawings.push(crate::comments::DrawingInfo { id: drawing.id.clone(), page: index, rect });
                                 }
                             }
                             Ok(result)
@@ -1276,6 +1281,28 @@ impl PdfService {
                                     let spec = session.plan.get(page as usize).ok_or("Page is out of range")?;
                                     let quads = document.text_geometry_with_source(PageTarget::Planned(spec), id, page, revision)?.highlight_bounds(start, end)?;
                                     session.proposed_text_highlight(page as usize, quads, contents.as_deref())?
+                                }
+                                // The app's own drawings (P2-7b, SM7 B3-B6): points map through the page's frame
+                                // (plan rotation and crop); a point off the page refuses the whole drawing.
+                                CommentMutation::CreateDrawing(page, strokes, style) => {
+                                    style.validate()?;
+                                    let spec = session.plan.get(page as usize).ok_or("Page is out of range")?;
+                                    let frame = crate::pdf_engine::planned_frame(&**document, spec)?;
+                                    let strokes = crate::drawing_input::source_strokes(&frame, &strokes)?;
+                                    session.proposed_drawing(page as usize, crate::comments::Ink { strokes, width: style.width, color: style.color, opacity: style.opacity })?
+                                }
+                                CommentMutation::DeleteDrawing(drawing_id) => session.proposed_drawing_delete(&drawing_id)?,
+                                // SM7 B10: a displayed move maps through the frame of the page holding the drawing;
+                                // a restyle takes B4's ranges. Both keep the ID and `created` and set a new `modified`.
+                                CommentMutation::MoveDrawing(drawing_id, dx, dy) => {
+                                    let page = session.drawing_page(&drawing_id)?;
+                                    let frame = crate::pdf_engine::planned_frame(&**document, &session.plan[page])?;
+                                    let (dx, dy) = frame.displayed_delta(dx, dy)?;
+                                    session.proposed_drawing_change(&drawing_id, |ink| if dx == 0.0 && dy == 0.0 { Ok(ink.clone()) } else { crate::drawing_input::moved_ink(ink, dx, dy) })?
+                                }
+                                CommentMutation::RestyleDrawing(drawing_id, style) => {
+                                    style.validate()?;
+                                    session.proposed_drawing_change(&drawing_id, |ink| Ok(crate::comments::Ink { color: style.color, width: style.width, opacity: style.opacity, ..ink.clone() }))?
                                 }
                             };
                             if next == session.plan { return current_info(session, original, document); }
@@ -1765,6 +1792,18 @@ impl PdfService {
     pub async fn delete_highlight(&self, id: u64, revision: u64, annotation_id: String, current_page: u32) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::DeleteHighlight(annotation_id), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
+    pub async fn create_drawing(&self, id: u64, revision: u64, page: u16, strokes: crate::drawing_input::DrawingStrokes, style: crate::drawing_input::DrawingStyleInput, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::CreateDrawing(page, strokes, style), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn delete_drawing(&self, id: u64, revision: u64, drawing_id: String, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::DeleteDrawing(drawing_id), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn move_drawing(&self, id: u64, revision: u64, drawing_id: String, dx: f64, dy: f64, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::MoveDrawing(drawing_id, dx, dy), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn restyle_drawing(&self, id: u64, revision: u64, drawing_id: String, style: crate::drawing_input::DrawingStyleInput, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::RestyleDrawing(drawing_id, style), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
     pub async fn create_comment(&self, id: u64, revision: u64, page: u16, rect: CropRect, contents: String, current_page: u32) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::Create(page, rect, contents), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
@@ -1954,6 +1993,15 @@ fn recovery_source_identity(bytes: &[u8]) -> Result<crate::recovery_journal::Sou
 fn recovery_rect(rect: CropBox) -> crate::recovery_journal::RecoveryRect {
     crate::recovery_journal::RecoveryRect { left: rect.left, bottom: rect.bottom, right: rect.right, top: rect.top }
 }
+/// An app drawing as the journal holds it (S2, SM7 B8): one for one, the points bit for bit. `/Rect` is not
+/// stored; restore derives it again.
+fn recovery_drawing(drawing: &crate::comments::AppDrawing) -> crate::recovery_journal::RecoveryDrawing {
+    crate::recovery_journal::RecoveryDrawing { id: drawing.id.clone(), strokes: drawing.ink.strokes.iter().map(|stroke| crate::recovery_journal::PointBlob(stroke.clone())).collect(), width: drawing.ink.width, color: drawing.ink.color, opacity: drawing.ink.opacity, created: drawing.created.clone(), modified: drawing.modified.clone() }
+}
+/// The inverse of `recovery_drawing`. The result is checked by `validate_plan` with the rest of the restored plan.
+fn restore_drawing(drawing: &crate::recovery_journal::RecoveryDrawing) -> crate::comments::AppDrawing {
+    crate::comments::AppDrawing { id: drawing.id.clone(), ink: crate::comments::Ink { strokes: drawing.strokes.iter().map(|stroke| stroke.0.clone()).collect(), width: drawing.width, color: drawing.color, opacity: drawing.opacity }, created: drawing.created.clone(), modified: drawing.modified.clone() }
+}
 fn recovery_record(session: &EditSession, source: crate::recovery_journal::SourceIdentity, generation: u64, current_page: u32, source_pages: usize) -> Result<crate::recovery_journal::RecoveryRecord, String> {
     let pages = session.plan.iter().map(|page| {
         let annotations = page.notes.iter().map(|note| {
@@ -1965,7 +2013,8 @@ fn recovery_record(session: &EditSession, source: crate::recovery_journal::Sourc
             };
             Ok(crate::recovery_journal::RecoveryAnnotation { id: note.id.clone(), kind, rect: recovery_rect(note.rect), contents: note.contents.clone(), quads: note.quads.as_deref().unwrap_or(&[]).iter().copied().map(recovery_rect).collect(), created: note.created.clone(), modified: note.modified.clone() })
         }).collect::<Result<Vec<_>, String>>()?;
-        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, drawings: Vec::new(), shapes: Vec::new(), patches: Vec::new() })
+        let drawings = page.drawings.iter().map(recovery_drawing).collect();
+        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, drawings, shapes: Vec::new(), patches: Vec::new() })
     }).collect::<Result<Vec<_>, String>>()?;
     Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages } })
 }
@@ -2054,8 +2103,9 @@ fn restore_crop(rect: crate::recovery_journal::RecoveryRect) -> CropBox {
 }
 fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     if usize::try_from(record.source_pages).ok() != Some(session.plan.len()) { return Err("Recovery source page count changed.".into()); }
-    // Drawings, shapes and patches to other apps' objects are restored only once their wiring is merged and
-    // ruled (SM7 J6). Until then such a record refuses the whole restore and stays on disk; it is never ignored.
+    // App drawings are restored (S2, SM7 B8 and B9). Shapes and patches to other apps' objects are restored only
+    // once their wiring is merged and ruled (SM7 J6); until then such a record refuses the whole restore and stays
+    // on disk; it is never ignored.
     if !crate::recovery_store::restorable_here(record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
     let plan = record.edit_state.pages.iter().map(|page| {
         let notes = page.annotations.iter().map(|annotation| {
@@ -2066,7 +2116,7 @@ fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_
             };
             crate::comments::Note { id: annotation.id.clone(), rect: restore_crop(annotation.rect), contents: annotation.contents.clone(), kind, quads, created: annotation.created.clone(), modified: annotation.modified.clone() }
         }).collect();
-        Ok(PageSpec { source: usize::try_from(page.source).map_err(|_| "Recovery page mapping is invalid.")?, turns: i32::from(page.turns), crop: page.crop.map(restore_crop), notes, drawings: Vec::new() })
+        Ok(PageSpec { source: usize::try_from(page.source).map_err(|_| "Recovery page mapping is invalid.")?, turns: i32::from(page.turns), crop: page.crop.map(restore_crop), notes, drawings: page.drawings.iter().map(restore_drawing).collect() })
     }).collect::<Result<Vec<_>, String>>()?;
     crate::comments::validate_plan(&plan)?;
     if plan == session.plan { return Err("Recovery record contains no unsaved edits.".into()); }
@@ -6107,20 +6157,75 @@ mod tests {
         call(&service,|reply|Request::Close(document.id,reply)).unwrap();
     }
 
-    /// SM7 J6 and P3-1: a decodable record holding a patch to another app's object (or a drawing or shape) is
-    /// refused by the explicit restore while that wiring is not merged. At open it is treated like a newer
-    /// build's record: no offer, every edit refused with the damaged-data notice, and Open Original, Discard and
-    /// Keep all leave it byte for byte. Set aside then moves it to quarantine and editing works.
+    /// A drawing as the journal holds it, for the recovery probes (S2).
+    fn journal_drawing(id:&str)->crate::recovery_journal::RecoveryDrawing{
+        crate::recovery_journal::RecoveryDrawing{id:id.into(),strokes:vec![crate::recovery_journal::PointBlob(vec![(100.0,600.0),(250.0,680.0),(400.0,620.0)]),crate::recovery_journal::PointBlob(vec![(120.0,560.0)])],width:6.0,color:[0.9,0.1,0.1],opacity:1.0,created:"D:20261206120000Z".into(),modified:"D:20261206120500Z".into()}
+    }
+
+    /// S2 (SM7 B8): app drawings map one for one into the journal, points bit for bit, the record version follows
+    /// the content (4 with a drawing, back below 4 without), and restore maps them back and checks the whole plan.
+    #[test]
+    fn drawings_map_into_the_journal_bit_for_bit_and_restore_through_validate_plan(){
+        use crate::recovery_journal::*;
+        let source=std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf")).unwrap();let identity=recovery_source_identity(&source).unwrap();
+        let mut session=EditSession::new(source.clone(),6);
+        let mut drawing=crate::comments::drawing_tests::drawing(3,5);
+        drawing.ink.strokes[1]=vec![(-0.0,f32::from_bits(1)),(MAX_COORDINATE,-MAX_COORDINATE),(0.1,0.2)];
+        drawing.ink.color=[0.1,0.2,0.3];drawing.ink.opacity=0.35;drawing.ink.width=0.1;
+        let mut next=session.plan.clone();next[2].drawings.push(drawing.clone());session.commit_comments(next);
+        let record=recovery_record(&session,identity,1,2,6).unwrap();
+        assert_eq!(record.edit_state.pages[2].drawings,vec![RecoveryDrawing{id:drawing.id.clone(),strokes:drawing.ink.strokes.iter().cloned().map(PointBlob).collect(),width:0.1,color:[0.1,0.2,0.3],opacity:0.35,created:drawing.created.clone(),modified:drawing.modified.clone()}]);
+        let encoded=encode_recovery(&record).unwrap();assert_eq!(u16::from_le_bytes([encoded[8],encoded[9]]),4);
+        let decoded=decode_recovery(&encoded,identity,None,0).unwrap();assert!(crate::recovery_store::restorable_here(&decoded));
+        let mut fresh=EditSession::new(source.clone(),6);restore_recovery_session(&mut fresh,&decoded).unwrap();
+        let bits=|plan:&[PageSpec]|plan.iter().flat_map(|page|&page.drawings).flat_map(|drawing|drawing.ink.strokes.iter().flatten().flat_map(|(x,y)|[x.to_bits(),y.to_bits()])).collect::<Vec<_>>();
+        assert_eq!(fresh.plan,session.plan);assert_eq!(bits(&fresh.plan),bits(&session.plan));assert_eq!(fresh.revision,session.revision);
+        assert_eq!(recovery_record(&fresh,identity,1,2,6).unwrap(),record,"a restored session journals the same record");
+        // Without the drawing the record is version 2 or 3 again.
+        session.apply(PageEdit::Undo).unwrap();let mut next=session.plan.clone();next[0].crop=Some(CropBox{left:10.0,bottom:10.0,right:300.0,top:300.0});session.plan=next;
+        let plain=encode_recovery(&recovery_record(&session,identity,1,0,6).unwrap()).unwrap();assert!(u16::from_le_bytes([plain[8],plain[9]])<4);
+        // Restore runs validate_plan on the mapped plan: a drawing sharing a note's ID is refused whole, and the
+        // session is unchanged.
+        let mut clash=record.clone();clash.edit_state.pages[0].annotations.push(RecoveryAnnotation{id:drawing.id.clone(),kind:RecoveryAnnotationKind::Note,rect:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},contents:"x".into(),quads:Vec::new(),created:None,modified:None});
+        let mut fresh=EditSession::new(source,6);let before=fresh.plan.clone();assert!(restore_recovery_session(&mut fresh,&clash).is_err());assert_eq!(fresh.plan,before);
+    }
+
+    /// SM7 B9: `restorable_here` now accepts drawings, alone or beside notes; a shape or a patch still refuses.
+    #[test]
+    fn restorable_here_accepts_drawing_only_records_and_still_refuses_shapes_and_patches(){
+        use crate::recovery_journal::*;
+        let identity=SourceIdentity{bytes:1,sha256:[1;32]};
+        let page=|drawings:bool,shape:bool,patch:bool|RecoveryPage{source:0,drawings:if drawings{vec![journal_drawing("0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a")]}else{Vec::new()},shapes:if shape{vec![RecoveryShape{id:"5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(),kind:RecoveryShapeKind::Square,rect:RecoveryRect{left:50.0,bottom:50.0,right:150.0,top:120.0},inset:[0.0;4],points:PointBlob(Vec::new()),stroke:vec![1.0,0.0,0.0],interior:Vec::new(),width:1.0,opacity:1.0,dash:None,endings:[RecoveryLineEnding::None;2],created:"D:20261205120000Z".into(),modified:"D:20261205120000Z".into()}]}else{Vec::new()},patches:if patch{vec![RecoveryPatch{number:5,generation:0,subtype:RecoveryPatchSubtype::Ink,before:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},dx:4.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261205120000Z".into()}]}else{Vec::new()},..Default::default()};
+        let record=|pages:Vec<RecoveryPage>|RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:2,source:identity,edit_state:RecoveryEditState{pages}};
+        assert!(crate::recovery_store::restorable_here(&record(vec![page(true,false,false)])));
+        assert!(crate::recovery_store::restorable_here(&record(vec![page(false,false,false)])));
+        for (drawings,shape,patch) in [(true,true,false),(true,false,true),(false,true,false),(false,false,true)]{assert!(!crate::recovery_store::restorable_here(&record(vec![page(drawings,shape,patch)])),"{drawings} {shape} {patch}");}
+        let mut split=vec![page(true,false,false),page(false,false,true)];split[1].source=1;assert!(!crate::recovery_store::restorable_here(&record(split)),"content on another page counts");
+    }
+
+    /// SM7 J6 and P3-1, narrowed by S2 (SM7 B9): a decodable record holding a patch to another app's object or an
+    /// app shape, alone or beside an app drawing, is refused by the explicit restore while that wiring is not
+    /// merged. At open it is treated like a newer build's record: no offer, every edit refused with the
+    /// damaged-data notice, and Open Original, Discard and Keep all leave it byte for byte. Set aside then moves
+    /// it to quarantine and editing works (SM5, Joshua 169 e).
     #[test]
     #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
     fn unwired_version_4_content_refuses_restore_and_keeps_the_record(){
         use crate::recovery_journal::*;
-        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");std::fs::copy(manifest.join("resources/welcome.pdf"),&source_path).unwrap();
-        let identity=recovery_source_identity(&std::fs::read(&source_path).unwrap()).unwrap();
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();
         let patch=RecoveryPatch{number:5,generation:0,subtype:RecoveryPatchSubtype::Square,before:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},dx:4.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261205120000Z".into()};
+        let shape=RecoveryShape{id:"5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(),kind:RecoveryShapeKind::Square,rect:RecoveryRect{left:50.0,bottom:50.0,right:150.0,top:120.0},inset:[0.0;4],points:PointBlob(Vec::new()),stroke:vec![1.0,0.0,0.0],interior:Vec::new(),width:1.0,opacity:1.0,dash:None,endings:[RecoveryLineEnding::None;2],created:"D:20261205120000Z".into(),modified:"D:20261205120000Z".into()};
+        let drawing=journal_drawing("0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a");
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let variants=[("patch",RecoveryPage{source:0,patches:vec![patch.clone()],..Default::default()}),("drawing and patch",RecoveryPage{source:0,drawings:vec![drawing.clone()],patches:vec![patch],..Default::default()}),("drawing and shape",RecoveryPage{source:0,drawings:vec![drawing],shapes:vec![shape],..Default::default()})];
+        for (index,(label,page)) in variants.into_iter().enumerate(){
+        // Each variant has its own source (a trailing comment changes its identity), because the record of an
+        // earlier variant can never be replaced.
+        let source_path=folder.path().join(format!("source-{index}.pdf"));let mut bytes=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();bytes.extend_from_slice(format!("%variant {index}\n").as_bytes());std::fs::write(&source_path,&bytes).unwrap();
+        let identity=recovery_source_identity(&bytes).unwrap();
         let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let pages=opened.pages.len() as u32;call(&service,|reply|Request::Close(opened.id,reply)).unwrap();
-        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,patches:vec![patch],..Default::default()}]}};
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:vec![page]}};
+        assert!(!crate::recovery_store::restorable_here(&record),"{label}");
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let before=std::fs::read(&path).unwrap();assert_eq!(u16::from_le_bytes([before[8],before[9]]),4);
         let (tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let error=rx.blocking_recv().unwrap().err().unwrap();assert_eq!(error,crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
         let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:None,blocked:Some(blocked)}=>{assert_eq!((blocked.kind,blocked.notice),("unrestorable",crate::recovery_store::DAMAGED_RECORD_NOTICE));document},_=>panic!("an unrestorable record must not be offered")};
@@ -6130,7 +6235,7 @@ mod tests {
         assert!(call(&service,|reply|Request::DiscardRecovery(clean.id,clean.revision,reply)).is_err());
         assert_eq!(call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),crate::recovery_store::DAMAGED_RECORD_NOTICE);
         assert_eq!(call(&service,|reply|Request::ResetCrops(clean.id,vec![0],0,reply)).err().unwrap(),crate::recovery_store::DAMAGED_RECORD_NOTICE);
-        assert_eq!(std::fs::read(&path).unwrap(),before);
+        assert_eq!(std::fs::read(&path).unwrap(),before,"{label}");
         // Set aside: the unrestorable record moves to quarantine unchanged and editing works again.
         call(&service,|reply|Request::SetAsideRecovery(clean.id,reply)).unwrap();
         assert!(!path.exists());
@@ -6138,6 +6243,140 @@ mod tests {
         let edited=call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).unwrap();
         let fresh=crate::recovery_store::read_recovery(&recovery,identity,None,0).unwrap().unwrap();assert_eq!((fresh.active,fresh.generation,fresh.revision),(true,1,edited.revision));
         call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
+        }
+    }
+
+    /// S2 (SM7 B8, B9): a record whose only version 4 content is app drawings is restorable. The explicit restore
+    /// and Keep at open both bring the drawing back, render it exactly as a saved copy of the same plan renders,
+    /// and journal it again bit for bit; a drawing that cannot be written refuses the whole restore and the record
+    /// is kept (Joshua 169c).
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn drawing_only_record_restores_and_renders_as_the_saved_drawing(){
+        use crate::recovery_journal::*;
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");let source=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();std::fs::write(&source_path,&source).unwrap();
+        let identity=recovery_source_identity(&source).unwrap();
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let pages=opened.pages.len() as u32;let unedited=call(&service,|reply|Request::Render(opened.id,1,240,reply)).unwrap();call(&service,|reply|Request::Close(opened.id,reply)).unwrap();
+        let drawing=journal_drawing("0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a");
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:1,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:(0..pages).map(|source|RecoveryPage{source,drawings:if source==1{vec![drawing.clone()]}else{Vec::new()},..Default::default()}).collect()}};
+        assert!(crate::recovery_store::restorable_here(&record));
+        let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let held=std::fs::read(&path).unwrap();assert_eq!(u16::from_le_bytes([held[8],held[9]]),4);
+        // Explicit restore.
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let restored=rx.blocking_recv().unwrap().unwrap().unwrap().accept();
+        assert_eq!(restored.current_page,1);assert!(restored.document.dirty);
+        let rendered=call(&service,|reply|Request::Render(restored.document.id,1,240,reply)).unwrap();assert_ne!(rendered,unedited,"the drawing shows");
+        let copy=folder.path().join("copy.pdf");call(&service,|reply|Request::Save(restored.document.id,None,copy.clone(),reply)).unwrap();
+        let saved=call(&service,|reply|Request::Open(copy.clone(),reply)).unwrap();assert_eq!(call(&service,|reply|Request::Render(saved.id,1,240,reply)).unwrap(),rendered,"the restored session renders as its saved copy");call(&service,|reply|Request::Close(saved.id,reply)).unwrap();
+        let written=lopdf::Document::load_mem(&std::fs::read(&copy).unwrap()).unwrap();let page=written.get_pages()[&2];let entries=crate::comments::page_annots(&written,page).unwrap().unwrap().1.to_vec();let ink=entries.iter().filter_map(|entry|written.get_dictionary(entry.as_reference().ok()?).ok()).find(|annotation|annotation.get(b"Subtype").ok().and_then(|value|value.as_name().ok())==Some(b"Ink".as_slice())).unwrap();
+        assert_eq!(ink.get(b"NM").unwrap().as_str().unwrap(),drawing.id.as_bytes());assert_eq!(ink.get(b"M").unwrap().as_str().unwrap(),drawing.modified.as_bytes());
+        // The restored session journals the drawing again bit for bit.
+        let advanced=call(&service,|reply|Request::DurableEdit(restored.document.id,PageEdit::Rotate{pages:vec![0],clockwise:true},1,reply)).unwrap();
+        let durable=crate::recovery_store::read_recovery(&recovery,identity,None,advanced.revision).unwrap().unwrap();
+        let bits=|drawing:&RecoveryDrawing|drawing.strokes.iter().flat_map(|stroke|stroke.0.iter().flat_map(|(x,y)|[x.to_bits(),y.to_bits()])).collect::<Vec<_>>();
+        let page_one=durable.edit_state.pages.iter().find(|page|page.source==1).unwrap();assert_eq!(page_one.drawings,vec![drawing.clone()]);assert_eq!(bits(&page_one.drawings[0]),bits(&drawing));
+        call(&service,|reply|Request::Close(restored.document.id,reply)).unwrap();
+        // Keep at open.
+        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_),..}=>document,_=>panic!("a drawing-only record is offered")};
+        let kept=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).unwrap();assert!(kept.document.dirty);
+        assert_eq!(call(&service,|reply|Request::Render(clean.id,1,240,reply)).unwrap(),rendered);
+        call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
+        // A drawing the writer refuses (its appearance passes 4 MiB) refuses the whole restore; the record stays.
+        let other_path=folder.path().join("other.pdf");let mut other=source.clone();other.extend_from_slice(b"%other\n");std::fs::write(&other_path,&other).unwrap();let other_identity=recovery_source_identity(&other).unwrap();
+        let mut huge=journal_drawing("7e1d2c3b-4a5f-4e6d-9c8b-7a6f5e4d3c2b");huge.strokes=vec![PointBlob(vec![(-9_999_999.0,-9_999_999.0);MAX_DRAWING_POINTS])];
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:other_identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,drawings:vec![huge],..Default::default()}]}};
+        let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let held=std::fs::read(&path).unwrap();
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),other_path.clone(),tx)).unwrap();assert!(rx.blocking_recv().unwrap().err().unwrap().contains("4 MiB"));
+        let opened=call(&service,|reply|Request::BeginOpen(other_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_),..}=>document,_=>panic!("the record is offered")};
+        assert!(call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).err().unwrap().contains("4 MiB"));
+        assert_eq!(std::fs::read(&path).unwrap(),held);
+        call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
+        assert_eq!(std::fs::read(&source_path).unwrap(),source);
+    }
+
+    /// P2-7b commit 4 (SM7 B3-B6): `create_drawing` and `delete_drawing` go through the durable path. A created
+    /// drawing is journalled on its source page, listed by UUID, and restores to the same render; a journal
+    /// failure (the source changed on disk) rolls the drawing back with the revision unchanged; an off-page point
+    /// refuses the whole drawing; delete journals the removal.
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn drawings_are_created_and_deleted_durably_and_roll_back_when_the_journal_fails(){
+        use crate::drawing_input::{DrawingStrokes,DrawingStyleInput};
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");let source=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();std::fs::write(&source_path,&source).unwrap();
+        let identity=recovery_source_identity(&source).unwrap();
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let style=DrawingStyleInput{color:[1.0,0.0,0.0],width:2.0,opacity:1.0};let strokes=||DrawingStrokes(vec![vec![(0.2,0.2),(0.5,0.4),(0.6,0.7)],vec![(0.1,0.9)]]);
+        let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let unedited=call(&service,|reply|Request::Render(opened.id,1,240,reply)).unwrap();
+        let created=call(&service,|reply|Request::DurableComment(opened.id,opened.revision,CommentMutation::CreateDrawing(1,strokes(),style),1,reply)).unwrap();
+        assert_eq!(created.revision,opened.revision+1);assert!(created.dirty);
+        let drawn=call(&service,|reply|Request::Render(created.id,1,240,reply)).unwrap();assert_ne!(drawn,unedited,"the drawing shows");
+        let list=call(&service,|reply|Request::Annotations(created.id,created.revision,reply)).unwrap();assert_eq!(list.drawings.len(),1);assert_eq!(list.drawings[0].page,1);assert!(list.drawings[0].rect.is_some());let drawing_id=list.drawings[0].id.clone();
+        let durable=crate::recovery_store::read_recovery(&recovery,identity,None,created.revision).unwrap().unwrap();let page_one=durable.edit_state.pages.iter().find(|page|page.source==1).unwrap();
+        assert_eq!(page_one.drawings.len(),1);assert_eq!(page_one.drawings[0].id,drawing_id);assert_eq!(page_one.drawings[0].strokes.len(),2);assert_eq!(page_one.drawings[0].strokes[0].0.len(),3);
+        assert!(durable.edit_state.pages.iter().filter(|page|page.source!=1).all(|page|page.drawings.is_empty()));
+        // An off-page point refuses the whole drawing; nothing changes.
+        let off=call(&service,|reply|Request::DurableComment(created.id,created.revision,CommentMutation::CreateDrawing(1,DrawingStrokes(vec![vec![(0.5,0.5),(1.5,0.5)]]),style),1,reply)).err().unwrap();assert!(off.contains("on the page"),"{off}");
+        // The journal fails (source changed on disk): the drawing is rolled back and the revision stays.
+        std::fs::write(&source_path,b"changed").unwrap();
+        let failed=call(&service,|reply|Request::DurableComment(created.id,created.revision,CommentMutation::CreateDrawing(1,strokes(),style),1,reply));assert!(failed.is_err());
+        std::fs::write(&source_path,&source).unwrap();
+        let list=call(&service,|reply|Request::Annotations(created.id,created.revision,reply)).unwrap();assert_eq!(list.drawings.len(),1,"the failed drawing was rolled back and the revision is unchanged");
+        assert_eq!(call(&service,|reply|Request::Render(created.id,1,240,reply)).unwrap(),drawn);
+        // Crash and restore: the drawing comes back and renders the same.
+        call(&service,|reply|Request::Close(created.id,reply)).unwrap();
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let restored=rx.blocking_recv().unwrap().unwrap().unwrap().accept();
+        assert_eq!(call(&service,|reply|Request::Render(restored.document.id,1,240,reply)).unwrap(),drawn,"render after restore equals render before the crash");
+        // Delete by UUID journals the removal; a note-shaped or unknown ID refuses.
+        assert!(call(&service,|reply|Request::DurableComment(restored.document.id,restored.document.revision,CommentMutation::DeleteDrawing("00000000-0000-4000-8000-000000000000".into()),1,reply)).is_err());
+        let deleted=call(&service,|reply|Request::DurableComment(restored.document.id,restored.document.revision,CommentMutation::DeleteDrawing(drawing_id.clone()),1,reply)).unwrap();
+        assert_eq!(call(&service,|reply|Request::Render(deleted.id,1,240,reply)).unwrap(),unedited);
+        let durable=crate::recovery_store::read_recovery(&recovery,identity,None,deleted.revision).unwrap();assert!(durable.map_or(true,|record|record.edit_state.pages.iter().all(|page|page.drawings.is_empty())));
+        call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();
+        assert_eq!(std::fs::read(&source_path).unwrap(),source);
+    }
+
+    /// P2-7b commit 5 (SM7 B10): `move_drawing` maps a displayed delta through the page frame and shifts every
+    /// point by one source delta; `restyle_drawing` changes only colour, width and opacity. Both keep the ID and
+    /// `created`, journal the result, and restore to the same render. A zero move or the same style is a no-op
+    /// (revision unchanged); a delta past one page, a bad style or an unknown ID refuses with nothing changed.
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn drawings_move_and_restyle_durably_and_restore_to_the_same_render(){
+        use crate::drawing_input::{DrawingStrokes,DrawingStyleInput};
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");let source=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();std::fs::write(&source_path,&source).unwrap();
+        let identity=recovery_source_identity(&source).unwrap();
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let style=DrawingStyleInput{color:[1.0,0.0,0.0],width:2.0,opacity:1.0};
+        let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();
+        let created=call(&service,|reply|Request::DurableComment(opened.id,opened.revision,CommentMutation::CreateDrawing(1,DrawingStrokes(vec![vec![(0.2,0.2),(0.5,0.4)],vec![(0.3,0.6)]]),style),1,reply)).unwrap();
+        let drawing_id=call(&service,|reply|Request::Annotations(created.id,created.revision,reply)).unwrap().drawings[0].id.clone();
+        let journal=|revision:u64|crate::recovery_store::read_recovery(&recovery,identity,None,revision).unwrap().unwrap().edit_state.pages.into_iter().find(|page|page.source==1).unwrap().drawings.remove(0);
+        let before=journal(created.revision);let drawn=call(&service,|reply|Request::Render(created.id,1,240,reply)).unwrap();
+        // Move right and down on screen: one source delta for every point, x up and y down on an unrotated page.
+        let moved=call(&service,|reply|Request::DurableComment(created.id,created.revision,CommentMutation::MoveDrawing(drawing_id.clone(),0.1,0.05),1,reply)).unwrap();assert_eq!(moved.revision,created.revision+1);
+        let after=journal(moved.revision);assert_eq!((&after.id,&after.created),(&before.id,&before.created));
+        let deltas=before.strokes.iter().flat_map(|stroke|&stroke.0).zip(after.strokes.iter().flat_map(|stroke|&stroke.0)).map(|(a,b)|(b.0-a.0,b.1-a.1)).collect::<Vec<_>>();
+        assert_eq!(deltas.len(),3);assert!(deltas[0].0>0.0&&deltas[0].1<0.0,"{deltas:?}");assert!(deltas.iter().all(|delta|(delta.0-deltas[0].0).abs()<1e-3&&(delta.1-deltas[0].1).abs()<1e-3),"{deltas:?}");
+        let shifted=call(&service,|reply|Request::Render(moved.id,1,240,reply)).unwrap();assert_ne!(shifted,drawn);
+        // Restyle.
+        let blue=DrawingStyleInput{color:[0.0,0.0,1.0],width:4.0,opacity:0.5};
+        let restyled=call(&service,|reply|Request::DurableComment(moved.id,moved.revision,CommentMutation::RestyleDrawing(drawing_id.clone(),blue),1,reply)).unwrap();assert_eq!(restyled.revision,moved.revision+1);
+        let styled=journal(restyled.revision);assert_eq!((styled.color,styled.width,styled.opacity),([0.0,0.0,1.0],4.0,0.5));assert_eq!(styled.strokes,after.strokes);assert_eq!(styled.created,before.created);
+        // No-ops and refusals leave the revision and the journal unchanged.
+        assert_eq!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::MoveDrawing(drawing_id.clone(),0.0,0.0),1,reply)).unwrap().revision,restyled.revision);
+        assert_eq!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::RestyleDrawing(drawing_id.clone(),blue),1,reply)).unwrap().revision,restyled.revision);
+        assert!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::MoveDrawing(drawing_id.clone(),1.5,0.0),1,reply)).is_err());
+        assert!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::MoveDrawing(drawing_id.clone(),f64::NAN,0.0),1,reply)).is_err());
+        assert!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::RestyleDrawing(drawing_id.clone(),DrawingStyleInput{width:0.0,..blue}),1,reply)).is_err());
+        assert!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::MoveDrawing("00000000-0000-4000-8000-000000000000".into(),0.1,0.0),1,reply)).is_err());
+        assert_eq!(journal(restyled.revision),styled);
+        let live=call(&service,|reply|Request::Render(restyled.id,1,240,reply)).unwrap();assert_ne!(live,shifted);
+        // Crash and restore: the same render as the live session.
+        call(&service,|reply|Request::Close(restyled.id,reply)).unwrap();
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let restored=rx.blocking_recv().unwrap().unwrap().unwrap().accept();
+        assert_eq!(call(&service,|reply|Request::Render(restored.document.id,1,240,reply)).unwrap(),live);
+        call(&service,|reply|Request::Close(restored.document.id,reply)).unwrap();
+        assert_eq!(std::fs::read(&source_path).unwrap(),source);
     }
 
     #[test]

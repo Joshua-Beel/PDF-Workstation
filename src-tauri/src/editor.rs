@@ -304,6 +304,58 @@ impl EditSession {
         spec.notes.push(crate::comments::Note { id: self.fresh_id()?, rect: bounds, contents: crate::comments::highlight_contents(contents)?, kind: crate::comments::AnnotationKind::Highlight, quads: Some(quads), created: Some(now.clone()), modified: Some(now) });
         crate::comments::validate_plan(&next)?; Ok(next)
     }
+    /// The plan with one new app drawing on `page` (P2-7b, SM7 B1-B4). `ink` is already in source space (the
+    /// caller maps it through the page frame and refuses off-page points); this checks it again with
+    /// `validate_ink`, gives it a fresh UUID and one service date for both `created` and `modified`, and runs
+    /// `validate_plan`, so the 1,000-object and 2,097,152-point caps hold. Refused while commenting is
+    /// unavailable (C6).
+    pub fn proposed_drawing(&self, page: usize, ink: crate::comments::Ink) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        crate::comments::validate_ink(&ink)?;
+        let mut next = self.plan.clone();
+        let spec = next.get_mut(page).ok_or("Page is out of range")?;
+        let now = crate::comments::pdf_date_now();
+        if !crate::comments::valid_pdf_date(&now) { return Err("The system clock gave an invalid date. Nothing was changed.".into()); }
+        spec.drawings.push(crate::comments::AppDrawing { id: self.fresh_id()?, ink, created: now.clone(), modified: now });
+        crate::comments::validate_plan(&next)?; Ok(next)
+    }
+    /// The plan without the app drawing whose UUID is `id` (SM7 B6). Only drawings in the plan are addressable:
+    /// a note's ID or another app's `/NM` is not found and refuses. Refused while commenting is unavailable (C6).
+    pub fn proposed_drawing_delete(&self, id: &str) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        let mut next = self.plan.clone();
+        let (page, position) = self.find_drawing(id)?;
+        next[page].drawings.remove(position);
+        crate::comments::validate_plan(&next)?; Ok(next)
+    }
+    fn find_drawing(&self, id: &str) -> Result<(usize, usize), String> {
+        self.plan.iter().enumerate()
+            .find_map(|(page, spec)| spec.drawings.iter().position(|drawing| drawing.id == id).map(|position| (page, position)))
+            .ok_or_else(|| "The drawing no longer exists. Refresh annotations.".into())
+    }
+    /// The plan page holding the app drawing `id`, so the caller can map a displayed move through that page's frame.
+    pub fn drawing_page(&self, id: &str) -> Result<usize, String> { self.find_drawing(id).map(|(page, _)| page) }
+    /// The plan with the app drawing `id` changed by `change` (move or restyle, SM7 B10). The ID and `created` are
+    /// kept and `modified` is a new service date; an unchanged result is a no-op that returns the current plan.
+    /// The new ink passes `validate_ink` and the plan `validate_plan` again. Refused while commenting is
+    /// unavailable (C6).
+    pub fn proposed_drawing_change(&self, id: &str, change: impl FnOnce(&crate::comments::Ink) -> Result<crate::comments::Ink, String>) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        let (page, position) = self.find_drawing(id)?;
+        let current = &self.plan[page].drawings[position];
+        let ink = change(&current.ink)?;
+        if ink == current.ink { return Ok(self.plan.clone()); }
+        crate::comments::validate_ink(&ink)?;
+        let now = crate::comments::pdf_date_now();
+        if !crate::comments::valid_pdf_date(&now) { return Err("The system clock gave an invalid date. Nothing was changed.".into()); }
+        let mut next = self.plan.clone();
+        let drawing = &mut next[page].drawings[position];
+        drawing.ink = ink; drawing.modified = now;
+        crate::comments::validate_plan(&next)?; Ok(next)
+    }
     /// A new random annotation ID (`/NM`, UUID v4) used by none of the app's own notes in the source, the plan
     /// or the undo and redo history. Other apps' `/NM` values are not checked: a clash is astronomically
     /// unlikely (2^-122) and harmless, since IDs only address the app's own notes. At most 8 draws, then the edit
@@ -708,6 +760,67 @@ mod tests {
         session.history_budget = snapshot_bytes(&measured) * 2;
         for _ in 0..6 { let mut next = session.plan.clone(); next[2].drawings.push(crate::comments::drawing_tests::drawing(4, 1_000)); session.commit_comments(next); assert_history_budget(&session); }
         assert_eq!(session.plan[2].drawings.len(), 6); assert_eq!(session.saved, saved); assert!(session.dirty());
+    }
+    fn ink(points: &[(f32, f32)]) -> crate::comments::Ink {
+        crate::comments::Ink { strokes: vec![points.to_vec()], width: 1.0, color: [1.0, 0.0, 0.0], opacity: 1.0 }
+    }
+    /// SM7 B1, B6 (P2-7b commit 4): a drawing gets a fresh UUID and one service date, sits on the page asked for,
+    /// is undoable as one step, and is deleted by its UUID only; a note's ID or an unknown ID refuses.
+    #[test]
+    fn drawings_are_created_with_fresh_ids_and_deleted_by_uuid_only() {
+        let mut session = EditSession::new(sample(), 6);
+        let first = session.proposed_drawing(1, ink(&[(100.0, 100.0), (200.0, 150.0)])).unwrap(); session.commit_comments(first);
+        let second = session.proposed_drawing(1, ink(&[(10.0, 10.0)])).unwrap(); session.commit_comments(second);
+        let drawings = &session.plan[1].drawings; assert_eq!(drawings.len(), 2);
+        assert_ne!(drawings[0].id, drawings[1].id);
+        for drawing in drawings { crate::comments::validate_app_drawing(drawing).unwrap(); assert_eq!(drawing.created, drawing.modified); }
+        assert!(session.plan.iter().enumerate().all(|(page, spec)| page == 1 || spec.drawings.is_empty()));
+        assert!(session.proposed_drawing(99, ink(&[(1.0, 1.0)])).unwrap_err().contains("out of range"));
+        assert!(session.proposed_drawing(0, ink(&[(f32::NAN, 1.0)])).is_err(), "validate_ink runs again on the mapped ink");
+        let bounds = CropBox { left: 40.0, bottom: 60.0, right: 70.0, top: 90.0 };
+        let note = session.proposed_comment(Some((0, bounds)), None, Some("note")).unwrap(); session.commit_comments(note);
+        let note_id = session.plan[0].notes[0].id.clone();
+        assert!(session.proposed_drawing_delete(&note_id).unwrap_err().contains("no longer exists"), "a note's ID never deletes a note through the drawing path");
+        assert!(session.proposed_drawing_delete("00000000-0000-4000-8000-000000000000").is_err());
+        let id = session.plan[1].drawings[0].id.clone(); let kept = session.plan[1].drawings[1].clone();
+        let next = session.proposed_drawing_delete(&id).unwrap(); session.commit_comments(next);
+        assert_eq!(session.plan[1].drawings, vec![kept]); assert_eq!(session.plan[0].notes.len(), 1);
+        assert!(session.proposed_drawing_delete(&id).is_err());
+        session.apply(PageEdit::Undo).unwrap(); assert_eq!(session.plan[1].drawings.len(), 2);
+    }
+    /// SM7 B10 (commit 5): move and restyle keep the ID and `created`, set a valid `modified`, change only the ink,
+    /// are one undo step each, and are no-ops when nothing changes; invalid ink and unknown IDs refuse.
+    #[test]
+    fn drawings_move_and_restyle_keep_identity_and_refuse_invalid_changes() {
+        let mut session = EditSession::new(sample(), 6);
+        let next = session.proposed_drawing(1, ink(&[(100.0, 100.0), (200.0, 150.0)])).unwrap(); session.commit_comments(next);
+        let original = session.plan[1].drawings[0].clone(); let revision = session.revision;
+        let moved = session.proposed_drawing_change(&original.id, |ink| crate::drawing_input::moved_ink(ink, 5.0, -5.0)).unwrap(); session.commit_comments(moved);
+        let drawing = &session.plan[1].drawings[0];
+        assert_eq!((&drawing.id, &drawing.created), (&original.id, &original.created)); assert!(crate::comments::valid_pdf_date(&drawing.modified));
+        assert_eq!(drawing.ink.strokes, vec![vec![(105.0, 95.0), (205.0, 145.0)]]); assert_eq!(session.revision, revision + 1);
+        let restyled = session.proposed_drawing_change(&original.id, |ink| Ok(crate::comments::Ink { color: [0.0, 0.0, 1.0], width: 3.0, opacity: 0.5, ..ink.clone() })).unwrap(); session.commit_comments(restyled);
+        let drawing = &session.plan[1].drawings[0];
+        assert_eq!((drawing.ink.color, drawing.ink.width, drawing.ink.opacity), ([0.0, 0.0, 1.0], 3.0, 0.5)); assert_eq!(drawing.ink.strokes, vec![vec![(105.0, 95.0), (205.0, 145.0)]]);
+        let same = session.proposed_drawing_change(&original.id, |ink| Ok(ink.clone())).unwrap(); assert_eq!(same, session.plan, "an unchanged drawing is a no-op");
+        assert!(session.proposed_drawing_change(&original.id, |ink| Ok(crate::comments::Ink { width: f32::NAN, ..ink.clone() })).is_err(), "validate_ink runs again");
+        assert!(session.proposed_drawing_change(&original.id, |ink| crate::drawing_input::moved_ink(ink, 1e7, 0.0)).is_err());
+        assert!(session.proposed_drawing_change("00000000-0000-4000-8000-000000000000", |ink| Ok(ink.clone())).unwrap_err().contains("no longer exists"));
+        assert_eq!(session.drawing_page(&original.id).unwrap(), 1);
+        session.apply(PageEdit::Undo).unwrap(); assert_eq!(session.plan[1].drawings[0].ink.color, original.ink.color);
+        session.apply(PageEdit::Undo).unwrap(); assert_eq!(session.plan[1].drawings[0], original);
+        session.comments_reason = Some("Commenting is unavailable for this PDF.".into());
+        assert_eq!(session.proposed_drawing_change(&original.id, |ink| Ok(ink.clone())).unwrap_err(), "Commenting is unavailable for this PDF.");
+    }
+    /// SM7 C6: while commenting is unavailable, drawing create and delete refuse with the same reason as notes.
+    #[test]
+    fn drawings_refuse_while_commenting_is_unavailable() {
+        let mut session = EditSession::new(sample(), 6);
+        let next = session.proposed_drawing(0, ink(&[(10.0, 10.0)])).unwrap(); session.commit_comments(next);
+        let id = session.plan[0].drawings[0].id.clone();
+        session.comments_reason = Some("Commenting is unavailable for this PDF.".into());
+        assert_eq!(session.proposed_drawing(0, ink(&[(10.0, 10.0)])).unwrap_err(), "Commenting is unavailable for this PDF.");
+        assert_eq!(session.proposed_drawing_delete(&id).unwrap_err(), "Commenting is unavailable for this PDF.");
     }
     #[test]
     fn comments_history_counts_string_capacity_and_evicts_without_losing_current_or_saved_notes() {

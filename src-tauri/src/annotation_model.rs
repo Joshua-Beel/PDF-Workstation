@@ -60,7 +60,11 @@ pub struct CommentList { pub document_id: u64, pub revision: u64, pub status: &'
 pub struct AnnotationInfo { pub id: String, pub kind: AnnotationKind, pub page: usize, pub rect: Option<DisplayRect>, pub contents: Option<String>, pub quads: Option<Vec<DisplayRect>> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AnnotationList { pub document_id: u64, pub revision: u64, pub status: &'static str, pub reason: Option<String>, pub annotations: Vec<AnnotationInfo>, pub view_only: Vec<ViewOnlyInfo>, pub view_only_truncated: usize }
+pub struct AnnotationList { pub document_id: u64, pub revision: u64, pub status: &'static str, pub reason: Option<String>, pub annotations: Vec<AnnotationInfo>, pub drawings: Vec<DrawingInfo>, pub view_only: Vec<ViewOnlyInfo>, pub view_only_truncated: usize }
+/// One of the app's own drawings in the plan (P2-7b): its ID, for `delete_drawing`, and its displayed `/Rect`
+/// (`None` when it is outside the visible page).
+#[derive(Serialize)]
+pub struct DrawingInfo { pub id: String, pub page: usize, pub rect: Option<DisplayRect> }
 /// An annotation the app shows and preserves but does not edit (another app's, or a link-free
 /// annotation the strict format does not cover). `shape` is present for a Square, Circle, Line, Polygon or PolyLine
 /// only (P2-10 8a): what the app may offer for it. It only decides what is offered; a command checks again (S6).
@@ -88,7 +92,7 @@ pub fn validate_plan(plan: &[PageSpec]) -> Result<(), String> {
         }
         match note.kind { AnnotationKind::Note => validate_text(&note.contents)?, AnnotationKind::Highlight => { if highlight_contents(Some(&note.contents))? != note.contents { return Err("The highlight has a noncanonical empty body.".into()); } } }
         id_matches_kind(&note.id, note.kind)?;
-        if !ids.insert(&note.id) { return Err("The PDF contains duplicate note IDs. Commenting is unavailable.".into()); }
+        if !ids.insert(&note.id) { return Err("The PDF contains duplicate annotation IDs. Commenting is unavailable.".into()); }
         count += 1; total += note.contents.len();
         slots += note.quads.as_ref().map_or(1, Vec::len);
     }
@@ -97,7 +101,7 @@ pub fn validate_plan(plan: &[PageSpec]) -> Result<(), String> {
     let mut points = 0usize;
     for drawing in plan.iter().flat_map(|page| &page.drawings) {
         validate_app_drawing(drawing)?;
-        if !ids.insert(&drawing.id) { return Err("The PDF contains duplicate note IDs. Commenting is unavailable.".into()); }
+        if !ids.insert(&drawing.id) { return Err("The PDF contains duplicate annotation IDs. Commenting is unavailable.".into()); }
         count += 1;
         add_document_points(&mut points, drawing.ink.strokes.iter().try_fold(0usize, |sum, stroke| sum.checked_add(stroke.len())).ok_or("A drawing is limited to 131,072 points.")?)?;
     }
