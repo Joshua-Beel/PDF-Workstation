@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Pen frontend, part 1: the bridge (SM3; branch `sm3/annot-p2-7b-ui`; `src/bridge.ts`, new `src/bridge.drawing.test.ts`, `annotation_model.rs`, `service.rs`). Nothing in the UI calls these yet.
+  - **Bridge:** `createDrawing`, `deleteDrawing`, `moveDrawing` and `restyleDrawing` call the native commands with their argument names (`drawingId`, `currentPage`). The style argument is rebuilt with exactly `color`, `width` and `opacity`, because the native `DrawingStyleInput` refuses unknown fields. `DocumentAnnotations` gains `drawings`.
+  - **Native, bridge-facing only:** each listed drawing (`DrawingInfo`) now also carries its `color`, `width` and `opacity`. Without them the restyle panel could not show a reopened drawing's style, and changing one property would reset the other two. No command, check or written byte changes; the saved-and-reopened drawing test now also asserts the listed style.
+  - Tests: `bridge.drawing.test.ts` (argument names; the style carries only the three fields). Test fixtures for `DocumentAnnotations` gain `drawings: []`.
 - P2-7b review follow-ups (SM3; branch `sm3/annot-p2-7b`; `drawing_input.rs`, `annotation_model.rs`, `annotation_drawing_tests.rs`). Code-review P3s on commits 4 and 5, passed on by SM0.
   - **Refused before read:** past 1,024 strokes or 131,072 points, the next element now goes to a seed that errors without touching the deserializer. Before, `IgnoredAny` parsed and skipped it, despite what the comment said. Read time is now bounded too: a test puts an endless string there and the reader stops at its first byte.
   - **One `/Rect` check:** `validate_ink` now refuses a drawing whose derived `/Rect` (`ink_bounds`) passes 1e7, so create, move and restyle agree. Before, only a move checked it. A test widens a stroke at 9,999,990 from 2 to 40 points; the plain check, a restyle and a create all refuse it.

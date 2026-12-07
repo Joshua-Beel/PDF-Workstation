@@ -61,10 +61,11 @@ pub struct AnnotationInfo { pub id: String, pub kind: AnnotationKind, pub page: 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnnotationList { pub document_id: u64, pub revision: u64, pub status: &'static str, pub reason: Option<String>, pub annotations: Vec<AnnotationInfo>, pub drawings: Vec<DrawingInfo>, pub view_only: Vec<ViewOnlyInfo>, pub view_only_truncated: usize }
-/// One of the app's own drawings in the plan (P2-7b): its ID, for `delete_drawing`, and its displayed `/Rect`
-/// (`None` when it is outside the visible page).
+/// One of the app's own drawings in the plan (P2-7b): its ID, for `delete_drawing`, its displayed `/Rect`
+/// (`None` when it is outside the visible page), and its style, so the pen UI can show it and restyle one
+/// property without resetting the others.
 #[derive(Serialize)]
-pub struct DrawingInfo { pub id: String, pub page: usize, pub rect: Option<DisplayRect> }
+pub struct DrawingInfo { pub id: String, pub page: usize, pub rect: Option<DisplayRect>, pub color: [f32; 3], pub width: f32, pub opacity: f32 }
 /// An annotation the app shows and preserves but does not edit (another app's, or a link-free
 /// annotation the strict format does not cover). `shape` is present for a Square, Circle, Line, Polygon or PolyLine
 /// only (P2-10 8a): what the app may offer for it. It only decides what is offered; a command checks again (S6).

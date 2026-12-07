@@ -4,7 +4,7 @@ import CommentsPanel from './CommentsPanel';
 import type { DocumentAnnotations } from './bridge';
 
 const document = { id: 2, name: 'commented.pdf', path: 'C:/commented.pdf', pages: [{ width: 612, height: 792 }, { width: 612, height: 792 }], revision: 4, dirty: true, can_undo: true, can_redo: false };
-const annotations: DocumentAnnotations = { documentId: 2, revision: 4, status: 'supported', reason: null, annotations: [{ id: 'visible', kind: 'note', page: 0, rect: { x: .1, y: .2, width: .03, height: .03 }, contents: 'Visible' }, { id: 'hidden', kind: 'highlight', page: 1, rect: null, contents: null }], viewOnly: [], viewOnlyTruncated: 0 };
+const annotations: DocumentAnnotations = { documentId: 2, revision: 4, status: 'supported', reason: null, annotations: [{ id: 'visible', kind: 'note', page: 0, rect: { x: .1, y: .2, width: .03, height: .03 }, contents: 'Visible' }, { id: 'hidden', kind: 'highlight', page: 1, rect: null, contents: null }], drawings: [], viewOnly: [], viewOnlyTruncated: 0 };
 
 describe('CommentsPanel', () => {
   it('lists hidden notes for editing instead of guessing an on-page point', () => {

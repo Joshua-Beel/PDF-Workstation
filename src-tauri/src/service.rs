@@ -1240,7 +1240,7 @@ impl PdfService {
                                 for drawing in &spec.drawings {
                                     let bounds = crate::comments::ink_bounds(&drawing.ink.strokes, drawing.ink.width);
                                     let rect = document.displayed_note_rects(spec, std::slice::from_ref(&bounds))?.pop().flatten();
-                                    result.drawings.push(crate::comments::DrawingInfo { id: drawing.id.clone(), page: index, rect });
+                                    result.drawings.push(crate::comments::DrawingInfo { id: drawing.id.clone(), page: index, rect, color: drawing.ink.color, width: drawing.ink.width, opacity: drawing.ink.opacity });
                                 }
                             }
                             Ok(result)
@@ -6396,7 +6396,7 @@ mod tests {
         let copy=folder.path().join("copy.pdf");call(&service,|reply|Request::Save(created.id,None,copy.clone(),reply)).unwrap();call(&service,|reply|Request::Close(created.id,reply)).unwrap();
         let reopened=call(&service,|reply|Request::Open(copy.clone(),reply)).unwrap();assert!(!reopened.dirty);
         let list=call(&service,|reply|Request::Annotations(reopened.id,reopened.revision,reply)).unwrap();
-        assert_eq!(list.status,"supported");assert_eq!(list.drawings.len(),1);assert_eq!((list.drawings[0].id.as_str(),list.drawings[0].page),(drawing_id.as_str(),1));assert!(list.view_only.is_empty(),"the app's own drawing is not view-only");
+        assert_eq!(list.status,"supported");assert_eq!(list.drawings.len(),1);assert_eq!((list.drawings[0].id.as_str(),list.drawings[0].page),(drawing_id.as_str(),1));assert!(list.view_only.is_empty(),"the app's own drawing is not view-only");assert_eq!((list.drawings[0].color,list.drawings[0].width,list.drawings[0].opacity),(style.color,style.width,style.opacity),"the list reports the saved style");
         assert_eq!(call(&service,|reply|Request::Render(reopened.id,1,240,reply)).unwrap(),drawn);
         // Restyle and move the saved drawing, then delete it.
         let restyled=call(&service,|reply|Request::DurableComment(reopened.id,reopened.revision,CommentMutation::RestyleDrawing(drawing_id.clone(),DrawingStyleInput{color:[0.0,0.0,1.0],..style}),1,reply)).unwrap();assert_eq!(restyled.revision,reopened.revision+1);
