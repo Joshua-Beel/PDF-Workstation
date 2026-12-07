@@ -167,7 +167,6 @@ pub fn reason_for(message: &str) -> ShapeReason { STRICT_REASONS.iter().chain(IN
 #[serde(deny_unknown_fields)]
 pub struct AnnotationRef { pub number: u32, pub generation: u16 }
 impl AnnotationRef {
-    #[allow(dead_code, reason = "used by the shape commands of P2-10 slice 8b")]
     pub fn object_id(self) -> ObjectId { (self.number, self.generation) }
 }
 impl From<ObjectId> for AnnotationRef { fn from((number, generation): ObjectId) -> Self { Self { number, generation } } }

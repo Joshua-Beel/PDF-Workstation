@@ -96,6 +96,12 @@ pub enum PageEdit {
     Redo,
 }
 
+/// The service clock as a PDF date (SM7 S14): never supplied by the UI, and checked before anything is added.
+fn service_date() -> Result<String, String> {
+    let now = crate::comments::pdf_date_now();
+    if crate::comments::valid_pdf_date(&now) { Ok(now) } else { Err("The system clock gave an invalid date. Nothing was changed.".into()) }
+}
+
 pub(crate) fn source_text_extraction_permission(document: &Document) -> Result<(), String> {
     let permissions = if let Some(state) = document.encryption_state.as_ref() {
         state.permissions()
@@ -378,6 +384,83 @@ impl EditSession {
         let mut next = self.plan.clone();
         let drawing = &mut next[page].drawings[position];
         drawing.ink = ink; drawing.modified = now;
+        crate::comments::validate_plan(&next)?; Ok(next)
+    }
+    /// The plan with one new app shape on `page` (P2-10 8b, SM7 S14 to S16). `shape` is already in source space
+    /// with its fitted `/Rect` (the caller maps it through the page frame); it gets a fresh UUID and one service
+    /// date for `created` and `modified`, and `validate_plan` checks it (a stroke or fill, an opacity above 0) and
+    /// the shared caps. Refused while commenting is unavailable (C6).
+    pub fn proposed_shape(&self, page: usize, shape: crate::annotation_shapes::Shape) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        let mut next = self.plan.clone();
+        let spec = next.get_mut(page).ok_or("Page is out of range")?;
+        let now = service_date()?;
+        spec.shapes.push(crate::annotation_shape_plan::AppShape { id: self.fresh_id()?, shape, created: now.clone(), modified: now });
+        crate::comments::validate_plan(&next)?; Ok(next)
+    }
+    fn find_shape(&self, id: &str) -> Result<(usize, usize), String> {
+        self.plan.iter().enumerate()
+            .find_map(|(page, spec)| spec.shapes.iter().position(|shape| shape.id == id).map(|position| (page, position)))
+            .ok_or_else(|| "The shape no longer exists. Refresh annotations.".into())
+    }
+    /// The plan page holding the app shape `id`, so the caller can map new geometry through that page's frame.
+    pub fn shape_page(&self, id: &str) -> Result<usize, String> { self.find_shape(id).map(|(page, _)| page) }
+    /// The plan with the app shape `id` replaced by `shape` (a move or restyle of a shape made in this session). The
+    /// ID and `created` are kept and `modified` is a new service date; an unchanged shape is a no-op that returns the
+    /// current plan. Only shapes in the plan are addressable, by UUID (S4 of the ruling's §4). Refused while
+    /// commenting is unavailable (C6).
+    pub fn proposed_shape_update(&self, id: &str, shape: crate::annotation_shapes::Shape) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        let (page, position) = self.find_shape(id)?;
+        if self.plan[page].shapes[position].shape == shape { return Ok(self.plan.clone()); }
+        let now = service_date()?;
+        let mut next = self.plan.clone();
+        let current = &mut next[page].shapes[position];
+        current.shape = shape; current.modified = now;
+        crate::comments::validate_plan(&next)?; Ok(next)
+    }
+    /// The plan without the app shape `id`. By UUID only: an object id or another app's `/NM` is never resolved, so
+    /// no command deletes another app's annotation (the ruling's §4). Refused while commenting is unavailable (C6).
+    pub fn proposed_shape_delete(&self, id: &str) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        let (page, position) = self.find_shape(id)?;
+        let mut next = self.plan.clone();
+        next[page].shapes.remove(position);
+        crate::comments::validate_plan(&next)?; Ok(next)
+    }
+    /// The plan with `change` merged into the net patch for another app's shape `object` on plan page `page` (S2, S6,
+    /// S11, S12). The object is resolved again on a fresh copy of the source: it must be listed on that page, be
+    /// addressable and pass the strict read, and a restyle must pass `style_refusal`. The net patch (the current one
+    /// plus this change, style values equal to the original dropped) is replayed from scratch on that copy, in the
+    /// writer's order; a patch left with nothing to change is removed. The same change again is a no-op that keeps
+    /// the current plan. Refused while commenting is unavailable (C6).
+    pub fn proposed_shape_patch(&self, page: usize, object: lopdf::ObjectId, change: crate::annotation_shape_plan::PatchChange) -> Result<Vec<PageSpec>, String> {
+        use crate::annotation_shape_plan::{net_patch, replay, same_change, target, PatchChange, PatchTargets};
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let mut document = self.load_source()?;
+        let owned = crate::comments::read_owned(&document)?;
+        let spec = self.plan.get(page).ok_or("Page is out of range")?;
+        let page_id = *document.get_pages().values().nth(spec.source).ok_or("Source page mapping is invalid.")?;
+        let targets = PatchTargets::of(&document, &owned);
+        let original = target(&document, page_id, object, &targets)?;
+        if let PatchChange::Style(_) = change {
+            let Some(lopdf::Object::Dictionary(annotation)) = document.objects.get(&object) else { return Err("This shape is not a plain annotation object in the document.".into()) };
+            if let Some(reason) = crate::annotation_shape_patch::style_refusal(&document, annotation, &original)? { return Err(format!("{reason} Its colours and width stay as they are.")); }
+        }
+        let position = spec.shape_patches.iter().position(|patch| patch.object == object);
+        let current = position.map(|position| &spec.shape_patches[position]);
+        let now = service_date()?;
+        let patch = net_patch(current, object, &original.shape, &change, &now)?;
+        if let (Some(current), Some(patch)) = (current, &patch) { if same_change(current, patch) { return Ok(self.plan.clone()); } }
+        if current.is_none() && patch.is_none() { return Ok(self.plan.clone()); }
+        if let Some(patch) = &patch { replay(&mut document, page_id, patch, &targets)?; }
+        let mut next = self.plan.clone();
+        let patches = &mut next[page].shape_patches;
+        if let Some(position) = position { patches.remove(position); }
+        if let Some(patch) = patch { let at = patches.partition_point(|other| other.object < patch.object); patches.insert(at, patch); }
         crate::comments::validate_plan(&next)?; Ok(next)
     }
     /// A new random annotation ID (`/NM`, UUID v4) used by none of the app's own notes in the source, the plan
@@ -762,6 +845,10 @@ pub fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     temporary.persist_noclobber(path).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "editor_shape_tests.rs"]
+mod shape_tests;
 
 #[cfg(test)]
 mod tests {

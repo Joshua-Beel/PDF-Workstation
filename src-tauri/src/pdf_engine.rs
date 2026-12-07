@@ -433,14 +433,11 @@ fn with_planned_page<T>(document: &PdfDocument<'_>, spec: &PageSpec, action: imp
 /// box) and the clockwise quarter turns it is displayed at (the page's `/Rotate` plus the plan's turns). Displayed
 /// coordinates are fractions of the shown page, x to the right and y down, as `displayed_crop` takes them.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code, reason = "used by the shape commands of P2-10 slice 8b")]
 pub(crate) struct PageFrame { visible: CropBox, turns: u8 }
 
 /// The largest displayed move, as a fraction of the shown page on each axis.
-#[allow(dead_code, reason = "used by the shape commands of P2-10 slice 8b")]
 pub(crate) const MAX_DISPLAYED_DELTA: f64 = 1.0;
 
-#[allow(dead_code, reason = "used by the shape commands of P2-10 slice 8b")]
 impl PageFrame {
     /// A frame from a finite, non-empty visible box and any whole number of quarter turns.
     pub(crate) fn new(visible: CropBox, turns: i32) -> Result<Self, String> {
@@ -452,6 +449,7 @@ impl PageFrame {
         Ok(Self { visible, turns: turns.rem_euclid(4) as u8 })
     }
 
+    #[cfg(test)]
     pub(crate) fn turns(&self) -> u8 { self.turns }
 
     fn size(&self) -> (f64, f64) { (f64::from(self.visible.right) - f64::from(self.visible.left), f64::from(self.visible.top) - f64::from(self.visible.bottom)) }
@@ -485,7 +483,6 @@ impl PageFrame {
     }
 }
 
-#[allow(dead_code, reason = "used by the shape commands of P2-10 slice 8b")]
 fn finite_point((x, y): (f64, f64)) -> Result<(f32, f32), String> {
     let point = (x as f32, y as f32);
     if point.0.is_finite() && point.1.is_finite() { Ok(point) } else { Err("The point is outside the range the app can map.".into()) }
@@ -494,7 +491,6 @@ fn finite_point((x, y): (f64, f64)) -> Result<(f32, f32), String> {
 /// The frame of a planned page, from the engine's own mapping (no new engine call): the visible box is
 /// `displayed_crop` of the whole page, and the turns are the one quarter turn under which a probe rectangle in the
 /// source's lower-left corner lands where `displayed_note_rects` shows it. Exactly one must match, or it fails.
-#[allow(dead_code, reason = "used by the shape commands of P2-10 slice 8b")]
 pub(crate) fn planned_frame<D: EngineDocument + ?Sized>(document: &D, spec: &PageSpec) -> Result<PageFrame, String> {
     let visible = document.displayed_crop(spec, crate::service::CropRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 })?;
     let frame = PageFrame::new(visible, 0)?;
