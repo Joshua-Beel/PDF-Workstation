@@ -688,11 +688,13 @@ pub(crate) mod tests {
         calls: AtomicU32,
         delay: Duration,
         hang_after_calls: Option<u32>,
+        hung_pages: Mutex<Vec<u32>>,
+        ended: AtomicU32,
         broken: bool,
     }
 
     impl FakeEngine {
-        fn new() -> Self { Self { failures: Vec::new(), attempts: Mutex::new(Default::default()), calls: AtomicU32::new(0), delay: Duration::ZERO, hang_after_calls: None, broken: false } }
+        fn new() -> Self { Self { failures: Vec::new(), attempts: Mutex::new(Default::default()), calls: AtomicU32::new(0), delay: Duration::ZERO, hang_after_calls: None, hung_pages: Mutex::new(Vec::new()), ended: AtomicU32::new(0), broken: false } }
     }
 
     fn page_of(p6: &[u8]) -> u32 {
@@ -722,8 +724,12 @@ pub(crate) mod tests {
     impl PageRecognizer for FakeEngine {
         fn recognize_tsv(&self, p6: &[u8], cancellation: &OcrCancellation) -> Result<(String, Skew), PageError> {
             let call = self.calls.fetch_add(1, Ordering::AcqRel) + 1;
+            struct Ended<'a>(&'a AtomicU32);
+            impl Drop for Ended<'_> { fn drop(&mut self) { self.0.fetch_add(1, Ordering::AcqRel); } }
+            let _ended = Ended(&self.ended);
             if self.broken { return Err(PageError::Page(PageIssue::EngineStopped, "the engine failed to start".into())); }
             let page = page_of(p6);
+            if self.hang_after_calls.is_some_and(|limit| call > limit) { self.hung_pages.lock().unwrap().push(page); }
             let attempt = { let mut attempts = self.attempts.lock().unwrap(); let entry = attempts.entry(page).or_default(); *entry += 1; *entry };
             let deadline = Instant::now() + self.delay;
             while Instant::now() < deadline || self.hang_after_calls.is_some_and(|limit| call > limit) {
@@ -756,6 +762,7 @@ pub(crate) mod tests {
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(120);
             while engine.calls.load(Ordering::Acquire) < calls && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(1)); }
+            assert!(engine.calls.load(Ordering::Acquire) >= calls, "the engine never reached {calls} calls");
             action();
         })
     }
@@ -919,25 +926,55 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_hanging_engine_is_stopped_by_pause_within_a_second() {
+    fn a_hanging_engine_is_stopped_by_pause() {
         let _serial = JOB_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let folder = tempfile::tempdir().unwrap();
         let mut engine = FakeEngine::new();
         engine.hang_after_calls = Some(10);
         let engine = Arc::new(engine);
         let control = JobControl::default();
-        let paused_at = Arc::new(Mutex::new(None::<Instant>));
-        let watcher = when_calls_reach(engine.clone(), 12, {
-            let (control, paused_at) = (control.clone(), paused_at.clone());
-            move || { *paused_at.lock().unwrap() = Some(Instant::now()); control.pause(); }
-        });
-        let outcome = run_job(settings(&folder.path().join("job"), 100, &folder.path().join("out.pdf"), 2, false), Arc::new(FakeSource::new()), engine, control, silent());
-        let stopped = Instant::now();
-        watcher.join().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let runner = {
+            let (engine, control) = (engine.clone(), control.clone());
+            let (job, destination) = (folder.path().join("job"), folder.path().join("out.pdf"));
+            std::thread::spawn(move || {
+                let outcome = run_job(settings(&job, 100, &destination, 2, false), Arc::new(FakeSource::new()), engine, control, silent());
+                let _ = sender.send((outcome, Instant::now()));
+            })
+        };
+        // The job is quiet once only hanging calls are in flight. With a
+        // window of workers + 1 pages, a lone hung page can hold the other
+        // worker back, so a second hung call is not guaranteed. The 300 ms
+        // settle lets finished pages reach the writer; it only has to be
+        // long enough, never exact.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut quiet_since = None::<(Instant, u32)>;
+        loop {
+            assert!(Instant::now() < deadline, "the engine never hung with every other call finished: calls {}, ended {}, hung {:?}", engine.calls.load(Ordering::Acquire), engine.ended.load(Ordering::Acquire), engine.hung_pages.lock().unwrap());
+            let hung = engine.hung_pages.lock().unwrap().len() as u32;
+            let in_flight = engine.calls.load(Ordering::Acquire) - engine.ended.load(Ordering::Acquire);
+            if hung >= 1 && in_flight == hung && engine.calls.load(Ordering::Acquire) > 10 {
+                match quiet_since {
+                    Some((since, seen)) if seen == hung => { if hung == 2 || since.elapsed() >= Duration::from_millis(300) { break; } }
+                    _ => quiet_since = Some((Instant::now(), hung)),
+                }
+            } else {
+                quiet_since = None;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let hung = engine.hung_pages.lock().unwrap().clone();
+        let paused_at = Instant::now();
+        control.pause();
+        let received = receiver.recv_timeout(Duration::from_secs(90));
+        let Ok((outcome, stopped)) = received else { panic!("pause did not stop a hanging engine within 90 s; hung pages {hung:?}") };
+        runner.join().unwrap();
         let JobOutcome::Paused { reason: PauseReason::User, next_page, .. } = outcome else { panic!("{outcome:?}") };
-        assert!(next_page <= 10, "only 10 engine calls ever return, so at most 10 pages can be saved, got {next_page}");
-        let paused = paused_at.lock().unwrap().unwrap();
-        assert!(stopped.saturating_duration_since(paused) < Duration::from_secs(60), "{:?}", stopped.saturating_duration_since(paused));
+        let first_hung = *hung.iter().min().unwrap();
+        assert_eq!(next_page, first_hung, "every page before the first hanging one returned and must be saved; hung pages {hung:?}");
+        let elapsed = stopped.saturating_duration_since(paused_at);
+        eprintln!("pause stopped the hanging engine in {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(60), "{elapsed:?}");
     }
 
     #[test]
