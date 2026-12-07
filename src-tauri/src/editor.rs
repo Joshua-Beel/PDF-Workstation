@@ -413,6 +413,11 @@ impl EditSession {
         self.source_notes.iter().flatten().any(|note| !kept.contains(&note)) || self.source_drawings.iter().flatten().any(|drawing| !drawings.contains(&drawing))
             || self.plan.iter().any(|spec| !spec.shape_patches.is_empty())
     }
+    /// Writes `plan` onto a fresh copy of the source and discards it: every write-time check (SM7 S8) without a save.
+    pub fn verify_plan(&self, plan: &[PageSpec]) -> Result<(), String> {
+        let mut document = self.load_source()?;
+        crate::comments::write(&mut document, plan)
+    }
     pub fn note_source(&self, plan: &[PageSpec]) -> Result<Option<Vec<u8>>, String> {
         if !self.notes_changed(plan) { return Ok(None); }
         let mut document = self.load_source()?; crate::comments::write(&mut document, plan)?;

@@ -14,7 +14,7 @@
 use crate::annotation_model::{add_document_points, is_uuid, valid_pdf_date};
 use crate::annotation_shape_patch::{move_foreign_shape, read_foreign_shape, restyle_foreign_shape, ForeignShape, ShapeStyle};
 use crate::annotation_shape_survey::{addressable, ReferenceCounts, NOT_ON_PAGE};
-use crate::annotation_shapes::{fitted_rect, validate_shape, Shape, ShapeKind, MAX_SHAPE_COORDINATE, MAX_SHAPE_WIDTH};
+use crate::annotation_shapes::{fitted_rect, validate_shape, LineEnding, Shape, ShapeKind, MAX_SHAPE_COORDINATE, MAX_SHAPE_WIDTH};
 use crate::editor::{CropBox, PageSpec};
 use lopdf::{Document, Object, ObjectId};
 use std::collections::HashSet;
@@ -163,6 +163,63 @@ pub(crate) fn net_patch(current: Option<&ShapePatch>, object: ObjectId, original
 pub(crate) fn same_change(first: &ShapePatch, second: &ShapePatch) -> bool {
     (first.object, first.kind, first.dx.to_bits(), first.dy.to_bits(), &first.style) == (second.object, second.kind, second.dx.to_bits(), second.dy.to_bits(), &second.style)
         && [first.before.left, first.before.bottom, first.before.right, first.before.top].map(f32::to_bits) == [second.before.left, second.before.bottom, second.before.right, second.before.top].map(f32::to_bits)
+}
+
+/// The journal forms of app shapes and shape patches (SM5 journal v4 design §1 and §3; SM3's slice S3). One for one,
+/// floats bit for bit, so a restored session journals the same record. The journal checks bounds and order when it
+/// decodes; restore maps back and runs `validate_plan` and the writer's checks (S8) on the result.
+pub(crate) mod journal {
+    use super::*;
+    use crate::recovery_journal::{PointBlob, RecoveryLineEnding, RecoveryPatch, RecoveryPatchSubtype, RecoveryRect, RecoveryShape, RecoveryShapeKind};
+
+    fn kind(kind: ShapeKind) -> RecoveryShapeKind {
+        match kind { ShapeKind::Square => RecoveryShapeKind::Square, ShapeKind::Circle => RecoveryShapeKind::Circle, ShapeKind::Line => RecoveryShapeKind::Line, ShapeKind::Polygon => RecoveryShapeKind::Polygon, ShapeKind::PolyLine => RecoveryShapeKind::Polyline }
+    }
+    fn restored_kind(kind: RecoveryShapeKind) -> ShapeKind {
+        match kind { RecoveryShapeKind::Square => ShapeKind::Square, RecoveryShapeKind::Circle => ShapeKind::Circle, RecoveryShapeKind::Line => ShapeKind::Line, RecoveryShapeKind::Polygon => ShapeKind::Polygon, RecoveryShapeKind::Polyline => ShapeKind::PolyLine }
+    }
+    fn subtype(kind: ShapeKind) -> RecoveryPatchSubtype {
+        match kind { ShapeKind::Square => RecoveryPatchSubtype::Square, ShapeKind::Circle => RecoveryPatchSubtype::Circle, ShapeKind::Line => RecoveryPatchSubtype::Line, ShapeKind::Polygon => RecoveryPatchSubtype::Polygon, ShapeKind::PolyLine => RecoveryPatchSubtype::Polyline }
+    }
+    fn ending(ending: LineEnding) -> RecoveryLineEnding {
+        match ending {
+            LineEnding::None => RecoveryLineEnding::None, LineEnding::Square => RecoveryLineEnding::Square, LineEnding::Circle => RecoveryLineEnding::Circle, LineEnding::Diamond => RecoveryLineEnding::Diamond, LineEnding::OpenArrow => RecoveryLineEnding::OpenArrow,
+            LineEnding::ClosedArrow => RecoveryLineEnding::ClosedArrow, LineEnding::Butt => RecoveryLineEnding::Butt, LineEnding::ROpenArrow => RecoveryLineEnding::ROpenArrow, LineEnding::RClosedArrow => RecoveryLineEnding::RClosedArrow, LineEnding::Slash => RecoveryLineEnding::Slash,
+        }
+    }
+    fn restored_ending(ending: RecoveryLineEnding) -> LineEnding {
+        match ending {
+            RecoveryLineEnding::None => LineEnding::None, RecoveryLineEnding::Square => LineEnding::Square, RecoveryLineEnding::Circle => LineEnding::Circle, RecoveryLineEnding::Diamond => LineEnding::Diamond, RecoveryLineEnding::OpenArrow => LineEnding::OpenArrow,
+            RecoveryLineEnding::ClosedArrow => LineEnding::ClosedArrow, RecoveryLineEnding::Butt => LineEnding::Butt, RecoveryLineEnding::ROpenArrow => LineEnding::ROpenArrow, RecoveryLineEnding::RClosedArrow => LineEnding::RClosedArrow, RecoveryLineEnding::Slash => LineEnding::Slash,
+        }
+    }
+    fn rect(rect: CropBox) -> RecoveryRect { RecoveryRect { left: rect.left, bottom: rect.bottom, right: rect.right, top: rect.top } }
+    fn restored_rect(rect: RecoveryRect) -> CropBox { CropBox { left: rect.left, bottom: rect.bottom, right: rect.right, top: rect.top } }
+
+    pub(crate) fn shape(shape: &AppShape) -> RecoveryShape {
+        let typed = &shape.shape;
+        RecoveryShape { id: shape.id.clone(), kind: kind(typed.kind), rect: rect(typed.rect), inset: typed.inset, points: PointBlob(typed.points.clone()), stroke: typed.stroke.clone(), interior: typed.interior.clone(),
+            width: typed.width, opacity: typed.opacity, dash: typed.dash.clone(), endings: typed.endings.map(ending), created: shape.created.clone(), modified: shape.modified.clone() }
+    }
+    pub(crate) fn restored_shape(shape: &RecoveryShape) -> AppShape {
+        AppShape { id: shape.id.clone(), shape: Shape { kind: restored_kind(shape.kind), rect: restored_rect(shape.rect), inset: shape.inset, points: shape.points.0.clone(), stroke: shape.stroke.clone(), interior: shape.interior.clone(),
+            width: shape.width, opacity: shape.opacity, dash: shape.dash.clone(), endings: shape.endings.map(restored_ending) }, created: shape.created.clone(), modified: shape.modified.clone() }
+    }
+    pub(crate) fn patch(patch: &ShapePatch) -> RecoveryPatch {
+        RecoveryPatch { number: patch.object.0, generation: patch.object.1, subtype: subtype(patch.kind), before: rect(patch.before), dx: patch.dx, dy: patch.dy,
+            stroke: patch.style.stroke.clone(), interior: patch.style.interior.clone(), width: patch.style.width, endings: patch.style.endings.map(|endings| endings.map(ending)), modified: patch.modified.clone() }
+    }
+    /// A shape patch back from the journal. A patch to another app's drawing (`ink`) is not a shape patch; this build
+    /// does not restore those (P2-7c), so `restorable_here` refuses such a record before this is reached.
+    pub(crate) fn restored_patch(patch: &RecoveryPatch) -> Result<ShapePatch, String> {
+        let kind = match patch.subtype {
+            RecoveryPatchSubtype::Ink => return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()),
+            RecoveryPatchSubtype::Square => ShapeKind::Square, RecoveryPatchSubtype::Circle => ShapeKind::Circle, RecoveryPatchSubtype::Line => ShapeKind::Line,
+            RecoveryPatchSubtype::Polygon => ShapeKind::Polygon, RecoveryPatchSubtype::Polyline => ShapeKind::PolyLine,
+        };
+        let style = ShapeStyle { stroke: patch.stroke.clone(), interior: patch.interior.clone(), width: patch.width, endings: patch.endings.map(|endings| endings.map(restored_ending)) };
+        Ok(ShapePatch { object: (patch.number, patch.generation), kind, before: restored_rect(patch.before), dx: patch.dx, dy: patch.dy, style, modified: patch.modified.clone() })
+    }
 }
 
 #[cfg(test)]

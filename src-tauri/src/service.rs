@@ -2022,9 +2022,10 @@ fn recovery_record(session: &EditSession, source: crate::recovery_journal::Sourc
             Ok(crate::recovery_journal::RecoveryAnnotation { id: note.id.clone(), kind, rect: recovery_rect(note.rect), contents: note.contents.clone(), quads: note.quads.as_deref().unwrap_or(&[]).iter().copied().map(recovery_rect).collect(), created: note.created.clone(), modified: note.modified.clone() })
         }).collect::<Result<Vec<_>, String>>()?;
         let drawings = page.drawings.iter().map(recovery_drawing).collect();
-        // SM7 S20: shapes are refused, never left out, until their journal mapping (S3) is in.
-        if !page.shapes.is_empty() || !page.shape_patches.is_empty() { return Err("Shapes cannot be recorded for crash recovery in this build. Nothing was changed.".into()); }
-        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, drawings, shapes: Vec::new(), patches: Vec::new() })
+        // S3 (P2-10 8b): app shapes and shape patches, one for one.
+        let shapes = page.shapes.iter().map(crate::annotation_shape_plan::journal::shape).collect();
+        let patches = page.shape_patches.iter().map(crate::annotation_shape_plan::journal::patch).collect();
+        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, drawings, shapes, patches })
     }).collect::<Result<Vec<_>, String>>()?;
     Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages } })
 }
@@ -2113,9 +2114,9 @@ fn restore_crop(rect: crate::recovery_journal::RecoveryRect) -> CropBox {
 }
 fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     if usize::try_from(record.source_pages).ok() != Some(session.plan.len()) { return Err("Recovery source page count changed.".into()); }
-    // App drawings are restored (S2, SM7 B8 and B9). Shapes and patches to other apps' objects are restored only
-    // once their wiring is merged and ruled (SM7 J6); until then such a record refuses the whole restore and stays
-    // on disk; it is never ignored.
+    // App drawings (S2, SM7 B8 and B9), app shapes and patches to other apps' shapes (S3, P2-10 8b) are restored.
+    // Patches to other apps' drawings wait for P2-7c (SM7 J6); such a record refuses the whole restore and stays on
+    // disk; it is never ignored.
     if !crate::recovery_store::restorable_here(record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
     let plan = record.edit_state.pages.iter().map(|page| {
         let notes = page.annotations.iter().map(|annotation| {
@@ -2126,9 +2127,13 @@ fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_
             };
             crate::comments::Note { id: annotation.id.clone(), rect: restore_crop(annotation.rect), contents: annotation.contents.clone(), kind, quads, created: annotation.created.clone(), modified: annotation.modified.clone() }
         }).collect();
-        Ok(PageSpec { source: usize::try_from(page.source).map_err(|_| "Recovery page mapping is invalid.")?, turns: i32::from(page.turns), crop: page.crop.map(restore_crop), notes, drawings: page.drawings.iter().map(restore_drawing).collect(), shapes: Vec::new(), shape_patches: Vec::new() })
+        Ok(PageSpec { source: usize::try_from(page.source).map_err(|_| "Recovery page mapping is invalid.")?, turns: i32::from(page.turns), crop: page.crop.map(restore_crop), notes, drawings: page.drawings.iter().map(restore_drawing).collect(),
+            shapes: page.shapes.iter().map(crate::annotation_shape_plan::journal::restored_shape).collect(), shape_patches: page.patches.iter().map(crate::annotation_shape_plan::journal::restored_patch).collect::<Result<_, _>>()? })
     }).collect::<Result<Vec<_>, String>>()?;
     crate::comments::validate_plan(&plan)?;
+    // S3, SM7 S20: every patch is checked against the source as the writer checks it (S8: on that page, addressable,
+    // same subtype and `/Rect`), and replayed; a failure refuses the whole restore with that reason (Joshua 169c).
+    if plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty()) { session.verify_plan(&plan)?; }
     if plan == session.plan { return Err("Recovery record contains no unsaved edits.".into()); }
     session.revision = record.revision.checked_sub(1).ok_or("Recovery revision is invalid.")?;
     session.commit_comments(plan);
@@ -6200,22 +6205,63 @@ mod tests {
         let mut fresh=EditSession::new(source,6);let before=fresh.plan.clone();assert!(restore_recovery_session(&mut fresh,&clash).is_err());assert_eq!(fresh.plan,before);
     }
 
-    /// SM7 B9: `restorable_here` now accepts drawings, alone or beside notes; a shape or a patch still refuses.
+    /// S3 (P2-10 8b): app shapes and patches to another app's shape map one for one into the journal, floats bit
+    /// for bit; restore maps them back, runs `validate_plan` and the writer's own checks on the source (S8), and a
+    /// restored session journals the same record. A patch whose fingerprint no longer matches its target refuses the
+    /// whole restore and leaves the session as it was (S20).
     #[test]
-    fn restorable_here_accepts_drawing_only_records_and_still_refuses_shapes_and_patches(){
+    fn shapes_and_shape_patches_map_into_the_journal_bit_for_bit_and_restore_through_the_writer(){
+        use crate::annotation_shape_patch::ShapeStyle;
+        use crate::annotation_shape_plan::{AppShape,ShapePatch};
+        use crate::annotation_shapes::{fitted_rect,LineEnding,ShapeKind};
+        use crate::recovery_journal::*;
+        let (mut document,object,_)=crate::annotation_shape_patch::tests::foreign_shape(ShapeKind::Square,|_|());
+        let mut source=Vec::new();document.save_to(&mut source).unwrap();let identity=recovery_source_identity(&source).unwrap();
+        let mut session=EditSession::new(source.clone(),1);
+        let mut shape=crate::annotation_shapes::tests::line([LineEnding::ClosedArrow,LineEnding::None]);
+        shape.points=vec![(50.0,f32::from_bits(0x4248_0001)),(250.1,150.3)];shape.stroke=vec![0.1,0.2,0.3];shape.opacity=0.35;shape.rect=fitted_rect(&shape).unwrap();
+        let app=AppShape{id:"5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(),shape,created:"D:20261207120000Z".into(),modified:"D:20261207120500Z".into()};
+        let patch=ShapePatch{object,kind:ShapeKind::Square,before:CropBox{left:100.0,bottom:500.0,right:200.0,top:560.0},dx:0.1,dy:-7.25,style:ShapeStyle{stroke:Some(vec![1.0,0.0,0.0]),width:Some(0.5),..ShapeStyle::default()},modified:"D:20261207120500Z".into()};
+        let mut next=session.plan.clone();next[0].shapes.push(app.clone());next[0].shape_patches.push(patch.clone());session.commit_comments(next);
+        let record=recovery_record(&session,identity,1,0,1).unwrap();
+        assert_eq!(record.edit_state.pages[0].shapes.len(),1);assert_eq!(record.edit_state.pages[0].shapes[0].points.0[0].1.to_bits(),0x4248_0001);
+        assert_eq!(record.edit_state.pages[0].shapes[0].endings,[RecoveryLineEnding::ClosedArrow,RecoveryLineEnding::None]);
+        assert_eq!(record.edit_state.pages[0].patches,vec![RecoveryPatch{number:object.0,generation:object.1,subtype:RecoveryPatchSubtype::Square,before:RecoveryRect{left:100.0,bottom:500.0,right:200.0,top:560.0},dx:0.1,dy:-7.25,stroke:Some(vec![1.0,0.0,0.0]),interior:None,width:Some(0.5),endings:None,modified:"D:20261207120500Z".into()}]);
+        let encoded=encode_recovery(&record).unwrap();assert_eq!(u16::from_le_bytes([encoded[8],encoded[9]]),4);
+        let decoded=decode_recovery(&encoded,identity,None,0).unwrap();assert!(crate::recovery_store::restorable_here(&decoded));
+        let mut fresh=EditSession::new(source.clone(),1);restore_recovery_session(&mut fresh,&decoded).unwrap();
+        assert_eq!(fresh.plan,session.plan);assert_eq!(fresh.plan[0].shapes,vec![app]);assert_eq!(fresh.plan[0].shape_patches,vec![patch]);
+        assert_eq!(recovery_record(&fresh,identity,1,0,1).unwrap(),record,"a restored session journals the same record");
+        // A fingerprint that no longer matches the source's shape fails the writer's check (S8): nothing changes.
+        let mut stale=decoded.clone();stale.edit_state.pages[0].patches[0].before.left=101.0;
+        let mut fresh=EditSession::new(source.clone(),1);let before=fresh.plan.clone();assert!(restore_recovery_session(&mut fresh,&stale).is_err());assert_eq!(fresh.plan,before);
+        // A patch naming an object that is not on the page is refused the same way.
+        let mut missing=decoded.clone();missing.edit_state.pages[0].patches[0].number=object.0+100;
+        let mut fresh=EditSession::new(source.clone(),1);assert!(restore_recovery_session(&mut fresh,&missing).is_err());assert_eq!(fresh.plan,before);
+        // An Ink patch has no shape form: restore refuses it whole even past `restorable_here`.
+        let mut ink=decoded.clone();ink.edit_state.pages[0].patches[0].subtype=RecoveryPatchSubtype::Ink;assert!(!crate::recovery_store::restorable_here(&ink));
+        let mut fresh=EditSession::new(source,1);assert_eq!(restore_recovery_session(&mut fresh,&ink).unwrap_err(),crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);assert_eq!(fresh.plan,before);
+    }
+
+    /// SM7 B9 and S3 (slice 8b): `restorable_here` accepts drawings, app shapes and shape patches; an Ink patch
+    /// (moving or restyling another app's drawing, not yet wired) still refuses.
+    #[test]
+    fn restorable_here_accepts_drawings_and_shapes_and_still_refuses_ink_patches(){
         use crate::recovery_journal::*;
         let identity=SourceIdentity{bytes:1,sha256:[1;32]};
         let page=|drawings:bool,shape:bool,patch:bool|RecoveryPage{source:0,drawings:if drawings{vec![journal_drawing("0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a")]}else{Vec::new()},shapes:if shape{vec![RecoveryShape{id:"5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(),kind:RecoveryShapeKind::Square,rect:RecoveryRect{left:50.0,bottom:50.0,right:150.0,top:120.0},inset:[0.0;4],points:PointBlob(Vec::new()),stroke:vec![1.0,0.0,0.0],interior:Vec::new(),width:1.0,opacity:1.0,dash:None,endings:[RecoveryLineEnding::None;2],created:"D:20261205120000Z".into(),modified:"D:20261205120000Z".into()}]}else{Vec::new()},patches:if patch{vec![RecoveryPatch{number:5,generation:0,subtype:RecoveryPatchSubtype::Ink,before:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},dx:4.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261205120000Z".into()}]}else{Vec::new()},..Default::default()};
         let record=|pages:Vec<RecoveryPage>|RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:2,source:identity,edit_state:RecoveryEditState{pages}};
         assert!(crate::recovery_store::restorable_here(&record(vec![page(true,false,false)])));
         assert!(crate::recovery_store::restorable_here(&record(vec![page(false,false,false)])));
-        for (drawings,shape,patch) in [(true,true,false),(true,false,true),(false,true,false),(false,false,true)]{assert!(!crate::recovery_store::restorable_here(&record(vec![page(drawings,shape,patch)])),"{drawings} {shape} {patch}");}
+        for (drawings,shape) in [(true,true),(false,true)]{assert!(crate::recovery_store::restorable_here(&record(vec![page(drawings,shape,false)])),"{drawings} {shape}");}
+        let mut square=page(false,true,true);square.patches[0].subtype=RecoveryPatchSubtype::Square;assert!(crate::recovery_store::restorable_here(&record(vec![square])),"a shape patch is restorable");
+        for (drawings,shape,patch) in [(true,false,true),(false,true,true),(false,false,true)]{assert!(!crate::recovery_store::restorable_here(&record(vec![page(drawings,shape,patch)])),"{drawings} {shape} {patch}");}
         let mut split=vec![page(true,false,false),page(false,false,true)];split[1].source=1;assert!(!crate::recovery_store::restorable_here(&record(split)),"content on another page counts");
     }
 
-    /// SM7 J6 and P3-1, narrowed by S2 (SM7 B9): a decodable record holding a patch to another app's object or an
-    /// app shape, alone or beside an app drawing, is refused by the explicit restore while that wiring is not
-    /// merged. At open it is treated like a newer build's record: no offer, every edit refused with the
+    /// SM7 J6 and P3-1, narrowed by S2 (SM7 B9) and S3 (slice 8b): a decodable record holding an Ink patch (moving
+    /// or restyling another app's drawing), alone or beside an app drawing or shape, is refused by the explicit
+    /// restore while that wiring is not merged. At open it is treated like a newer build's record: no offer, every edit refused with the
     /// damaged-data notice, and Open Original, Discard and Keep all leave it byte for byte. Set aside then moves
     /// it to quarantine and editing works (SM5, Joshua 169 e).
     #[test]
@@ -6223,11 +6269,11 @@ mod tests {
     fn unwired_version_4_content_refuses_restore_and_keeps_the_record(){
         use crate::recovery_journal::*;
         let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();
-        let patch=RecoveryPatch{number:5,generation:0,subtype:RecoveryPatchSubtype::Square,before:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},dx:4.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261205120000Z".into()};
+        let patch=RecoveryPatch{number:5,generation:0,subtype:RecoveryPatchSubtype::Ink,before:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},dx:4.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261205120000Z".into()};
         let shape=RecoveryShape{id:"5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(),kind:RecoveryShapeKind::Square,rect:RecoveryRect{left:50.0,bottom:50.0,right:150.0,top:120.0},inset:[0.0;4],points:PointBlob(Vec::new()),stroke:vec![1.0,0.0,0.0],interior:Vec::new(),width:1.0,opacity:1.0,dash:None,endings:[RecoveryLineEnding::None;2],created:"D:20261205120000Z".into(),modified:"D:20261205120000Z".into()};
         let drawing=journal_drawing("0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a");
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
-        let variants=[("patch",RecoveryPage{source:0,patches:vec![patch.clone()],..Default::default()}),("drawing and patch",RecoveryPage{source:0,drawings:vec![drawing.clone()],patches:vec![patch],..Default::default()}),("drawing and shape",RecoveryPage{source:0,drawings:vec![drawing],shapes:vec![shape],..Default::default()})];
+        let variants=[("patch",RecoveryPage{source:0,patches:vec![patch.clone()],..Default::default()}),("drawing and patch",RecoveryPage{source:0,drawings:vec![drawing.clone()],patches:vec![patch.clone()],..Default::default()}),("shape and patch",RecoveryPage{source:0,drawings:vec![drawing],shapes:vec![shape],patches:vec![patch],..Default::default()})];
         for (index,(label,page)) in variants.into_iter().enumerate(){
         // Each variant has its own source (a trailing comment changes its identity), because the record of an
         // earlier variant can never be replaced.
