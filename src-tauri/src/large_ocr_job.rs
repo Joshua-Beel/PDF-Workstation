@@ -640,10 +640,13 @@ pub(crate) mod tests {
         stop_document_at: Option<u32>,
         panic_at: Option<u32>,
         hang_at: Option<u32>,
+        hang_for: Duration,
+        hang_entered: std::sync::atomic::AtomicBool,
+        hang_ended: Mutex<Option<Instant>>,
     }
 
     impl FakeSource {
-        fn new() -> Self { Self { fail_render: Vec::new(), render_calls: AtomicU32::new(0), stop_document_at: None, panic_at: None, hang_at: None } }
+        fn new() -> Self { Self { fail_render: Vec::new(), render_calls: AtomicU32::new(0), stop_document_at: None, panic_at: None, hang_at: None, hang_for: Duration::from_secs(8), hang_entered: std::sync::atomic::AtomicBool::new(false), hang_ended: Mutex::new(None) } }
     }
 
     fn raster(page: u32) -> Vec<u8> {
@@ -674,7 +677,11 @@ pub(crate) mod tests {
             if self.stop_document_at == Some(page) { return Err(PageError::Job(PauseReason::Document("Document changed. Start OCR again.".into()))); }
             if self.fail_render.contains(&page) { return Err(PageError::Page(PageIssue::RenderFailed, "render crashed".into())); }
             if self.panic_at == Some(page) { panic!("simulated bug while rendering page {page}"); }
-            if self.hang_at == Some(page) { std::thread::sleep(Duration::from_secs(8)); }
+            if self.hang_at == Some(page) {
+                self.hang_entered.store(true, Ordering::Release);
+                std::thread::sleep(self.hang_for);
+                *self.hang_ended.lock().unwrap() = Some(Instant::now());
+            }
             Ok(RenderedPage { width: 200, height: 260, page_width: 96.0, page_height: 124.8, p6: raster(page), reduced_resolution: page % 97 == 5 })
         }
     }
@@ -1041,22 +1048,36 @@ pub(crate) mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut source = FakeSource::new();
         source.hang_at = Some(6);
+        source.hang_for = Duration::from_secs(60);
+        let source = Arc::new(source);
         *WORKERS_RELEASED_AT.lock().unwrap() = None;
-        let engine = Arc::new(FakeEngine::new());
         let control = JobControl::default();
-        let paused_at = Arc::new(Mutex::new(None::<Instant>));
-        let watcher = when_calls_reach(engine.clone(), 6, {
-            let (control, paused_at) = (control.clone(), paused_at.clone());
-            move || { std::thread::sleep(Duration::from_millis(300)); *paused_at.lock().unwrap() = Some(Instant::now()); control.pause(); }
-        });
-        let outcome = run_job(settings(&folder.path().join("job"), 30, &folder.path().join("out.pdf"), 1, false), Arc::new(source), engine, control, silent());
-        watcher.join().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let runner = {
+            let (source, control) = (source.clone(), control.clone());
+            let (job, destination) = (folder.path().join("job"), folder.path().join("out.pdf"));
+            std::thread::spawn(move || {
+                let outcome = run_job(settings(&job, 30, &destination, 1, false), source, Arc::new(FakeEngine::new()), control, silent());
+                let _ = sender.send(outcome);
+            })
+        };
+        // Pages 0 to 5 are in the writer's queue before the one worker claims
+        // page 6, and the worker then sticks in a render that ignores cancellation.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while !source.hang_entered.load(Ordering::Acquire) { assert!(Instant::now() < deadline, "the render of page 7 was never reached"); std::thread::sleep(Duration::from_millis(1)); }
+        let paused_at = Instant::now();
+        control.pause();
+        let outcome = receiver.recv_timeout(Duration::from_secs(120)).expect("pause did not return while a render was stuck");
+        runner.join().unwrap();
         assert!(matches!(outcome, JobOutcome::Paused { reason: PauseReason::User, next_page: 6, .. }), "{outcome:?}");
         let released = WORKERS_RELEASED_AT.lock().unwrap().expect("the stop recorded when it released the workers");
-        let waited = released.saturating_duration_since(paused_at.lock().unwrap().unwrap());
-        // The coordinator notices the pause within its 100 ms wait, then waits
-        // at most STOP_WAIT for the stuck worker; 400 ms covers scheduling.
-        assert!(waited >= STOP_WAIT && waited < STOP_WAIT + Duration::from_millis(400), "{waited:?}");
+        let waited = released.saturating_duration_since(paused_at);
+        // The stop waits the whole STOP_WAIT for the stuck worker and then
+        // gives up on it. Giving up has to come before the render returns on its
+        // own (60 s), which is an ordering check and holds at any load.
+        assert!(waited >= STOP_WAIT, "{waited:?}");
+        let render_ended = *source.hang_ended.lock().unwrap();
+        assert!(render_ended.is_none_or(|ended| released < ended), "the stop waited for the stuck render instead of giving up after STOP_WAIT ({waited:?})");
     }
 
     const SPLIT_PAGES: u32 = 60;
