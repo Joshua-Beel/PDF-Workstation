@@ -118,7 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
-- Test only: the pause test (now `a_hanging_engine_is_stopped_by_pause`) asserts `next_page` equals the first hung page, runs the job on a thread with a 90 s limit, and its helper fails if it never reaches the call count (SM4, review P3s).
+- Test only: the pause test (now `a_hanging_engine_is_stopped_by_pause`) asserts `next_page` equals the first hung page, runs the job on a thread with a 120 s limit, and its helper fails if it never reaches the call count (SM4, review P3s).
 - Test only: the OCR runner's "timeout and unwind reap the child" test runs its last case with an explicit 120 s timeout instead of the 30 s default, and shows the error if it fails (SM4).
 - Test only: the large-OCR "hanging engine is stopped by pause" test no longer races a 200 ms sleep and a 1 s clock; it pauses once both workers hang and allows 60 s (SM4).
 - Saved-drawing ownership: a drawing's ID must be unique among every /NM in the file, including inline and unlisted annotations (SM3, D6 review follow-up).

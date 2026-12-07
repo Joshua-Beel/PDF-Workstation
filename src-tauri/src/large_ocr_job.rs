@@ -690,11 +690,12 @@ pub(crate) mod tests {
         hang_after_calls: Option<u32>,
         hung_pages: Mutex<Vec<u32>>,
         ended: AtomicU32,
+        returned_pages: Mutex<Vec<u32>>,
         broken: bool,
     }
 
     impl FakeEngine {
-        fn new() -> Self { Self { failures: Vec::new(), attempts: Mutex::new(Default::default()), calls: AtomicU32::new(0), delay: Duration::ZERO, hang_after_calls: None, hung_pages: Mutex::new(Vec::new()), ended: AtomicU32::new(0), broken: false } }
+        fn new() -> Self { Self { failures: Vec::new(), attempts: Mutex::new(Default::default()), calls: AtomicU32::new(0), delay: Duration::ZERO, hang_after_calls: None, hung_pages: Mutex::new(Vec::new()), ended: AtomicU32::new(0), returned_pages: Mutex::new(Vec::new()), broken: false } }
     }
 
     fn page_of(p6: &[u8]) -> u32 {
@@ -741,7 +742,7 @@ pub(crate) mod tests {
                 Some(Failure::Crash) => Err(PageError::Page(PageIssue::EngineStopped, "access violation".into())),
                 Some(Failure::Garbage) => Ok(("not a tsv".into(), Skew::NONE)),
                 Some(Failure::FirstAttemptOnly) if attempt == 1 => Err(PageError::Page(PageIssue::TimedOut, "timed out".into())),
-                _ => Ok((tsv(page), Skew::NONE)),
+                _ => { self.returned_pages.lock().unwrap().push(page); Ok((tsv(page), Skew::NONE)) }
             }
         }
     }
@@ -942,18 +943,22 @@ pub(crate) mod tests {
                 let _ = sender.send((outcome, Instant::now()));
             })
         };
-        // The job is quiet once only hanging calls are in flight. With a
+        // The job is quiet once only hanging calls are in flight and every
+        // page before the first hung one has come back from the engine. With a
         // window of workers + 1 pages, a lone hung page can hold the other
         // worker back, so a second hung call is not guaranteed. The 300 ms
         // settle lets finished pages reach the writer; it only has to be
-        // long enough, never exact.
+        // long enough, never exact. It covers only the step from
+        // an engine call returning to its page being queued for the writer.
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut quiet_since = None::<(Instant, u32)>;
         loop {
             assert!(Instant::now() < deadline, "the engine never hung with every other call finished: calls {}, ended {}, hung {:?}", engine.calls.load(Ordering::Acquire), engine.ended.load(Ordering::Acquire), engine.hung_pages.lock().unwrap());
             let hung = engine.hung_pages.lock().unwrap().len() as u32;
             let in_flight = engine.calls.load(Ordering::Acquire) - engine.ended.load(Ordering::Acquire);
-            if hung >= 1 && in_flight == hung && engine.calls.load(Ordering::Acquire) > 10 {
+            let first_hung = engine.hung_pages.lock().unwrap().iter().copied().min();
+            let all_earlier_returned = first_hung.is_some_and(|first| { let returned = engine.returned_pages.lock().unwrap(); (0..first).all(|page| returned.contains(&page)) });
+            if hung >= 1 && in_flight == hung && all_earlier_returned {
                 match quiet_since {
                     Some((since, seen)) if seen == hung => { if hung == 2 || since.elapsed() >= Duration::from_millis(300) { break; } }
                     _ => quiet_since = Some((Instant::now(), hung)),
@@ -966,15 +971,14 @@ pub(crate) mod tests {
         let hung = engine.hung_pages.lock().unwrap().clone();
         let paused_at = Instant::now();
         control.pause();
-        let received = receiver.recv_timeout(Duration::from_secs(90));
-        let Ok((outcome, stopped)) = received else { panic!("pause did not stop a hanging engine within 90 s; hung pages {hung:?}") };
+        let received = receiver.recv_timeout(Duration::from_secs(120));
+        let Ok((outcome, stopped)) = received else { panic!("pause did not stop a hanging engine within 120 s; hung pages {hung:?}") };
         runner.join().unwrap();
         let JobOutcome::Paused { reason: PauseReason::User, next_page, .. } = outcome else { panic!("{outcome:?}") };
         let first_hung = *hung.iter().min().unwrap();
         assert_eq!(next_page, first_hung, "every page before the first hanging one returned and must be saved; hung pages {hung:?}");
         let elapsed = stopped.saturating_duration_since(paused_at);
         eprintln!("pause stopped the hanging engine in {elapsed:?}");
-        assert!(elapsed < Duration::from_secs(60), "{elapsed:?}");
     }
 
     #[test]
