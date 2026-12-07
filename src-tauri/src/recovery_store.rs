@@ -104,10 +104,9 @@ pub(crate) fn admit_persistent(root: &Path, destination: &Path, candidate_bytes:
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("Recovery quarantine is unavailable.".into()),
     }
-    // Known limit (SM0 P3 4, 2026-12-06): with quarantine empty, the store full of records this build cannot read
-    // still gets the generic refusal, with no Show quarantine folder. The storage notice would name set-aside data
-    // that is not there, and telling unreadable records from readable ones would mean decoding each one here.
-    let full = || -> String { if quarantined > 0 { STORAGE_BLOCKED_NOTICE.into() } else { "Recovery storage limit was reached.".into() } };
+    // With quarantine empty the refusal is the generic limit message; the app shows Show quarantine folder beside
+    // it as well (Joshua 2026-12-07), so a store filled by records this build cannot read can still be reviewed.
+    let full = || -> String { if quarantined > 0 { STORAGE_BLOCKED_NOTICE.into() } else { STORAGE_LIMIT_MESSAGE.into() } };
     if records > MAX_PERSISTENT_RECORDS || bytes > MAX_PERSISTENT_BYTES { return Err(full()); }
     let projected_records = records.checked_add(usize::from(replaced_bytes.is_none())).ok_or("Recovery storage limit was reached.")?;
     let projected_bytes = bytes.checked_sub(replaced_bytes.unwrap_or(0)).and_then(|value| value.checked_add(candidate_bytes)).ok_or("Recovery storage limit was reached.")?;
@@ -337,7 +336,10 @@ pub(crate) const DAMAGED_RECORD_NOTICE: &str = "This PDF's crash-recovery data c
 /// The refusal when this build is asked to restore, or to replace, crash-recovery data it cannot restore. Open
 /// treats such data like damaged data (`DAMAGED_RECORD_NOTICE`); this is for the explicit restore and the store.
 pub(crate) const UNRESTORABLE_RECORD_NOTICE: &str = "This PDF's crash-recovery data can't be restored by this version, so nothing was restored or changed. The data was kept.";
-pub(crate) const STORAGE_BLOCKED_NOTICE: &str = "Crash recovery is paused because the recovery folder holds data this version can't use, and data set aside in the quarantine folder still counts toward its storage limit. Until that data is removed, edits that need crash recovery are refused. Choose Show quarantine folder to review the recovery folder and remove what you no longer need.";
+pub(crate) const STORAGE_BLOCKED_NOTICE: &str = "Crash recovery is paused because the recovery folder holds data this version can't use, and data set aside in the quarantine folder still counts toward its storage limit. Until enough of that data is removed, edits that need crash recovery are refused. Choose Show quarantine folder to review the recovery folder and remove what you no longer need.";
+/// The refusal when the store is full and nothing is set aside. The app offers Show quarantine folder with it too
+/// (Joshua 2026-12-07), which then reveals the recovery folder itself; `src/recoveryNotices.ts` repeats it.
+pub(crate) const STORAGE_LIMIT_MESSAGE: &str = "Recovery storage limit was reached.";
 
 /// Whether this build can restore a record it decoded. App drawings are restored since SM3's S2 (P2-7b, SM7 B9);
 /// app shapes and patches to other apps' objects only once their wiring is merged and ruled (SM7 J6; S3 and

@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
 import RecoveryBlockedBanner from './RecoveryBlockedBanner';
 import { setAsideRecovery, showQuarantineFolder } from './bridge';
-import { RECOVERY_STORAGE_BLOCKED_NOTICE, SET_ASIDE_CONFIRMATION, showsQuarantineFolder } from './recoveryNotices';
+import { RECOVERY_STORAGE_BLOCKED_NOTICE, RECOVERY_STORAGE_LIMIT_MESSAGE, SET_ASIDE_CONFIRMATION, showsQuarantineFolder } from './recoveryNotices';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), isTauri: () => true }));
 beforeEach(() => vi.clearAllMocks());
@@ -41,8 +41,12 @@ it('sends only the document id to set aside, and nothing to show the folder', as
   expect(vi.mocked(invoke).mock.calls).toEqual([['set_aside_recovery', { id: 7 }], ['show_quarantine_folder']]);
 });
 
-it('offers the quarantine folder for the storage notice only, and never mentions support', () => {
+it('offers the quarantine folder for the storage notice and the generic limit message only, and never mentions support', () => {
   expect(showsQuarantineFolder(`Could not save. ${RECOVERY_STORAGE_BLOCKED_NOTICE}`)).toBe(true);
-  expect(showsQuarantineFolder('Recovery storage limit was reached.')).toBe(false);
+  expect(RECOVERY_STORAGE_BLOCKED_NOTICE).toContain('Until enough of that data is removed, edits');
+  expect(showsQuarantineFolder(`Could not save. ${RECOVERY_STORAGE_LIMIT_MESSAGE}`)).toBe(true);
+  expect(RECOVERY_STORAGE_LIMIT_MESSAGE).toBe('Recovery storage limit was reached.');
+  expect(showsQuarantineFolder('Recovery storage is busy in another process.')).toBe(false);
+  expect(showsQuarantineFolder('Recovery quarantine is full.')).toBe(false);
   for (const text of [RECOVERY_STORAGE_BLOCKED_NOTICE, SET_ASIDE_CONFIRMATION.message]) expect(text.toLowerCase()).not.toContain('contact support');
 });

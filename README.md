@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Recovery storage: the notice now says "Until enough of that data is removed", and Show quarantine folder also appears beside the generic storage-limit message (Joshua 2026-12-07; SM5, source build).
 - Set aside now returns the tab ids it unblocked and the app clears banners by those ids; a closed tab drops its blocked entry; the page-image test creates its probe folder first (SM5, source build).
 - Test only: both OCR pause tests are now event-driven with no wall-clock margins; they assert the exact `next_page`, that every hung call ended through cancellation, and a 120 s hard limit (SM4, review rounds).
 - Test only: the OCR runner's "timeout and unwind reap the child" test runs its last case with an explicit 120 s timeout instead of the 30 s default, and shows the error if it fails (SM4).
