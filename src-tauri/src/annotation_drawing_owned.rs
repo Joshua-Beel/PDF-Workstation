@@ -80,6 +80,9 @@ pub(crate) fn app_ink(page_id: ObjectId, annotation: &Dictionary) -> Result<(App
 
 /// O3: the appearance stream's dictionary (with `/Length`, which saving adds, as its only extra key) and its
 /// content bytes equal what `ink_appearance` builds from the typed values. No `/Filter`: the generator writes none.
+/// A `/Length` that is not a direct integer (an indirect one, say) makes the drawing foreign: that fails safe
+/// (code review P3-2 on `4064010`). `ink_appearance` and the annotation's key order are an ownership contract
+/// (SM7 standing rule): changing either turns older saved drawings foreign.
 pub(crate) fn appearance_matches(document: &Document, drawing: &AppDrawing, appearance: ObjectId) -> Result<(), String> {
     let Ok(Object::Stream(stream)) = document.get_object(appearance) else { return Err(FOREIGN.into()) };
     let ink = &drawing.ink;

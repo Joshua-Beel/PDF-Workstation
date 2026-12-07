@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Saved-drawing ownership: a drawing's ID must be unique among every /NM in the file, including inline and unlisted annotations (SM3, D6 review follow-up).
 - Drawing review follow-ups: an over-limit stroke list is refused before the extra element is read, and every drawing's derived /Rect is checked against 1e7 (SM3, P2-7b P3s).
 - Pen drawings the app saved are its own again after reopening (exact-format check), so they can be deleted, moved or restyled; any other Ink stays untouched (SM3, P2-7b commit 6, SM7 D6).
 - Native commands to move and restyle the app's own drawings, journalled like create and delete; still no pen tool in the UI (SM3, P2-7b commit 5).

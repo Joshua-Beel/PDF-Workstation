@@ -212,3 +212,25 @@ fn document_level_refusals_are_unchanged() {
     document.catalog_mut().unwrap().set("AcroForm", dictionary! {});
     assert!(read_owned(&document).err().unwrap().contains("forms"));
 }
+
+/// O4, code review P3-1 on `4064010`: a duplicate `/NM` counts wherever it is, inline in another page's
+/// `/Annots` or on an annotation object no page lists, and keeps the drawing foreign.
+#[test]
+fn a_duplicate_id_inline_or_unlisted_keeps_the_drawing_foreign() {
+    let base = Document::load_mem(&saved(vec![drawing(1, 2)])).unwrap();
+    let (_, id, _) = ink(&base);
+    let name = base.get_dictionary(id).unwrap().get(b"NM").unwrap().clone();
+    let square = |name: Object| dictionary! { "Type" => "Annot", "Subtype" => "Square", "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()], "NM" => name };
+    let mut inline = base.clone();
+    let other = inline.get_pages()[&2];
+    inline.get_dictionary_mut(other).unwrap().set("Annots", vec![Object::Dictionary(square(name.clone()))]);
+    let mut unlisted = base.clone();
+    unlisted.add_object(Object::Dictionary(square(name)));
+    for (label, mut document) in [("inline", inline), ("unlisted", unlisted)] {
+        let owned = read_owned(&reload(&mut document)).unwrap();
+        assert!(owned.drawings.iter().all(Vec::is_empty), "{label}");
+    }
+    let mut fresh = base.clone();
+    fresh.add_object(Object::Dictionary(square(Object::String(new_id().unwrap().into_bytes(), StringFormat::Literal))));
+    assert_eq!(read_owned(&reload(&mut fresh)).unwrap().drawings[0].len(), 1, "another ID elsewhere changes nothing");
+}

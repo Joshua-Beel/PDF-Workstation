@@ -147,7 +147,7 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     let mut inline_entries: Vec<&Object> = Vec::new();
     // The app's saved drawings (SM7 D6): (page index, annotation id, drawing, appearance id, /Annots array).
     let mut drawings: Vec<(usize, ObjectId, AppDrawing, ObjectId, Option<ObjectId>)> = Vec::new();
-    // Every direct `/NM` string on a referenced annotation, so a drawing's UUID must be unique in the document (O4).
+    // Every direct `/NM` string in the document, so a drawing's UUID must be unique there (O4).
     let mut all_names: std::collections::HashMap<Vec<u8>, usize> = std::collections::HashMap::new();
     // O5: drawings passing O1 and O2 count toward `MAX_NOTES` and the document point cap before any appearance
     // is regenerated.
@@ -167,7 +167,6 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
             entry_page.entry(*id).or_insert(index);
             if reference_counts[id] > 1 { continue; }
             let Ok(dict) = document.get_dictionary(*id) else { continue };
-            if let Ok(Object::String(name, _)) = dict.get(b"NM") { *all_names.entry(name.clone()).or_insert(0) += 1; }
             if let Ok((note, appearance, popup)) = app_note(document, *page_id, *id, dict) {
                 candidates.push((index, *id, note, appearance, array_id, popup));
             } else if let Ok((drawing, appearance)) = crate::annotation_drawing_owned::app_ink(*page_id, dict) {
@@ -178,6 +177,12 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
                 if crate::annotation_drawing_owned::appearance_matches(document, &drawing, appearance).is_ok() { drawings.push((index, *id, drawing, appearance, array_id)); }
             }
         }
+    }
+    // O4 (code review P3-1 on `4064010`): every `/NM` counts, whether its annotation is listed, inline in an
+    // `/Annots` array, or listed nowhere. Each indirect object is counted once, however often it is listed.
+    let inline_dicts = inline_entries.iter().filter_map(|entry| entry.as_dict().ok());
+    for dict in document.objects.values().filter_map(|object| object.as_dict().ok()).chain(inline_dicts) {
+        if let Ok(Object::String(name, _)) = dict.get(b"NM") { *all_names.entry(name.clone()).or_insert(0) += 1; }
     }
     // Keep a candidate only if nothing else could depend on it: one `/Annots` reference, from an array no
     // other page or object uses, a unique `/NM`, an appearance of its own, and no reference to either from
