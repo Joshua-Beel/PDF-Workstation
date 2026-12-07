@@ -354,9 +354,9 @@ pub(crate) fn put_spec(writer: &mut FrameWriter, spec: &PageSpec) {
     writer.opt(spec.crop, put_crop);
 }
 
-/// The page plan entry without its notes: the engine applies only the source page, crop and turns.
+/// The page plan entry without its notes or drawings: the engine applies only the source page, crop and turns.
 pub(crate) fn get_spec(reader: &mut WireReader<'_>) -> Result<PageSpec, Malformed> {
-    Ok(PageSpec { source: reader.usize()?, turns: reader.i32()?, crop: reader.opt(get_crop)?, notes: Vec::new() })
+    Ok(PageSpec { source: reader.usize()?, turns: reader.i32()?, crop: reader.opt(get_crop)?, notes: Vec::new(), drawings: Vec::new() })
 }
 
 pub(crate) fn put_crop(writer: &mut FrameWriter, crop: CropBox) {

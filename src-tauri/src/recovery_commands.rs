@@ -131,9 +131,8 @@ mod tests {
     #[test]
     fn journal_budget_equals_the_editing_model() {
         use crate::{annotation_model as model, annotation_shapes as shapes, recovery_journal as journal};
-        // The journal's 1,000 counts notes, highlights, drawings and shapes together. The model's MAX_NOTES
-        // counts notes and highlights only, because drawings and shapes are not in the edit plan yet; SM3's S2/S3
-        // must count them in the same 1,000 when they wire them (S1 code review P3 2).
+        // The journal's 1,000 counts notes, highlights, drawings and shapes together. The model's MAX_NOTES counts
+        // notes, highlights and drawings (P2-7b, SM7 B2); shapes join it when S3 puts them in the edit plan.
         assert_eq!(journal::MAX_APP_OBJECTS, model::MAX_NOTES);
         assert_eq!(journal::MAX_DRAWING_STROKES, model::MAX_INK_STROKES);
         assert_eq!(journal::MAX_DRAWING_POINTS, model::MAX_INK_POINTS);

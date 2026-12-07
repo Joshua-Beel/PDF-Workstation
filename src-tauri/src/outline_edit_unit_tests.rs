@@ -33,7 +33,7 @@ pub(crate) fn with_outline(document: &mut Document, nodes: &[Node]) {
     document.catalog_mut().unwrap().set("Outlines", root);
 }
 
-pub(crate) fn plan(count: usize) -> Vec<PageSpec> { (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: Vec::new() }).collect() }
+pub(crate) fn plan(count: usize) -> Vec<PageSpec> { (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() }).collect() }
 
 fn titles(edits: &OutlineEdits) -> Vec<(String, usize)> { edits.current.iter().map(|entry| (entry.title.clone(), entry.depth)).collect() }
 fn outline(entries: &[(&str, usize)]) -> Vec<(String, usize)> { entries.iter().map(|(title, depth)| ((*title).to_owned(), *depth)).collect() }

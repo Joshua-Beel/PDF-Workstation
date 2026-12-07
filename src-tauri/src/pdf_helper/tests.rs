@@ -98,7 +98,7 @@ fn test_config(memory: usize) -> HelperConfig {
 }
 
 fn spec(source: usize) -> PageSpec {
-    PageSpec { source, turns: 0, crop: None, notes: Vec::new() }
+    PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() }
 }
 
 fn render(document: &RemoteDocument<'_>) -> Vec<u8> {
@@ -798,7 +798,7 @@ fn remote_engine_matches_in_process_engine_on_the_fixtures() {
             let crop = CropBox { left: width * 0.1, bottom: height * 0.2, right: width * 0.8, top: height * 0.9 };
             for turns in 0..4 {
                 for crop in [None, Some(crop)] {
-                    let spec = PageSpec { source, turns, crop, notes: Vec::new() };
+                    let spec = PageSpec { source, turns, crop, notes: Vec::new(), drawings: Vec::new() };
                     let case = format!("{page} turns {turns} crop {}", crop.is_some());
                     same(format!("{case} planned size"), format!("{:?}", left.planned_page_size(&spec)), format!("{:?}", right.planned_page_size(&spec)));
                     let viewer = |document: &dyn EngineDocument| document.render_viewer_png(&spec, 700).map(|png| (png.width, png.height, png.png));
