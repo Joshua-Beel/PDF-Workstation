@@ -542,7 +542,7 @@ mod tests {
                 let crop = CropBox { left: width * 0.1, bottom: height * 0.2, right: width * 0.8, top: height * 0.9 };
                 for turns in 0..4 {
                     for crop in [None, Some(crop)] {
-                        let spec = PageSpec { source, turns, crop, notes: Vec::new() };
+                        let spec = PageSpec { source, turns, crop, notes: Vec::new(), drawings: Vec::new() };
                         let viewer = document.render_viewer_png(&spec, 613).unwrap();
                         let viewer_rgba = image::load_from_memory(&viewer.png).unwrap().to_rgba8();
                         let mut redaction = vec![0; bgra_len(viewer.width, viewer.height).unwrap()];
@@ -755,7 +755,7 @@ mod tests {
         for source in 0..5 {
             for turns in 0..4 {
                 for (crop, visible) in [(None, page_box[source]), (Some(CROP), CROP)] {
-                    let spec = PageSpec { source, turns, crop, notes: Vec::new() };
+                    let spec = PageSpec { source, turns, crop, notes: Vec::new(), drawings: Vec::new() };
                     let frame = planned_frame(&document, &spec).unwrap();
                     assert_eq!(i32::from(frame.turns()), (page_turns[source] + turns) % 4, "page {source} turns {turns} crop {crop:?}");
                     assert_eq!(frame, PageFrame::new(visible, page_turns[source] + turns).unwrap(), "page {source} turns {turns} crop {crop:?}");

@@ -54,29 +54,46 @@ pub(crate) fn ink_list(strokes: &[Vec<(f32, f32)>]) -> Object {
     Object::Array(strokes.iter().map(|stroke| Object::Array(stroke.iter().flat_map(|&(x, y)| [Object::Real(x), Object::Real(y)]).collect())).collect())
 }
 
-/// A new app drawing on `page_id` (P2-7g; not called by `write` yet): the annotation and its appearance, added to
-/// `document`. Acrobat-style keys: `/Subj (Pencil)`, a UUID `/NM`, `/CreationDate` and `/M`, `/BS` with the
-/// width, `/C`, `/CA`. No `/T` until Joshua rules on Q1.
-#[allow(dead_code, reason = "used by the pen tool in P2-7b")]
+/// A new app drawing on `page_id` (P2-7g): the annotation and its appearance, added to `document`, with `created`
+/// as both `/CreationDate` and `/M`. Acrobat-style keys: `/Subj (Pencil)`, a UUID `/NM`, `/CreationDate` and
+/// `/M`, `/BS` with the width, `/C`, `/CA`. No `/T` until Joshua rules on Q1.
+#[cfg(test)]
 pub(crate) fn new_ink(document: &mut Document, page_id: ObjectId, id: &str, ink: &Ink, created: Option<&str>) -> Result<ObjectId, String> {
+    Ok(add_ink(document, page_id, prepare_ink(id, ink, created, created)?))
+}
+
+/// An app drawing checked and built but not yet in a document: the annotation without `/P` and `/AP`, and its
+/// appearance form and content.
+pub(crate) struct PreparedInk { annotation: Dictionary, form: Dictionary, content: Vec<u8> }
+
+/// Every check of a new drawing (the ink, the UUID, both dates and the appearance with its 4 MiB limit), done before
+/// anything is added to a document (the `2414cbc` rule, SM7 B7). `modified` is the drawing's own `/M`.
+pub(crate) fn prepare_ink(id: &str, ink: &Ink, created: Option<&str>, modified: Option<&str>) -> Result<PreparedInk, String> {
     validate_ink(ink)?;
     if !is_uuid(id) { return Err("A drawing needs a UUID annotation ID.".into()); }
-    if created.is_some_and(|date| !valid_pdf_date(date)) { return Err("The annotation has an invalid date.".into()); }
+    if [created, modified].into_iter().flatten().any(|date| !valid_pdf_date(date)) { return Err("The annotation has an invalid date.".into()); }
     let bounds = ink_bounds(&ink.strokes, ink.width);
     let (form, content) = ink_appearance(&ink.strokes, ink.width, &ink.color, ink.opacity, InkBlend::Normal, bounds)?;
-    let appearance = document.add_object(Stream::new(form, content));
     let [r, g, b] = ink.color;
     let mut annotation = dictionary! { "Type" => "Annot", "Subtype" => "Ink",
         "Rect" => vec![Object::Real(bounds.left), Object::Real(bounds.bottom), Object::Real(bounds.right), Object::Real(bounds.top)],
         "InkList" => ink_list(&ink.strokes), "BS" => dictionary! { "Type" => "Border", "W" => Object::Real(ink.width), "S" => "S" },
         "C" => vec![Object::Real(r), Object::Real(g), Object::Real(b)], "CA" => Object::Real(ink.opacity),
-        "NM" => Object::String(id.as_bytes().to_vec(), StringFormat::Literal), "F" => 4, "P" => page_id, "AP" => dictionary! { "N" => appearance },
+        // `/P` and `/AP` are filled by `add_ink`; set here so the key order is the generator's.
+        "NM" => Object::String(id.as_bytes().to_vec(), StringFormat::Literal), "F" => 4, "P" => Object::Null, "AP" => Object::Null,
         "Subj" => Object::String(b"Pencil".to_vec(), StringFormat::Literal) };
-    if let Some(created) = created {
-        annotation.set("CreationDate", Object::String(created.as_bytes().to_vec(), StringFormat::Literal));
-        annotation.set("M", Object::String(created.as_bytes().to_vec(), StringFormat::Literal));
-    }
-    Ok(document.add_object(Object::Dictionary(annotation)))
+    if let Some(created) = created { annotation.set("CreationDate", Object::String(created.as_bytes().to_vec(), StringFormat::Literal)); }
+    if let Some(modified) = modified { annotation.set("M", Object::String(modified.as_bytes().to_vec(), StringFormat::Literal)); }
+    Ok(PreparedInk { annotation, form, content })
+}
+
+/// Adds a prepared drawing to `document` on `page_id`; it cannot fail. `set` keeps each key's place.
+pub(crate) fn add_ink(document: &mut Document, page_id: ObjectId, prepared: PreparedInk) -> ObjectId {
+    let PreparedInk { mut annotation, form, content } = prepared;
+    let appearance = document.add_object(Stream::new(form, content));
+    annotation.set("P", page_id);
+    annotation.set("AP", dictionary! { "N" => appearance });
+    document.add_object(Object::Dictionary(annotation))
 }
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use std::collections::HashSet;
@@ -132,19 +149,27 @@ pub(crate) fn new_annotation(document: &mut Document, page_id: ObjectId, note: &
 /// is kept, in order; each kept app annotation is regenerated in its place, deleted ones are dropped with
 /// their appearance, and new ones are appended. A page left with no entries loses its `/Annots`. An
 /// indirect `/Annots` array is replaced by a direct one on a touched page; the old array object is left for
-/// `prune_unreachable`. Foreign objects are never modified.
+/// `prune_unreachable`. Foreign objects are never modified. The app's drawings (P2-7b) follow the page's notes, in
+/// plan order; a page whose only change is a drawing is touched too (SM7 B7). Every drawing is checked and built
+/// before the document is changed at all.
 pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
     let owned = read_owned(document)?; validate_plan(plan)?;
-    let version = effective_version(document)?.max((1, 4)); document.version = format!("{}.{}", version.0, version.1);
     let page_ids = document.get_pages().into_values().collect::<Vec<ObjectId>>();
-    let mut planned: std::collections::HashMap<usize, &[Note]> = std::collections::HashMap::new();
+    let mut planned: std::collections::HashMap<usize, &PageSpec> = std::collections::HashMap::new();
     for spec in plan {
         if spec.source >= page_ids.len() { return Err("Source page mapping is invalid.".into()); }
-        if planned.insert(spec.source, &spec.notes).is_some() { return Err("Source page mapping is invalid.".into()); }
+        if planned.insert(spec.source, spec).is_some() { return Err("Source page mapping is invalid.".into()); }
     }
+    let mut drawings: std::collections::HashMap<usize, Vec<PreparedInk>> = std::collections::HashMap::new();
+    for spec in plan.iter().filter(|spec| !spec.drawings.is_empty()) {
+        drawings.insert(spec.source, spec.drawings.iter().map(|drawing| prepare_ink(&drawing.id, &drawing.ink, Some(&drawing.created), Some(&drawing.modified))).collect::<Result<_, _>>()?);
+    }
+    let version = effective_version(document)?.max((1, 4)); document.version = format!("{}.{}", version.0, version.1);
     for (index, page_id) in page_ids.iter().copied().enumerate() {
-        let Some(notes) = planned.get(&index).copied() else { continue };
-        if notes == owned.notes[index].as_slice() { continue; }
+        let Some(spec) = planned.get(&index).copied() else { continue };
+        let notes = spec.notes.as_slice();
+        let prepared = drawings.remove(&index).unwrap_or_default();
+        if notes == owned.notes[index].as_slice() && prepared.is_empty() { continue; }
         let entries = page_annots(document, page_id)?.map(|(_, entries)| entries.to_vec()).unwrap_or_default();
         let mut emitted = HashSet::new();
         let mut output = Vec::with_capacity(entries.len() + 2 * notes.len());
@@ -162,6 +187,7 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
             }
         }
         for note in notes.iter().filter(|note| !emitted.contains(&note.id)) { output.extend(new_annotation(document, page_id, note)?); }
+        for drawing in prepared { output.push(Object::Reference(add_ink(document, page_id, drawing))); }
         let page = document.get_dictionary_mut(page_id).map_err(|error| error.to_string())?;
         if output.is_empty() { page.remove(b"Annots"); } else { page.set("Annots", output); }
     }

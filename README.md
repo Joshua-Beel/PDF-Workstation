@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The editing plan can hold the app's own drawings: caps shared with notes, one 2,097,152-point document total, written after the page's notes (nothing creates one yet) (SM3, P2-7b commit 2).
 - Drawing size limit set to the crash-recovery budget: 2,097,152 drawing points per document, down from 4 M (Joshua item 169a; the pen tool does not exist yet, so nothing changes in the app) (SM3, P2-7b).
 - Recovery journal review follow-ups (tests only): page-label and bookmark changes are now tested as refused on a view-only PDF, and empty lists or explicit nulls in a record are tested as refused.
 - Recovery S0 follow-up: recovery data this version reads but can't restore is no longer offered, and Open Original or Discard can no longer overwrite it; the PDF opens for viewing only, as with a newer version's data.

@@ -2033,7 +2033,7 @@ fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_
             };
             crate::comments::Note { id: annotation.id.clone(), rect: restore_crop(annotation.rect), contents: annotation.contents.clone(), kind, quads, created: annotation.created.clone(), modified: annotation.modified.clone() }
         }).collect();
-        Ok(PageSpec { source: usize::try_from(page.source).map_err(|_| "Recovery page mapping is invalid.")?, turns: i32::from(page.turns), crop: page.crop.map(restore_crop), notes })
+        Ok(PageSpec { source: usize::try_from(page.source).map_err(|_| "Recovery page mapping is invalid.")?, turns: i32::from(page.turns), crop: page.crop.map(restore_crop), notes, drawings: Vec::new() })
     }).collect::<Result<Vec<_>, String>>()?;
     crate::comments::validate_plan(&plan)?;
     if plan == session.plan { return Err("Recovery record contains no unsaved edits.".into()); }
@@ -2121,7 +2121,7 @@ fn checked_image_replacement(session: &EditSession, document: &EngineDoc<'_>, re
     if !document.is_unprotected() { return Err("Image replacement does not support encrypted or restricted PDFs.".into()); }
     session.page_image_export_guard()?;
     session.overlay_guard()?;
-    if session.plan.len() != document.page_count() || session.plan.iter().enumerate().any(|(index, spec)| spec.source != index || spec.turns != 0 || spec.crop.is_some() || !spec.notes.is_empty()) {
+    if session.plan.len() != document.page_count() || session.plan.iter().enumerate().any(|(index, spec)| spec.source != index || spec.turns != 0 || spec.crop.is_some() || !spec.notes.is_empty() || !spec.drawings.is_empty()) {
         return Err("Image replacement requires the original unedited page order, geometry, and annotations.".into());
     }
     if usize::from(page) >= session.plan.len() { return Err("Image replacement page is out of range.".into()); }
@@ -2146,7 +2146,7 @@ fn text_replacement_geometry(document:&EngineDoc<'_>,id:u64,revision:u64,page:u1
 #[cfg(windows)]
 pub(crate) fn checked_text_replacement(session:&EditSession,document:&EngineDoc<'_>,id:u64,revision:u64,page:u16)->Result<TextReplacementInspection,String>{
     if session.revision!=revision{return Err("Document changed. Inspect the text again.".into())}if !document.is_unprotected(){return Err("Text replacement does not support encrypted or restricted PDFs.".into())}text_extraction_permission(session,document)?;session.page_image_export_guard()?;session.overlay_guard()?;
-    if session.plan.len()!=document.page_count()||session.plan.iter().enumerate().any(|(i,s)|s.source!=i||s.turns!=0||s.crop.is_some()||!s.notes.is_empty()){return Err("Text replacement requires the original unedited page order, geometry, and annotations.".into())}if usize::from(page)>=session.plan.len(){return Err("Text replacement page is out of range.".into())}let target=crate::text_edit::inspect_text_run(&session.source,u32::from(page)+1)?;text_replacement_geometry(document,id,revision,page,target)
+    if session.plan.len()!=document.page_count()||session.plan.iter().enumerate().any(|(i,s)|s.source!=i||s.turns!=0||s.crop.is_some()||!s.notes.is_empty()||!s.drawings.is_empty()){return Err("Text replacement requires the original unedited page order, geometry, and annotations.".into())}if usize::from(page)>=session.plan.len(){return Err("Text replacement page is out of range.".into())}let target=crate::text_edit::inspect_text_run(&session.source,u32::from(page)+1)?;text_replacement_geometry(document,id,revision,page,target)
 }
 
 #[cfg(windows)]

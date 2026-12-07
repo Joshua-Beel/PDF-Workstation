@@ -7,7 +7,16 @@ const HISTORY_BUDGET: usize = 32 * 1024 * 1024;
 fn snapshot_bytes(snapshot: &Vec<PageSpec>) -> usize {
     std::mem::size_of::<Vec<PageSpec>>() + snapshot.capacity() * std::mem::size_of::<PageSpec>()
         + snapshot.iter().map(|page| page.notes.capacity() * std::mem::size_of::<crate::comments::Note>()
-            + page.notes.iter().map(|note| note.id.capacity() + note.contents.capacity() + note.quads.as_ref().map_or(0, |quads| quads.capacity() * std::mem::size_of::<CropBox>())).sum::<usize>()).sum::<usize>()
+            + page.notes.iter().map(|note| note.id.capacity() + note.contents.capacity() + note.quads.as_ref().map_or(0, |quads| quads.capacity() * std::mem::size_of::<CropBox>())).sum::<usize>()
+            + page.drawings.capacity() * std::mem::size_of::<crate::comments::AppDrawing>()
+            + page.drawings.iter().map(drawing_bytes).sum::<usize>()).sum::<usize>()
+}
+
+/// The heap a drawing holds: its strings and its stroke capacity (SM7 B2).
+fn drawing_bytes(drawing: &crate::comments::AppDrawing) -> usize {
+    drawing.id.capacity() + drawing.created.capacity() + drawing.modified.capacity()
+        + drawing.ink.strokes.capacity() * std::mem::size_of::<Vec<(f32, f32)>>()
+        + drawing.ink.strokes.iter().map(|stroke| stroke.capacity() * std::mem::size_of::<(f32, f32)>()).sum::<usize>()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -16,6 +25,9 @@ pub struct PageSpec {
     pub turns: i32,
     pub crop: Option<CropBox>,
     pub notes: Vec<crate::comments::Note>,
+    /// The app's own drawings on this page (P2-7b), written after the notes in this order. A source never
+    /// contributes any until the app recognises its saved drawings (7b-2), so they are all added in this session.
+    pub drawings: Vec<crate::comments::AppDrawing>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -161,7 +173,7 @@ impl EditSession {
         // commenting is refused); the survey must see the same pages.
         let view_only = parsed.as_ref().ok().map(|document| crate::annotations::survey(document, &app_objects)).filter(|survey| survey.pages.len() == count);
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
-        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone() }).collect();
+        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: Vec::new() }).collect();
         let original_size = source.len();
         Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, comments_reason, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false }
     }
@@ -297,12 +309,16 @@ impl EditSession {
     /// unlikely (2^-122) and harmless, since IDs only address the app's own notes. At most 8 draws, then the edit
     /// is refused (SM7 L-2); a generator failure also refuses it (L-1).
     fn fresh_id(&self) -> Result<String, String> {
-        let used = |id: &str| self.source_notes.iter().chain(self.plan.iter().map(|spec| &spec.notes)).chain(self.undo.iter().chain(self.redo.iter()).flat_map(|plan| plan.iter().map(|spec| &spec.notes))).flatten().any(|note| note.id == id);
+        let plans = || std::iter::once(&self.plan).chain(self.undo.iter()).chain(self.redo.iter()).flatten();
+        let used = |id: &str| self.source_notes.iter().chain(plans().map(|spec| &spec.notes)).flatten().any(|note| note.id == id)
+            || plans().flat_map(|spec| &spec.drawings).any(|drawing| drawing.id == id);
         for _ in 0..8 { let id = crate::comments::new_id()?; if !used(&id) { return Ok(id); } }
         Err("No unused annotation ID could be made. Nothing was changed.".into())
     }
+    /// Whether `plan` changes the app's annotations: notes or drawings (SM7 B7). Every planned drawing is a change,
+    /// since the source contributes none.
     fn notes_changed(&self, plan: &[PageSpec]) -> bool {
-        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes))
+        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes) || !spec.drawings.is_empty())
     }
     /// Whether the current plan deletes or replaces an annotation that is in the file on disk. SM2's
     /// save-in-place design (`_log/sm2-save-in-place-design-2026-11-06.md` §11.2) makes such a save a full
@@ -674,6 +690,25 @@ mod tests {
         for index in 0..6 { let next = session.proposed_highlight(None, Some(&id), Some(&format!("Body {index}")), false).unwrap(); session.commit_comments(next); assert_history_budget(&session); }
         assert_eq!(session.saved, saved); assert_eq!(session.plan[0].notes[0].quads, saved[0].notes[0].quads); session.apply(PageEdit::Undo).unwrap(); session.apply(PageEdit::Redo).unwrap(); assert_history_budget(&session);
     }
+    /// SM7 B2 (P2-7b): history counts a drawing's stroke capacity, spare slots included, and its strings, and evicts
+    /// old snapshots by that count without touching the current or saved plan.
+    #[test]
+    fn drawings_history_counts_stroke_capacity_and_evicts_within_the_budget() {
+        let mut session = EditSession::new(sample(), 6);
+        let empty = snapshot_bytes(&session.plan);
+        let mut measured = session.plan.clone();
+        let mut drawing = crate::comments::drawing_tests::drawing(4, 1_000);
+        drawing.ink.strokes[0].reserve(10_000);
+        let heap = drawing.id.capacity() + drawing.created.capacity() + drawing.modified.capacity()
+            + drawing.ink.strokes.capacity() * std::mem::size_of::<Vec<(f32, f32)>>() + drawing.ink.strokes.iter().map(|stroke| stroke.capacity() * 8).sum::<usize>();
+        measured[2].drawings.push(drawing);
+        assert_eq!(snapshot_bytes(&measured) - empty, measured[2].drawings.capacity() * std::mem::size_of::<crate::comments::AppDrawing>() + heap);
+        assert!(snapshot_bytes(&measured) - empty >= 11_000 * 8, "spare stroke capacity counts");
+        session.mark_saved(); let saved = session.saved.clone();
+        session.history_budget = snapshot_bytes(&measured) * 2;
+        for _ in 0..6 { let mut next = session.plan.clone(); next[2].drawings.push(crate::comments::drawing_tests::drawing(4, 1_000)); session.commit_comments(next); assert_history_budget(&session); }
+        assert_eq!(session.plan[2].drawings.len(), 6); assert_eq!(session.saved, saved); assert!(session.dirty());
+    }
     #[test]
     fn comments_history_counts_string_capacity_and_evicts_without_losing_current_or_saved_notes() {
         let mut session = EditSession::new(sample(), 6);
@@ -681,7 +716,7 @@ mod tests {
         let plan = session.proposed_comment(Some((0, bounds)), None, Some(&"x".repeat(8192))).unwrap(); session.commit_comments(plan); session.mark_saved();
         let plan = session.proposed_highlight(Some((0, bounds)), None, Some(&"z".repeat(8192)), false).unwrap(); session.commit_comments(plan); session.mark_saved();
         let saved = session.saved.clone(); let source = session.source.clone(); let id = session.plan[0].notes[0].id.clone();
-        assert!(snapshot_bytes(&session.plan) >= 16384 + snapshot_bytes(&vec![PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new() }]));
+        assert!(snapshot_bytes(&session.plan) >= 16384 + snapshot_bytes(&vec![PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() }]));
         session.history_budget = snapshot_bytes(&session.plan) * 2;
         for value in 0..6 { let plan = session.proposed_comment(None, Some(&id), Some(&format!("{value}{}", "y".repeat(8191)))).unwrap(); session.commit_comments(plan); assert_history_budget(&session); }
         assert_eq!(session.saved, saved); assert_eq!(session.source, source); assert_eq!(session.plan[0].notes[0].contents.len(), 8192);
@@ -975,7 +1010,7 @@ mod tests {
     fn history_accounts_for_reserved_capacity_and_both_stacks() {
         let mut session = EditSession::new(sample(), 6);
         let mut roomy = Vec::with_capacity(100);
-        roomy.push(PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new() });
+        roomy.push(PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() });
         let roomy_bytes = snapshot_bytes(&roomy);
         assert!(roomy_bytes > std::mem::size_of::<PageSpec>() * roomy.len());
         let small = session.plan.clone();

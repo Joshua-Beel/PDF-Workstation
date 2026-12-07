@@ -163,7 +163,7 @@ fn pdfium_with_a_form_handle_runs_no_action_and_starts_no_process() {
             let mut out = vec![0u8; 200 * 200 * 4];
             document.render_bgra_into(PageTarget::Source(0), mode, 200, 200, &mut out).unwrap();
         }
-        let spec = crate::editor::PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new() };
+        let spec = crate::editor::PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() };
         document.render_viewer_png(&spec, 400).unwrap();
         document.visible_text(PageTarget::Source(0)).unwrap();
     }
@@ -590,7 +590,7 @@ fn compare_ink_renders(engine: &crate::pdf_engine::InProcessEngine, redraws: Ink
     let (original, hidden, multiply, normal) = (load(redraws.original)?, load(redraws.hidden)?, load(redraws.multiply)?, load(redraws.normal)?);
     let mut out = Vec::new();
     for (source, rects) in pages {
-        let spec = crate::editor::PageSpec { source: *source, turns: 0, crop: None, notes: Vec::new() };
+        let spec = crate::editor::PageSpec { source: *source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() };
         let (width, height) = original.planned_page_size(&spec)?;
         let scale = 2.0f32.min(3_000.0 / width.max(height));
         let (w, h) = (((width * scale).round() as u32).max(1), ((height * scale).round() as u32).max(1));
@@ -784,7 +784,7 @@ fn shapes_fixture_redraws_render_in_pdfium() {
     let source = crate::annotations::tests::shapes_fixture();
     let page = source.get_pages()[&1];
     let ids = source.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap().iter().map(|entry| entry.as_reference().unwrap()).collect::<Vec<_>>();
-    let spec = crate::editor::PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new() };
+    let spec = crate::editor::PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() };
     const SCALE: f32 = 2.0;
     let (page_width, page_height) = (612.0f32, 792.0f32);
     let (w, h) = ((page_width * SCALE) as usize, (page_height * SCALE) as usize);

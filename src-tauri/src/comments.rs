@@ -522,7 +522,7 @@ mod tests {
         let Ok(owned) = read_owned(document) else { return false };
         if owned.app.contains_key(&id) { return false; }
         let page = document.get_pages().into_values().position(|page| page_annots(document, page).ok().flatten().is_some_and(|(_, entries)| entries.contains(&Object::Reference(id)))).unwrap();
-        let mut plan: Vec<PageSpec> = owned.notes.iter().enumerate().map(|(source, notes)| PageSpec { source, turns: 0, crop: None, notes: notes.clone() }).collect();
+        let mut plan: Vec<PageSpec> = owned.notes.iter().enumerate().map(|(source, notes)| PageSpec { source, turns: 0, crop: None, notes: notes.clone(), drawings: Vec::new() }).collect();
         plan[page].notes.push(Note { id: self::id(owned.max_number + 1), rect: CropBox { left: 40.0, bottom: 60.0, right: 70.0, top: 90.0 }, contents: "added".into(), kind: AnnotationKind::Note, quads: None, created: None, modified: None });
         let before = document.get_object(id).unwrap().clone();
         let entries = |document: &Document| page_annots(document, document.get_pages().into_values().nth(page).unwrap()).unwrap().unwrap().1.to_vec();
@@ -553,7 +553,7 @@ mod tests {
         let session = EditSession::opened(Vec::<u8>::new(), Ok(document.clone()), pages, None);
         let open = started.elapsed();
         assert!(session.comments_reason().is_none());
-        let mut plan: Vec<PageSpec> = (0..pages).map(|source| PageSpec { source, turns: 0, crop: None, notes: Vec::new() }).collect();
+        let mut plan: Vec<PageSpec> = (0..pages).map(|source| PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new() }).collect();
         plan[0].notes.push(Note { id: id(1), rect: CropBox { left: 40.0, bottom: 60.0, right: 70.0, top: 90.0 }, contents: "added".into(), kind: AnnotationKind::Note, quads: None, created: None, modified: None });
         let mut written = document.clone();
         let started = std::time::Instant::now();
@@ -743,3 +743,7 @@ mod tests {
 #[cfg(test)]
 #[path = "annotation_lockdown_tests.rs"]
 mod lockdown_tests;
+
+#[cfg(test)]
+#[path = "annotation_drawing_tests.rs"]
+pub(crate) mod drawing_tests;

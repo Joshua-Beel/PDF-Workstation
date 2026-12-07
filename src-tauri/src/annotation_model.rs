@@ -92,7 +92,16 @@ pub fn validate_plan(plan: &[PageSpec]) -> Result<(), String> {
         count += 1; total += note.contents.len();
         slots += note.quads.as_ref().map_or(1, Vec::len);
     }
-    if count > MAX_NOTES { return Err("This document is limited to 1,000 notes and highlights in total.".into()); }
+    // App drawings (P2-7b, SM7 B2): they share the 1,000-object count and the one ID set with notes and
+    // highlights, as the journal's `MAX_APP_OBJECTS` does, and their points the document point budget.
+    let mut points = 0usize;
+    for drawing in plan.iter().flat_map(|page| &page.drawings) {
+        validate_app_drawing(drawing)?;
+        if !ids.insert(&drawing.id) { return Err("The PDF contains duplicate note IDs. Commenting is unavailable.".into()); }
+        count += 1;
+        add_document_points(&mut points, drawing.ink.strokes.iter().try_fold(0usize, |sum, stroke| sum.checked_add(stroke.len())).ok_or("A drawing is limited to 131,072 points.")?)?;
+    }
+    if count > MAX_NOTES { return Err("This document is limited to 1,000 notes, highlights and drawings in total.".into()); }
     if total > MAX_TOTAL_BYTES { return Err("This document is limited to 1 MiB of total annotation text.".into()); }
     if slots > MAX_GEOMETRY_SLOTS { return Err("This document is limited to 4,096 annotation geometry slots; each text-highlight character uses one slot and each note or area highlight uses one.".into()); }
     Ok(())
@@ -241,20 +250,39 @@ pub(crate) fn effective_version(document: &Document) -> Result<(u8, u8), String>
 pub const MAX_INK_STROKES: usize = 1_024;
 pub const MAX_INK_POINTS: usize = 131_072;
 /// Drawing points plus shape vertices per document: the recovery journal's per-record budget (Joshua item 169a,
-/// 2026-12-06; SM7 J1), so the journal never refuses an edit the model allowed.
-#[allow(dead_code, reason = "used by the pen tool in P2-7b")]
+/// 2026-12-06; SM7 J1). `validate_plan` counts both into one total through `add_document_points`, as the journal's
+/// `add_points` does, so the journal never refuses an edit the model allowed. Shapes are not in the plan yet; when
+/// P2-10 8b adds them, their vertices go through the same `add_document_points` total.
 pub const MAX_INK_DOCUMENT_POINTS: usize = 2_097_152;
 pub const MAX_INK_COORDINATE: f32 = 1.0e7;
 pub const MAX_INK_WIDTH: f32 = 100.0;
-#[allow(dead_code, reason = "used by the pen tool in P2-7b")]
 pub const MIN_APP_INK_WIDTH: f32 = 0.1;
 pub const MAX_INK_APPEARANCE_BYTES: usize = 4 * 1024 * 1024;
 
+/// Adds `count` drawing points or shape vertices to the plan's one running total (checked; SM7 B2), refusing past
+/// `MAX_INK_DOCUMENT_POINTS`.
+pub fn add_document_points(total: &mut usize, count: usize) -> Result<(), String> {
+    *total = total.checked_add(count).filter(|total| *total <= MAX_INK_DOCUMENT_POINTS).ok_or("This document is limited to 2,097,152 drawing points and shape vertices in total.")?;
+    Ok(())
+}
+
 /// A freehand drawing the app makes (`/Subtype /Ink`): strokes of page-space points, one width, one RGB colour
-/// and one opacity. P2-7g groundwork: not part of `Note` or the editing plan, so nothing journalled changes.
-#[allow(dead_code, reason = "used by the pen tool in P2-7b")]
+/// and one opacity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ink { pub strokes: Vec<Vec<(f32, f32)>>, pub width: f32, pub color: [f32; 3], pub opacity: f32 }
+
+/// One of the app's own drawings in the editing plan (SM3 P2-7b, SM7 B1): a service-made UUID v4 `/NM`, the drawing,
+/// and its service-clock dates in the app's PDF date form. `/Rect` is never stored: it is `ink_bounds` of the
+/// strokes. No author, and blend Normal only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppDrawing { pub id: String, pub ink: Ink, pub created: String, pub modified: String }
+
+/// Checks an app drawing on its own: UUID, both dates and `validate_ink`.
+pub fn validate_app_drawing(drawing: &AppDrawing) -> Result<(), String> {
+    if !is_uuid(&drawing.id) { return Err("A drawing needs a UUID annotation ID.".into()); }
+    if !valid_pdf_date(&drawing.created) || !valid_pdf_date(&drawing.modified) { return Err("The annotation has an invalid date.".into()); }
+    validate_ink(&drawing.ink)
+}
 
 /// Checks a stroke list against the limits: 1 to 1,024 strokes, each with at least one point, at most 131,072
 /// points, every coordinate finite and within 1e7.
@@ -272,7 +300,6 @@ pub fn validate_strokes(strokes: &[Vec<(f32, f32)>]) -> Result<(), String> {
 
 /// Checks an app drawing: its strokes, a width from 0.1 to 100 points, colour components and an opacity in 0 to 1
 /// (opacity above 0).
-#[allow(dead_code, reason = "used by the pen tool in P2-7b")]
 pub fn validate_ink(ink: &Ink) -> Result<(), String> {
     validate_strokes(&ink.strokes)?;
     if !(MIN_APP_INK_WIDTH..=MAX_INK_WIDTH).contains(&ink.width) { return Err("The drawing width is out of range.".into()); }
