@@ -2,6 +2,30 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- CI runs the ignored PDFium probes, and every Rust workflow pins its toolchain (SM6; branch `sm6/ci-probes-pin`; CI and tests only, no shipped change; not run hosted, because nothing is pushed). SM0 asks of 2026-12-05 and 2026-12-06, and SM7 notes 1 and 2 in `sm7-review-ci-build-dir-aed50c3`.
+  - **Ignored probes:** a new `scripts/run-ignored-probes.ps1` holds a list of 17 `#[ignore]`d service and recovery-store probes. These tests must run alone because the PDFium binding is process-global, so the full `--bins` run never ran them. The list covers the recovery, unreadable or unwired record, drawing and shape probes, the document-cap probe, the three-process restart probe and the cross-process lock probe.
+    - Each probe runs as `cargo test --locked --bins <path> -- --ignored --exact --test-threads=1`, and must exit 0 with exactly one `test result: ok. 1 passed; 0 failed; 0 ignored;` line. A renamed or removed probe gives a zero-test success, so it fails loudly.
+    - The script runs every probe, then names each one that failed. A new `ci.yml` step, "Run each ignored PDFium probe alone", runs it straight after `cargo test --bins`, so it reuses that test binary.
+    - Local proof on the shared target: 17/17 passed one by one, in 92 s wall (test time ≈ 31 s; the first call included a 55 s Cargo freshness check). A second run on a machine at 96% CPU also passed but took minutes per probe.
+    - Expected hosted cost: about 1–2 minutes inside the 45-minute job, which took about 24 minutes on run 47873702188.
+    - The other 39 ignored tests compiled into the binary stay out of this step. The qpdf E2 test already has its own step. The rest need the OCR engine or real files, are measurement or timing probes, write fixtures, or are child processes that the restart and lock probes spawn.
+  - **Toolchain pin:** `ci.yml`, `release.yml`, `windows-validation.yml` and `ocr-signed-artifact.yml` now pass `toolchain: 1.100.1` to the same SHA-pinned `dtolnay/rust-toolchain` action, instead of floating `stable`.
+    - 1.100.1 is what CI resolved on the latest green run, 47873702188 (`stable-x86_64-pc-windows-msvc unchanged - rustc 1.100.1 (20ddd0171 2026-11-25)`).
+    - No `rust-toolchain.toml`: local builds use the machine's rustup default (1.98.1 here), with toolchains kept on C: and only read. A repo toolchain file would make every local cargo call download and install 1.100.1 onto C:.
+    - A bump is now a deliberate one-line change in four workflows. The cache key already follows the `cachekey` output.
+  - **Cache cleanup can no longer skip E2:** the prune step (now `id: prune`) and the cache save have `continue-on-error: true`. The save also needs `steps.prune.outcome == 'success'`, so a half-pruned target is never saved.
+    - E2 stays after the save (SM7 L-1).
+    - No other workflow or release script reads `deps` or `.fingerprint`. `release.yml` and the build scripts use only `target/release/bundle` (the bundler's output) and their own `target/ocr-*` roots.
+  - Tests: `scripts/ci-workflow.test.ts` now covers:
+    - step order, with the probe step after `--bins` and before `--no-run`;
+    - the prune and save guards and `continue-on-error`;
+    - one pinned version in exactly the four Rust workflows;
+    - the probe list (17, unique, includes the SM0-named probe);
+    - the exact arguments and receipt match;
+    - a fake `cargo.cmd` zero-test receipt failing all 17.
+
+    The workflow, pin, release, validation, signed-artifact and native-gate contract tests pass, 6 files and 70 tests.
+
 - P2-10 8b part 3: the five shape commands (SM3; branch `sm3/annot-p2-10-8b`; new `src-tauri/src/shape_input.rs` with `shape_input_tests.rs`, new `editor_shape_tests.rs`; small hunks in `editor.rs`, `service.rs`, `main.rs`, `pdf_engine.rs`, `annotation_shape_survey.rs`, `recovery_commands.rs`). SM7 ruling `sm7-ruling-annot-p2-10-wiring.md` S2, S5, S6, S11 to S17 and S20, and its §4. Source build and targeted unit tests only; no frontend (slice 8c), not exercised in the running app.
   - **Commands:** `create_shape(page, shape)`, `update_shape(shape_id, shape)`, `delete_shape(shape_id)`, `move_other_shape(page, object, dx, dy)` and `restyle_other_shape(page, object, style)`, each taking `id, revision` first and `current_page` last, as `CommentMutation` variants on `Request::DurableComment`. So each gets the existing order: revision, recovery owner, `comments_reason` (C6) before any input is used, snapshot, plan, render, journal, rollback on a journal failure (S20).
   - **Input (S15):** `ShapeInput` and `ShapeStyleInput` use `deny_unknown_fields`. Lists are read through a bounded visitor (4,096 points, 4 colour components, 8 dash entries); a line ending is read by its PDF name through `LineEnding::from_name`, and an unknown name refuses. `ShapeStyleInput` takes stroke, interior, width and endings only: dash and opacity are refused for other apps' shapes (C5).

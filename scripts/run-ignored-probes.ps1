@@ -1,0 +1,44 @@
+param([string]$CargoPath = 'cargo')
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$manifest = 'src-tauri/Cargo.toml'
+
+$probes = @(
+  'service::tests::open_refuses_past_the_document_cap_and_non_files_without_loading_anything',
+  'service::tests::acknowledged_edits_are_verified_and_undo_to_clean_publishes_tombstone',
+  'service::tests::journal_failure_and_external_source_change_roll_back_exact_session',
+  'service::tests::explicit_discard_is_idempotent_and_resolves_post_publish_lock',
+  'service::tests::normal_open_offers_active_recovery_and_explicit_choices_are_monotonic',
+  'service::tests::keep_recovered_edits_never_serves_a_render_cached_during_the_offer',
+  'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',
+  'service::tests::unwired_version_4_content_refuses_restore_and_keeps_the_record',
+  'service::tests::drawing_only_record_restores_and_renders_as_the_saved_drawing',
+  'service::tests::drawings_are_created_and_deleted_durably_and_roll_back_when_the_journal_fails',
+  'service::tests::shapes_are_edited_durably_and_roll_back_when_the_journal_fails',
+  'service::tests::every_shape_command_refuses_on_each_document_level_refusal',
+  'service::tests::drawings_move_and_restyle_durably_and_restore_to_the_same_render',
+  'service::tests::a_saved_drawing_reopens_as_the_apps_own_and_can_be_deleted',
+  'service::tests::recovery_checkpoint_ack_is_durable_and_explicit_restore_replays_exact_state',
+  'service::recovery_restart_tests::restart_recovery_survives_fresh_workers',
+  'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations'
+)
+
+if (@($probes | Select-Object -Unique).Count -ne $probes.Count) { throw 'The ignored-probe list has a duplicate entry.' }
+
+$failed = @()
+foreach ($name in $probes) {
+  $started = [Diagnostics.Stopwatch]::StartNew()
+  $arguments = @('test', '--locked', '--manifest-path', $manifest, '--bins', $name, '--', '--ignored', '--exact', '--test-threads=1')
+  $output = @(& $CargoPath @arguments 2>&1 | ForEach-Object { "$_" })
+  $status = $LASTEXITCODE
+  $text = $output -join "`n"
+  if ([Text.Encoding]::UTF8.GetByteCount($text) -gt 65536) { $output = @($output | Select-Object -Last 200) }
+  $output | Write-Output
+  $footers = @($output | Where-Object { $_ -match '^test result: ok\. 1 passed; 0 failed; 0 ignored;' })
+  if ($status -ne 0) { $failed += "$name (exit $status)" }
+  elseif ($footers.Count -ne 1) { $failed += "$name (did not run exactly one test)" }
+  Write-Output ('IGNORED_PROBE {0} {1:N1}s {2}' -f $(if ($status -eq 0 -and $footers.Count -eq 1) { 'ok' } else { 'FAILED' }), $started.Elapsed.TotalSeconds, $name)
+}
+if ($failed.Count -gt 0) { throw ("{0} of {1} ignored probe(s) failed: {2}" -f $failed.Count, $probes.Count, ($failed -join '; ')) }
+Write-Output ('All {0} ignored probes passed, each alone.' -f $probes.Count)

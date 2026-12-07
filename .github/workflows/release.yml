@@ -30,6 +30,8 @@ jobs:
           node-version: '22'
           package-manager-cache: false
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch head on 2026-10-07
+        with:
+          toolchain: 1.100.1
       - name: Validate release version and signing setup
         id: validate
         shell: pwsh

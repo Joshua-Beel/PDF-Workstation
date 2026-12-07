@@ -1,4 +1,6 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -43,6 +45,8 @@ describe('push and pull request CI workflow', () => {
       'run: npm test -- --pool=threads --maxWorkers=1 --no-file-parallelism',
       'run: npm run build',
       'run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bins\n',
+      'Run each ignored PDFium probe alone',
+      'run: ./scripts/run-ignored-probes.ps1',
       'run: cargo test --locked --manifest-path src-tauri/Cargo.toml --no-run',
       'Keep only compiled dependencies in the Cargo cache',
       'actions/cache/save@',
@@ -65,7 +69,9 @@ describe('push and pull request CI workflow', () => {
     expect(workflow).not.toContain('restore-keys');
     expect(workflow).not.toContain('github.sha');
     const guard = "if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cargo-cache.outputs.cache-hit != 'true' }}";
-    expect(workflow.split(guard)).toHaveLength(3);
+    expect(workflow.split(guard)).toHaveLength(2);
+    expect(workflow).toContain(`- name: Keep only compiled dependencies in the Cargo cache\n        id: prune\n        ${guard}\n        continue-on-error: true\n`);
+    expect(workflow).toContain("- name: Save Cargo dependency cache\n        if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cargo-cache.outputs.cache-hit != 'true' && steps.prune.outcome == 'success' }}\n        continue-on-error: true\n");
     const prune = workflow.slice(workflow.indexOf('Keep only compiled dependencies'), workflow.indexOf('Save Cargo dependency cache'));
     expect(prune).toContain("'incremental'");
     expect(prune).toContain("-Filter 'pdf?workstation*'");
@@ -135,4 +141,72 @@ describe('pinned qpdf annotation interchange check (E2, SM7 C-2)', () => {
     expect(readFileSync('src-tauri/resources/third-party-licenses/inventory.json', 'utf8')).not.toMatch(/qpdf/i);
     expect(readFileSync('src-tauri/resources/third-party-licenses/THIRD-PARTY-NOTICES.txt', 'utf8')).not.toMatch(/qpdf/i);
   });
+
+  it('cannot be skipped by cache housekeeping: the prune and save continue on error', () => {
+    const e2 = workflow.indexOf('      - name: Annotation interchange check with the pinned qpdf (E2)\n');
+    for (const name of ['Keep only compiled dependencies in the Cargo cache', 'Save Cargo dependency cache']) {
+      const start = workflow.indexOf(`      - name: ${name}\n`);
+      expect(start, name).toBeGreaterThan(-1);
+      expect(start, name).toBeLessThan(e2);
+      expect(workflow.slice(start, workflow.indexOf('\n      - ', start + 1)), name).toContain('\n        continue-on-error: true\n');
+    }
+  });
+});
+
+describe('pinned Rust toolchain', () => {
+  it('installs one explicit toolchain version in every workflow that installs Rust', () => {
+    const files = readdirSync('.github/workflows').filter((name) => /\.ya?ml$/.test(name));
+    const installers = files.filter((name) => readFileSync(join('.github/workflows', name), 'utf8').includes('dtolnay/rust-toolchain@'));
+    expect(installers.sort()).toEqual(['ci.yml', 'ocr-signed-artifact.yml', 'release.yml', 'windows-validation.yml']);
+    for (const name of installers) {
+      const text = readFileSync(join('.github/workflows', name), 'utf8').replace(/\r\n?/g, '\n');
+      expect(text.match(/dtolnay\/rust-toolchain@/g), name).toHaveLength(1);
+      expect(text, name).toMatch(/uses: dtolnay\/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d #[^\n]*\n        with:\n          toolchain: 1\.100\.1\n/);
+      expect(text, name).not.toMatch(/rustup (?:default|update|toolchain install)|toolchain: stable/);
+    }
+  });
+});
+
+describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
+  const helper = readFileSync('scripts/run-ignored-probes.ps1', 'utf8').replace(/\r\n?/g, '\n');
+  const listed = [...helper.matchAll(/^  '([a-z_:0-9]+)',?$/gm)].map((match) => match[1]);
+
+  it('lists the recovery, shape, drawing and unwired probes, each a full test path, once', () => {
+    expect(listed.length).toBe(17);
+    expect(new Set(listed).size).toBe(listed.length);
+    for (const name of [
+      'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',
+      'service::tests::unwired_version_4_content_refuses_restore_and_keeps_the_record',
+      'service::tests::every_shape_command_refuses_on_each_document_level_refusal',
+      'service::tests::a_saved_drawing_reopens_as_the_apps_own_and_can_be_deleted',
+      'service::recovery_restart_tests::restart_recovery_survives_fresh_workers',
+      'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations',
+    ]) expect(listed).toContain(name);
+    for (const name of listed) expect(name).toMatch(/^[a-z_]+::[a-z_]+::[a-z0-9_]+$|^service::tests::[a-z0-9_]+$/);
+  });
+
+  it('runs each probe alone with --ignored --exact and needs exactly one passed test', () => {
+    expect(helper).toContain("@('test', '--locked', '--manifest-path', $manifest, '--bins', $name, '--', '--ignored', '--exact', '--test-threads=1')");
+    expect(helper).toContain("'^test result: ok\\. 1 passed; 0 failed; 0 ignored;'");
+    expect(helper).toContain('elseif ($footers.Count -ne 1)');
+    expect(helper).toContain('if ($failed.Count -gt 0) { throw');
+    expect(helper).not.toMatch(/continue-on-error|--include-ignored|--skip/);
+  });
+
+  it('fails on a zero-test success receipt, as a renamed or removed probe gives', () => {
+    const root = join('target', `ignored-probes-${randomUUID()}`);
+    mkdirSync(root, { recursive: true });
+    try {
+      const fakeCargo = join(root, 'cargo.cmd');
+      writeFileSync(fakeCargo, '@echo off\r\necho test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\r\nexit /b 0\r\n', 'utf8');
+      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-ignored-probes.ps1', '-CargoPath', fakeCargo], { encoding: 'utf8', timeout: 50_000 });
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+      const text = `${result.stdout}\n${result.stderr}`.replace(/\s*\|\s*/g, ' ');
+      expect(text).toContain('did not run exactly one test');
+      expect(text).toContain('17 of 17 ignored probe(s) failed');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
