@@ -63,6 +63,18 @@ describe('CommentsPanel', () => {
     expect(ui.root.findAllByType('p').map(node => node.children.join(''))).toContain('No comments or highlights of your own yet.');
   });
 
+  it('lists the app\'s own drawings for selection, including one hidden by the crop', () => {
+    const selectDrawing = vi.fn();
+    const drawings = [{ id: 'd1', page: 0, rect: { x: .1, y: .1, width: .1, height: .1 }, color: [1, 0, 0] as [number, number, number], width: 1, opacity: 1 }, { id: 'd2', page: 1, rect: null, color: [0, 0, 0] as [number, number, number], width: 2, opacity: .5 }];
+    let ui!: ReactTestRenderer;
+    act(() => { ui = create(<CommentsPanel document={document} page={0} annotations={{ ...annotations, drawings }} error="" selectedId={null} onAddComment={vi.fn()} onAddHighlight={vi.fn()} onSelect={vi.fn()} onSelectDrawing={selectDrawing} close={vi.fn()} />); });
+    const list = ui.root.findByProps({ 'aria-label': 'Drawings' });
+    expect(list.findAllByType('strong').map(node => node.children.join(''))).toEqual(['Drawing · Page 1', 'Drawing · Page 2']);
+    expect(list.findAllByType('span').map(node => node.children.join(''))).toEqual(['Pen drawing', 'Pen drawing (hidden by the current crop)']);
+    act(() => list.findAllByType('button')[1].props.onClick());
+    expect(selectDrawing).toHaveBeenCalledWith(drawings[1]);
+  });
+
   it('offers an area highlight and identifies optional descriptions clearly', () => {
     const addHighlight = vi.fn();
     let ui!: ReactTestRenderer;

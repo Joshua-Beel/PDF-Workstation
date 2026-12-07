@@ -1,0 +1,176 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createDrawing, deleteDrawing, moveDrawing, restyleDrawing, type DocumentAnnotations, type Drawing, type DrawingPoint, type DrawingStyle } from './bridge';
+import type { DocumentInfo } from './model';
+import { clampMove, colorToHex, hexToColor, PEN_DEFAULT_STYLE, PEN_OPACITIES, PEN_PALETTE, PEN_WIDTHS, pointCount, strokeFits, thinStroke, validStyle } from './drawingInput';
+import type { PenView } from './PenLayer';
+import s from './PenTool.module.css';
+
+type Mutate = (operation: (document: DocumentInfo, currentPage: number) => Promise<DocumentInfo>) => Promise<void>;
+type Group = { docId: number; page: number; size: { width: number; height: number }; strokes: DrawingPoint[][]; style: DrawingStyle };
+export type PenTool = ReturnType<typeof usePenTool>;
+
+const sameStyle = (first: DrawingStyle, second: DrawingStyle) => first.width === second.width && first.opacity === second.opacity && first.color.every((value, index) => value === second.color[index]);
+const widthLabel = (width: number) => `${Number(width.toFixed(2))} pt`;
+
+/**
+ * The pen tool's state (P2-7b, Joshua 170). Strokes drawn without leaving the pen are held here and become one
+ * drawing (one `create_drawing`, so one undo and one delete) when the group ends: Escape or Finish, leaving the
+ * pen, a stroke on another page, a style change, or the next stroke not fitting the native limits. While strokes
+ * are held, any click or shortcut outside the pages and the pen options first adds the drawing and is swallowed.
+ */
+export function usePenTool({ doc, busy, annotations, active, setActive, otherToolActive, selecting, mutate, report }: { doc: DocumentInfo | undefined; busy: boolean; annotations: DocumentAnnotations | null; active: boolean; setActive: (active: boolean) => void; otherToolActive: boolean; selecting: boolean; mutate: Mutate; report: (message: string) => void }) {
+  const [style, setStyleState] = useState<DrawingStyle>(PEN_DEFAULT_STYLE);
+  const [pending, setPending] = useState<Group | null>(null);
+  const [committing, setCommitting] = useState<Group | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const pendingRef = useRef<Group | null>(null);
+  const latest = useRef({ doc, mutate, report, style, setActive });
+  latest.current = { doc, mutate, report, style, setActive };
+  const supported = annotations?.status === 'supported';
+  const drawings = useMemo(() => supported ? annotations?.drawings ?? [] : [], [annotations, supported]);
+  const selectedRef = useRef<Drawing | null>(null);
+  const selected = selectedId === null ? null : drawings.find(drawing => drawing.id === selectedId) ?? (selectedRef.current?.id === selectedId ? selectedRef.current : null);
+  selectedRef.current = selected;
+
+  const hold = (group: Group | null) => { pendingRef.current = group; setPending(group); };
+  const commit = useCallback(async (group: Group) => {
+    const { doc: current, mutate: run, report: tell } = latest.current;
+    const page = current?.pages[group.page];
+    if (!current || current.id !== group.docId || !page || page.width !== group.size.width || page.height !== group.size.height) { tell('The unfinished drawing was not added because the document changed.'); return; }
+    setCommitting(group);
+    try { await run((document, currentPage) => createDrawing(document.id, document.revision, group.page, group.strokes, group.style, currentPage)); }
+    catch (reason) { tell(`The drawing was not added. ${String(reason)}`); }
+    finally { setCommitting(null); }
+  }, []);
+  const flush = useCallback(() => {
+    const group = pendingRef.current;
+    if (!group) return;
+    hold(null);
+    void commit(group);
+  }, [commit]);
+  const undoStroke = useCallback(() => {
+    const group = pendingRef.current;
+    if (!group) return;
+    hold(group.strokes.length > 1 ? { ...group, strokes: group.strokes.slice(0, -1) } : null);
+  }, []);
+  const onStroke = useCallback((page: number, raw: DrawingPoint[], pageWidth: number, pageHeight: number) => {
+    const current = latest.current.doc;
+    const size = current?.pages[page];
+    if (!current || !size) return;
+    const stroke = thinStroke(raw, pageWidth, pageHeight);
+    if (!stroke.length) return;
+    let group = pendingRef.current;
+    if (group && (group.page !== page || group.docId !== current.id || !sameStyle(group.style, latest.current.style) || !strokeFits(group.strokes, stroke))) { flush(); group = null; }
+    hold(group ? { ...group, strokes: [...group.strokes, stroke] } : { docId: current.id, page, size: { width: size.width, height: size.height }, strokes: [stroke], style: latest.current.style });
+  }, [flush]);
+  const setStyle = useCallback((next: DrawingStyle) => {
+    if (!validStyle(next)) return;
+    flush();
+    setStyleState(next);
+  }, [flush]);
+  const move = useCallback((drawing: Drawing, dx: number, dy: number) => {
+    void latest.current.mutate((document, currentPage) => moveDrawing(document.id, document.revision, drawing.id, dx, dy, currentPage)).catch(reason => latest.current.report(`The drawing was not moved. ${String(reason)}`));
+  }, []);
+  const select = useCallback((drawing: Drawing) => { selectedRef.current = drawing; setSelectedId(drawing.id); }, []);
+
+  useEffect(() => { if (otherToolActive) setActive(false); }, [otherToolActive]);
+  useEffect(() => { setActive(false); setSelectedId(null); }, [doc?.id]);
+  useEffect(() => { if (!active && pendingRef.current && !busy) flush(); }, [active, busy, flush]);
+  useEffect(() => {
+    if (!pending || typeof document === 'undefined') return;
+    const inside = (target: EventTarget | null) => target instanceof Element && target.closest('[data-pen-surface]') !== null;
+    const click = (event: MouseEvent) => { if (inside(event.target)) return; event.preventDefault(); event.stopPropagation(); flush(); };
+    const key = (event: KeyboardEvent) => {
+      const command = event.ctrlKey || event.metaKey;
+      if (command && !event.shiftKey && event.key.toLowerCase() === 'z') { event.preventDefault(); event.stopPropagation(); undoStroke(); return; }
+      if (event.key === 'Escape' || command || event.altKey || ((event.key === 'Enter' || event.key === ' ') && !inside(event.target))) { event.preventDefault(); event.stopPropagation(); flush(); }
+    };
+    document.addEventListener('click', click, true);
+    document.addEventListener('keydown', key, true);
+    return () => { document.removeEventListener('click', click, true); document.removeEventListener('keydown', key, true); };
+  }, [pending, flush, undoStroke]);
+
+  const available = active && !!doc && supported;
+  const view = useMemo<PenView | undefined>(() => !doc || !supported ? undefined : { active: available && !busy, style, pending: pending ?? committing, drawings, selectable: selecting && !busy, onStroke, onSelect: select, onMove: move }, [doc, supported, available, busy, style, pending, committing, drawings, selecting, onStroke, select, move]);
+  return {
+    active, available, busy, style, setStyle, view, flush,
+    pending: pending ? { page: pending.page, strokes: pending.strokes.length, points: pointCount(pending.strokes) } : null,
+    reason: !active || !doc || !annotations || supported ? null :`Drawing is unavailable. ${annotations.reason || 'This PDF has annotations or structure this build does not change.'}`,
+    selected, select, closeEditor: () => setSelectedId(null),
+    restyle: (drawing: Drawing, next: DrawingStyle) => latest.current.mutate((document, currentPage) => restyleDrawing(document.id, document.revision, drawing.id, next, currentPage)),
+    moveBy: (drawing: Drawing, dx: number, dy: number) => latest.current.mutate((document, currentPage) => moveDrawing(document.id, document.revision, drawing.id, dx, dy, currentPage)),
+    remove: (drawing: Drawing) => latest.current.mutate((document, currentPage) => deleteDrawing(document.id, document.revision, drawing.id, currentPage)),
+  };
+}
+
+function StyleControls({ style, change, disabled, prefix }: { style: DrawingStyle; change: (style: DrawingStyle) => void; disabled: boolean; prefix: 'Pen' | 'Drawing' }) {
+  const hex = colorToHex(style.color);
+  const widths = PEN_WIDTHS.includes(style.width) ? PEN_WIDTHS : [...PEN_WIDTHS, style.width].sort((a, b) => a - b);
+  const opacities = PEN_OPACITIES.includes(style.opacity) ? PEN_OPACITIES : [...PEN_OPACITIES, style.opacity].sort((a, b) => b - a);
+  return <>
+    <fieldset className={s.swatches}><legend>{prefix} colour</legend>
+      {PEN_PALETTE.map(entry => <button key={entry.hex} type="button" className={s.swatch} style={{ background: entry.hex }} aria-label={entry.name} title={entry.name} aria-pressed={entry.hex === hex} disabled={disabled} onClick={() => change({ ...style, color: hexToColor(entry.hex)! })} />)}
+      <label className={s.custom}>Custom <input type="color" aria-label={`Custom ${prefix.toLowerCase()} colour`} value={hex} disabled={disabled} onChange={event => { const color = hexToColor(event.target.value); if (color) change({ ...style, color }); }} /></label>
+    </fieldset>
+    <label className={s.field}>Width <select aria-label={`${prefix} width`} value={String(style.width)} disabled={disabled} onChange={event => change({ ...style, width: Number(event.target.value) })}>{widths.map(width => <option key={width} value={String(width)}>{widthLabel(width)}</option>)}</select></label>
+    <label className={s.field}>Opacity <select aria-label={`${prefix} opacity`} value={String(style.opacity)} disabled={disabled} onChange={event => change({ ...style, opacity: Number(event.target.value) })}>{opacities.map(opacity => <option key={opacity} value={String(opacity)}>{Math.round(opacity * 100)}%</option>)}</select></label>
+  </>;
+}
+
+/** The pen's options bar, shown while the pen is the active tool. */
+export function PenOptions({ pen }: { pen: PenTool }) {
+  if (!pen.active) return null;
+  const count = pen.pending?.strokes ?? 0;
+  return <div className={s.options} role="toolbar" aria-label="Pen options" data-pen-surface="">
+    {pen.reason ? <p role="status">{pen.reason}</p> : <>
+      <StyleControls style={pen.style} change={pen.setStyle} disabled={pen.busy} prefix="Pen" />
+      <p role="status">{count ? `${count} ${count === 1 ? 'stroke' : 'strokes'} on page ${pen.pending!.page + 1}. Esc or Finish adds them as one drawing.` : 'Draw on a page. Strokes drawn without leaving the pen become one drawing.'}</p>
+      <button type="button" className={s.done} disabled={!count || pen.busy} onClick={pen.flush}>Finish drawing</button>
+    </>}
+  </div>;
+}
+
+const NUDGE = 5;
+
+/** Select, move, restyle and delete one of the app's own drawings. */
+export function DrawingEditor({ pen, pageSize }: { pen: PenTool; pageSize: (page: number) => { width: number; height: number } | null }) {
+  const drawing = pen.selected;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [style, setStyle] = useState<DrawingStyle | null>(null);
+  const [error, setError] = useState('');
+  const [working, setWorking] = useState(false);
+  const inFlight = useRef(false);
+  const id = drawing?.id ?? null;
+  useEffect(() => { if (id) { setStyle(null); setError(''); dialog.current?.showModal?.(); } }, [id]);
+  if (!drawing) return null;
+  const current = style ?? { color: drawing.color, width: drawing.width, opacity: drawing.opacity };
+  const size = pageSize(drawing.page);
+  const busy = pen.busy || working;
+  const run = async (action: () => Promise<void>, close: boolean) => {
+    if (busy || inFlight.current) return;
+    inFlight.current = true; setWorking(true); setError('');
+    try { await action(); if (close) pen.closeEditor(); }
+    catch (reason) { setError(String(reason)); }
+    finally { inFlight.current = false; setWorking(false); }
+  };
+  const nudge = (x: number, y: number) => {
+    if (!size) return;
+    const [dx, dy] = clampMove(drawing.rect, x * NUDGE / size.width, y * NUDGE / size.height);
+    if (dx !== 0 || dy !== 0) void run(() => pen.moveBy(drawing, dx, dy), false);
+  };
+  const changed = style !== null && !sameStyle(style, { color: drawing.color, width: drawing.width, opacity: drawing.opacity });
+  return <dialog ref={dialog} className={s.dialog} aria-labelledby="drawing-title" onCancel={event => { event.preventDefault(); if (!busy) pen.closeEditor(); }}>
+    <h2 id="drawing-title">Drawing on page {drawing.page + 1}</h2>
+    {!drawing.rect && <p>This drawing is outside the visible page area.</p>}
+    <fieldset><legend>Style</legend><StyleControls style={current} change={setStyle} disabled={busy} prefix="Drawing" /></fieldset>
+    <fieldset><legend>Move by {NUDGE} pt</legend>
+      <button type="button" disabled={busy || !size} onClick={() => nudge(-1, 0)}>Move left</button>
+      <button type="button" disabled={busy || !size} onClick={() => nudge(1, 0)}>Move right</button>
+      <button type="button" disabled={busy || !size} onClick={() => nudge(0, -1)}>Move up</button>
+      <button type="button" disabled={busy || !size} onClick={() => nudge(0, 1)}>Move down</button>
+    </fieldset>
+    {error && <p role="alert">{error}</p>}
+    {working && <p role="status">Updating drawing…</p>}
+    <div className={s.actions}><button className={s.delete} disabled={busy} onClick={() => void run(() => pen.remove(drawing), true)}>Delete drawing</button><span /><button disabled={busy} onClick={pen.closeEditor}>Close</button><button className={s.confirm} disabled={busy || !changed} onClick={() => void run(() => pen.restyle(drawing, current), true)}>Apply style</button></div>
+  </dialog>;
+}
