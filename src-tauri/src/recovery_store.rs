@@ -327,11 +327,12 @@ pub(crate) const DAMAGED_RECORD_NOTICE: &str = "This PDF has recovery data for u
 pub(crate) const UNRESTORABLE_RECORD_NOTICE: &str = "This PDF has recovery data for unsaved edits that was made by a newer version of PDF Workstation, and this version can't restore it. Open the PDF in that version to recover those edits. Here the PDF opens for viewing only, and editing is turned off so the recovery data is kept.";
 pub(crate) const STORAGE_BLOCKED_NOTICE: &str = "Recovery data that this version of PDF Workstation can't read is taking up the recovery storage, so edits can't be protected against a crash and are turned off. Open the PDF in the version that made that data, or contact support.";
 
-/// Whether this build can restore a record it decoded. Drawings, shapes and patches to other apps' objects are
-/// restored only once their wiring is merged and ruled (SM7 J6); SM3's S2/S3 narrow this as they land. A record
-/// that fails it is refused whole and kept, never ignored, and may be set aside like an unreadable one (SM7 P3-1).
+/// Whether this build can restore a record it decoded. App drawings are restored since SM3's S2 (P2-7b, SM7 B9);
+/// app shapes and patches to other apps' objects only once their wiring is merged and ruled (SM7 J6; S3 and
+/// 7c-2). A record that fails it is refused whole and kept, never ignored, and may be set aside like an
+/// unreadable one (SM7 P3-1). Taking drawings back out of this needs SM7.
 pub(crate) fn restorable_here(record: &RecoveryRecord) -> bool {
-    !record.edit_state.pages.iter().any(crate::recovery_journal::RecoveryPage::has_v4_content)
+    record.edit_state.pages.iter().all(|page| page.shapes.is_empty() && page.patches.is_empty())
 }
 
 pub(crate) fn unreadable_notice(kind: Unreadable) -> &'static str {
