@@ -94,9 +94,94 @@ pub(crate) async fn discard_recovery(service: State<'_, crate::service::PdfServi
     Ok(RecoveryDiscardReceipt { document_id: id, revision })
 }
 
+/// Joshua 2026-12-06, item 169 e: moves this PDF's unusable crash-recovery data to the quarantine folder, after the
+/// app has asked the user to confirm. Never deletes.
+#[tauri::command]
+pub(crate) async fn set_aside_recovery(service: State<'_, crate::service::PdfService>, id: u64) -> Result<(), String> {
+    service.set_aside_recovery(id).await
+}
+
+/// Joshua 2026-12-06, item 169 f: reveals the quarantine folder in File Explorer, selected inside the recovery folder
+/// so any other data counted against the storage limit is in view too. Reveal only: nothing is created, moved or
+/// deleted, and no process is started by the app (the shell opens the window).
+#[tauri::command]
+pub(crate) async fn show_quarantine_folder(app: tauri::AppHandle) -> Result<(), String> {
+    let root = recovery_root(&crate::data_dirs::app_data_dir(&app).map_err(|_| "The recovery folder is unavailable.")?)?;
+    let target = reveal_target(&root)?;
+    tauri::async_runtime::spawn_blocking(move || reveal_in_explorer(&target)).await.map_err(|error| error.to_string())?
+}
+
+/// The item to select: the quarantine folder when it exists, otherwise the recovery folder itself. A link, junction
+/// or file in either place is refused rather than followed.
+fn reveal_target(root: &Path) -> Result<PathBuf, String> {
+    const REPARSE_POINT: u32 = 0x400;
+    #[cfg(windows)]
+    use std::os::windows::fs::MetadataExt;
+    let plain_directory = |path: &Path| std::fs::symlink_metadata(path).map(|metadata| {
+        #[cfg(windows)]
+        let reparse = metadata.file_attributes() & REPARSE_POINT != 0;
+        #[cfg(not(windows))]
+        let reparse = { let _ = REPARSE_POINT; metadata.file_type().is_symlink() };
+        metadata.is_dir() && !reparse
+    });
+    if !matches!(plain_directory(root), Ok(true)) { return Err("The recovery folder is unsafe, so it was not shown.".into()); }
+    let quarantine = root.join(crate::recovery_store::QUARANTINE_DIR);
+    match plain_directory(&quarantine) {
+        Ok(true) => Ok(quarantine),
+        Ok(false) => Err("The quarantine folder is unsafe, so it was not shown.".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(root.to_path_buf()),
+        Err(_) => Err("The quarantine folder is unavailable.".into()),
+    }
+}
+
+#[cfg(windows)]
+fn reveal_in_explorer(target: &Path) -> Result<(), String> {
+    use windows::{core::HSTRING, Win32::{System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED}, UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems}}};
+    let initialised = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let item = unsafe { ILCreateFromPathW(&HSTRING::from(target.as_os_str())) };
+    let result = if item.is_null() { Err("The quarantine folder could not be shown.".to_owned()) } else {
+        // With no child items, the shell opens the item's parent folder with the item selected.
+        let shown = unsafe { SHOpenFolderAndSelectItems(item, None, 0) };
+        unsafe { ILFree(Some(item)) };
+        shown.map_err(|_| "The quarantine folder could not be shown.".to_owned())
+    };
+    if initialised { unsafe { CoUninitialize() } }
+    result
+}
+
+#[cfg(not(windows))]
+fn reveal_in_explorer(_target: &Path) -> Result<(), String> { Err("Showing folders is only available on Windows.".into()) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The app shows Show quarantine folder next to an error that holds the storage notice, so its copy must be
+    /// the same text as the worker's.
+    #[test]
+    fn frontend_storage_notice_matches_the_worker() {
+        let frontend = include_str!("../../src/recoveryNotices.ts");
+        assert!(frontend.contains(&format!("'{}'", crate::recovery_store::STORAGE_BLOCKED_NOTICE.replace('\'', "\\'"))), "src/recoveryNotices.ts must repeat STORAGE_BLOCKED_NOTICE");
+        for notice in [crate::recovery_store::NEWER_RECORD_NOTICE, crate::recovery_store::DAMAGED_RECORD_NOTICE, crate::recovery_store::UNRESTORABLE_RECORD_NOTICE, crate::recovery_store::STORAGE_BLOCKED_NOTICE] {
+            assert!(!notice.to_ascii_lowercase().contains("contact support"), "{notice}");
+        }
+    }
+
+    #[test]
+    fn reveal_selects_the_quarantine_folder_only_when_it_is_a_plain_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("recovery");
+        assert!(reveal_target(&root).unwrap_err().contains("unsafe"), "a missing recovery folder is not shown");
+        std::fs::create_dir(&root).unwrap();
+        assert_eq!(reveal_target(&root).unwrap(), root, "no quarantine yet: the recovery folder itself");
+        let quarantine = root.join(crate::recovery_store::QUARANTINE_DIR);
+        std::fs::write(&quarantine, b"not a folder").unwrap();
+        assert!(reveal_target(&root).unwrap_err().contains("unsafe"));
+        std::fs::remove_file(&quarantine).unwrap();
+        std::fs::create_dir(&quarantine).unwrap();
+        assert_eq!(reveal_target(&root).unwrap(), quarantine);
+        assert!(quarantine.is_dir() && std::fs::read_dir(&quarantine).unwrap().next().is_none(), "nothing is created or removed");
+    }
 
     #[test]
     fn checkpoint_receipt_is_exact_and_contains_no_storage_identity() {

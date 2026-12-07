@@ -98,7 +98,7 @@ fn restart_child_a_persists_without_close() {
 
     let service = worker(recovery.clone());
     let opened = match begin_open(&service, source_path.clone()).expect("open source") {
-        OpenResult::Opened { document, recovery: None } => document,
+        OpenResult::Opened { document, recovery: None, .. } => document,
         _ => panic!("fresh source unexpectedly offered recovery"),
     };
     let edited = direct(&service, |reply| Request::DurableEdit(
@@ -134,7 +134,7 @@ fn restart_child_b_keeps_and_undoes() {
 
     let service = worker(recovery.clone());
     let (clean, offer) = match begin_open(&service, source_path.clone()).expect("reopen source") {
-        OpenResult::Opened { document, recovery: Some(offer) } => (document, offer),
+        OpenResult::Opened { document, recovery: Some(offer), .. } => (document, offer),
         _ => panic!("fresh worker did not offer active recovery"),
     };
     assert_eq!((clean.revision, clean.dirty, offer.revision, offer.current_page), (0, false, 1, 1));
@@ -172,7 +172,7 @@ fn restart_child_c_observes_tombstone() {
 
     let service = worker(recovery);
     match begin_open(&service, source_path.clone()).expect("open after tombstone") {
-        OpenResult::Opened { document, recovery: None } => assert_eq!((document.revision, document.dirty), (0, false)),
+        OpenResult::Opened { document, recovery: None, .. } => assert_eq!((document.revision, document.dirty), (0, false)),
         _ => panic!("inactive higher-generation recovery was offered"),
     }
     assert_eq!(Sha256::digest(bounded_read(&source_path)), Sha256::digest(source));

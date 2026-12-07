@@ -83,7 +83,10 @@ pub(crate) fn admit_persistent(root: &Path, destination: &Path, candidate_bytes:
         bytes = bytes.checked_add(metadata.len()).ok_or("Recovery storage limit was reached.")?;
         if path == destination { replaced_bytes = Some(metadata.len()); }
     }
-    // Records set aside in `quarantine\` still take space, so they count against the same totals (SM7 J9).
+    // Records set aside in `quarantine\` still take space, so they count against the same totals (SM7 J9, N1;
+    // Joshua 2026-12-06 item 169 f). When they are part of why the store is full, the refusal is the storage
+    // notice, which points the user to that folder.
+    let mut quarantined = 0usize;
     let quarantine = root.join(QUARANTINE_DIR);
     match fs::symlink_metadata(&quarantine) {
         Ok(metadata) if !metadata.is_dir() || metadata.file_attributes() & REPARSE_POINT != 0 => return Err("Recovery quarantine is unsafe.".into()),
@@ -95,15 +98,17 @@ pub(crate) fn admit_persistent(root: &Path, destination: &Path, candidate_bytes:
                 let len = plain_file_len(&path).ok_or("Recovery quarantine is unsafe.")?;
                 records = records.checked_add(1).ok_or("Recovery storage limit was reached.")?;
                 bytes = bytes.checked_add(len).ok_or("Recovery storage limit was reached.")?;
+                quarantined += 1;
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("Recovery quarantine is unavailable.".into()),
     }
-    if records > MAX_PERSISTENT_RECORDS || bytes > MAX_PERSISTENT_BYTES { return Err("Recovery storage limit was reached.".into()); }
+    let full = || -> String { if quarantined > 0 { STORAGE_BLOCKED_NOTICE.into() } else { "Recovery storage limit was reached.".into() } };
+    if records > MAX_PERSISTENT_RECORDS || bytes > MAX_PERSISTENT_BYTES { return Err(full()); }
     let projected_records = records.checked_add(usize::from(replaced_bytes.is_none())).ok_or("Recovery storage limit was reached.")?;
     let projected_bytes = bytes.checked_sub(replaced_bytes.unwrap_or(0)).and_then(|value| value.checked_add(candidate_bytes)).ok_or("Recovery storage limit was reached.")?;
-    if projected_records > MAX_PERSISTENT_RECORDS || projected_bytes > MAX_PERSISTENT_BYTES { return Err("Recovery storage limit was reached.".into()); }
+    if projected_records > MAX_PERSISTENT_RECORDS || projected_bytes > MAX_PERSISTENT_BYTES { return Err(full()); }
     Ok(())
 }
 
@@ -320,12 +325,16 @@ pub(crate) enum Unreadable { Newer, Damaged, Unrestorable }
 #[derive(Debug)]
 pub(crate) enum StoredRecovery { Missing, Readable(RecoveryRecord), Unreadable(Unreadable) }
 
-// PLACEHOLDER wording, for Joshua (queue item 169 and SM7's flagged item 1). The behaviour is the safe default:
-// the PDF opens for viewing only, with no recovery offer, and every edit is refused until the record is resolved.
-pub(crate) const NEWER_RECORD_NOTICE: &str = "This PDF has recovery data for unsaved edits that was made by a newer version of PDF Workstation. Open it in that version to recover those edits. Here the PDF opens for viewing only, and editing is turned off so the recovery data is kept.";
-pub(crate) const DAMAGED_RECORD_NOTICE: &str = "This PDF has recovery data for unsaved edits that can't be read. The PDF opens for viewing only, and editing is turned off so the recovery data is kept.";
-pub(crate) const UNRESTORABLE_RECORD_NOTICE: &str = "This PDF has recovery data for unsaved edits that was made by a newer version of PDF Workstation, and this version can't restore it. Open the PDF in that version to recover those edits. Here the PDF opens for viewing only, and editing is turned off so the recovery data is kept.";
-pub(crate) const STORAGE_BLOCKED_NOTICE: &str = "Recovery data that this version of PDF Workstation can't read is taking up the recovery storage, so edits can't be protected against a crash and are turned off. Open the PDF in the version that made that data, or contact support.";
+// Wording from Joshua's ruling of 2026-12-06 (item 169 g), made true to the behaviour (see docs/changelog.md).
+// `src/recoveryNotices.ts` repeats the storage notice so the app can offer Show quarantine folder; a unit test
+// keeps the two equal. The PDF opens for viewing only, with no recovery offer, and every edit is refused until
+// the user sets the data aside.
+pub(crate) const NEWER_RECORD_NOTICE: &str = "This PDF has crash-recovery data from a newer version of PDF Workstation, so it's open for viewing only. To recover those edits, open the PDF in the newer version. To keep editing here instead, choose Set aside: the data is moved to the quarantine folder, not deleted.";
+pub(crate) const DAMAGED_RECORD_NOTICE: &str = "This PDF's crash-recovery data can't be used by this version, so it's open for viewing only. Choose Set aside to move the data to the quarantine folder (it isn't deleted) and keep editing.";
+/// The refusal when this build is asked to restore, or to replace, crash-recovery data it cannot restore. Open
+/// treats such data like damaged data (`DAMAGED_RECORD_NOTICE`); this is for the explicit restore and the store.
+pub(crate) const UNRESTORABLE_RECORD_NOTICE: &str = "This PDF's crash-recovery data can't be restored by this version, so nothing was restored or changed. The data was kept.";
+pub(crate) const STORAGE_BLOCKED_NOTICE: &str = "Crash recovery is paused because the recovery folder holds data this version can't use, and data set aside in the quarantine folder still counts toward its storage limit. Until that data is removed, edits that need crash recovery are refused. Choose Show quarantine folder to review the recovery folder and remove what you no longer need.";
 
 /// Whether this build can restore a record it decoded. Drawings, shapes and patches to other apps' objects are
 /// restored only once their wiring is merged and ruled (SM7 J6); SM3's S2/S3 narrow this as they land. A record
@@ -335,7 +344,7 @@ pub(crate) fn restorable_here(record: &RecoveryRecord) -> bool {
 }
 
 pub(crate) fn unreadable_notice(kind: Unreadable) -> &'static str {
-    match kind { Unreadable::Newer => NEWER_RECORD_NOTICE, Unreadable::Damaged => DAMAGED_RECORD_NOTICE, Unreadable::Unrestorable => UNRESTORABLE_RECORD_NOTICE }
+    match kind { Unreadable::Newer => NEWER_RECORD_NOTICE, Unreadable::Damaged => DAMAGED_RECORD_NOTICE, Unreadable::Unrestorable => DAMAGED_RECORD_NOTICE }
 }
 
 fn classify_prefix(prefix: &[u8]) -> Unreadable {
@@ -371,14 +380,13 @@ pub(crate) fn read_recovery_classified(root: &Path, source: SourceIdentity) -> R
     })
 }
 
-/// SEAM, not wired to any command or UI: sets an unreadable record, or a readable one this build cannot restore
-/// (`restorable_here`, SM7 P3-1 on `38ad467`), aside so the PDF can be edited again. It waits
-/// on Joshua's ruling (queue item 169) on whether the user may do this. Under the writer locks, it moves the record
+/// Sets an unreadable record, or a readable one this build cannot restore (`restorable_here`, SM7 P3-1), aside so
+/// the PDF can be edited again. The user chooses it, after a confirmation (Joshua 2026-12-06, item 169 e), through
+/// the `set_aside_recovery` command. Under the writer locks, it moves the record
 /// with `MoveFileExW(WRITE_THROUGH)` and no replace into `quarantine\`, under the record's own name plus a counter
 /// chosen by the app, never anything from the record's contents. It never deletes. A missing record, or a readable
 /// one this build can restore, is refused; so is a record that is not a plain file. On any failure the record stays
 /// where it was (SM7 J11).
-#[allow(dead_code, reason = "S0 seam: wired once Joshua rules on setting aside unreadable recovery data (queue item 169)")]
 pub(crate) fn set_aside_unreadable(root: &Path, source: SourceIdentity) -> Result<PathBuf, String> {
     let _guard = writer().lock().map_err(|_| "Recovery writer is unavailable.")?;
     ensure_plain_directory(root)?;
