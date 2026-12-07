@@ -1,4 +1,4 @@
-import type { Annotation, DocumentAnnotations, ViewOnlyAnnotation } from './bridge';
+import type { Annotation, DocumentAnnotations, Drawing, ViewOnlyAnnotation } from './bridge';
 import type { DocumentInfo } from './model';
 import s from './CommentsPanel.module.css';
 
@@ -17,12 +17,13 @@ function ViewOnlyList({ items, truncated }: { items: ViewOnlyAnnotation[]; trunc
   </>;
 }
 
-export default function CommentsPanel({ document, page, annotations, error, selectedId, onAddComment, onAddHighlight, onSelect, close }: { document: DocumentInfo; page: number; annotations: DocumentAnnotations | null; error: string; selectedId: string | null; onAddComment: () => void; onAddHighlight: () => void; onSelect: (annotation: Annotation) => void; close: () => void }) {
+export default function CommentsPanel({ document, page, annotations, error, selectedId, onAddComment, onAddHighlight, onSelect, onSelectDrawing, close }: { document: DocumentInfo; page: number; annotations: DocumentAnnotations | null; error: string; selectedId: string | null; onAddComment: () => void; onAddHighlight: () => void; onSelect: (annotation: Annotation) => void; onSelectDrawing?: (drawing: Drawing) => void; close: () => void }) {
   return <aside className={s.panel} aria-label="Comments">
     <div className={s.heading}><h2>Comments</h2><button aria-label="Close comments" onClick={close}>×</button></div>
     {error ? <p role="alert">{error}</p> : !annotations ? <p role="status">Loading comments…</p> : annotations.status === 'unsupported' ? <><p role="status">Commenting is unavailable. {annotations.reason || 'This PDF has annotations or structure this build does not change.'}</p><ViewOnlyList items={annotations.viewOnly ?? []} truncated={annotations.viewOnlyTruncated ?? 0} /></> : <>
       <button className={s.add} onClick={onAddComment}>Add comment on page {page + 1}</button><button className={s.add} onClick={onAddHighlight}>Add area highlight on page {page + 1}</button>
       {!annotations.annotations.length ? <p>{annotations.viewOnly?.length ? 'No comments or highlights of your own yet.' : 'No comments or highlights yet.'}</p> : <div className={s.notes}>{annotations.annotations.map(annotation => <button key={annotation.id} className={annotation.id === selectedId ? s.selected : ''} onClick={() => onSelect(annotation)}><strong>{annotation.kind === 'note' ? 'Comment' : 'Highlight'} · Page {annotation.page + 1}</strong><span>{annotation.rect ? annotation.contents || 'No description' : `${annotation.contents || 'No description'} (hidden by the current crop)`}</span></button>)}</div>}
+      {onSelectDrawing && annotations.drawings?.length ? <div className={s.notes} role="group" aria-label="Drawings">{annotations.drawings.map(drawing => <button key={drawing.id} className={drawing.id === selectedId ? s.selected : ''} onClick={() => onSelectDrawing(drawing)}><strong>Drawing · Page {drawing.page + 1}</strong><span>{drawing.rect ? 'Pen drawing' : 'Pen drawing (hidden by the current crop)'}</span></button>)}</div> : null}
       <ViewOnlyList items={annotations.viewOnly ?? []} truncated={annotations.viewOnlyTruncated ?? 0} />
     </>}
   </aside>;
