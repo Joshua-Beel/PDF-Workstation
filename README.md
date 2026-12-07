@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Recovery storage: the notice now says "Until enough of that data is removed", and Show quarantine folder also appears beside the generic storage-limit message (Joshua 2026-12-07; SM5, source build).
 - Pen review fixes: Ctrl+Z and toolbar Undo take back a held stroke; D/H stay out of text fields; D ignored in Organize; scroll-safe strokes (SM3, P2-7b UI).
 - Pen frontend, part 2: Draw tool (D); strokes drawn without leaving it become one drawing; red, 1 pt, 100%, palette and custom colour; move, restyle, delete (SM3, P2-7b UI).
 - Pen frontend, part 1: bridge types and calls for the four drawing commands, and the drawing list now reports each drawing's colour, width and opacity (SM3, P2-7b UI).

@@ -41,6 +41,7 @@ import { DrawingEditor, PenOptions, usePenTool } from './PenTool';
 import RecoveryOfferDialog from './RecoveryOfferDialog';
 import RecoveryBlockedBanner from './RecoveryBlockedBanner';
 import { showsQuarantineFolder } from './recoveryNotices';
+import { withoutBlocked } from './recoveryBlocked';
 import type { TextHighlightSelection, TextHighlightSelectionSource } from './textHighlightSelection';
 import { appendRedaction, type RedactionDraft } from './redaction';
 import { readPreferences, savePreferences, type FitMode } from './preferences';
@@ -348,9 +349,9 @@ export default function App() {
     if (busy) return;
     setBusy(true); setError(''); setNotice('');
     try {
-      const unblocked = new Set(await setAsideRecovery(id));
+      const unblocked = await setAsideRecovery(id);
       if (!mounted.current) return;
-      setRecoveryBlockedDocs(current => Object.fromEntries(Object.entries(current).filter(([key]) => !unblocked.has(Number(key)))));
+      setRecoveryBlockedDocs(current => withoutBlocked(current, unblocked));
       setNotice('The crash-recovery data was moved to the quarantine folder. It was not deleted.');
     } catch (reason) { if (mounted.current) setError(String(reason)); }
     finally { if (mounted.current) setBusy(false); }
@@ -362,6 +363,7 @@ export default function App() {
     try {
       await closeDocument(id);
       readingPages.current.delete(id); setDocuments(list => list.filter(document => document.id !== id));
+      setRecoveryBlockedDocs(current => withoutBlocked(current, [id]));
       setRecoveryLocked(current => { const next = new Set(current); next.delete(id); return next; });
       if (latest.current.active === id) { setActive(null); setView('home'); }
       setRecoveryOffer(current => current?.document.id === id ? null : current);
@@ -385,7 +387,7 @@ export default function App() {
         if (receipt.documentId !== current.id || receipt.revision !== current.revision) throw new Error('Recovery discard acknowledgement did not match this document revision.');
       }
       await closeDocument(id); readingPages.current.delete(id); setDocuments(list => list.filter(d => d.id !== id));
-      setRecoveryBlockedDocs(current => { if (!(id in current)) return current; const next = { ...current }; delete next[id]; return next; });
+      setRecoveryBlockedDocs(current => withoutBlocked(current, [id]));
       if (locked) {
         setRecoveryLocked(current => { const next = new Set(current); next.delete(id); return next; });
         setRecoveryOffer(current => current?.document.id === id ? null : current);

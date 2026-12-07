@@ -300,6 +300,21 @@ fn one_oversized_unreadable_record_fails_every_documents_journaling_closed() {
     assert_eq!(fs::read(&other).unwrap(), b"SMACREC\0\x09\x00 damaged");
 }
 
+/// Joshua 2026-12-07: unreadable records that fill the store with nothing set aside get the generic limit message
+/// (the app offers Show quarantine folder beside it), and journaling stays refused until room is made.
+#[test]
+fn unreadable_records_filling_the_store_with_empty_quarantine_refuse_with_the_limit_message() {
+    let root = fresh_root("unreadable-full");
+    for index in 0..MAX_PERSISTENT_RECORDS { fs::write(owned_record_path(&root, index), b"SMACREC\0\x09\x00 damaged").unwrap(); }
+    assert!(!root.join(QUARANTINE_DIR).exists());
+    assert_eq!(write_recovery(&root, &record(1, 1)).unwrap_err(), STORAGE_LIMIT_MESSAGE);
+    assert_eq!(STORAGE_LIMIT_MESSAGE, "Recovery storage limit was reached.");
+    assert!(!record_path(&root).exists(), "nothing was journaled");
+    assert_eq!(fs::read(owned_record_path(&root, 0)).unwrap(), b"SMACREC\0\x09\x00 damaged", "unreadable records are untouched");
+    fs::remove_file(owned_record_path(&root, 0)).unwrap();
+    write_recovery(&root, &record(1, 1)).unwrap();
+}
+
 #[test]
 fn quarantined_records_count_against_the_store_and_must_be_plain_files() {
     let root = fresh_root("quarantine-walk");

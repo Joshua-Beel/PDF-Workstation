@@ -1,4 +1,4 @@
-export const RECOVERY_STORAGE_BLOCKED_NOTICE = 'Crash recovery is paused because the recovery folder holds data this version can\'t use, and data set aside in the quarantine folder still counts toward its storage limit. Until that data is removed, edits that need crash recovery are refused. Choose Show quarantine folder to review the recovery folder and remove what you no longer need.';
+export const RECOVERY_STORAGE_BLOCKED_NOTICE = 'Crash recovery is paused because the recovery folder holds data this version can\'t use, and data set aside in the quarantine folder still counts toward its storage limit. Until enough of that data is removed, edits that need crash recovery are refused. Choose Show quarantine folder to review the recovery folder and remove what you no longer need.';
 
 export const SET_ASIDE_CONFIRMATION = {
   title: 'Set aside crash-recovery data?',
@@ -6,4 +6,6 @@ export const SET_ASIDE_CONFIRMATION = {
   confirmLabel: 'Set aside',
 };
 
-export const showsQuarantineFolder = (message: string) => message.includes(RECOVERY_STORAGE_BLOCKED_NOTICE);
+export const RECOVERY_STORAGE_LIMIT_MESSAGE = 'Recovery storage limit was reached.';
+
+export const showsQuarantineFolder = (message: string) => message.includes(RECOVERY_STORAGE_BLOCKED_NOTICE) || message.includes(RECOVERY_STORAGE_LIMIT_MESSAGE);
