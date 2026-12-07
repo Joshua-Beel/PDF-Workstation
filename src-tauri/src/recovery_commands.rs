@@ -95,9 +95,9 @@ pub(crate) async fn discard_recovery(service: State<'_, crate::service::PdfServi
 }
 
 /// Joshua 2026-12-06, item 169 e: moves this PDF's unusable crash-recovery data to the quarantine folder, after the
-/// app has asked the user to confirm. Never deletes.
+/// app has asked the user to confirm. Never deletes. Returns the ids of every open tab it unblocked.
 #[tauri::command]
-pub(crate) async fn set_aside_recovery(service: State<'_, crate::service::PdfService>, id: u64) -> Result<(), String> {
+pub(crate) async fn set_aside_recovery(service: State<'_, crate::service::PdfService>, id: u64) -> Result<Vec<u64>, String> {
     service.set_aside_recovery(id).await
 }
 

@@ -21,7 +21,7 @@ export type RecoveryDiscardReceipt = { documentId: number; revision: number };
 export type RecoveryRestoreResult = { document: DocumentInfo; currentPage: number };
 export const checkpointRecovery = (id: number, revision: number, currentPage: number) => invoke<RecoveryCheckpointReceipt>('checkpoint_recovery', { id, revision, currentPage });
 export const discardRecovery = (id: number, revision: number) => invoke<RecoveryDiscardReceipt>('discard_recovery', { id, revision });
-export const setAsideRecovery = (id: number) => invoke<null>('set_aside_recovery', { id });
+export const setAsideRecovery = (id: number) => invoke<number[]>('set_aside_recovery', { id });
 export const showQuarantineFolder = () => invoke<null>('show_quarantine_folder');
 export const restoreRecovery = () => invoke<RecoveryRestoreResult | null>('restore_recovery');
 export const keepRecoveredEdits = (id: number, revision: number) => invoke<RecoveryRestoreResult>('keep_recovered_edits', { id, revision });

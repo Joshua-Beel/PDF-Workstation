@@ -132,7 +132,7 @@ enum Request {
     KeepRecoveredEdits(u64, u64, Reply<RecoveredDocument>),
     OpenOriginal(u64, u64, Reply<DocumentInfo>),
     DiscardRecovery(u64, u64, Reply<()>),
-    SetAsideRecovery(u64, Reply<()>),
+    SetAsideRecovery(u64, Reply<Vec<u64>>),
     BeginOpen(PathBuf, Reply<ReplyLease<OpenResult>>),
     Unlock(u64, String, Reply<ReplyLease<OpenResult>>),
     OwnerUnlock(u64, u64, String, Reply<()>),
@@ -934,8 +934,16 @@ impl PdfService {
                             let source = recovery_source_identity(&session.source)?;
                             crate::recovery_store::set_aside_unreadable(root, source)?;
                             recovery_floors.remove(&source);
-                            recovery_blocked.retain(|other, _| sessions.get(other).is_some_and(|(session, _)| recovery_source_identity(&session.source).ok() != Some(source)));
-                            Ok(())
+                            // SM0 P3 (1): the reply names every tab unblocked here, so the app clears banners by id.
+                            let mut unblocked = Vec::new();
+                            recovery_blocked.retain(|other, _| {
+                                let Some((session, _)) = sessions.get(other) else { return false };
+                                if recovery_source_identity(&session.source).ok() != Some(source) { return true; }
+                                unblocked.push(*other);
+                                false
+                            });
+                            unblocked.sort_unstable();
+                            Ok(unblocked)
                         })();
                         let _ = reply.send(result);
                     }
@@ -1622,7 +1630,7 @@ impl PdfService {
     pub async fn open_original(&self, id: u64, revision: u64) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::OpenOriginal(id, revision, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
-    pub async fn set_aside_recovery(&self, id: u64) -> Result<(), String> {
+    pub async fn set_aside_recovery(&self, id: u64) -> Result<Vec<u64>, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::SetAsideRecovery(id, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     pub async fn discard_recovery(&self, id: u64, revision: u64) -> Result<(), String> {
@@ -6135,7 +6143,7 @@ mod tests {
         std::fs::write(&record_path,&damaged).unwrap();
         let open_blocked=||match call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept(){OpenResult::Opened{document,recovery:None,blocked:Some(_)}=>document,_=>panic!("blocked open")};
         let (first,second)=(open_blocked(),open_blocked());
-        call(&service,|reply|Request::SetAsideRecovery(first.id,reply)).unwrap();
+        assert_eq!(call(&service,|reply|Request::SetAsideRecovery(first.id,reply)).unwrap(),{let mut ids=vec![first.id,second.id];ids.sort_unstable();ids},"the reply names exactly the tabs it unblocked");
         assert!(!record_path.exists());
         let quarantined=recovery.join(crate::recovery_store::QUARANTINE_DIR).join(format!("{}.1",record_path.file_name().unwrap().to_str().unwrap()));
         assert_eq!(std::fs::read(&quarantined).unwrap(),damaged);
@@ -6237,7 +6245,7 @@ mod tests {
         assert_eq!(call(&service,|reply|Request::ResetCrops(clean.id,vec![0],0,reply)).err().unwrap(),crate::recovery_store::DAMAGED_RECORD_NOTICE);
         assert_eq!(std::fs::read(&path).unwrap(),before,"{label}");
         // Set aside: the unrestorable record moves to quarantine unchanged and editing works again.
-        call(&service,|reply|Request::SetAsideRecovery(clean.id,reply)).unwrap();
+        assert_eq!(call(&service,|reply|Request::SetAsideRecovery(clean.id,reply)).unwrap(),vec![clean.id]);
         assert!(!path.exists());
         assert_eq!(std::fs::read(recovery.join(crate::recovery_store::QUARANTINE_DIR).join(format!("{}.1",path.file_name().unwrap().to_str().unwrap()))).unwrap(),before);
         let edited=call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).unwrap();
@@ -6715,6 +6723,7 @@ mod tests {
         assert!(max_difference <= 128, "quality-90 JPEG maximum channel difference was {max_difference}");
         assert_ne!(jpeg_rgb, rgb, "JPEG output must remain explicitly lossy");
         let jpeg_probe = root.join("../target/page-image-probe/current-edited-highlight-q90-72dpi.jpg");
+        std::fs::create_dir_all(jpeg_probe.parent().unwrap()).unwrap();
         if !jpeg_probe.exists() { std::fs::copy(&jpeg_output, &jpeg_probe).unwrap(); }
         println!("PAGE_IMAGE_JPEG_PROBE path={} format=jpeg quality=90 density=72dpi dimensions={}x{} encoded_bytes={} mean_channel_difference_milli={} max_channel_difference={}", jpeg_probe.display(), jpeg_receipt.width, jpeg_receipt.height, jpeg_bytes.len(), mean_difference_milli, max_difference);
         assert_eq!(call(&service, |reply| Request::Render(info.id, 0, 173, reply)).unwrap(), preview);

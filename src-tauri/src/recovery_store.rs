@@ -104,6 +104,9 @@ pub(crate) fn admit_persistent(root: &Path, destination: &Path, candidate_bytes:
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("Recovery quarantine is unavailable.".into()),
     }
+    // Known limit (SM0 P3 4, 2026-12-06): with quarantine empty, the store full of records this build cannot read
+    // still gets the generic refusal, with no Show quarantine folder. The storage notice would name set-aside data
+    // that is not there, and telling unreadable records from readable ones would mean decoding each one here.
     let full = || -> String { if quarantined > 0 { STORAGE_BLOCKED_NOTICE.into() } else { "Recovery storage limit was reached.".into() } };
     if records > MAX_PERSISTENT_RECORDS || bytes > MAX_PERSISTENT_BYTES { return Err(full()); }
     let projected_records = records.checked_add(usize::from(replaced_bytes.is_none())).ok_or("Recovery storage limit was reached.")?;
