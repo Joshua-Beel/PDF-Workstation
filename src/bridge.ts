@@ -7,7 +7,8 @@ import type { DocumentPageLabels } from './pageLabels';
 export const native = isTauri();
 export type RecoveryOffer = { revision: number; currentPage: number };
 export type PasswordChallenge = { status: 'password_required'; request_id: number; name: string; incorrect: boolean };
-export type OpenResult = { status: 'opened'; document: DocumentInfo; recovery?: RecoveryOffer | null } | PasswordChallenge;
+export type RecoveryBlocked = { kind: 'newer' | 'damaged' | 'unrestorable'; notice: string };
+export type OpenResult = { status: 'opened'; document: DocumentInfo; recovery?: RecoveryOffer | null; blocked?: RecoveryBlocked | null } | PasswordChallenge;
 export async function openDocument(example = false): Promise<OpenResult | null> {
   if (!native) throw new Error('Open the Windows desktop application to load a PDF. This browser view previews the workspace only.');
   return example ? { status: 'opened', document: await invoke<DocumentInfo>('open_example') } : invoke<OpenResult | null>('open_document');
@@ -20,6 +21,8 @@ export type RecoveryDiscardReceipt = { documentId: number; revision: number };
 export type RecoveryRestoreResult = { document: DocumentInfo; currentPage: number };
 export const checkpointRecovery = (id: number, revision: number, currentPage: number) => invoke<RecoveryCheckpointReceipt>('checkpoint_recovery', { id, revision, currentPage });
 export const discardRecovery = (id: number, revision: number) => invoke<RecoveryDiscardReceipt>('discard_recovery', { id, revision });
+export const setAsideRecovery = (id: number) => invoke<null>('set_aside_recovery', { id });
+export const showQuarantineFolder = () => invoke<null>('show_quarantine_folder');
 export const restoreRecovery = () => invoke<RecoveryRestoreResult | null>('restore_recovery');
 export const keepRecoveredEdits = (id: number, revision: number) => invoke<RecoveryRestoreResult>('keep_recovered_edits', { id, revision });
 export const openOriginal = (id: number, revision: number) => invoke<DocumentInfo>('open_original', { id, revision });

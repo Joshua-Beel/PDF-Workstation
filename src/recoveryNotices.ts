@@ -1,0 +1,9 @@
+export const RECOVERY_STORAGE_BLOCKED_NOTICE = 'Crash recovery is paused because the recovery folder holds data this version can\'t use, and data set aside in the quarantine folder still counts toward its storage limit. Until that data is removed, edits that need crash recovery are refused. Choose Show quarantine folder to review the recovery folder and remove what you no longer need.';
+
+export const SET_ASIDE_CONFIRMATION = {
+  title: 'Set aside crash-recovery data?',
+  message: 'The data for this PDF moves to the quarantine folder inside the recovery folder. It is not deleted, and it keeps counting toward the recovery storage limit until you remove it yourself. PDF Workstation will no longer offer those edits for this PDF. Editing here starts again from the PDF as it is now.',
+  confirmLabel: 'Set aside',
+};
+
+export const showsQuarantineFolder = (message: string) => message.includes(RECOVERY_STORAGE_BLOCKED_NOTICE);

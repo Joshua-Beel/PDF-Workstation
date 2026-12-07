@@ -54,7 +54,7 @@ const STALE_SPLIT: &str = "Document changed. Start splitting again.";
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum OpenResult {
-    Opened { document: DocumentInfo, recovery: Option<RecoveryOffer> },
+    Opened { document: DocumentInfo, recovery: Option<RecoveryOffer>, blocked: Option<RecoveryBlocked> },
     PasswordRequired { request_id: u64, name: String, incorrect: bool },
 }
 pub struct PrintSnapshotInfo { pub token: u64, pub pages: usize, pub name: String, cleanup: RequestSender }
@@ -132,6 +132,7 @@ enum Request {
     KeepRecoveredEdits(u64, u64, Reply<RecoveredDocument>),
     OpenOriginal(u64, u64, Reply<DocumentInfo>),
     DiscardRecovery(u64, u64, Reply<()>),
+    SetAsideRecovery(u64, Reply<()>),
     BeginOpen(PathBuf, Reply<ReplyLease<OpenResult>>),
     Unlock(u64, String, Reply<ReplyLease<OpenResult>>),
     OwnerUnlock(u64, u64, String, Reply<()>),
@@ -734,7 +735,7 @@ impl PdfService {
                             let offer = recovery.as_ref().map(|record| RecoveryOffer { revision: record.revision, current_page: record.current_page });
                             if let Some(record) = recovery { recovery_offers.insert(id, record); }
                             if let Some(kind) = blocked { recovery_blocked.insert(id, kind); }
-                            Ok(OpenResult::Opened { document: info, recovery: offer })
+                            Ok(OpenResult::Opened { document: info, recovery: offer, blocked: blocked.map(RecoveryBlocked::from) })
                         })();
                         if !matches!(&result, Ok(OpenResult::PasswordRequired { .. })) { pending.remove(&request_id); }
                         let result = result.map(|value| {
@@ -915,6 +916,25 @@ impl PdfService {
                             accept_recovery_record(&mut recovery_floors, &tombstone)?;
                             recovery_heads.remove(&id);
                             recovery_offers.retain(|_, offer| offer.source != source);
+                            Ok(())
+                        })();
+                        let _ = reply.send(result);
+                    }
+                    Request::SetAsideRecovery(id, reply) => {
+                        if reply.is_closed() { continue; }
+                        // Joshua 2026-12-06, item 169 e: the user may set unusable crash-recovery data aside, after a
+                        // confirmation in the app, and keep editing. The record moves to `quarantine\` and is never
+                        // deleted; every open tab of the same PDF is unblocked with it. The in-memory floor for that
+                        // record is dropped too: this worker moved it out under the writer locks, so the next journal
+                        // for the PDF starts fresh at generation 1, as for a PDF that never had one.
+                        let result = (|| {
+                            let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
+                            if !recovery_blocked.contains_key(&id) { return Err("This PDF has no crash-recovery data to set aside.".into()); }
+                            let root = recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
+                            let source = recovery_source_identity(&session.source)?;
+                            crate::recovery_store::set_aside_unreadable(root, source)?;
+                            recovery_floors.remove(&source);
+                            recovery_blocked.retain(|other, _| sessions.get(other).is_some_and(|(session, _)| recovery_source_identity(&session.source).ok() != Some(source)));
                             Ok(())
                         })();
                         let _ = reply.send(result);
@@ -1590,6 +1610,9 @@ impl PdfService {
     pub async fn open_original(&self, id: u64, revision: u64) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::OpenOriginal(id, revision, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
+    pub async fn set_aside_recovery(&self, id: u64) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::SetAsideRecovery(id, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
     pub async fn discard_recovery(&self, id: u64, revision: u64) -> Result<(), String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::DiscardRecovery(id, revision, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
@@ -1934,6 +1957,16 @@ fn checked_ocr_request(
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryOffer { revision: u64, current_page: u32 }
+/// Why a PDF opened view-only (S0): the kind, and the notice the app shows with its Set aside action.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct RecoveryBlocked { kind: &'static str, notice: &'static str }
+impl From<crate::recovery_store::Unreadable> for RecoveryBlocked {
+    fn from(kind: crate::recovery_store::Unreadable) -> Self {
+        use crate::recovery_store::Unreadable;
+        let name = match kind { Unreadable::Newer => "newer", Unreadable::Damaged => "damaged", Unreadable::Unrestorable => "unrestorable" };
+        Self { kind: name, notice: crate::recovery_store::unreadable_notice(kind) }
+    }
+}
 fn recovery_source_identity(bytes: &[u8]) -> Result<crate::recovery_journal::SourceIdentity, String> {
     let bytes_count = u64::try_from(bytes.len()).map_err(|_| "Recovery source is too large.")?;
     if bytes_count == 0 { return Err("Recovery source is empty.".into()); }
@@ -6017,7 +6050,7 @@ mod tests {
     fn explicit_discard_is_idempotent_and_resolves_post_publish_lock() {
         let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");let source=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();std::fs::write(&source_path,&source).unwrap();
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let edited=call(&service,|reply|Request::DurableEdit(opened.id,PageEdit::Rotate{pages:vec![0],clockwise:true},0,reply)).unwrap();call(&service,|reply|Request::DiscardRecovery(edited.id,edited.revision,reply)).unwrap();let identity=recovery_source_identity(&source).unwrap();let tombstone=crate::recovery_store::read_recovery(&recovery,identity,None,0).unwrap().unwrap();assert!(!tombstone.active&&tombstone.generation==2);std::fs::write(&source_path,b"changed").unwrap();call(&service,|reply|Request::DiscardRecovery(edited.id,edited.revision,reply)).unwrap();std::fs::write(&source_path,&source).unwrap();
-        let renewed=call(&service,|reply|Request::DurableEdit(edited.id,PageEdit::Rotate{pages:vec![0],clockwise:true},0,reply)).unwrap();let active=crate::recovery_store::read_recovery(&recovery,identity,None,renewed.revision).unwrap().unwrap();assert!(active.active&&active.generation==3);assert!(call(&service,|reply|Request::DiscardRecovery(renewed.id,edited.revision,reply)).is_err());crate::recovery_store::fail_next_verification_after_publish();let error=call(&service,|reply|Request::DurableEdit(renewed.id,PageEdit::Rotate{pages:vec![0],clockwise:true},0,reply)).err().unwrap();assert!(error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED));assert!(call(&service,|reply|Request::DurableEdit(renewed.id,PageEdit::Rotate{pages:vec![0],clockwise:true},0,reply)).err().unwrap().starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED));call(&service,|reply|Request::Close(renewed.id,reply)).unwrap();let reopened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match reopened{OpenResult::Opened{document,recovery:Some(_)}=>document,_=>panic!("committed edit must be offered after locked close")};let kept=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).unwrap();let requested=kept.document.revision;crate::recovery_store::fail_next_verification_after_publish();let error=call(&service,|reply|Request::DurableEdit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},0,reply)).err().unwrap();assert!(error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED));call(&service,|reply|Request::DiscardRecovery(clean.id,requested,reply)).expect("locked discard");call(&service,|reply|Request::DiscardRecovery(clean.id,requested,reply)).expect("idempotent locked discard");let inactive=crate::recovery_store::read_recovery(&recovery,identity,None,0).unwrap().unwrap();assert!(!inactive.active&&inactive.generation==5);assert_eq!(std::fs::read(&source_path).unwrap(),source);call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
+        let renewed=call(&service,|reply|Request::DurableEdit(edited.id,PageEdit::Rotate{pages:vec![0],clockwise:true},0,reply)).unwrap();let active=crate::recovery_store::read_recovery(&recovery,identity,None,renewed.revision).unwrap().unwrap();assert!(active.active&&active.generation==3);assert!(call(&service,|reply|Request::DiscardRecovery(renewed.id,edited.revision,reply)).is_err());crate::recovery_store::fail_next_verification_after_publish();let error=call(&service,|reply|Request::DurableEdit(renewed.id,PageEdit::Rotate{pages:vec![0],clockwise:true},0,reply)).err().unwrap();assert!(error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED));assert!(call(&service,|reply|Request::DurableEdit(renewed.id,PageEdit::Rotate{pages:vec![0],clockwise:true},0,reply)).err().unwrap().starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED));call(&service,|reply|Request::Close(renewed.id,reply)).unwrap();let reopened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match reopened{OpenResult::Opened{document,recovery:Some(_),..}=>document,_=>panic!("committed edit must be offered after locked close")};let kept=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).unwrap();let requested=kept.document.revision;crate::recovery_store::fail_next_verification_after_publish();let error=call(&service,|reply|Request::DurableEdit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},0,reply)).err().unwrap();assert!(error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED));call(&service,|reply|Request::DiscardRecovery(clean.id,requested,reply)).expect("locked discard");call(&service,|reply|Request::DiscardRecovery(clean.id,requested,reply)).expect("idempotent locked discard");let inactive=crate::recovery_store::read_recovery(&recovery,identity,None,0).unwrap().unwrap();assert!(!inactive.active&&inactive.generation==5);assert_eq!(std::fs::read(&source_path).unwrap(),source);call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
     }
 
     #[test]
@@ -6025,9 +6058,9 @@ mod tests {
     fn normal_open_offers_active_recovery_and_explicit_choices_are_monotonic() {
         let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");std::fs::copy(manifest.join("resources/welcome.pdf"),&source_path).unwrap();let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
         let first=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let shadow=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let edited=call(&service,|reply|Request::Edit(first.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).unwrap();assert!(call(&service,|reply|Request::Edit(shadow.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).is_err());call(&service,|reply|Request::Close(edited.id,reply)).unwrap();assert!(call(&service,|reply|Request::Edit(shadow.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).is_err());
-        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let (clean,offer)=match opened{OpenResult::Opened{document,recovery}=>(document,recovery.unwrap()),_=>panic!("ordinary source must open")};assert_eq!(clean.revision,0);assert_eq!(offer.revision,edited.revision);
+        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let (clean,offer)=match opened{OpenResult::Opened{document,recovery,..}=>(document,recovery.unwrap()),_=>panic!("ordinary source must open")};assert_eq!(clean.revision,0);assert_eq!(offer.revision,edited.revision);
         let kept=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).unwrap();assert!(kept.document.dirty);assert_eq!(kept.document.revision,edited.revision);call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
-        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_)}=>document,_=>panic!("active recovery must be offered")};let original=call(&service,|reply|Request::OpenOriginal(clean.id,clean.revision,reply)).unwrap();assert!(!original.dirty);let identity=recovery_source_identity(&std::fs::read(source_path).unwrap()).unwrap();let record=crate::recovery_store::read_recovery(&recovery,identity,None,0).unwrap().unwrap();assert!(!record.active);assert_eq!(record.generation,2);assert!(call(&service,|reply|Request::OpenOriginal(clean.id,clean.revision,reply)).is_err());
+        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_),..}=>document,_=>panic!("active recovery must be offered")};let original=call(&service,|reply|Request::OpenOriginal(clean.id,clean.revision,reply)).unwrap();assert!(!original.dirty);let identity=recovery_source_identity(&std::fs::read(source_path).unwrap()).unwrap();let record=crate::recovery_store::read_recovery(&recovery,identity,None,0).unwrap().unwrap();assert!(!record.active);assert_eq!(record.generation,2);assert!(call(&service,|reply|Request::OpenOriginal(clean.id,clean.revision,reply)).is_err());
     }
 
     #[test]
@@ -6037,7 +6070,7 @@ mod tests {
         let size=|id:u64|{let image=image::load_from_memory(&call(&service,|reply|Request::Render(id,0,602,reply)).unwrap()).unwrap();(image.width(),image.height())};
         let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let upright=size(opened.id);assert!(upright.1>upright.0);
         let edited=call(&service,|reply|Request::Edit(opened.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).unwrap();call(&service,|reply|Request::CheckpointRecovery(recovery.clone(),edited.id,edited.revision,1,reply)).unwrap();call(&service,|reply|Request::Close(edited.id,reply)).unwrap();
-        let (clean,offer)=match call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept(){OpenResult::Opened{document,recovery}=>(document,recovery.unwrap()),_=>panic!("ordinary source must open")};assert_eq!((clean.revision,offer.revision,offer.current_page),(0,edited.revision,1));
+        let (clean,offer)=match call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept(){OpenResult::Opened{document,recovery,..}=>(document,recovery.unwrap()),_=>panic!("ordinary source must open")};assert_eq!((clean.revision,offer.revision,offer.current_page),(0,edited.revision,1));
         assert_eq!(size(clean.id),upright);
         let kept=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).unwrap();assert_eq!((kept.document.id,kept.document.revision,kept.current_page),(clean.id,edited.revision,1));assert_eq!((kept.document.pages[0].width,kept.document.pages[0].height),(edited.pages[0].width,edited.pages[0].height));
         let rotated=size(clean.id);assert_eq!(rotated.0,602);assert!(rotated.1<rotated.0,"page 1 after Keep must render rotated, got {rotated:?}");
@@ -6059,10 +6092,10 @@ mod tests {
         let valid=crate::recovery_journal::encode_recovery(&crate::recovery_journal::RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:6,source:identity,edit_state:crate::recovery_journal::RecoveryEditState{pages:vec![page]}}).unwrap();
         let newer={let mut bytes=valid.clone();bytes[8..10].copy_from_slice(&5u16.to_le_bytes());let end=bytes.len()-32;let digest=sha2::Sha256::digest(&bytes[..end]);bytes[end..].copy_from_slice(&digest);bytes};
         let damaged={let mut bytes=valid.clone();bytes[90]^=1;bytes};
-        for (frame,notice) in [(newer,crate::recovery_store::NEWER_RECORD_NOTICE),(damaged,crate::recovery_store::DAMAGED_RECORD_NOTICE)] {
+        for (frame,notice,kind) in [(newer,crate::recovery_store::NEWER_RECORD_NOTICE,"newer"),(damaged.clone(),crate::recovery_store::DAMAGED_RECORD_NOTICE,"damaged")] {
             std::fs::write(&record_path,&frame).unwrap();
             let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();
-            let document=match opened{OpenResult::Opened{document,recovery:None}=>document,_=>panic!("an unreadable record must open the PDF with no offer")};
+            let document=match opened{OpenResult::Opened{document,recovery:None,blocked:Some(blocked)}=>{assert_eq!((blocked.kind,blocked.notice),(kind,notice));document},_=>panic!("an unreadable record must open the PDF with no offer and say why")};
             assert!(call(&service,|reply|Request::Render(document.id,0,240,reply)).is_ok());
             assert_eq!(call(&service,|reply|Request::Edit(document.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),notice);
             assert_eq!(call(&service,|reply|Request::ResetCrops(document.id,vec![0],0,reply)).err().unwrap(),notice);
@@ -6079,13 +6112,27 @@ mod tests {
             assert_eq!(std::fs::read(&record_path).unwrap(),frame,"the record is untouched");
             call(&service,|reply|Request::Close(document.id,reply)).unwrap();
         }
+        // Set aside (Joshua 2026-12-06, item 169 e): only a blocked tab may ask; the record moves to quarantine byte
+        // for byte; every tab of the same PDF is unblocked with it and can edit; a second request is refused.
+        std::fs::write(&record_path,&damaged).unwrap();
+        let open_blocked=||match call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept(){OpenResult::Opened{document,recovery:None,blocked:Some(_)}=>document,_=>panic!("blocked open")};
+        let (first,second)=(open_blocked(),open_blocked());
+        call(&service,|reply|Request::SetAsideRecovery(first.id,reply)).unwrap();
+        assert!(!record_path.exists());
+        let quarantined=recovery.join(crate::recovery_store::QUARANTINE_DIR).join(format!("{}.1",record_path.file_name().unwrap().to_str().unwrap()));
+        assert_eq!(std::fs::read(&quarantined).unwrap(),damaged);
+        assert!(call(&service,|reply|Request::SetAsideRecovery(first.id,reply)).err().unwrap().contains("no crash-recovery data"));
+        assert!(call(&service,|reply|Request::Edit(second.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).is_ok());
+        call(&service,|reply|Request::Close(second.id,reply)).unwrap();call(&service,|reply|Request::Close(first.id,reply)).unwrap();
+        assert_eq!(std::fs::read(&quarantined).unwrap(),damaged,"set-aside data is never deleted");
         // An oversized record for another PDF, from a newer build: this PDF has no record of its own and still
         // opens with no offer, but journaling is closed for every document, so its edits are refused.
-        std::fs::remove_file(&record_path).unwrap();
+        let _=std::fs::remove_file(&record_path);
         let other=recovery.join(format!("{}.smacrec","ab".repeat(32)));
         {use std::io::Write;let mut file=std::fs::File::create(&other).unwrap();file.write_all(b"SMACREC\0").unwrap();file.write_all(&5u16.to_le_bytes()).unwrap();file.set_len(33*1024*1024).unwrap();}
         let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();
-        let document=match opened{OpenResult::Opened{document,recovery:None}=>document,_=>panic!("no record of its own: opens normally")};
+        let document=match opened{OpenResult::Opened{document,recovery:None,blocked:None}=>document,_=>panic!("no record of its own: opens normally")};
+        assert!(call(&service,|reply|Request::SetAsideRecovery(document.id,reply)).err().unwrap().contains("no crash-recovery data"));
         assert_eq!(call(&service,|reply|Request::Edit(document.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),crate::recovery_store::STORAGE_BLOCKED_NOTICE);
         assert!(!record_path.exists(),"nothing was journaled");
         assert_eq!(std::fs::metadata(&other).unwrap().len(),33*1024*1024);
@@ -6141,7 +6188,8 @@ mod tests {
     /// SM7 J6 and P3-1, narrowed by S2 (SM7 B9): a decodable record holding a patch to another app's object or an
     /// app shape, alone or beside an app drawing, is refused by the explicit restore while that wiring is not
     /// merged. At open it is treated like a newer build's record: no offer, every edit refused with the
-    /// unrestorable notice, and Open Original, Discard and Keep all leave it byte for byte.
+    /// damaged-data notice, and Open Original, Discard and Keep all leave it byte for byte. Set aside then moves
+    /// it to quarantine and editing works (SM5, Joshua 169 e).
     #[test]
     #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
     fn unwired_version_4_content_refuses_restore_and_keeps_the_record(){
@@ -6162,14 +6210,20 @@ mod tests {
         assert!(!crate::recovery_store::restorable_here(&record),"{label}");
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let before=std::fs::read(&path).unwrap();assert_eq!(u16::from_le_bytes([before[8],before[9]]),4);
         let (tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let error=rx.blocking_recv().unwrap().err().unwrap();assert_eq!(error,crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
-        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:None}=>document,_=>panic!("an unrestorable record must not be offered")};
+        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:None,blocked:Some(blocked)}=>{assert_eq!((blocked.kind,blocked.notice),("unrestorable",crate::recovery_store::DAMAGED_RECORD_NOTICE));document},_=>panic!("an unrestorable record must not be offered")};
         assert!(call(&service,|reply|Request::Render(clean.id,0,240,reply)).is_ok());
         assert!(call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).is_err());
         assert!(call(&service,|reply|Request::OpenOriginal(clean.id,clean.revision,reply)).is_err());
         assert!(call(&service,|reply|Request::DiscardRecovery(clean.id,clean.revision,reply)).is_err());
-        assert_eq!(call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
-        assert_eq!(call(&service,|reply|Request::ResetCrops(clean.id,vec![0],0,reply)).err().unwrap(),crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
+        assert_eq!(call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),crate::recovery_store::DAMAGED_RECORD_NOTICE);
+        assert_eq!(call(&service,|reply|Request::ResetCrops(clean.id,vec![0],0,reply)).err().unwrap(),crate::recovery_store::DAMAGED_RECORD_NOTICE);
         assert_eq!(std::fs::read(&path).unwrap(),before,"{label}");
+        // Set aside: the unrestorable record moves to quarantine unchanged and editing works again.
+        call(&service,|reply|Request::SetAsideRecovery(clean.id,reply)).unwrap();
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(recovery.join(crate::recovery_store::QUARANTINE_DIR).join(format!("{}.1",path.file_name().unwrap().to_str().unwrap()))).unwrap(),before);
+        let edited=call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).unwrap();
+        let fresh=crate::recovery_store::read_recovery(&recovery,identity,None,0).unwrap().unwrap();assert_eq!((fresh.active,fresh.generation,fresh.revision),(true,1,edited.revision));
         call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
         }
     }
@@ -6205,7 +6259,7 @@ mod tests {
         let page_one=durable.edit_state.pages.iter().find(|page|page.source==1).unwrap();assert_eq!(page_one.drawings,vec![drawing.clone()]);assert_eq!(bits(&page_one.drawings[0]),bits(&drawing));
         call(&service,|reply|Request::Close(restored.document.id,reply)).unwrap();
         // Keep at open.
-        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_)}=>document,_=>panic!("a drawing-only record is offered")};
+        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_),..}=>document,_=>panic!("a drawing-only record is offered")};
         let kept=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).unwrap();assert!(kept.document.dirty);
         assert_eq!(call(&service,|reply|Request::Render(clean.id,1,240,reply)).unwrap(),rendered);
         call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
@@ -6215,7 +6269,7 @@ mod tests {
         let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:other_identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,drawings:vec![huge],..Default::default()}]}};
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let held=std::fs::read(&path).unwrap();
         let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),other_path.clone(),tx)).unwrap();assert!(rx.blocking_recv().unwrap().err().unwrap().contains("4 MiB"));
-        let opened=call(&service,|reply|Request::BeginOpen(other_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_)}=>document,_=>panic!("the record is offered")};
+        let opened=call(&service,|reply|Request::BeginOpen(other_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_),..}=>document,_=>panic!("the record is offered")};
         assert!(call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).err().unwrap().contains("4 MiB"));
         assert_eq!(std::fs::read(&path).unwrap(),held);
         call(&service,|reply|Request::Close(clean.id,reply)).unwrap();

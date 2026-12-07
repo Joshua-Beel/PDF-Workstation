@@ -120,6 +120,7 @@ Full history: [docs/changelog.md](docs/changelog.md)
 
 - Native commands to create and delete the app's own pen drawings (several strokes each), journalled for crash recovery; no pen tool in the UI yet (SM3, P2-7b commit 4).
 - Crash recovery can hold and restore the app's own drawings; records with shapes or patches to other apps' objects are still kept untouched and not restored (SM3, P2-7b commit 3, journal S2).
+- Crash recovery: unusable recovery data can be Set aside after a confirmation (moved to quarantine, never deleted); Show quarantine folder; final notices per Joshua's drafts (SM5).
 - The editing plan can hold the app's own drawings: caps shared with notes, one 2,097,152-point document total, written after the page's notes (nothing creates one yet) (SM3, P2-7b commit 2).
 - Drawing size limit set to the crash-recovery budget: 2,097,152 drawing points per document, down from 4 M (Joshua item 169a; the pen tool does not exist yet, so nothing changes in the app) (SM3, P2-7b).
 - Recovery journal review follow-ups (tests only): page-label and bookmark changes are now tested as refused on a view-only PDF, and empty lists or explicit nulls in a record are tested as refused.
@@ -134,6 +135,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Drawing groundwork (not wired yet): a colour or width edit of another app's drawing now refuses an empty colour and a new width outside 0.1-100; existing widths still read (SM3, P2-7c K5; source and tests only).
 - Test fix: the shapes render check now draws the current generator's output, the committed shapes fixture must match a fresh build, and rectangles and ovals must stay within 5% of PDFium's own drawing (SM3, P2-10 commit 4 review; tests only).
 - Text box groundwork review fixes: rich text with no alignment now counts as left-aligned, the step bound is tightened to 4 per byte and also checked on refusals, plus tests for a stream `/RC` and `&` in attributes (SM3, P2-8 3b; tests and source only).
-- Text box groundwork (not wired yet): a strict reader for a small subset of rich text (`/RC`). A box whose rich text has one style matching its plain appearance can change its fill and its text; the app rewrites `/RC` from typed values. How Acrobat reads that rewritten `/RC` is unverified (SM3, P2-8 3b; source and tests only).
-- Test tooling: the manual annotation census counts the rich-text (`/RC`) elements, attributes, CSS and entities of real text boxes against fixed labels, ahead of the rich-text tokenizer; nothing seen needs a wider subset (SM3, P2-8 3b step 1; tests only).
-- Text box groundwork review fixes: a form font with any encoding other than WinAnsi keeps the box move-only (SM7), an unchanged text colour leaves `/DA` as it was, and new tests pin overflow from width, the `/DA` byte filter and the 8 KiB text cap (SM3, P2-8 review P3s; source and tests only).
