@@ -232,7 +232,7 @@ fn aggregate_byte_budget_accounts_for_replacement_without_mutation() {
     for index in 0..4 { sparse_file(&owned_record_path(&root, index), MAX_RECORD_BYTES); }
     assert_eq!(4 * MAX_RECORD_BYTES, MAX_PERSISTENT_BYTES);
     assert!(admit_persistent(&root, &owned_record_path(&root, 4), 1).unwrap_err().contains("storage limit"));
-    assert!(write_recovery(&root, &record(1, 1)).unwrap_err().contains("storage limit"));
+    assert_eq!(write_recovery(&root, &record(1, 1)).unwrap_err(), "Recovery storage limit was reached.", "no quarantine: the plain limit message");
     admit_persistent(&root, &owned_record_path(&root, 0), 1).unwrap();
     assert!(owned_record_path(&root, 0).metadata().unwrap().len() == MAX_RECORD_BYTES);
     assert!(!owned_record_path(&root, 4).exists());
@@ -306,7 +306,9 @@ fn quarantined_records_count_against_the_store_and_must_be_plain_files() {
     let quarantine = root.join(QUARANTINE_DIR);
     fs::create_dir(&quarantine).unwrap();
     for index in 0..4 { sparse_file(&quarantine.join(format!("{index:064x}.smacrec.1")), MAX_RECORD_BYTES); }
-    assert!(write_recovery(&root, &record(1, 1)).unwrap_err().contains("storage limit"));
+    // Joshua 2026-12-06, item 169 f: when set-aside data is part of why the store is full, the refusal is the
+    // storage notice, which points to the quarantine folder.
+    assert_eq!(write_recovery(&root, &record(1, 1)).unwrap_err(), STORAGE_BLOCKED_NOTICE);
     fs::remove_file(quarantine.join(format!("{:064x}.smacrec.1", 0))).unwrap();
     write_recovery(&root, &record(1, 1)).unwrap();
     fs::create_dir(quarantine.join("nested")).unwrap();
