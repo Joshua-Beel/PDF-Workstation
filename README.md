@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Set aside now returns the tab ids it unblocked and the app clears banners by those ids; a closed tab drops its blocked entry; the page-image test creates its probe folder first (SM5, source build).
 - Test only: both OCR pause tests are now event-driven with no wall-clock margins; they assert the exact `next_page`, that every hung call ended through cancellation, and a 120 s hard limit (SM4, review rounds).
 - Test only: the OCR runner's "timeout and unwind reap the child" test runs its last case with an explicit 120 s timeout instead of the 30 s default, and shows the error if it fails (SM4).
 - Test only: the large-OCR "hanging engine is stopped by pause" test no longer races a 200 ms sleep and a 1 s clock; it pauses once both workers hang and allows 60 s (SM4).

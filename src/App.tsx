@@ -344,10 +344,9 @@ export default function App() {
     if (busy) return;
     setBusy(true); setError(''); setNotice('');
     try {
-      await setAsideRecovery(id);
+      const unblocked = new Set(await setAsideRecovery(id));
       if (!mounted.current) return;
-      const path = documents.find(document => document.id === id)?.path;
-      setRecoveryBlockedDocs(current => Object.fromEntries(Object.entries(current).filter(([key]) => Number(key) !== id && documents.find(document => document.id === Number(key))?.path !== path)));
+      setRecoveryBlockedDocs(current => Object.fromEntries(Object.entries(current).filter(([key]) => !unblocked.has(Number(key)))));
       setNotice('The crash-recovery data was moved to the quarantine folder. It was not deleted.');
     } catch (reason) { if (mounted.current) setError(String(reason)); }
     finally { if (mounted.current) setBusy(false); }
@@ -382,6 +381,7 @@ export default function App() {
         if (receipt.documentId !== current.id || receipt.revision !== current.revision) throw new Error('Recovery discard acknowledgement did not match this document revision.');
       }
       await closeDocument(id); readingPages.current.delete(id); setDocuments(list => list.filter(d => d.id !== id));
+      setRecoveryBlockedDocs(current => { if (!(id in current)) return current; const next = { ...current }; delete next[id]; return next; });
       if (locked) {
         setRecoveryLocked(current => { const next = new Set(current); next.delete(id); return next; });
         setRecoveryOffer(current => current?.document.id === id ? null : current);
