@@ -1,6 +1,6 @@
 //! The pen tool's command input (SM3 P2-7b; SM7 ruling `sm7-ruling-annot-p2-7b-wiring.md`, B4 and B5): the bounded
 //! stroke argument, the typed style, and the mapping from displayed page fractions to source-page points.
-use crate::annotation_model::{MAX_INK_COORDINATE, MAX_INK_POINTS, MAX_INK_STROKES, MAX_INK_WIDTH, MIN_APP_INK_WIDTH};
+use crate::annotation_model::{ink_bounds, Ink, MAX_INK_COORDINATE, MAX_INK_POINTS, MAX_INK_STROKES, MAX_INK_WIDTH, MIN_APP_INK_WIDTH};
 use crate::pdf_engine::PageFrame;
 use serde::de::{DeserializeSeed, Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -88,6 +88,20 @@ pub fn source_strokes(frame: &PageFrame, strokes: &DrawingStrokes) -> Result<Vec
     }).collect()
 }
 
+/// `ink` moved by the source-space delta `(dx, dy)` (SM7 B10). Every moved point, and the `/Rect` the writer will
+/// derive from them (`ink_bounds`), must stay finite and within 1e7; otherwise the move is refused whole.
+pub fn moved_ink(ink: &Ink, dx: f32, dy: f32) -> Result<Ink, String> {
+    if !(dx.is_finite() && dy.is_finite()) { return Err("The move distance is invalid.".into()); }
+    let in_range = |value: f32| value.is_finite() && value.abs() <= MAX_INK_COORDINATE;
+    let strokes = ink.strokes.iter().map(|stroke| stroke.iter().map(|&(x, y)| {
+        let moved = (x + dx, y + dy);
+        if in_range(moved.0) && in_range(moved.1) { Ok(moved) } else { Err("The drawing would move outside the range the app can map.".to_owned()) }
+    }).collect::<Result<Vec<_>, _>>()).collect::<Result<Vec<_>, _>>()?;
+    let bounds = ink_bounds(&strokes, ink.width);
+    if ![bounds.left, bounds.bottom, bounds.right, bounds.top].into_iter().all(in_range) { return Err("The drawing would move outside the range the app can map.".into()); }
+    Ok(Ink { strokes, ..ink.clone() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +182,20 @@ mod tests {
         assert!(source_strokes(&frame, &DrawingStrokes(vec![vec![(0.5, 0.5)], Vec::new()])).is_err());
         let huge = PageFrame::new(CropBox { left: -3.0e38, bottom: -3.0e38, right: 3.0e38, top: 3.0e38 }, 0).unwrap();
         assert!(source_strokes(&huge, &DrawingStrokes(vec![vec![(0.0, 0.0)]])).unwrap_err().contains("range"), "a point past 1e7 refuses");
+    }
+
+    /// SM7 B10: a move keeps width, colour and opacity, shifts every point, and refuses whole when a point or the
+    /// derived `/Rect` would pass 1e7, or the delta is not finite.
+    #[test]
+    fn moved_ink_shifts_every_point_and_refuses_past_the_coordinate_range() {
+        let ink = Ink { strokes: vec![vec![(100.0, 100.0), (200.0, 150.0)], vec![(120.0, 130.0)]], width: 4.0, color: [0.1, 0.2, 0.3], opacity: 0.5 };
+        let moved = moved_ink(&ink, 10.0, -20.0).unwrap();
+        assert_eq!(moved.strokes, vec![vec![(110.0, 80.0), (210.0, 130.0)], vec![(130.0, 110.0)]]);
+        assert_eq!((moved.width, moved.color, moved.opacity), (ink.width, ink.color, ink.opacity));
+        assert!(moved_ink(&ink, 9_999_790.0, 0.0).is_ok());
+        assert!(moved_ink(&ink, 9_999_900.0, 0.0).unwrap_err().contains("range"), "a point past 1e7");
+        assert!(moved_ink(&ink, 9_999_799.0, 0.0).unwrap_err().contains("range"), "the point fits, its /Rect does not");
+        assert!(moved_ink(&ink, 0.0, -10_000_200.0).is_err());
+        for (dx, dy) in [(f32::NAN, 0.0), (0.0, f32::INFINITY)] { assert!(moved_ink(&ink, dx, dy).is_err()); }
     }
 }

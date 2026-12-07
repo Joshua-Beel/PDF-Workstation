@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Move and restyle app drawings, P2-7b commit 5 (SM3; branch `sm3/annot-p2-7b`; `drawing_input.rs`, `editor.rs`, `service.rs`, `main.rs`). Built to SM7's ruling B10 (HQ `_log/sm7-ruling-annot-p2-7b-wiring.md`). No frontend calls these commands yet.
+  - **Commands:** `move_drawing(id, revision, drawing_id, dx, dy, current_page)` and `restyle_drawing(id, revision, drawing_id, style, current_page)` on the durable comment path, like create and delete.
+  - **Move:** the displayed delta (each at most one page, finite) is mapped through the frame of the page holding the drawing (`PageFrame::displayed_delta`), then `moved_ink` shifts every point by that one source delta. A moved point or the derived `/Rect` beyond 1e7 refuses the whole move.
+  - **Restyle:** `DrawingStyleInput` with B4's ranges; only colour, width and opacity change.
+  - **Both:** the ID and `created` are kept, `modified` is a new service date, `validate_ink` and `validate_plan` run again, and an unchanged result (zero move, same style) is a no-op with the revision unchanged. Unknown IDs and commenting-unavailable (C6) refuse.
+  - **Tests:** `moved_ink` range edges (point and `/Rect` past 1e7, NaN, infinity); editor move, restyle, no-op, undo, C6; a worker test (ignored, run alone) for move direction and one shared delta, restyle in the journal, no-ops and refusals, and restore rendering like the live session.
+
 - Create and delete app drawings, P2-7b commit 4 (SM3; branch `sm3/annot-p2-7b`; new `drawing_input.rs`, `editor.rs`, `service.rs`, `main.rs`, `annotation_model.rs`). Built to SM7's ruling B3 to B6 (HQ `_log/sm7-ruling-annot-p2-7b-wiring.md`). The journal mapping (commit 3) landed first, as SM7's S20 requires. No frontend calls these commands yet; the pen tool and its defaults come later.
   - **Commands:** `create_drawing(id, revision, page, strokes, style, current_page)` and `delete_drawing(id, revision, drawing_id, current_page)` go through the durable comment path: the plan changes, the journal is written, and a journal failure restores the previous plan with the revision unchanged (B3).
   - **Bounded input (B5):** `DrawingStrokes` deserializes through a visitor that refuses the first stroke past 1,024 and the first point past 131,072 in total before allocating more, shown against an endless reader. Tauri still parses the IPC message into a JSON value before this visitor runs.

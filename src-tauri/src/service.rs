@@ -15,7 +15,7 @@ pub struct CropRect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
 pub struct CropInsets { pub top: f64, pub right: f64, pub bottom: f64, pub left: f64 }
 #[derive(Clone, Copy, Deserialize)]
 pub struct CombineSource { pub id: u64, pub revision: u64 }
-enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String) }
+enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String), MoveDrawing(String, f64, f64), RestyleDrawing(String, crate::drawing_input::DrawingStyleInput) }
 
 #[derive(Clone, Serialize)]
 pub struct DocumentInfo { id: u64, name: String, path: String, pages: Vec<PageSize>, revision: u64, dirty: bool, can_undo: bool, can_redo: bool }
@@ -1292,6 +1292,18 @@ impl PdfService {
                                     session.proposed_drawing(page as usize, crate::comments::Ink { strokes, width: style.width, color: style.color, opacity: style.opacity })?
                                 }
                                 CommentMutation::DeleteDrawing(drawing_id) => session.proposed_drawing_delete(&drawing_id)?,
+                                // SM7 B10: a displayed move maps through the frame of the page holding the drawing;
+                                // a restyle takes B4's ranges. Both keep the ID and `created` and set a new `modified`.
+                                CommentMutation::MoveDrawing(drawing_id, dx, dy) => {
+                                    let page = session.drawing_page(&drawing_id)?;
+                                    let frame = crate::pdf_engine::planned_frame(&**document, &session.plan[page])?;
+                                    let (dx, dy) = frame.displayed_delta(dx, dy)?;
+                                    session.proposed_drawing_change(&drawing_id, |ink| if dx == 0.0 && dy == 0.0 { Ok(ink.clone()) } else { crate::drawing_input::moved_ink(ink, dx, dy) })?
+                                }
+                                CommentMutation::RestyleDrawing(drawing_id, style) => {
+                                    style.validate()?;
+                                    session.proposed_drawing_change(&drawing_id, |ink| Ok(crate::comments::Ink { color: style.color, width: style.width, opacity: style.opacity, ..ink.clone() }))?
+                                }
                             };
                             if next == session.plan { return current_info(session, original, document); }
                             let rendered = load_note_document(pdfium.as_ref().map_err(Clone::clone)?, document, session, &next)?;
@@ -1785,6 +1797,12 @@ impl PdfService {
     }
     pub async fn delete_drawing(&self, id: u64, revision: u64, drawing_id: String, current_page: u32) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::DeleteDrawing(drawing_id), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn move_drawing(&self, id: u64, revision: u64, drawing_id: String, dx: f64, dy: f64, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::MoveDrawing(drawing_id, dx, dy), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn restyle_drawing(&self, id: u64, revision: u64, drawing_id: String, style: crate::drawing_input::DrawingStyleInput, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::RestyleDrawing(drawing_id, style), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     pub async fn create_comment(&self, id: u64, revision: u64, page: u16, rect: CropRect, contents: String, current_page: u32) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::Create(page, rect, contents), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
@@ -6314,6 +6332,50 @@ mod tests {
         assert_eq!(call(&service,|reply|Request::Render(deleted.id,1,240,reply)).unwrap(),unedited);
         let durable=crate::recovery_store::read_recovery(&recovery,identity,None,deleted.revision).unwrap();assert!(durable.map_or(true,|record|record.edit_state.pages.iter().all(|page|page.drawings.is_empty())));
         call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();
+        assert_eq!(std::fs::read(&source_path).unwrap(),source);
+    }
+
+    /// P2-7b commit 5 (SM7 B10): `move_drawing` maps a displayed delta through the page frame and shifts every
+    /// point by one source delta; `restyle_drawing` changes only colour, width and opacity. Both keep the ID and
+    /// `created`, journal the result, and restore to the same render. A zero move or the same style is a no-op
+    /// (revision unchanged); a delta past one page, a bad style or an unknown ID refuses with nothing changed.
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn drawings_move_and_restyle_durably_and_restore_to_the_same_render(){
+        use crate::drawing_input::{DrawingStrokes,DrawingStyleInput};
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");let source=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();std::fs::write(&source_path,&source).unwrap();
+        let identity=recovery_source_identity(&source).unwrap();
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let style=DrawingStyleInput{color:[1.0,0.0,0.0],width:2.0,opacity:1.0};
+        let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();
+        let created=call(&service,|reply|Request::DurableComment(opened.id,opened.revision,CommentMutation::CreateDrawing(1,DrawingStrokes(vec![vec![(0.2,0.2),(0.5,0.4)],vec![(0.3,0.6)]]),style),1,reply)).unwrap();
+        let drawing_id=call(&service,|reply|Request::Annotations(created.id,created.revision,reply)).unwrap().drawings[0].id.clone();
+        let journal=|revision:u64|crate::recovery_store::read_recovery(&recovery,identity,None,revision).unwrap().unwrap().edit_state.pages.into_iter().find(|page|page.source==1).unwrap().drawings.remove(0);
+        let before=journal(created.revision);let drawn=call(&service,|reply|Request::Render(created.id,1,240,reply)).unwrap();
+        // Move right and down on screen: one source delta for every point, x up and y down on an unrotated page.
+        let moved=call(&service,|reply|Request::DurableComment(created.id,created.revision,CommentMutation::MoveDrawing(drawing_id.clone(),0.1,0.05),1,reply)).unwrap();assert_eq!(moved.revision,created.revision+1);
+        let after=journal(moved.revision);assert_eq!((&after.id,&after.created),(&before.id,&before.created));
+        let deltas=before.strokes.iter().flat_map(|stroke|&stroke.0).zip(after.strokes.iter().flat_map(|stroke|&stroke.0)).map(|(a,b)|(b.0-a.0,b.1-a.1)).collect::<Vec<_>>();
+        assert_eq!(deltas.len(),3);assert!(deltas[0].0>0.0&&deltas[0].1<0.0,"{deltas:?}");assert!(deltas.iter().all(|delta|(delta.0-deltas[0].0).abs()<1e-3&&(delta.1-deltas[0].1).abs()<1e-3),"{deltas:?}");
+        let shifted=call(&service,|reply|Request::Render(moved.id,1,240,reply)).unwrap();assert_ne!(shifted,drawn);
+        // Restyle.
+        let blue=DrawingStyleInput{color:[0.0,0.0,1.0],width:4.0,opacity:0.5};
+        let restyled=call(&service,|reply|Request::DurableComment(moved.id,moved.revision,CommentMutation::RestyleDrawing(drawing_id.clone(),blue),1,reply)).unwrap();assert_eq!(restyled.revision,moved.revision+1);
+        let styled=journal(restyled.revision);assert_eq!((styled.color,styled.width,styled.opacity),([0.0,0.0,1.0],4.0,0.5));assert_eq!(styled.strokes,after.strokes);assert_eq!(styled.created,before.created);
+        // No-ops and refusals leave the revision and the journal unchanged.
+        assert_eq!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::MoveDrawing(drawing_id.clone(),0.0,0.0),1,reply)).unwrap().revision,restyled.revision);
+        assert_eq!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::RestyleDrawing(drawing_id.clone(),blue),1,reply)).unwrap().revision,restyled.revision);
+        assert!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::MoveDrawing(drawing_id.clone(),1.5,0.0),1,reply)).is_err());
+        assert!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::MoveDrawing(drawing_id.clone(),f64::NAN,0.0),1,reply)).is_err());
+        assert!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::RestyleDrawing(drawing_id.clone(),DrawingStyleInput{width:0.0,..blue}),1,reply)).is_err());
+        assert!(call(&service,|reply|Request::DurableComment(restyled.id,restyled.revision,CommentMutation::MoveDrawing("00000000-0000-4000-8000-000000000000".into(),0.1,0.0),1,reply)).is_err());
+        assert_eq!(journal(restyled.revision),styled);
+        let live=call(&service,|reply|Request::Render(restyled.id,1,240,reply)).unwrap();assert_ne!(live,shifted);
+        // Crash and restore: the same render as the live session.
+        call(&service,|reply|Request::Close(restyled.id,reply)).unwrap();
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let restored=rx.blocking_recv().unwrap().unwrap().unwrap().accept();
+        assert_eq!(call(&service,|reply|Request::Render(restored.document.id,1,240,reply)).unwrap(),live);
+        call(&service,|reply|Request::Close(restored.document.id,reply)).unwrap();
         assert_eq!(std::fs::read(&source_path).unwrap(),source);
     }
 

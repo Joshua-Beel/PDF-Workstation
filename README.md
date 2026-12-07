@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Native commands to move and restyle the app's own drawings, journalled like create and delete; still no pen tool in the UI (SM3, P2-7b commit 5).
 - Native commands to create and delete the app's own pen drawings (several strokes each), journalled for crash recovery; no pen tool in the UI yet (SM3, P2-7b commit 4).
 - Crash recovery can hold and restore the app's own drawings; records with shapes or patches to other apps' objects are still kept untouched and not restored (SM3, P2-7b commit 3, journal S2).
 - Crash recovery: unusable recovery data can be Set aside after a confirmation (moved to quarantine, never deleted); Show quarantine folder; final notices per Joshua's drafts (SM5).
