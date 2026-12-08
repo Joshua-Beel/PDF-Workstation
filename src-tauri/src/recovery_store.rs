@@ -79,8 +79,8 @@ pub(crate) fn admit_persistent(root: &Path, destination: &Path, candidate_bytes:
         let file = OpenOptions::new().read(true).custom_flags(OPEN_REPARSE_POINT).open(&path).map_err(|_| "Recovery record could not be opened.")?;
         let metadata = file.metadata().map_err(|_| "Recovery record is unsafe.")?;
         if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 || metadata.len() > MAX_RECORD_BYTES { return Err("Recovery record is unsafe.".into()); }
-        records = records.checked_add(1).ok_or("Recovery storage limit was reached.")?;
-        bytes = bytes.checked_add(metadata.len()).ok_or("Recovery storage limit was reached.")?;
+        records = records.checked_add(1).ok_or(STORAGE_LIMIT_MESSAGE)?;
+        bytes = bytes.checked_add(metadata.len()).ok_or(STORAGE_LIMIT_MESSAGE)?;
         if path == destination { replaced_bytes = Some(metadata.len()); }
     }
     // Records set aside in `quarantine\` still take space, so they count against the same totals (SM7 J9, N1;
@@ -96,8 +96,8 @@ pub(crate) fn admit_persistent(root: &Path, destination: &Path, candidate_bytes:
                 if entries > MAX_DIRECTORY_ENTRIES { return Err("Recovery directory entry limit was reached.".into()); }
                 let path = entry.map_err(|_| "Recovery quarantine is unavailable.")?.path();
                 let len = plain_file_len(&path).ok_or("Recovery quarantine is unsafe.")?;
-                records = records.checked_add(1).ok_or("Recovery storage limit was reached.")?;
-                bytes = bytes.checked_add(len).ok_or("Recovery storage limit was reached.")?;
+                records = records.checked_add(1).ok_or(STORAGE_LIMIT_MESSAGE)?;
+                bytes = bytes.checked_add(len).ok_or(STORAGE_LIMIT_MESSAGE)?;
                 quarantined += 1;
             }
         }
@@ -108,8 +108,8 @@ pub(crate) fn admit_persistent(root: &Path, destination: &Path, candidate_bytes:
     // it as well (Joshua 2026-12-07), so a store filled by records this build cannot read can still be reviewed.
     let full = || -> String { if quarantined > 0 { STORAGE_BLOCKED_NOTICE.into() } else { STORAGE_LIMIT_MESSAGE.into() } };
     if records > MAX_PERSISTENT_RECORDS || bytes > MAX_PERSISTENT_BYTES { return Err(full()); }
-    let projected_records = records.checked_add(usize::from(replaced_bytes.is_none())).ok_or("Recovery storage limit was reached.")?;
-    let projected_bytes = bytes.checked_sub(replaced_bytes.unwrap_or(0)).and_then(|value| value.checked_add(candidate_bytes)).ok_or("Recovery storage limit was reached.")?;
+    let projected_records = records.checked_add(usize::from(replaced_bytes.is_none())).ok_or(STORAGE_LIMIT_MESSAGE)?;
+    let projected_bytes = bytes.checked_sub(replaced_bytes.unwrap_or(0)).and_then(|value| value.checked_add(candidate_bytes)).ok_or(STORAGE_LIMIT_MESSAGE)?;
     if projected_records > MAX_PERSISTENT_RECORDS || projected_bytes > MAX_PERSISTENT_BYTES { return Err(full()); }
     Ok(())
 }

@@ -1090,6 +1090,36 @@ mod tests {
     const TEST_CAP: usize = 64 * 1024 * 1024;
     const TEST_EXCEPTION_CODE: u32 = 0xe000_5a5a;
     const EXCEPTION_NONCONTINUABLE: u32 = 1;
+    /// Deadline for runs that are not about the deadline. On a saturated machine (CPU spinners plus disk
+    /// writers on the slow E: drive) starting this test binary as a child took 15 to 180 s, so a 30 s deadline
+    /// ended children that had not started yet.
+    const CHILD_BACKSTOP: Duration = Duration::from_secs(300);
+    /// How long the waiting child modes sleep: longer than `CHILD_BACKSTOP`, so they end only when the parent
+    /// ends them, never by finishing first.
+    const CHILD_SLEEP: Duration = Duration::from_secs(600);
+    /// Scheduling allowance for the parent's own threads on a loaded machine.
+    const SCHEDULING_SLACK: Duration = Duration::from_secs(10);
+    /// How long a child the parent ended may take to be gone. Under that load a terminated child was still
+    /// alive after `REAP_TIMEOUT` (the run then returns without reaping it); a child that was never ended
+    /// sleeps `CHILD_SLEEP`, far longer.
+    const REAP_ALLOWANCE: Duration = Duration::from_secs(60);
+
+    fn gone(child: &JobChild) {
+        assert_gone_within(child.process_id(), REAP_ALLOWANCE);
+    }
+
+    /// The longest `run_bounded` may take from its call, as documented: the deadline, the drain grace, the
+    /// reap limit and the cancel limit, plus scheduling slack.
+    fn run_bound(bounds: &OutputBounds) -> Duration {
+        bounds.timeout + bounds.drain_grace + REAP_TIMEOUT + IO_CANCEL_LIMIT + SCHEDULING_SLACK
+    }
+
+    /// Waits for a child that exits on its own, so a timing assertion that starts afterwards does not include
+    /// its start-up.
+    fn wait_for_exit(running: &RunningChild) {
+        let millis = u32::try_from(CHILD_BACKSTOP.as_millis()).unwrap();
+        assert_eq!(unsafe { WaitForSingleObject(as_windows_handle(&running.child.process), millis) }, WAIT_OBJECT_0, "the child did not exit");
+    }
 
     /// Child side. Runs only when this test binary is started by a test below with a mode argument; in a
     /// normal run it returns at once.
@@ -1126,7 +1156,7 @@ mod tests {
                 exit(0);
             }
             "sleep" => {
-                std::thread::sleep(Duration::from_secs(30));
+                std::thread::sleep(CHILD_SLEEP);
                 exit(0);
             }
             "refused-then-wait" => {
@@ -1136,7 +1166,7 @@ mod tests {
                 }
                 print!("refused\n");
                 let _ = std::io::stdout().flush();
-                std::thread::sleep(Duration::from_secs(30));
+                std::thread::sleep(CHILD_SLEEP);
                 exit(0);
             }
             "allocate-until-refused" => {
@@ -1155,7 +1185,7 @@ mod tests {
                 if std::process::Command::new(std::env::current_exe().unwrap()).arg("--list").spawn().is_ok() {
                     exit(93);
                 }
-                std::thread::sleep(Duration::from_secs(30));
+                std::thread::sleep(CHILD_SLEEP);
                 exit(0);
             }
             other => {
@@ -1237,7 +1267,7 @@ mod tests {
 
     #[test]
     fn exit_codes_and_stdin_reach_the_parent() {
-        let echoed = run("echo", JobLimits::single_process(TEST_CAP), b"hello child", bounds(Duration::from_secs(30)));
+        let echoed = run("echo", JobLimits::single_process(TEST_CAP), b"hello child", bounds(CHILD_BACKSTOP));
         assert_eq!(echoed.reason, TerminalReason::Exited);
         assert_eq!(echoed.child.exit_code().unwrap(), 0);
         assert!(String::from_utf8_lossy(&echoed.stdout).contains("echo:hello child\n"));
@@ -1246,7 +1276,7 @@ mod tests {
         let peak = echoed.child.peak_job_commit().unwrap();
         assert!(peak > 0 && peak < TEST_CAP, "test child peak {peak}");
 
-        let three = run("exit-3", JobLimits::hardened_single_process(TEST_CAP), b"", bounds(Duration::from_secs(30)));
+        let three = run("exit-3", JobLimits::hardened_single_process(TEST_CAP), b"", bounds(CHILD_BACKSTOP));
         assert_eq!(three.reason, TerminalReason::Exited);
         assert_eq!(three.child.exit_code().unwrap(), 3);
         assert_eq!(classify_exit_code(3), ExitKind::Code(3));
@@ -1255,12 +1285,14 @@ mod tests {
 
     #[test]
     fn a_timeout_ends_and_reaps_the_child() {
+        let running = spawn_test_child("sleep", JobLimits::single_process(TEST_CAP));
+        let limits = bounds(Duration::from_millis(300));
         let started = Instant::now();
-        let timed = run("sleep", JobLimits::single_process(TEST_CAP), b"", bounds(Duration::from_millis(300)));
+        let timed = run_bounded(running, b"", &limits, &|| false).unwrap();
         assert_eq!(timed.reason, TerminalReason::TimedOut);
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(started.elapsed() < run_bound(&limits), "{:?}", started.elapsed());
+        gone(&timed.child);
         assert_eq!(timed.child.exit_code().unwrap(), EXIT_RESOURCE_LIMIT);
-        assert!(!process_is_alive(timed.child.process_id()));
     }
 
     #[test]
@@ -1269,11 +1301,12 @@ mod tests {
         let cancelled = run_bounded(
             spawn_test_child("sleep", JobLimits::single_process(TEST_CAP)),
             b"",
-            &bounds(Duration::from_secs(30)),
+            &bounds(CHILD_BACKSTOP),
             &|| started.elapsed() > Duration::from_millis(200),
         )
         .unwrap();
         assert_eq!(cancelled.reason, TerminalReason::Cancelled);
+        gone(&cancelled.child);
         assert_eq!(cancelled.child.exit_code().unwrap(), EXIT_CANCELLED);
     }
 
@@ -1284,26 +1317,27 @@ mod tests {
             "flood-stdout",
             JobLimits::single_process(TEST_CAP),
             b"",
-            OutputBounds { stdout_limit: cap, ..bounds(Duration::from_secs(30)) },
+            OutputBounds { stdout_limit: cap, ..bounds(CHILD_BACKSTOP) },
         );
         assert!(flooded.stdout_exceeded);
         assert_eq!(flooded.stdout.len(), cap);
         assert!(matches!(flooded.reason, TerminalReason::StdoutLimit | TerminalReason::Exited), "{:?}", flooded.reason);
-        assert!(!process_is_alive(flooded.child.process_id()));
+        gone(&flooded.child);
     }
 
     #[test]
     fn a_memory_limit_violation_is_reported_and_ends_the_child() {
-        let started = Instant::now();
-        let refused = run("refused-then-wait", JobLimits::hardened_single_process(TEST_CAP), b"", bounds(Duration::from_secs(30)));
+        // The child sleeps past the deadline after its refused allocation, so a run that ends with the
+        // violation as its reason was ended by the violation, not by the deadline or the child finishing.
+        let refused = run("refused-then-wait", JobLimits::hardened_single_process(TEST_CAP), b"", bounds(CHILD_BACKSTOP));
         assert!(
             matches!(refused.reason, TerminalReason::LimitViolation(LimitViolation::ProcessMemory | LimitViolation::JobMemory)),
             "{:?} stdout {:?}",
             refused.reason,
             String::from_utf8_lossy(&refused.stdout)
         );
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         assert!(matches!(refused.limit_violation, Some(LimitViolation::ProcessMemory | LimitViolation::JobMemory)));
+        gone(&refused.child);
         assert_eq!(refused.child.exit_code().unwrap(), EXIT_RESOURCE_LIMIT);
         assert!(refused.child.peak_job_commit().unwrap() <= TEST_CAP);
     }
@@ -1311,21 +1345,22 @@ mod tests {
     #[test]
     fn a_refused_allocation_exits_with_the_allocation_failure_code() {
         let limits = JobLimits { limit_notifications: false, ..JobLimits::hardened_single_process(TEST_CAP) };
-        let refused = run("allocate-until-refused", limits, b"", bounds(Duration::from_secs(30)));
+        let refused = run("allocate-until-refused", limits, b"", bounds(CHILD_BACKSTOP));
         assert_eq!(refused.reason, TerminalReason::Exited);
         let code = refused.child.exit_code().unwrap();
         assert_eq!(code, EXIT_ALLOCATION_FAILURE, "exit code {code:#x}");
         assert_eq!(classify_exit_code(code), ExitKind::AllocationFailure);
         assert_eq!(refused.limit_violation, None);
 
-        let reported = run("allocate-until-refused", JobLimits::hardened_single_process(TEST_CAP), b"", bounds(Duration::from_secs(30)));
+        let reported = run("allocate-until-refused", JobLimits::hardened_single_process(TEST_CAP), b"", bounds(CHILD_BACKSTOP));
         assert!(matches!(reported.limit_violation, Some(LimitViolation::ProcessMemory | LimitViolation::JobMemory)));
+        gone(&reported.child);
         assert!(matches!(reported.child.exit_code().unwrap(), EXIT_ALLOCATION_FAILURE | EXIT_RESOURCE_LIMIT));
     }
 
     #[test]
     fn the_exception_filter_runs_and_exits_with_the_exception_code() {
-        let raised = run("raise", JobLimits::hardened_single_process(TEST_CAP), b"", bounds(Duration::from_secs(30)));
+        let raised = run("raise", JobLimits::hardened_single_process(TEST_CAP), b"", bounds(CHILD_BACKSTOP));
         assert_eq!(raised.reason, TerminalReason::Exited);
         let code = raised.child.exit_code().unwrap();
         assert_eq!(code, TEST_EXCEPTION_CODE, "exit code {code:#x}");
@@ -1341,15 +1376,11 @@ mod tests {
     fn a_leaked_stdout_write_end_cannot_hold_run_bounded_after_exit() {
         let mut running = spawn_test_child("exit-3", JobLimits::single_process(TEST_CAP));
         let _leaked = leak_pipe(&mut running, "stdout");
+        wait_for_exit(&running);
+        let limits = OutputBounds { drain_grace: Duration::from_millis(200), ..bounds(CHILD_BACKSTOP) };
         let started = Instant::now();
-        let finished = run_bounded(
-            running,
-            b"",
-            &OutputBounds { drain_grace: Duration::from_millis(200), ..bounds(Duration::from_secs(30)) },
-            &|| false,
-        )
-        .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        let finished = run_bounded(running, b"", &limits, &|| false).unwrap();
+        assert!(started.elapsed() < limits.drain_grace + IO_CANCEL_LIMIT + SCHEDULING_SLACK, "{:?}", started.elapsed());
         assert_eq!(finished.reason, TerminalReason::Exited);
         assert!(finished.io_cancelled);
         assert!(!process_is_alive(finished.child.process_id()));
@@ -1359,17 +1390,13 @@ mod tests {
     fn a_leaked_stdout_write_end_cannot_hold_run_bounded_past_the_timeout() {
         let mut running = spawn_test_child("sleep", JobLimits::single_process(TEST_CAP));
         let _leaked = leak_pipe(&mut running, "stdout");
+        let limits = OutputBounds { drain_grace: Duration::from_millis(200), ..bounds(Duration::from_millis(300)) };
         let started = Instant::now();
-        let timed = run_bounded(
-            running,
-            b"",
-            &OutputBounds { drain_grace: Duration::from_millis(200), ..bounds(Duration::from_millis(300)) },
-            &|| false,
-        )
-        .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        let timed = run_bounded(running, b"", &limits, &|| false).unwrap();
+        assert!(started.elapsed() < run_bound(&limits), "{:?}", started.elapsed());
         assert_eq!(timed.reason, TerminalReason::TimedOut);
         assert!(timed.io_cancelled);
+        gone(&timed.child);
         assert_eq!(timed.child.exit_code().unwrap(), EXIT_RESOURCE_LIMIT);
     }
 
@@ -1378,15 +1405,11 @@ mod tests {
         let mut running = spawn_test_child("exit-3", JobLimits::single_process(TEST_CAP));
         let _leaked = leak_pipe(&mut running, "stdin");
         let input = vec![b'x'; 4 * 1024 * 1024];
+        wait_for_exit(&running);
+        let limits = OutputBounds { drain_grace: Duration::from_millis(200), ..bounds(CHILD_BACKSTOP) };
         let started = Instant::now();
-        let finished = run_bounded(
-            running,
-            &input,
-            &OutputBounds { drain_grace: Duration::from_millis(200), ..bounds(Duration::from_secs(30)) },
-            &|| false,
-        )
-        .unwrap();
-        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        let finished = run_bounded(running, &input, &limits, &|| false).unwrap();
+        assert!(started.elapsed() < limits.drain_grace + IO_CANCEL_LIMIT + SCHEDULING_SLACK, "{:?}", started.elapsed());
         assert!(finished.io_cancelled);
         assert_eq!(finished.writer_result, Ok(()));
     }
@@ -1413,7 +1436,7 @@ mod tests {
 
     #[test]
     fn a_second_process_is_refused_and_reported() {
-        let spawned = run("spawn", JobLimits::hardened_single_process(TEST_CAP), b"", bounds(Duration::from_secs(30)));
+        let spawned = run("spawn", JobLimits::hardened_single_process(TEST_CAP), b"", bounds(CHILD_BACKSTOP));
         assert_eq!(spawned.reason, TerminalReason::LimitViolation(LimitViolation::ActiveProcess));
     }
 
@@ -1423,7 +1446,7 @@ mod tests {
         let pid = running.child.process_id();
         assert!(process_is_alive(pid));
         drop(running);
-        assert!(!process_is_alive(pid));
+        assert_gone_within(pid, REAP_ALLOWANCE);
     }
 
     #[test]
@@ -1440,7 +1463,7 @@ mod tests {
             .trim()
             .parse()
             .unwrap();
-        assert_gone_within(pid, Duration::from_secs(2));
+        assert_gone_within(pid, SCHEDULING_SLACK);
     }
 
     #[test]
@@ -1470,6 +1493,31 @@ mod tests {
             plain,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY
         );
+    }
+
+    /// A `std::process::Command` started without `SPAWN_LOCK` can copy another thread's half-built child pipes
+    /// and hold them past the drain grace. This catches the one-line form (`Command::new(..)...output()`);
+    /// the fake OCR engine's source, which runs in its own process, is the only exception.
+    #[test]
+    fn this_crate_starts_processes_only_under_the_spawn_lock() {
+        fn scan(folder: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    scan(&path, found);
+                } else if path.extension().is_some_and(|extension| extension == "rs") && !path.ends_with("child_job.rs") {
+                    for (number, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                        let direct = [".spawn()", ".output()", ".status()"].iter().any(|call| line.contains(call));
+                        if line.contains("Command::new(") && direct && !line.contains("grandchild.exe") {
+                            found.push(format!("{}:{}", path.display(), number + 1));
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        assert!(found.is_empty(), "start these through test_spawn, test_output or test_status: {found:?}");
     }
 
     #[test]
