@@ -1,4 +1,4 @@
-param([string]$CargoPath = 'cargo')
+param([string]$CargoPath = 'cargo', [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -25,6 +25,10 @@ $probes = @(
 )
 
 if (@($probes | Select-Object -Unique).Count -ne $probes.Count) { throw 'The ignored-probe list has a duplicate entry.' }
+if ($Only.Count -gt 0) {
+  foreach ($name in $Only) { if ($probes -cnotcontains $name) { throw "Not a listed ignored probe: $name" } }
+  $probes = @($Only)
+}
 
 $failed = @()
 foreach ($name in $probes) {

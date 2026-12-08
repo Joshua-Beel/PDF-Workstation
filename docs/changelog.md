@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The ignored-probe CI step is bounded at `timeout-minutes: 10` (SM6; follow-up to the entry below; CI and tests only).
+  - A second local run of all 17 probes passed, but on a machine at 96% CPU while another session's full `cargo test --bins` was running. Single probes took up to 326 s there, against 0.7 s to 4.5 s on the first run, and the run took 1,097 s in total.
+  - A hosted runner has no such contention, but a probe that hangs now fails its own step instead of using up the 45-minute job. A contract test pins the bound.
+  - The script now takes `-Only <listed probe>`, which refuses any name that is not on the list. `ci.yml` never passes it, and a test pins the exact step text.
+  - The fake-cargo test uses `-Only` to run one probe plus one unlisted name, instead of spawning all 17. The 17-spawn version timed out at 50 s on the loaded machine.
+
 - CI runs the ignored PDFium probes, and every Rust workflow pins its toolchain (SM6; branch `sm6/ci-probes-pin`; CI and tests only, no shipped change; not run hosted, because nothing is pushed). SM0 asks of 2026-12-05 and 2026-12-06, and SM7 notes 1 and 2 in `sm7-review-ci-build-dir-aed50c3`.
   - **Ignored probes:** a new `scripts/run-ignored-probes.ps1` holds a list of 17 `#[ignore]`d service and recovery-store probes. These tests must run alone because the PDFium binding is process-global, so the full `--bins` run never ran them. The list covers the recovery, unreadable or unwired record, drawing and shape probes, the document-cap probe, the three-process restart probe and the cross-process lock probe.
     - Each probe runs as `cargo test --locked --bins <path> -- --ignored --exact --test-threads=1`, and must exit 0 with exactly one `test result: ok. 1 passed; 0 failed; 0 ignored;` line. A renamed or removed probe gives a zero-test success, so it fails loudly.

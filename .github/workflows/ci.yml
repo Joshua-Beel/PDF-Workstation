@@ -74,6 +74,7 @@ jobs:
       - run: npm run build
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bins
       - name: Run each ignored PDFium probe alone
+        timeout-minutes: 10
         shell: pwsh
         run: ./scripts/run-ignored-probes.ps1
       - name: Compile every test target

@@ -185,6 +185,11 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
     for (const name of listed) expect(name).toMatch(/^[a-z_]+::[a-z_]+::[a-z0-9_]+$|^service::tests::[a-z0-9_]+$/);
   });
 
+  it('is one bounded ci.yml step that cannot be skipped or soft-fail', () => {
+    expect(workflow).toContain('      - name: Run each ignored PDFium probe alone\n        timeout-minutes: 10\n        shell: pwsh\n        run: ./scripts/run-ignored-probes.ps1\n');
+    expect(workflow.match(/run-ignored-probes\.ps1/g)).toHaveLength(1);
+  });
+
   it('runs each probe alone with --ignored --exact and needs exactly one passed test', () => {
     expect(helper).toContain("@('test', '--locked', '--manifest-path', $manifest, '--bins', $name, '--', '--ignored', '--exact', '--test-threads=1')");
     expect(helper).toContain("'^test result: ok\\. 1 passed; 0 failed; 0 ignored;'");
@@ -199,12 +204,16 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
     try {
       const fakeCargo = join(root, 'cargo.cmd');
       writeFileSync(fakeCargo, '@echo off\r\necho test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\r\nexit /b 0\r\n', 'utf8');
-      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-ignored-probes.ps1', '-CargoPath', fakeCargo], { encoding: 'utf8', timeout: 50_000 });
-      expect(result.error).toBeUndefined();
-      expect(result.status).not.toBe(0);
-      const text = `${result.stdout}\n${result.stderr}`.replace(/\s*\|\s*/g, ' ');
+      const run = (only: string) => {
+        const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-ignored-probes.ps1', '-CargoPath', fakeCargo, '-Only', only], { encoding: 'utf8', timeout: 25_000 });
+        expect(result.error).toBeUndefined();
+        expect(result.status).not.toBe(0);
+        return `${result.stdout}\n${result.stderr}`.replace(/\s*\|\s*/g, ' ');
+      };
+      const text = run('service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit');
       expect(text).toContain('did not run exactly one test');
-      expect(text).toContain('17 of 17 ignored probe(s) failed');
+      expect(text).toContain('1 of 1 ignored probe(s) failed');
+      expect(run('service::tests::not_a_listed_probe')).toContain('Not a listed ignored probe');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
