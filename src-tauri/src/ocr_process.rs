@@ -1338,7 +1338,14 @@ fn main() {
         let run = |stderr: &str| {
             let case = fake_case("stderr-file");
             std::fs::write(case.directory.join("stderr.txt"), stderr).unwrap();
-            case.runner.recognize_p6(TEST_P6, &OcrCancellation::default()).map(|output| output.text)
+            // Not the 30 s production timeout: starting the fake child can take
+            // longer than that on a saturated machine, and this test is about
+            // the stderr verdict, not the timeout (TimedOut after 385 s under load).
+            case.runner.recognize_with_options(
+                TEST_P6,
+                &OcrCancellation::default(),
+                RunOptions { timeout: Duration::from_secs(600), ..RunOptions::production() },
+            ).map(|output| output.text)
         };
         assert_eq!(run("Detected 178 diacritics\r\nWarning:guessing pitch as xheight on row 4, block 21\n").unwrap(), "recognized text\n");
         assert_eq!(run("Error in boxClipToRectangle: box outside rectangle\nError in pixScanForForeground: invalid box\n").unwrap(), "recognized text\n");
@@ -1366,7 +1373,7 @@ fn main() {
             let result = case.runner.recognize_with_options(
                 TEST_P6,
                 &OcrCancellation::default(),
-                RunOptions { timeout: Duration::from_secs(120), before_resume: None, after_resume: Some(&late), before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
+                RunOptions { timeout: Duration::from_secs(600), before_resume: None, after_resume: Some(&late), before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
             );
             match expected_text {
                 Some(text) => assert_eq!(result.map(|output| output.text), Ok(text.to_string())),
