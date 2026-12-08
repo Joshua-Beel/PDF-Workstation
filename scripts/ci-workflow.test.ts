@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -162,7 +163,7 @@ describe('pinned Rust toolchain', () => {
       const text = readFileSync(join('.github/workflows', name), 'utf8').replace(/\r\n?/g, '\n');
       expect(text.match(/dtolnay\/rust-toolchain@/g), name).toHaveLength(1);
       expect(text, name).toMatch(/uses: dtolnay\/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d #[^\n]*\n        with:\n          toolchain: 1\.100\.1\n/);
-      expect(text, name).not.toMatch(/rustup (?:default|update|toolchain install)|toolchain: stable/);
+      expect(text, name).not.toMatch(/rustup (?:default|update|toolchain install)|toolchain: stable|stable branch head/);
     }
   });
 });
@@ -198,24 +199,81 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
     expect(helper).not.toMatch(/continue-on-error|--include-ignored|--skip/);
   });
 
-  it('fails on a zero-test success receipt, as a renamed or removed probe gives', () => {
-    const root = join('target', `ignored-probes-${randomUUID()}`);
+  it('lists exactly the source probes that must run alone, plus the two multi-process parents', () => {
+    const fromSource = sourceProbeNames();
+    expect(fromSource.length).toBeGreaterThanOrEqual(15);
+    expect(compareWithList(fromSource)).toEqual({ missing: [], extra: [] });
+    const fake = '    #[test]\n    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]\n    fn a_future_probe_nobody_listed(){}\n';
+    expect(probeNamesIn(fake)).toEqual(['a_future_probe_nobody_listed']);
+    expect(compareWithList([...fromSource, ...probeNamesIn(fake)])).toEqual({ missing: ['a_future_probe_nobody_listed'], extra: [] });
+    expect(compareWithList(fromSource.filter((name) => name !== 'unreadable_recovery_opens_view_only_and_refuses_every_edit'))).toEqual({ missing: [], extra: ['unreadable_recovery_opens_view_only_and_refuses_every_edit'] });
+  });
+
+  it('accepts only one exact passing receipt with exit 0 from a fake cargo', () => {
+    const root = join(tmpdir(), `smacrobat-ignored-probes-${randomUUID()}`);
     mkdirSync(root, { recursive: true });
+    const probe = 'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit';
+    const fake = (name: string, footer: string, code: number) => {
+      const path = join(root, `${name}.cmd`);
+      writeFileSync(path, `@echo off\r\necho ${footer}\r\nexit /b ${code}\r\n`, 'utf8');
+      return path;
+    };
+    const run = (cargo: string, only: string) => {
+      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-ignored-probes.ps1', '-CargoPath', cargo, '-Only', only], { encoding: 'utf8', timeout: 25_000 });
+      expect(result.error).toBeUndefined();
+      return { status: result.status, text: `${result.stdout}\n${result.stderr}`.replace(/\s*\|\s*/g, ' ') };
+    };
     try {
-      const fakeCargo = join(root, 'cargo.cmd');
-      writeFileSync(fakeCargo, '@echo off\r\necho test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\r\nexit /b 0\r\n', 'utf8');
-      const run = (only: string) => {
-        const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-ignored-probes.ps1', '-CargoPath', fakeCargo, '-Only', only], { encoding: 'utf8', timeout: 25_000 });
-        expect(result.error).toBeUndefined();
-        expect(result.status).not.toBe(0);
-        return `${result.stdout}\n${result.stderr}`.replace(/\s*\|\s*/g, ' ');
-      };
-      const text = run('service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit');
-      expect(text).toContain('did not run exactly one test');
-      expect(text).toContain('1 of 1 ignored probe(s) failed');
-      expect(run('service::tests::not_a_listed_probe')).toContain('Not a listed ignored probe');
+      const pass = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 848 filtered out; finished in 0.01s';
+      const ok = run(fake('ok', pass, 0), probe);
+      expect(ok.status).toBe(0);
+      expect(ok.text).toContain('All 1 ignored probes passed, each alone.');
+
+      const zero = run(fake('zero', 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s', 0), probe);
+      expect(zero.status).not.toBe(0);
+      expect(zero.text).toContain('did not run exactly one test');
+      expect(zero.text).toContain('1 of 1 ignored probe(s) failed');
+
+      const crashed = run(fake('crashed', pass, 3), probe);
+      expect(crashed.status).not.toBe(0);
+      expect(crashed.text).toContain(`${probe} (exit 3)`);
+
+      const unlisted = run(fake('unlisted', pass, 0), 'service::tests::not_a_listed_probe');
+      expect(unlisted.status).not.toBe(0);
+      expect(unlisted.text).toContain('Not a listed ignored probe');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 120_000);
 });
+
+const aloneReason = 'must run alone because PDFium binding is process-global';
+const multiProcessParents = ['restart_recovery_survives_fresh_workers', 'cross_process_lock_serializes_admission_and_generations'];
+
+function probeNamesIn(source: string): string[] {
+  const pattern = /#\[ignore\s*=\s*"([^"]*)"\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?fn\s+([A-Za-z0-9_]+)/g;
+  return [...source.matchAll(pattern)].filter((match) => match[1].includes(aloneReason)).map((match) => match[2]);
+}
+
+function sourceProbeNames(): string[] {
+  const names: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith('.rs')) names.push(...probeNamesIn(readFileSync(path, 'utf8')));
+    }
+  };
+  walk('src-tauri/src');
+  return names;
+}
+
+function compareWithList(fromSource: string[]) {
+  const helper = readFileSync('scripts/run-ignored-probes.ps1', 'utf8').replace(/\r\n?/g, '\n');
+  const listed = [...helper.matchAll(/^  '([a-z_:0-9]+)',?$/gm)].map((match) => match[1].split('::').pop()!);
+  const expected = new Set([...fromSource, ...multiProcessParents]);
+  return {
+    missing: [...expected].filter((name) => !listed.includes(name)).sort(),
+    extra: listed.filter((name) => !expected.has(name)).sort(),
+  };
+}

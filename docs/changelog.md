@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Ignored-probe CI follow-up, review P3s (SM6; code review APPROVE WITH NITS, SM7 CLEAR on `3698899..6e3048b`; CI and tests only).
+  - **The probe list is now tied to the source.** `scripts/ci-workflow.test.ts` scans `src-tauri/src` for every `#[ignore]` whose reason says it "must run alone because PDFium binding is process-global" (15 today). It adds the two multi-process parents (the restart probe and the cross-process lock probe), and the result must equal the script's list, both ways. A new probe with that reason that nobody listed now fails CI. The test shows this with an inline fake probe, and it was also checked by hand with a fake `.rs` file.
+  - **The fake-cargo test covers more cases:** success (one passed receipt, exit 0, so the script exits 0), a zero-test receipt, a non-zero exit with a passed receipt, and an unlisted name. Its scratch now goes under the OS temp folder (`os.tmpdir()`, which follows `TEMP`), not the repo's `target/`.
+  - **Comments:** the four `dtolnay/rust-toolchain` comments no longer say "stable branch head". They say the action code is from that date and installs the pinned toolchain, and a test refuses the old wording.
+
 - The ignored-probe CI step is bounded at `timeout-minutes: 10` (SM6; follow-up to the entry below; CI and tests only).
   - A second local run of all 17 probes passed, but on a machine at 96% CPU while another session's full `cargo test --bins` was running. Single probes took up to 326 s there, against 0.7 s to 4.5 s on the first run, and the run took 1,097 s in total.
   - A hosted runner has no such contention, but a probe that hangs now fails its own step instead of using up the 45-minute job. A contract test pins the bound.

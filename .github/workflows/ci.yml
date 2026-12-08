@@ -32,7 +32,7 @@ jobs:
           cache: npm
 
       - id: toolchain
-        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch head on 2026-10-07
+        uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # action code from 2026-10-07; installs the pinned toolchain below, not stable
         with:
           toolchain: 1.100.1
 
