@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- OCR tests load-tolerant (SM4, test code only): the stderr-allowlist test's fake engine now reads stdin first, and the prompt-pause test times only the stop's own wait (no disk in it) with a latched render.
 - Ignored-probe CI: a contract test now compares the probe list with the source's "must run alone" tests, so a new unlisted probe fails CI. The fake-cargo test covers success and crash cases (SM6; tests only).
 - The ignored-probe CI step is capped at 10 minutes, so a hung probe fails its step instead of using up the job (SM6; CI and tests only).
 - CI runs the 17 ignored PDFium probes one at a time, each needing exactly one pass, and every Rust workflow pins its toolchain to 1.100.1. Cache cleanup can no longer skip E2 (SM6; CI and tests only).
