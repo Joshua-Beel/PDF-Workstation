@@ -897,7 +897,7 @@ fn main() {
     fs::rename(directory.join("child.pid.tmp"), directory.join("child.pid")).unwrap();
     fs::write(directory.join("cwd.txt"), std::env::current_dir().unwrap().to_string_lossy().as_bytes()).unwrap();
     let behavior = fs::read_to_string(directory.join("behavior.txt")).unwrap();
-    if matches!(behavior.trim(), "stdout-exact" | "stdout-over" | "stderr-exact" | "stderr-over" | "invalid-stdout" | "invalid-stderr" | "nonzero" | "unexpected-stderr") {
+    if matches!(behavior.trim(), "stdout-exact" | "stdout-over" | "stderr-exact" | "stderr-over" | "invalid-stdout" | "invalid-stderr" | "nonzero" | "unexpected-stderr" | "stderr-file") {
         let mut input = Vec::new();
         std::io::stdin().read_to_end(&mut input).unwrap();
     }
@@ -1354,6 +1354,25 @@ fn main() {
         let many = "Detected 1 diacritics\n".repeat(OCR_STDERR_MAX_LINES + 1);
         assert!(matches!(run(&many), Err(OcrProcessError::UnexpectedStderr(_))));
         assert!(matches!(run(&"Detected 1 diacritics\n".repeat(OCR_STDERR_MAX_LINES)), Ok(_)));
+    }
+
+    #[test]
+    fn a_parent_that_writes_late_still_sees_the_engines_stderr_verdict() {
+        let _serial = test_lock();
+        let late = || std::thread::sleep(Duration::from_secs(2));
+        for (stderr, expected_text) in [("Detected 178 diacritics\n", Some("recognized text\n")), ("unexpected warning\n", None)] {
+            let case = fake_case("stderr-file");
+            std::fs::write(case.directory.join("stderr.txt"), stderr).unwrap();
+            let result = case.runner.recognize_with_options(
+                TEST_P6,
+                &OcrCancellation::default(),
+                RunOptions { timeout: Duration::from_secs(120), before_resume: None, after_resume: Some(&late), before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
+            );
+            match expected_text {
+                Some(text) => assert_eq!(result.map(|output| output.text), Ok(text.to_string())),
+                None => assert!(matches!(result, Err(OcrProcessError::UnexpectedStderr(_))), "{result:?}"),
+            }
+        }
     }
 
     #[test]

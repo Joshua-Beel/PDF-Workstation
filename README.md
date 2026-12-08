@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- OCR tests load-tolerant (SM4, test code only): the stderr-allowlist test's fake engine now reads stdin first, and the prompt-pause test times only the stop's own wait (no disk in it) with a latched render.
 - Shape commands: create, update and delete app shapes, move and restyle other apps' shapes, on the durable comment path; no UI yet (SM3, P2-10 8b part 3; source build).
 - Shapes in crash recovery: app shapes and shape patches map into journal v4 bit for bit; restore re-runs the writer's checks and refuses whole on a mismatch (SM3, P2-10 8b part 2; source build).
 - Shapes in the editing plan: app shapes and net patches to other apps' shapes, checked by validate_plan and replayed by the writer; no command yet (SM3, P2-10 8b part 1; source build).
