@@ -133,7 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Set aside now returns the tab ids it unblocked and the app clears banners by those ids; a closed tab drops its blocked entry; the page-image test creates its probe folder first (SM5, source build).
 - Test only: both OCR pause tests are now event-driven with no wall-clock margins; they assert the exact `next_page`, that every hung call ended through cancellation, and a 120 s hard limit (SM4, review rounds).
 - Test only: the OCR runner's "timeout and unwind reap the child" test runs its last case with an explicit 120 s timeout instead of the 30 s default, and shows the error if it fails (SM4).
-- Test only: the large-OCR "hanging engine is stopped by pause" test no longer races a 200 ms sleep and a 1 s clock; it pauses once both workers hang and allows 60 s (SM4).
-- Saved-drawing ownership: a drawing's ID must be unique among every /NM in the file, including inline and unlisted annotations (SM3, D6 review follow-up).
-- Drawing review follow-ups: an over-limit stroke list is refused before the extra element is read, and every drawing's derived /Rect is checked against 1e7 (SM3, P2-7b P3s).
-- Pen drawings the app saved are its own again after reopening (exact-format check), so they can be deleted, moved or restyled; any other Ink stays untouched (SM3, P2-7b commit 6, SM7 D6).
