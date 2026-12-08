@@ -163,7 +163,7 @@ mod tests {
         let frontend = include_str!("../../src/recoveryNotices.ts");
         assert!(frontend.contains(&format!("'{}'", crate::recovery_store::STORAGE_BLOCKED_NOTICE.replace('\'', "\\'"))), "src/recoveryNotices.ts must repeat STORAGE_BLOCKED_NOTICE");
         assert!(frontend.contains(&format!("'{}'", crate::recovery_store::STORAGE_LIMIT_MESSAGE)), "src/recoveryNotices.ts must repeat STORAGE_LIMIT_MESSAGE");
-        for notice in [crate::recovery_store::NEWER_RECORD_NOTICE, crate::recovery_store::DAMAGED_RECORD_NOTICE, crate::recovery_store::UNRESTORABLE_RECORD_NOTICE, crate::recovery_store::STORAGE_BLOCKED_NOTICE] {
+        for notice in [crate::recovery_store::NEWER_RECORD_NOTICE, crate::recovery_store::DAMAGED_RECORD_NOTICE, crate::recovery_store::UNRESTORABLE_RECORD_NOTICE, crate::recovery_store::STORAGE_BLOCKED_NOTICE, crate::recovery_store::STORAGE_LIMIT_MESSAGE] {
             assert!(!notice.to_ascii_lowercase().contains("contact support"), "{notice}");
         }
     }

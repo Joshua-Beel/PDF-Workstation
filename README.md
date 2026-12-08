@@ -118,6 +118,8 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Test only: load-flake fixes. The cleanup-ordering test hands its backlog to the worker in one piece; child-process and qpdf tests no longer count child start-up against tight clocks (SM5).
+- Recovery storage P3s: overflow guards use the shared storage-limit text; app tests pin that closing a tab drops its recovery block (SM5, review nits; source build).
 - OCR tests load-tolerant (SM4, test code only): the stderr-allowlist test's fake engine now reads stdin first, and the prompt-pause test times only the stop's own wait (no disk in it) with a latched render.
 - Ignored-probe CI: a contract test now compares the probe list with the source's "must run alone" tests, so a new unlisted probe fails CI. The fake-cargo test covers success and crash cases (SM6; tests only).
 - The ignored-probe CI step is capped at 10 minutes, so a hung probe fails its step instead of using up the job (SM6; CI and tests only).

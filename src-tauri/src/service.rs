@@ -2203,6 +2203,15 @@ impl std::fmt::Display for SendRejected{fn fmt(&self,f:&mut std::fmt::Formatter<
 impl From<mpsc::SendError<Request>> for SendRejected{fn from(_:mpsc::SendError<Request>)->Self{SendRejected::Closed}}
 #[derive(Clone)]struct RequestSender{inner:mpsc::Sender<Request>,renders:Arc<Mutex<RenderAdmission>>,limit:usize,pending:Arc<std::sync::atomic::AtomicUsize>,queue_limit:usize}
 impl RequestSender{
+    /// Test only: admits a new viewer render as `send_render` does, but returns its channel message instead of
+    /// sending it, so a test can hand a whole backlog to `BacklogGate` in one piece.
+    #[cfg(test)]
+    fn admit_render_unsent(&self,id:u64,page:u16,width:i32,reply:Reply<Vec<u8>>)->Request{
+        let mut a=self.renders.lock().expect("render admission mutex poisoned");let key=(id,page,width,a.epoch);
+        assert!(!a.keys.contains_key(&key)&&a.keys.len()<self.limit,"a test render must be a new admission below the limit");
+        a.next=a.next.wrapping_add(1);let token=a.next;a.forget_ticket(token);a.keys.insert(key,token);a.replies.insert(token,reply);
+        Request::AdmittedRender(id,page,width,token)
+    }
     fn send_cleanup(&self,request:Request)->Result<(),SendRejected>{
         self.pending.fetch_add(1,std::sync::atomic::Ordering::AcqRel);
         self.inner.send(request).map_err(|error|{self.release();error.into()})
@@ -3356,19 +3365,21 @@ mod tests {
         let _cleanup = UnreadPrintCleanup { service: service.clone(), document: info.id, tokens: vec![snapshot.token] };
         let (release, gate) = mpsc::channel();
         call(&service, |reply| Request::BacklogGate(gate, reply)).unwrap();
+        // The worker is shared with tests running in parallel. Sent one by one on its channel, another test's
+        // request could land between these (any non-render one correctly ends the cleanup scan, so this document
+        // renders), so the whole backlog goes to the gate in one piece and the worker's queue sees it unbroken.
         let mut responses = Vec::new();
         let mut batch = Vec::new();
         for index in 0..8 {
             let (tx, rx) = oneshot::channel();
             responses.push(rx);
-            batch.push(Request::Render(info.id, 0, 64 + index * 64, tx));
+            batch.push(service.sender.admit_render_unsent(info.id, 0, 64 + index * 64, tx));
         }
         let (close_tx, close_rx) = oneshot::channel();
         batch.push(Request::Close(info.id, close_tx));
         let (end_tx, end_rx) = oneshot::channel();
         batch.push(Request::EndPrint(snapshot.token, end_tx));
-        for request in batch { service.sender.send(request).unwrap(); }
-        release.send(Vec::new()).unwrap();
+        release.send(batch).unwrap();
         close_rx.blocking_recv().unwrap().unwrap();
         end_rx.blocking_recv().unwrap().unwrap();
         let results: Vec<_> = responses.into_iter().map(|rx| rx.blocking_recv().unwrap()).collect();

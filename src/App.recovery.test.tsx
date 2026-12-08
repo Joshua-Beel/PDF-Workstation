@@ -191,3 +191,33 @@ it('rejects an incoherent automatic recovery offer and closes its native session
   expect(ui.root.findAllByProps({ 'data-viewed-document': 7 })).toHaveLength(0);
   expect(JSON.stringify(ui.toJSON())).toContain('Recovery offered invalid state');
 });
+
+const blocked = { kind: 'newer' as const, notice: 'Blocked by a newer recovery record.' };
+const reopen = async () => { await act(async () => openButton().props.onClick()); };
+
+it('drops a closed tab\'s recovery block, so a later document given the same id opens without it', async () => {
+  vi.mocked(openDocument).mockResolvedValueOnce({ status: 'opened', document: cleanSource, blocked });
+  await mount();
+  expect(JSON.stringify(ui.toJSON())).toContain(blocked.notice);
+  await act(async () => action('Close source.pdf').props.onClick());
+  expect(closeDocument).toHaveBeenCalledExactlyOnceWith(7);
+  expect(ui.root.findAllByProps({ 'data-viewed-document': 7 })).toHaveLength(0);
+  vi.mocked(openDocument).mockResolvedValueOnce({ status: 'opened', document: cleanSource });
+  await reopen();
+  expect(ui.root.findAllByProps({ 'data-viewed-document': 7 })).toHaveLength(1);
+  expect(JSON.stringify(ui.toJSON())).not.toContain(blocked.notice);
+});
+
+it('drops the recovery block of a tab closed after a committed-but-unconfirmed recovery write', async () => {
+  vi.mocked(openDocument).mockResolvedValueOnce({ status: 'opened', document: source, blocked });
+  vi.mocked(checkpointRecovery).mockRejectedValue({ code: 'recoveryCommittedReopenRequired', documentId: 7, requestedRevision: 4, committedRevision: 4 });
+  await mount();
+  expect(JSON.stringify(ui.toJSON())).toContain(blocked.notice);
+  await act(async () => button('Create manual recovery point').props.onClick());
+  expect(closeDocument).toHaveBeenCalledExactlyOnceWith(7);
+  expect(ui.root.findAllByProps({ 'data-viewed-document': 7 })).toHaveLength(0);
+  vi.mocked(openDocument).mockResolvedValueOnce({ status: 'opened', document: cleanSource });
+  await reopen();
+  expect(ui.root.findAllByProps({ 'data-viewed-document': 7 })).toHaveLength(1);
+  expect(JSON.stringify(ui.toJSON())).not.toContain(blocked.notice);
+});

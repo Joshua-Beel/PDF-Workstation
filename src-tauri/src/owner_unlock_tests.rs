@@ -301,7 +301,7 @@ fn folder_is_empty(path: &Path) -> bool { std::fs::read_dir(path).map_or(true, |
 fn unlocked_sessions_edit_undo_and_save_under_a_recovery_folder_without_writing_to_it() {
     const NAME: &str = "owner_unlock::tests::unlocked_sessions_edit_undo_and_save_under_a_recovery_folder_without_writing_to_it";
     if std::env::var_os("OWNER_UNLOCK_RECOVERY_CHILD").is_none() {
-        let output = std::process::Command::new(std::env::current_exe().unwrap()).args([NAME, "--exact", "--test-threads=1"]).env("OWNER_UNLOCK_RECOVERY_CHILD", "1").output().unwrap();
+        let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap()).args([NAME, "--exact", "--test-threads=1"]).env("OWNER_UNLOCK_RECOVERY_CHILD", "1")).unwrap();
         assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "the child run did not execute the test");
         return;
