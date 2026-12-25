@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Redaction memory measured: private bytes stay flat over 98 and 1,500 synthetic pages (SM2; release test build, documentation only).
 - Redaction marks on many pages, saved as an image-only new copy that is checked from disk before it gets its name (SM2; source build, not exercised in the running app).
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
 - PDFium setup and draft reconstruction now run Windows' own `tar.exe` by full path, so a Git `tar` first on PATH no longer breaks extraction (SM6).
