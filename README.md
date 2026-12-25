@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- If Discard and close cannot finish, every open PDF now keeps its edits, bookmarks and page labels (SM5; source build).
 - Opening a PDF that is already being edited in another tab or another running copy of the app no longer offers or replaces its crash-recovery data (SM5; source build).
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
 - PDFium setup and draft reconstruction now run Windows' own `tar.exe` by full path, so a Git `tar` first on PATH no longer breaks extraction (SM6).

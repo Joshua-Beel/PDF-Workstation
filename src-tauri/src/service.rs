@@ -909,7 +909,9 @@ impl PdfService {
                                 return Ok(());
                             }
                             if session.revision != revision { return Err("Document changed. Discard again.".into()); }
-                            if !session.dirty() { if session.unsaved() { session.discard_outline_and_labels(); return Ok(()); } return Err("Only unsaved edits can be discarded.".into()); }
+                            // Bookmark and page-label edits have no record to discard. They stay until the tab closes, because closing
+                            // may still fail for another PDF or for the window.
+                            if !session.dirty() { if session.unsaved() { return Ok(()); } return Err("Only unsaved edits can be discarded.".into()); }
                             if session.owner_unlocked() { return Ok(()); }
                             let root = recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
                             let source = recovery_source_identity(&session.source)?;

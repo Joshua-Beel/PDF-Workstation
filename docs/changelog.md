@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A Discard and close that cannot finish keeps everything open as it was (SM5; branch `sm5/tab-recovery`; source build).
+  - Discarding used to drop a PDF's bookmark and page-label edits at once, before it was known that every PDF and the window could close. They now go only when the tab closes, and a discard can be repeated.
+  - When the discard of one PDF could not be confirmed while the window was closing, its tab was closed. It now stays open with a message, and Discard and close can be chosen again.
+  - Crash-recovery data that was already discarded for another PDF is created again by that PDF's next edit, as the existing message says.
+  - Tests: the bookmark and page-label service tests and the window-discard tests cover a discard that is not followed by a close.
+
 - Crash-recovery data has one owner at a time (SM5; branch `sm5/tab-recovery`; source build).
   - Opening a PDF that another tab is editing no longer offers that tab's edits as recovered ones. Open original, Keep, Restore and Set aside refuse while another tab owns the data, as editing already did, and with the same messages.
   - The rule now also holds between running copies of the app that share a recovery folder. The new `src-tauri/src/recovery_owner.rs` takes a Windows byte-range lock on `.smacrec-owners.lock` in that folder, one byte per source PDF. The file stays empty. Windows drops the lock when a process ends for any reason, so edits left by a crash are still offered.

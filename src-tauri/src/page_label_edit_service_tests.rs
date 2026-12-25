@@ -219,9 +219,10 @@ fn label_only_edits_are_not_recovery_points_can_be_discarded_and_block_combining
     assert_eq!(app_labels(&service, &info), expected);
     direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).expect("a label-only edit can be discarded");
     let after = view(&service, &info);
-    assert!(!after.view.changed && !after.document.dirty && after.view.ranges.is_empty());
-    assert_eq!(app_labels(&service, &info), strs(&["1", "2", "3", "4", "5", "6"]));
-    assert!(direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).err().unwrap().contains("Only unsaved edits"));
+    assert!(after.view.changed && after.document.dirty, "a discard whose close fails later keeps the labels");
+    assert_eq!(app_labels(&service, &info), expected);
+    direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).expect("the discard can be repeated");
+    direct(&service, |reply| Request::Close(info.id, reply)).unwrap();
 
     let mut bytes = Vec::new(); sample().save_to(&mut bytes).unwrap();
     let mut edited = EditSession::new(bytes.clone(), 6);
@@ -303,10 +304,12 @@ fn image_and_text_replacement_refuse_while_label_edits_are_pending() {
 }
 
 #[test]
-fn discarding_the_overlay_edits_lifts_the_refusal() {
+fn closing_after_a_discard_drops_the_overlay_edits_and_the_refusal() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let info = with_pending_label(&service, folder.path(), "lifted.pdf");
     direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).unwrap();
+    direct(&service, |reply| Request::Close(info.id, reply)).unwrap();
+    let info = direct(&service, |reply| Request::Open(PathBuf::from(&info.path), reply)).map(ReplyLease::accept).unwrap();
     let outcome = direct(&service, |reply| Request::PreflightRasterRedaction(info.id, info.revision, 0, rect(), reply));
     assert!(outcome.is_ok(), "{outcome:?}");
 }

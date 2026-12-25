@@ -40,7 +40,7 @@ import CommentEditor, { type AnnotationDraft } from './CommentEditor';
 import { DrawingEditor, PenOptions, usePenTool } from './PenTool';
 import RecoveryOfferDialog from './RecoveryOfferDialog';
 import RecoveryBlockedBanner from './RecoveryBlockedBanner';
-import { showsQuarantineFolder } from './recoveryNotices';
+import { DISCARD_UNCONFIRMED_NOTICE, showsQuarantineFolder } from './recoveryNotices';
 import { withoutBlocked } from './recoveryBlocked';
 import type { TextHighlightSelection, TextHighlightSelectionSource } from './textHighlightSelection';
 import { appendRedaction, type RedactionDraft } from './redaction';
@@ -418,8 +418,8 @@ export default function App() {
     } catch (reason) {
       windowDiscarding.current = false;
       const currentRevision = dirty.find(document => document.id === currentId)?.revision;
-      if (currentId !== null && currentRevision !== undefined && await handleCommittedRecoveryFailure(currentId, currentRevision, reason)) { if (mounted.current) setBusy(false); return; }
-      if (mounted.current) setError(`${acknowledged ? `Recovery was already discarded for ${acknowledged} open document${acknowledged === 1 ? '' : 's'}; those edits remain open and the next edit will create recovery again. ` : ''}${String(reason)}`);
+      const message = currentId !== null && currentRevision !== undefined && recoveryCommittedReopenRequired(reason, currentId, currentRevision) ? DISCARD_UNCONFIRMED_NOTICE : String(reason);
+      if (mounted.current) setError(`${acknowledged ? `Recovery was already discarded for ${acknowledged} open document${acknowledged === 1 ? '' : 's'}; those edits remain open and the next edit will create recovery again. ` : ''}${message}`);
       if (mounted.current) setBusy(false);
     }
   };

@@ -350,11 +350,6 @@ impl OutlineEdits {
         if let Ok(entries) = &result { self.current = entries.clone(); self.next_uid = entries.len() as u32; }
         self.baseline = Some(result);
     }
-    /// Drops every pending bookmark edit and returns to the source outline.
-    pub fn discard(&mut self) {
-        if let Some(Ok(baseline)) = &self.baseline { self.current = baseline.clone(); }
-        self.undo.clear(); self.redo.clear(); self.version += 1;
-    }
     pub fn changed(&self) -> bool { matches!(&self.baseline, Some(Ok(baseline)) if *baseline != self.current) }
     /// The entries to write into a copy, when they differ from the source outline.
     pub fn pending(&self) -> Option<&[Entry]> { self.changed().then_some(self.current.as_slice()) }

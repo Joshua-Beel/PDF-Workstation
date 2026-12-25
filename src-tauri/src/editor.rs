@@ -228,7 +228,6 @@ impl EditSession {
     pub fn overlay_guard(&self) -> Result<(), String> {
         if self.overlay_pending() { Err("Save a copy with your bookmark and page-label edits first, or discard them.".into()) } else { Ok(()) }
     }
-    pub fn discard_outline_and_labels(&mut self) { self.outline.discard(); self.labels.discard(); }
     fn load_labels(&mut self) {
         if self.labels.loaded() { return; }
         let count = self.source_page_count;

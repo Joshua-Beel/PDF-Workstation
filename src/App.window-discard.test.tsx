@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import { closeDocument, discardRecovery, openDocument } from './bridge';
 import type { DocumentInfo } from './model';
+import { DISCARD_UNCONFIRMED_NOTICE } from './recoveryNotices';
 
 const nativeWindow = vi.hoisted(() => ({ close: null as null | ((event: { preventDefault: () => void }) => void), destroy: vi.fn() }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({
@@ -103,14 +104,20 @@ it('reports completed tombstones when window destruction fails and permits an id
   expect(nativeWindow.destroy).toHaveBeenCalledTimes(2);
 });
 
-it('generic-closes the affected locked tab when the first window discard reports committed uncertainty', async () => {
+it('keeps every tab open when a window discard could not be confirmed, and can be retried', async () => {
   await mount();
-  vi.mocked(discardRecovery).mockRejectedValueOnce({ code: 'recoveryCommittedReopenRequired', documentId: 1, requestedRevision: 3, committedRevision: 4 });
+  vi.mocked(discardRecovery).mockResolvedValueOnce({ documentId: 1, revision: 3 }).mockRejectedValueOnce({ code: 'recoveryCommittedReopenRequired', documentId: 2, requestedRevision: 5, committedRevision: 5 });
   act(() => nativeWindow.close!({ preventDefault: vi.fn() }));
   await act(async () => confirm().props.onClick());
-  expect(closeDocument).toHaveBeenCalledExactlyOnceWith(1);
+  expect(closeDocument).not.toHaveBeenCalled();
   expect(nativeWindow.destroy).not.toHaveBeenCalled();
-  expect(ui.root.findAllByProps({ 'aria-label': 'Close a.pdf' })).toHaveLength(0);
+  expect(ui.root.findAllByProps({ 'aria-label': 'Close a.pdf' })).toHaveLength(1);
   expect(ui.root.findAllByProps({ 'aria-label': 'Close b.pdf' })).toHaveLength(1);
-  expect(JSON.stringify(ui.toJSON())).toContain('edit may be saved in recovery');
+  expect(JSON.stringify(ui.toJSON())).toContain(DISCARD_UNCONFIRMED_NOTICE);
+  expect(JSON.stringify(ui.toJSON())).not.toContain('[object Object]');
+
+  act(() => nativeWindow.close!({ preventDefault: vi.fn() }));
+  await act(async () => confirm().props.onClick());
+  expect(vi.mocked(discardRecovery).mock.calls).toEqual([[1, 3], [2, 5], [1, 3], [2, 5]]);
+  expect(nativeWindow.destroy).toHaveBeenCalledOnce();
 });
