@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Recovery data now names the saved notes and drawings you deleted, so deleting the last one and changing pages can be recovered again (SM5; review follow-up; source build).
 - Keep recovered edits no longer deletes saved notes or drawings that an older version's recovery data never listed; that data is kept and can be set aside (SM5; source build).
 - The old project name is gone from script and test names, variables, paths and doc links; recovery files keep `.smacrec`, and nothing changed for installed copies (SM0).
 - Test only: the ignored-probe contract test no longer depends on terminal colour or wrapping, which failed CI on `b906c13` (SM0).

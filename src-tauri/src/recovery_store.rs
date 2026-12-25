@@ -319,9 +319,11 @@ pub fn read_recovery(
 /// `Damaged`: anything else (truncated, corrupt, malformed, wrong source, not a plain file, or too large for a
 /// version this build reads). `Unrestorable`: it decodes, but holds content this build cannot restore
 /// (`restorable_here`); it is handled at open exactly like a newer record, so it is never offered and never
-/// replaced by a tombstone (SM7 P3-1 on `38ad467`, closed on `b41e2fb`).
+/// replaced by a tombstone (SM7 P3-1 on `38ad467`, closed on `b41e2fb`). `Unlisted`: restoring it could delete saved
+/// notes or drawings that a released build never listed (`recovery_absence`). Only the open path, which has the
+/// source, can tell; it is handled the same way.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Unreadable { Newer, Damaged, Unrestorable }
+pub(crate) enum Unreadable { Newer, Damaged, Unrestorable, Unlisted }
 
 /// The record for a source as the open path sees it.
 #[derive(Debug)]
@@ -333,6 +335,8 @@ pub(crate) enum StoredRecovery { Missing, Readable(RecoveryRecord), Unreadable(U
 // the user sets the data aside.
 pub(crate) const NEWER_RECORD_NOTICE: &str = "This PDF has crash-recovery data from a newer version of PDF Workstation, so it's open for viewing only. To recover those edits, open the PDF in the newer version. To keep editing here instead, choose Set aside: the data is moved to the quarantine folder, not deleted.";
 pub(crate) const DAMAGED_RECORD_NOTICE: &str = "This PDF's crash-recovery data can't be used by this version, so it's open for viewing only. Choose Set aside to move the data to the quarantine folder (it isn't deleted) and keep editing.";
+/// Draft wording (SM5 2026-12-25), for Joshua to confirm.
+pub(crate) const UNLISTED_RECORD_NOTICE: &str = "This PDF has page changes recovered from an older version of PDF Workstation, but restoring them could delete notes or drawings saved in this PDF, so it's open for viewing only. Choose Set aside to move the recovered changes to the quarantine folder (they aren't deleted) and keep editing.";
 /// The refusal when this build is asked to restore, or to replace, crash-recovery data it cannot restore. Open
 /// treats such data like damaged data (`DAMAGED_RECORD_NOTICE`); this is for the explicit restore and the store.
 pub(crate) const UNRESTORABLE_RECORD_NOTICE: &str = "This PDF's crash-recovery data can't be restored by this version, so nothing was restored or changed. The data was kept.";
@@ -350,7 +354,7 @@ pub(crate) fn restorable_here(record: &RecoveryRecord) -> bool {
 }
 
 pub(crate) fn unreadable_notice(kind: Unreadable) -> &'static str {
-    match kind { Unreadable::Newer => NEWER_RECORD_NOTICE, Unreadable::Damaged => DAMAGED_RECORD_NOTICE, Unreadable::Unrestorable => DAMAGED_RECORD_NOTICE }
+    match kind { Unreadable::Newer => NEWER_RECORD_NOTICE, Unreadable::Damaged => DAMAGED_RECORD_NOTICE, Unreadable::Unrestorable => DAMAGED_RECORD_NOTICE, Unreadable::Unlisted => UNLISTED_RECORD_NOTICE }
 }
 
 fn classify_prefix(prefix: &[u8]) -> Unreadable {

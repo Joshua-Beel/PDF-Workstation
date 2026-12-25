@@ -726,10 +726,9 @@ impl PdfService {
                                     let source = recovery_source_identity(&session.source)?;
                                     // SM7 N5: a record that may only seem to delete saved notes or drawings is
                                     // handled like any other record restore refuses, so Open original cannot
-                                    // replace it. A record an open tab owns was written by this build.
-                                    let owned = recovery_heads.values().any(|(identity, _)| *identity == source);
+                                    // replace it. This build's own records always name what the user deleted.
                                     Ok::<_, String>(match crate::recovery_store::read_recovery_classified(root, source)? {
-                                        crate::recovery_store::StoredRecovery::Readable(record) if record.active && !owned && crate::recovery_absence::unexplained(&session, &record) => { blocked = Some(crate::recovery_store::Unreadable::Unrestorable); None }
+                                        crate::recovery_store::StoredRecovery::Readable(record) if record.active && crate::recovery_absence::unexplained(&session, &record) => { blocked = Some(crate::recovery_store::Unreadable::Unlisted); None }
                                         crate::recovery_store::StoredRecovery::Readable(record) => Some(record).filter(|record| record.active),
                                         crate::recovery_store::StoredRecovery::Missing => None,
                                         crate::recovery_store::StoredRecovery::Unreadable(kind) => { blocked = Some(kind); None }
@@ -2035,7 +2034,7 @@ pub struct RecoveryBlocked { kind: &'static str, notice: &'static str }
 impl From<crate::recovery_store::Unreadable> for RecoveryBlocked {
     fn from(kind: crate::recovery_store::Unreadable) -> Self {
         use crate::recovery_store::Unreadable;
-        let name = match kind { Unreadable::Newer => "newer", Unreadable::Damaged => "damaged", Unreadable::Unrestorable => "unrestorable" };
+        let name = match kind { Unreadable::Newer => "newer", Unreadable::Damaged => "damaged", Unreadable::Unrestorable => "unrestorable", Unreadable::Unlisted => "unlisted" };
         Self { kind: name, notice: crate::recovery_store::unreadable_notice(kind) }
     }
 }
@@ -2068,10 +2067,11 @@ fn recovery_record(session: &EditSession, source: crate::recovery_journal::Sourc
             Ok(crate::recovery_journal::RecoveryAnnotation { id: note.id.clone(), kind, rect: recovery_rect(note.rect), contents: note.contents.clone(), quads: note.quads.as_deref().unwrap_or(&[]).iter().copied().map(recovery_rect).collect(), created: note.created.clone(), modified: note.modified.clone() })
         }).collect::<Result<Vec<_>, String>>()?;
         let drawings = page.drawings.iter().map(recovery_drawing).collect();
+        let deleted = crate::recovery_absence::missing(session, page.source, |id| page.notes.iter().any(|note| note.id == id) || page.drawings.iter().any(|drawing| drawing.id == id)).map(str::to_owned).collect();
         // S3 (P2-10 8b): app shapes and shape patches, one for one.
         let shapes = page.shapes.iter().map(crate::annotation_shape_plan::journal::shape).collect();
         let patches = page.shape_patches.iter().map(crate::annotation_shape_plan::journal::patch).collect();
-        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, drawings, shapes, patches })
+        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, deleted, drawings, shapes, patches })
     }).collect::<Result<Vec<_>, String>>()?;
     Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages } })
 }
@@ -6404,8 +6404,8 @@ mod tests {
     }
 
     /// SM7 N5: a 0.3.1 record that listed no annotations, for a PDF that has saved ones, is not offered and cannot be
-    /// restored or replaced; the user can set it aside, unchanged, and edit. A second tab beside this build's own
-    /// journal of the same shape still gets the offer, so it cannot move that journal away.
+    /// restored or replaced; the user can set it aside, unchanged, and edit. This build's own record of deleting that
+    /// note is never blocked, so a second tab cannot move it away, and it restores.
     #[test]
     #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
     fn a_released_record_without_the_saved_notes_is_kept_and_can_be_set_aside(){
@@ -6415,11 +6415,11 @@ mod tests {
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
         let (tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();assert_eq!(rx.blocking_recv().unwrap().err().unwrap(),crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
         let open=||match call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap(){OpenResult::Opened{document,recovery,blocked}=>(document,recovery.is_some(),blocked.map(|blocked|blocked.kind)),_=>panic!("asked for a password")};
-        let (clean,offered,blocked)=open();assert_eq!((offered,blocked),(false,Some("unrestorable")));
+        let (clean,offered,blocked)=open();assert_eq!((offered,blocked),(false,Some("unlisted")));
         assert_eq!(call(&service,|reply|Request::Annotations(clean.id,0,reply)).unwrap().annotations.len(),1,"the saved note is shown");
         assert!(call(&service,|reply|Request::KeepRecoveredEdits(clean.id,0,reply)).is_err());
         assert!(call(&service,|reply|Request::OpenOriginal(clean.id,0,reply)).is_err());
-        assert_eq!(call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),crate::recovery_store::DAMAGED_RECORD_NOTICE);
+        assert_eq!(call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),crate::recovery_store::UNLISTED_RECORD_NOTICE);
         assert_eq!(std::fs::read(&path).unwrap(),frame);
         assert_eq!(call(&service,|reply|Request::SetAsideRecovery(clean.id,reply)).unwrap(),vec![clean.id]);
         assert!(!path.exists());
@@ -6427,8 +6427,13 @@ mod tests {
         // This build's own deletion of every note, beside a rotation, while its tab stays open.
         let edited=call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).unwrap();
         call(&service,|reply|Request::DurableComment(clean.id,edited.revision,CommentMutation::Delete(crate::comments::id(1)),0,reply)).unwrap();
-        let live=std::fs::read(&path).unwrap();let (second,offered,blocked)=open();assert_eq!((offered,blocked),(true,None));
+        let live=std::fs::read(&path).unwrap();let (second,_,blocked)=open();assert_eq!(blocked,None);
         assert!(call(&service,|reply|Request::SetAsideRecovery(second.id,reply)).is_err());assert_eq!(std::fs::read(&path).unwrap(),live);
+        // Its record names the deleted note, so after both tabs close it is offered and restores.
+        for id in [second.id,clean.id]{call(&service,|reply|Request::Close(id,reply)).unwrap();}
+        let (again,offered,blocked)=open();assert_eq!((offered,blocked),(true,None));
+        let kept=call(&service,|reply|Request::KeepRecoveredEdits(again.id,0,reply)).unwrap();
+        assert!(call(&service,|reply|Request::Annotations(again.id,kept.document.revision,reply)).unwrap().annotations.is_empty());
         assert_eq!(std::fs::read(&source_path).unwrap(),source);
     }
 

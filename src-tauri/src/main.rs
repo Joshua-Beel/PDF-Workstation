@@ -50,6 +50,7 @@ mod recovery_absence;
 mod recovery_journal;
 mod recovery_store;
 mod recovery_commands;
+mod released_notes;
 mod sanitization;
 mod raster_redaction;
 #[cfg(windows)]

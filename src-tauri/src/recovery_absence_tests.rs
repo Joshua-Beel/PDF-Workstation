@@ -94,10 +94,7 @@ fn a_released_record_that_listed_no_annotations_never_drops_saved_ones() {
         let (_, record) = released_rotation(&source);
         let opened = EditSession::new(source.clone(), 6);
         assert!(!opened.plan[0].notes.is_empty() || !opened.plan[0].drawings.is_empty(), "{label}: this build owns the saved annotations");
-        match restored(&source, &record) {
-            Ok(session) => assert_eq!((&session.plan[0].notes, &session.plan[0].drawings), (&opened.plan[0].notes, &opened.plan[0].drawings), "{label}: saved annotations were silently deleted"),
-            Err(error) => assert_eq!(error, crate::recovery_store::UNRESTORABLE_RECORD_NOTICE, "{label}"),
-        }
+        assert_eq!(restored(&source, &record).err().as_deref(), Some(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE), "{label}");
     }
 }
 
@@ -111,12 +108,12 @@ fn deletions_whose_writer_knew_the_saved_annotations_still_restore() {
     let (_, record) = released_rotation(&source);
     let session = restored(&source, &record).unwrap();
     assert!(session.plan[0].notes.is_empty()); assert_eq!(session.plan[0].turns, 1);
-    // This build, in files 0.3.1 refused: another annotation is still listed, so the missing one was deleted.
+    // This build, in files 0.3.1 refused: the record names what the user deleted.
     let source = with_link(&saved(vec![note(1), highlight(2)], vec![drawing()]));
     let mut session = EditSession::new(source.clone(), 6);
     let mut next = session.plan.clone(); next[0].notes.remove(0); next[0].drawings.clear(); next[0].turns = 1; session.commit_comments(next);
     assert_eq!(restored(&source, &journaled(&session)).unwrap().plan, session.plan);
-    // Nothing is listed, but the pages are untouched, so the deletions are the edit.
+    // The same with nothing left to list.
     let mut session = EditSession::new(source.clone(), 6);
     let mut next = session.plan.clone(); next[0].notes.clear(); next[0].drawings.clear(); session.commit_comments(next);
     assert_eq!(restored(&source, &journaled(&session)).unwrap().plan, session.plan);
@@ -126,15 +123,18 @@ fn deletions_whose_writer_knew_the_saved_annotations_still_restore() {
     assert_eq!(restored(&source, &decode_recovery(&frame, identity, None, 0).unwrap()).unwrap().plan.len(), 5);
 }
 
-/// The limit of what a record says: this build deleting everything it owns and also changing a page writes the same
-/// bytes as 0.3.1 changing that page blind. Such a record is refused, never guessed at.
+/// The same edit, a rotation, with and without the user having deleted the note: this build's record says so and
+/// restores; 0.3.1's could not and is refused.
 #[test]
-fn a_deletion_that_looks_like_a_released_blind_record_is_refused() {
+fn this_builds_deletion_is_told_apart_from_a_released_blind_record() {
     let source = with_link(&released_form(&saved(vec![note(1)], Vec::new())));
     let mut session = EditSession::new(source.clone(), 6);
     let mut next = session.plan.clone(); next[0].notes.clear(); next[0].turns = 1; session.commit_comments(next);
     let (_, blind) = released_rotation(&source);
-    assert_eq!(journaled(&session), blind);
+    let own = journaled(&session);
+    assert_eq!(own.edit_state.pages[0].deleted, [crate::comments::id(1)]);
+    assert_eq!(restored(&source, &own).unwrap().plan, session.plan);
+    let mut undeclared = own.clone(); undeclared.edit_state.pages[0].deleted.clear(); assert_eq!(undeclared, blind, "nothing else differs");
     assert_eq!(restored(&source, &blind).err().unwrap(), crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
 }
 
@@ -145,15 +145,93 @@ fn sources_the_released_build_refused_are_not_taken_as_listed() {
     let set = |key: &'static str, value: Object| altered(&base, |document, page| { let id = entries(document, page)[0].as_reference().unwrap(); document.get_dictionary_mut(id).unwrap().set(key, value); });
     let empty_other_page = altered(&base, |document, _| { let second = document.get_pages()[&2]; document.get_dictionary_mut(second).unwrap().set("Annots", Vec::<Object>::new()); });
     let indirect = altered(&base, |document, page| { let all = entries(document, page); let id = document.add_object(Object::Array(all)); document.get_dictionary_mut(page).unwrap().set("Annots", Object::Reference(id)); });
+    let date = || Object::string_literal("D:20261205120000Z");
+    let popups = altered(&saved(vec![note(1)], Vec::new()), |document, page| for entry in entries(document, page) { document.get_dictionary_mut(entry.as_reference().unwrap()).unwrap().remove(b"Subj"); });
+    let acrobat_quads = altered(&base, |document, page| {
+        let id = entries(document, page)[1].as_reference().unwrap(); let q = HIGHLIGHT;
+        document.get_dictionary_mut(id).unwrap().set("QuadPoints", [q.left, q.top, q.right, q.top, q.left, q.bottom, q.right, q.bottom].into_iter().map(Object::Real).collect::<Vec<_>>());
+    });
+    assert_eq!(listed_by_release(&base).unwrap()[0], [crate::comments::id(1), crate::comments::highlight_id(2)]);
     for (label, source) in [
         ("this build's own form", saved(vec![note(1), highlight(2)], Vec::new())),
         ("a subject", set("Subj", Object::string_literal("Sticky Note"))),
         ("an indirect array", indirect),
         ("an empty array on another page", empty_other_page),
         ("a link", with_link(&base)),
+        ("a creation date", set("CreationDate", date())),
+        ("a modification date", set("M", date())),
+        ("a popup", popups),
+        ("Acrobat's quad order", acrobat_quads),
+        ("a UUID name", set("NM", Object::string_literal("5c1f0a52-1b7e-4c33-8a2b-0123456789ab"))),
     ] {
+        assert!(listed_by_release(&source).is_none(), "{label}");
         assert!(!EditSession::new(source.clone(), 6).plan[0].notes.is_empty(), "{label}: owned here");
         let (_, record) = released_rotation(&source);
         assert_eq!(restored(&source, &record).err().as_deref(), Some(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE), "{label}");
     }
+}
+
+/// Code review P1 on `f02a125`: a file this build saved is never in 0.3.1's form, so the record itself has to say
+/// that the user deleted the last saved annotation, whatever else changed.
+#[test]
+fn deleting_the_last_saved_annotation_beside_a_page_edit_still_restores() {
+    let mut refused = Vec::new();
+    for (label, source) in [
+        ("a note", saved(vec![note(1)], Vec::new())),
+        ("a highlight", saved(vec![highlight(2)], Vec::new())),
+        ("a drawing", saved(Vec::new(), vec![crate::comments::drawing_tests::drawing(1, 3)])),
+    ] {
+        for (edit, change) in [
+            ("rotate", (|plan: &mut Vec<PageSpec>| plan[0].turns = 1) as fn(&mut Vec<PageSpec>)),
+            ("crop", |plan| plan[3].crop = Some(HIGHLIGHT)),
+            ("move", |plan| plan.swap(1, 4)),
+            ("delete a page", |plan| { plan.remove(5); }),
+            ("nothing", |_| ()),
+        ] {
+            let mut session = EditSession::new(source.clone(), 6);
+            let mut next = session.plan.clone(); next[0].notes.clear(); next[0].drawings.clear(); change(&mut next); session.commit_comments(next);
+            match restored(&source, &journaled(&session)) {
+                Ok(back) => assert_eq!(back.plan, session.plan, "{label}, {edit}"),
+                Err(_) => refused.push(format!("{label}, {edit}")),
+            }
+        }
+    }
+    assert_eq!(refused, Vec::<String>::new());
+}
+
+/// What the frozen 0.3.1 reader lists in `source`, by page.
+fn listed_by_release(source: &[u8]) -> Option<Vec<Vec<String>>> { crate::released_notes::read(&crate::pdf_load::load_unreconciled(source).unwrap()).ok() }
+
+/// SM7 N1 (F0-6): 0.3.1 refused whole documents that later builds will comment on. The question is what 0.3.1 did,
+/// so the answer must not change with the current reader.
+#[test]
+fn documents_the_released_build_refused_stay_refused() {
+    let base = released_form(&saved(vec![note(1)], Vec::new()));
+    let catalog = |key: &str| altered(&base, |document, _| { let id = document.trailer.get(b"Root").unwrap().as_reference().unwrap(); let value = document.add_object(dictionary! {}); document.get_dictionary_mut(id).unwrap().set(key, Object::Reference(value)); });
+    assert!(listed_by_release(&base).is_some());
+    for key in ["AcroForm", "StructTreeRoot", "PageLabels", "Threads", "Perms"] { assert!(listed_by_release(&catalog(key)).is_none(), "{key}"); }
+    assert!(listed_by_release(&altered(&base, |document, _| { document.add_object(dictionary! { "Type" => "Sig" }); })).is_none(), "a signature");
+}
+
+/// The frozen reader stands alone: calling any current code, or a changed copy, fails here.
+#[test]
+fn the_released_reader_is_frozen() {
+    let code = include_str!("released_notes.rs").replace("\r\n", "\n");
+    let code = code.split_once("\nuse lopdf::").unwrap().1;
+    assert!(!code.contains("crate::") && !code.contains("super::"), "the released reader uses current code");
+    assert_eq!(format!("{:x}", Sha256::digest(code.as_bytes())), "00d68ba214458d3a28b8167cad8034e9ab8fb1e4ac496d5d8cd2c38f714391e5", "the released reader changed: it answers what 0.3.1 did, so it must not");
+    let rule = include_str!("recovery_absence.rs");
+    assert!(rule.contains("crate::released_notes::read(") && !rule.contains("comments::read"), "the rule must ask the frozen reader");
+}
+
+/// A record with newer content that leaves a saved annotation out without naming it came from a build that did not
+/// know that annotation (SM7 R8), so listing another one proves nothing.
+#[test]
+fn a_newer_record_must_name_what_it_leaves_out() {
+    let source = saved(vec![note(1), highlight(2)], vec![crate::comments::drawing_tests::drawing(1, 3)]);
+    let mut session = EditSession::new(source.clone(), 6);
+    let mut next = session.plan.clone(); next[0].notes.clear(); next[0].turns = 1; session.commit_comments(next);
+    let mut record = journaled(&session); assert!(restored(&source, &record).is_ok());
+    record.edit_state.pages[0].deleted.pop();
+    assert_eq!(restored(&source, &record).err().unwrap(), crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
 }
