@@ -152,13 +152,16 @@ pub(crate) fn new_annotation(document: &mut Document, page_id: ObjectId, note: &
 /// `prune_unreachable`. The app's drawings (P2-7b): a saved one the plan keeps is regenerated in its place, like a
 /// note (SM7 D6 O7); new ones follow the page's notes, in plan order; a page whose only change is a drawing is
 /// touched too (SM7 B7). The app's shapes (P2-10 8b) follow the drawings, in plan order; a page whose only change is
-/// a shape or a shape patch is touched too (SM7 S9). Every drawing and shape of a touched page is checked and built
-/// before the document is changed at all.
+/// a shape or a shape patch is touched too (SM7 S9). The app's text boxes follow the shapes, in plan order, and touch
+/// their page in the same way, as a text box patch does (SM7 W2). Every drawing, shape and text box of a touched page is
+/// checked and built before the document is changed at all.
 ///
-/// Foreign objects (SM7 S7, S8): they are modified only by a `ShapePatch` that `move_foreign_shape` and
-/// `restyle_foreign_shape` accept here, at write time, replayed by `annotation_shape_plan::replay` after its target
-/// check (in that page's `/Annots`, addressable under S2, same subtype and `/Rect` as when the patch was made). No
-/// other code here replaces a foreign dictionary, and Ink and FreeText patches are not covered. A refused patch fails
+/// Foreign objects (SM7 S7, S8, W1): they are modified only by a `ShapePatch` that `move_foreign_shape` and
+/// `restyle_foreign_shape` accept here, at write time, replayed by `annotation_shape_plan::replay`, or by a
+/// `TextBoxPatch` that `patch_foreign_freetext` accepts, replayed by `annotation_freetext_plan::replay`; each after its
+/// target check (in that page's `/Annots`, addressable under S2, same subtype and `/Rect` as when the patch was made,
+/// and for a redrawn text box the same text). No object has both (W3). No other code here replaces a foreign
+/// dictionary, and Ink patches are not covered. A refused patch fails
 /// the whole write; the caller discards the document. Old appearance objects are never removed here (S10).
 /// Returns the patched objects that were not the app's own shapes in the document as loaded (SM7 M2): page removal
 /// never counts one of them as the app's, whatever the patch leaves it looking like.
@@ -170,17 +173,19 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<HashSet<Objec
         if spec.source >= page_ids.len() { return Err("Source page mapping is invalid.".into()); }
         if planned.insert(spec.source, spec).is_some() { return Err("Source page mapping is invalid.".into()); }
     }
-    let touched = |spec: &PageSpec| spec.notes != owned.notes[spec.source] || spec.drawings != owned.drawings[spec.source] || !spec.shapes.is_empty() || !spec.shape_patches.is_empty();
+    let touched = |spec: &PageSpec| spec.notes != owned.notes[spec.source] || spec.drawings != owned.drawings[spec.source] || !spec.shapes.is_empty() || !spec.shape_patches.is_empty() || !spec.text_boxes.is_empty() || !spec.text_patches.is_empty();
     let mut drawings: std::collections::HashMap<usize, Vec<(String, PreparedInk)>> = std::collections::HashMap::new();
     let mut shapes: std::collections::HashMap<usize, Vec<crate::annotation_shapes::PreparedShape>> = std::collections::HashMap::new();
+    let mut text_boxes: std::collections::HashMap<usize, Vec<crate::annotation_freetext_plan::PreparedTextBox>> = std::collections::HashMap::new();
     for spec in plan.iter().filter(|spec| touched(spec)) {
+        text_boxes.insert(spec.source, spec.text_boxes.iter().map(crate::annotation_freetext_plan::prepare_freetext).collect::<Result<_, _>>()?);
         drawings.insert(spec.source, spec.drawings.iter().map(|drawing| prepare_ink(&drawing.id, &drawing.ink, Some(&drawing.created), Some(&drawing.modified)).map(|prepared| (drawing.id.clone(), prepared))).collect::<Result<_, _>>()?);
         shapes.insert(spec.source, spec.shapes.iter().map(|shape| crate::annotation_shapes::prepare_shape(&shape.id, &shape.shape, Some(&shape.created), Some(&shape.modified))).collect::<Result<_, _>>()?);
     }
     let mut others = HashSet::new();
-    // S8, S13: patches replay in plan order (ascending object id per page), each checked against the document as it
-    // was read, before any page's `/Annots` changes.
-    if plan.iter().any(|spec| !spec.shape_patches.is_empty()) {
+    // S8, S13: patches replay in plan order (ascending object id per page; shapes, then text boxes), each checked
+    // against the document as it was read, before any page's `/Annots` changes.
+    if plan.iter().any(|spec| !spec.shape_patches.is_empty() || !spec.text_patches.is_empty()) {
         let targets = crate::annotation_shape_plan::PatchTargets::of(document, &owned);
         // SM7 M1: the app's own shapes are recognised before any patch changes one; M4 then writes it in that form again.
         let own = crate::annotation_shape_owned::exact_app_shapes(document)?.shapes;
@@ -192,6 +197,10 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<HashSet<Objec
                     Some(shape) => crate::annotation_shape_owned::rewrite(document, page_id, shape, patch)?,
                     None => { others.insert(patch.object); }
                 }
+            }
+            for patch in &spec.text_patches {
+                crate::annotation_freetext_plan::replay(document, page_ids[spec.source], patch, &targets)?;
+                others.insert(patch.object);
             }
         }
     }
@@ -222,6 +231,7 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<HashSet<Objec
         for note in notes.iter().filter(|note| !emitted.contains(&note.id)) { output.extend(new_annotation(document, page_id, note)?); }
         for (_, drawing) in prepared { output.push(Object::Reference(add_ink(document, page_id, drawing))); }
         for shape in shapes.remove(&index).unwrap_or_default() { output.push(Object::Reference(crate::annotation_shapes::add_shape(document, page_id, shape))); }
+        for text_box in text_boxes.remove(&index).unwrap_or_default() { output.push(Object::Reference(crate::annotation_freetext_plan::add_text_box(document, page_id, text_box))); }
         let page = document.get_dictionary_mut(page_id).map_err(|error| error.to_string())?;
         if output.is_empty() { page.remove(b"Annots"); } else { page.set("Annots", output); }
     }

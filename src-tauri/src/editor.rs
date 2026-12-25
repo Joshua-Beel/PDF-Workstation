@@ -13,7 +13,23 @@ pub(crate) fn snapshot_bytes(snapshot: &Vec<PageSpec>) -> usize {
             + page.shapes.capacity() * std::mem::size_of::<crate::annotation_shape_plan::AppShape>()
             + page.shapes.iter().map(shape_bytes).sum::<usize>()
             + page.shape_patches.capacity() * std::mem::size_of::<crate::annotation_shape_plan::ShapePatch>()
-            + page.shape_patches.iter().map(patch_bytes).sum::<usize>()).sum::<usize>()
+            + page.shape_patches.iter().map(patch_bytes).sum::<usize>()
+            + page.text_boxes.capacity() * std::mem::size_of::<crate::annotation_freetext_plan::AppTextBox>()
+            + page.text_boxes.iter().map(text_box_bytes).sum::<usize>()
+            + page.text_patches.capacity() * std::mem::size_of::<crate::annotation_freetext_plan::TextBoxPatch>()
+            + page.text_patches.iter().map(text_patch_bytes).sum::<usize>()).sum::<usize>()
+}
+
+/// The heap an app text box holds: its strings and colour capacity.
+fn text_box_bytes(text_box: &crate::annotation_freetext_plan::AppTextBox) -> usize {
+    let freetext = &text_box.freetext;
+    text_box.id.capacity() + text_box.created.capacity() + text_box.modified.capacity() + freetext.text.capacity()
+        + (freetext.text_colour.capacity() + freetext.fill.capacity() + freetext.border_colour.capacity()) * std::mem::size_of::<f32>()
+}
+
+/// The heap a text box patch holds: its date, its new text and its colour capacity.
+fn text_patch_bytes(patch: &crate::annotation_freetext_plan::TextBoxPatch) -> usize {
+    patch.modified.capacity() + patch.text.as_ref().map_or(0, String::capacity) + [&patch.style.fill, &patch.style.text_colour].into_iter().flatten().map(Vec::capacity).sum::<usize>() * std::mem::size_of::<f32>()
 }
 
 /// The heap an app shape holds: its strings, vertex, colour and dash capacity (SM7 S16).
@@ -50,6 +66,10 @@ pub struct PageSpec {
     pub shapes: Vec<crate::annotation_shape_plan::AppShape>,
     /// Net patches to other apps' shapes on this source page (P2-10 8b, SM7 S11), ascending by object id.
     pub shape_patches: Vec<crate::annotation_shape_plan::ShapePatch>,
+    /// The app's own text boxes on this page, all made in this session, written after the shapes in this order.
+    pub text_boxes: Vec<crate::annotation_freetext_plan::AppTextBox>,
+    /// Net patches to other apps' text boxes on this source page, ascending by object id.
+    pub text_patches: Vec<crate::annotation_freetext_plan::TextBoxPatch>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -206,7 +226,7 @@ impl EditSession {
         // commenting is refused); the survey must see the same pages.
         let view_only = parsed.as_ref().ok().map(|document| crate::annotations::survey(document, &app_objects)).filter(|survey| survey.pages.len() == count);
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
-        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: Vec::new(), shape_patches: Vec::new() }).collect();
+        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new() }).collect();
         let original_size = source.len();
         Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false }
     }
@@ -469,6 +489,90 @@ impl EditSession {
         if let Some(patch) = patch { let at = patches.partition_point(|other| other.object < patch.object); patches.insert(at, patch); }
         crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
     }
+    /// The plan with one new app text box on `page`. `freetext` is already in source space (the caller maps it through
+    /// the page frame); it gets a fresh UUID and one service date for `created` and `modified`, and `validate_plan`
+    /// checks it and the shared caps. Refused while commenting is unavailable (W9).
+    pub fn proposed_text_box(&self, page: usize, freetext: crate::annotation_freetext::FreeText) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        let mut next = self.plan.clone();
+        let spec = next.get_mut(page).ok_or("Page is out of range")?;
+        let now = service_date()?;
+        spec.text_boxes.push(crate::annotation_freetext_plan::AppTextBox { id: self.fresh_id()?, freetext, created: now.clone(), modified: now });
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
+    }
+    fn find_text_box(&self, id: &str) -> Result<(usize, usize), String> {
+        self.plan.iter().enumerate()
+            .find_map(|(page, spec)| spec.text_boxes.iter().position(|text_box| text_box.id == id).map(|position| (page, position)))
+            .ok_or_else(|| "The text box no longer exists. Refresh annotations.".into())
+    }
+    /// The app text box `id` and the plan page that holds it, so the caller can map new geometry through that page's
+    /// frame.
+    pub fn text_box(&self, id: &str) -> Result<(usize, &crate::annotation_freetext::FreeText), String> { self.find_text_box(id).map(|(page, position)| (page, &self.plan[page].text_boxes[position].freetext)) }
+    /// The plan with the app text box `id` replaced by `freetext`. The ID and `created` are kept and `modified` is a
+    /// new service date; an unchanged box is a no-op that returns the current plan. Only boxes made in this session are
+    /// addressable, by UUID (W12). Refused while commenting is unavailable.
+    pub fn proposed_text_box_update(&self, id: &str, freetext: crate::annotation_freetext::FreeText) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        let (page, position) = self.find_text_box(id)?;
+        if self.plan[page].text_boxes[position].freetext == freetext { return Ok(self.plan.clone()); }
+        let now = service_date()?;
+        let mut next = self.plan.clone();
+        let current = &mut next[page].text_boxes[position];
+        current.freetext = freetext; current.modified = now;
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
+    }
+    /// The plan without the app text box `id`: one made in this session only, so no command deletes an annotation that
+    /// is in the file (W12). Refused while commenting is unavailable.
+    pub fn proposed_text_box_delete(&self, id: &str) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        let (page, position) = self.find_text_box(id)?;
+        let mut next = self.plan.clone();
+        next[page].text_boxes.remove(position);
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
+    }
+    /// The plan with `change` merged into the net patch for another app's text box `object` on plan page `page`, and for
+    /// a text or colour change whether the text is then cut by its box (W20). The object is resolved again on a fresh
+    /// copy of the source and the net patch is replayed there from scratch, as the writer does (W2). The same change
+    /// again, or one that leaves nothing changed, keeps or removes the patch. Refused while commenting is unavailable.
+    pub fn proposed_text_box_patch(&self, page: usize, object: lopdf::ObjectId, change: crate::annotation_freetext_plan::TextBoxChange) -> Result<(Vec<PageSpec>, Option<bool>), String> {
+        use crate::annotation_freetext_plan::{net_patch, overflows, patched, replay, same_change, target, TextBoxChange};
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let mut document = self.load_source()?;
+        let owned = crate::comments::read_owned(&document)?;
+        let spec = self.plan.get(page).ok_or("Page is out of range")?;
+        let page_id = *document.get_pages().values().nth(spec.source).ok_or("Source page mapping is invalid.")?;
+        let targets = crate::annotation_shape_plan::PatchTargets::of(&document, &owned);
+        let position = spec.text_patches.iter().position(|patch| patch.object == object);
+        let current = position.map(|position| &spec.text_patches[position]);
+        let now = service_date()?;
+        let (annotation, original) = target(&document, page_id, object, &targets)?;
+        let patch = net_patch(&document, current, object, annotation, &original, &change, &now)?;
+        let overflow = match (&change, &original.edit) { (TextBoxChange::Edit { .. }, Ok(freetext)) => Some(overflows(&patched(freetext, patch.as_ref()))?), _ => None };
+        if let (Some(current), Some(patch)) = (current, &patch) { if same_change(current, patch) { return Ok((self.plan.clone(), overflow)); } }
+        if current.is_none() && patch.is_none() { return Ok((self.plan.clone(), overflow)); }
+        if let Some(patch) = &patch { replay(&mut document, page_id, patch, &targets)?; }
+        let mut next = self.plan.clone();
+        let patches = &mut next[page].text_patches;
+        if let Some(position) = position { patches.remove(position); }
+        if let Some(patch) = patch { let at = patches.partition_point(|other| other.object < patch.object); patches.insert(at, patch); }
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok((next, overflow))
+    }
+    /// Another app's text box as the plan now has it, for the editor to open: its values with the current patch applied.
+    /// Refused with the reason when the app can only move the box, or not change it at all.
+    pub fn other_text_box(&self, page: usize, object: lopdf::ObjectId) -> Result<crate::annotation_freetext::FreeText, String> {
+        use crate::annotation_freetext_plan::{patch_for, patched, target};
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?;
+        let owned = crate::comments::read_owned(&document)?;
+        let spec = self.plan.get(page).ok_or("Page is out of range")?;
+        let page_id = *document.get_pages().values().nth(spec.source).ok_or("Source page mapping is invalid.")?;
+        let (annotation, original) = target(&document, page_id, object, &crate::annotation_shape_plan::PatchTargets::of(&document, &owned))?;
+        if let Some(reason) = crate::annotation_freetext_patch::freetext_lock_refusal(&document, annotation, true) { return Err(reason.into()); }
+        Ok(patched(&original.edit?, patch_for(&spec.text_patches, object)))
+    }
     /// A new random annotation ID (`/NM`, UUID v4) used by none of the app's own notes in the source, the plan
     /// or the undo and redo history. Other apps' `/NM` values are not checked: a clash is astronomically
     /// unlikely (2^-122) and harmless, since IDs only address the app's own notes. At most 8 draws, then the edit
@@ -477,15 +581,16 @@ impl EditSession {
         let plans = || std::iter::once(&self.plan).chain(self.undo.iter()).chain(self.redo.iter()).flatten();
         let used = |id: &str| self.source_notes.iter().chain(plans().map(|spec| &spec.notes)).flatten().any(|note| note.id == id)
             || self.source_drawings.iter().flatten().chain(plans().flat_map(|spec| &spec.drawings)).any(|drawing| drawing.id == id)
-            || plans().flat_map(|spec| &spec.shapes).any(|shape| shape.id == id);
+            || plans().flat_map(|spec| &spec.shapes).any(|shape| shape.id == id)
+            || plans().flat_map(|spec| &spec.text_boxes).any(|text_box| text_box.id == id);
         for _ in 0..8 { let id = crate::comments::new_id()?; if !used(&id) { return Ok(id); } }
         Err("No unused annotation ID could be made. Nothing was changed.".into())
     }
     /// Whether `plan` changes the app's annotations: notes or drawings (SM7 B7), each compared with what the
-    /// source holds on that page (its saved drawings since D6), or any app shape or shape patch (P2-10 8b, S9: the
+    /// source holds on that page (its saved drawings since D6), or any app shape, text box or patch (P2-10 8b, S9: the
     /// source contributes none).
     fn notes_changed(&self, plan: &[PageSpec]) -> bool {
-        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes) || self.source_drawings.get(spec.source) != Some(&spec.drawings) || !spec.shapes.is_empty() || !spec.shape_patches.is_empty())
+        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes) || self.source_drawings.get(spec.source) != Some(&spec.drawings) || !spec.shapes.is_empty() || !spec.shape_patches.is_empty() || !spec.text_boxes.is_empty() || !spec.text_patches.is_empty())
     }
     /// Whether the current plan deletes or replaces an annotation that is in the file on disk. SM2's
     /// save-in-place design (`_log/sm2-save-in-place-design-2026-11-06.md` §11.2) makes such a save a full
@@ -497,20 +602,20 @@ impl EditSession {
         let kept: Vec<&crate::comments::Note> = self.plan.iter().flat_map(|spec| &spec.notes).collect();
         // SM7 D6 O7: deleting, moving or restyling a saved drawing replaces a saved object too.
         let drawings: Vec<&crate::comments::AppDrawing> = self.plan.iter().flat_map(|spec| &spec.drawings).collect();
-        // SM7 C7, S18: any patch to another app's shape (a move too) replaces that saved dictionary, so the old one
-        // must not stay in an earlier revision. App shapes alone only add objects.
+        // SM7 C7, S18, W4: any patch to another app's shape or text box (a move too) replaces that saved dictionary, so
+        // the old one must not stay in an earlier revision. App shapes and text boxes alone only add objects.
         self.source_notes.iter().flatten().any(|note| !kept.contains(&note)) || self.source_drawings.iter().flatten().any(|drawing| !drawings.contains(&drawing))
-            || self.plan.iter().any(|spec| !spec.shape_patches.is_empty())
+            || self.plan.iter().any(|spec| !spec.shape_patches.is_empty() || !spec.text_patches.is_empty())
     }
     /// Writes `plan` onto a fresh copy of the source and discards it: every write-time check (SM7 S8) without a save.
     pub fn verify_plan(&self, plan: &[PageSpec]) -> Result<(), String> {
         let mut document = self.load_source()?;
         crate::comments::write(&mut document, plan).map(drop)
     }
-    /// SM7 F1: with pages removed, a plan that holds shapes or shape patches is built in full before it is committed,
+    /// SM7 F1: with pages removed, a plan that holds shapes, text boxes or their patches is built in full before it is committed,
     /// so anything Save a Copy would refuse is refused at the edit.
     fn removes_pages_with_shapes(&self, plan: &[PageSpec]) -> bool {
-        plan.len() < self.source_page_count && plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty())
+        plan.len() < self.source_page_count && plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty() || !page.text_boxes.is_empty() || !page.text_patches.is_empty())
     }
     fn check_shape_removal(&self, plan: &[PageSpec]) -> Result<(), String> {
         if self.removes_pages_with_shapes(plan) { self.build(plan, plan, self.load_source()?)?; }
@@ -687,6 +792,8 @@ impl EditSession {
         if plan.iter().any(|p| p.source >= original.len()) { return Err("Source page mapping is invalid.".into()); }
         let structural = plan.len() != original.len() || plan.iter().enumerate().any(|(i, p)| p.source != i);
         let removal = plan.len() < original.len();
+        // A text box is another app's once the copy is opened again (W12), and those keep pages from being removed.
+        if removal && annotated.iter().any(|page| !page.text_boxes.is_empty()) { return Err("Deleting/extracting pages is not supported yet for PDFs with text boxes added in this app.".into()); }
         check_written(&document, structural, removal, &others)?;
         // A structural copy rewrites the source outline and named destinations too: entries whose target page
         // is not kept are dropped (bookmark children promoted), and page-number destinations (`[3 /Fit]`) are
@@ -903,6 +1010,9 @@ pub fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 #[path = "editor_shape_tests.rs"]
 mod shape_tests;
+#[cfg(test)]
+#[path = "editor_text_box_tests.rs"]
+pub(crate) mod text_box_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1006,7 +1116,7 @@ mod tests {
         let plan = session.proposed_comment(Some((0, bounds)), None, Some(&"x".repeat(8192))).unwrap(); session.commit_comments(plan); session.mark_saved();
         let plan = session.proposed_highlight(Some((0, bounds)), None, Some(&"z".repeat(8192)), false).unwrap(); session.commit_comments(plan); session.mark_saved();
         let saved = session.saved.clone(); let source = session.source.clone(); let id = session.plan[0].notes[0].id.clone();
-        assert!(snapshot_bytes(&session.plan) >= 16384 + snapshot_bytes(&vec![PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new() }]));
+        assert!(snapshot_bytes(&session.plan) >= 16384 + snapshot_bytes(&vec![PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new() }]));
         session.history_budget = snapshot_bytes(&session.plan) * 2;
         for value in 0..6 { let plan = session.proposed_comment(None, Some(&id), Some(&format!("{value}{}", "y".repeat(8191)))).unwrap(); session.commit_comments(plan); assert_history_budget(&session); }
         assert_eq!(session.saved, saved); assert_eq!(session.source, source); assert_eq!(session.plan[0].notes[0].contents.len(), 8192);
@@ -1300,7 +1410,7 @@ mod tests {
     fn history_accounts_for_reserved_capacity_and_both_stacks() {
         let mut session = EditSession::new(sample(), 6);
         let mut roomy = Vec::with_capacity(100);
-        roomy.push(PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new() });
+        roomy.push(PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new() });
         let roomy_bytes = snapshot_bytes(&roomy);
         assert!(roomy_bytes > std::mem::size_of::<PageSpec>() * roomy.len());
         let small = session.plan.clone();

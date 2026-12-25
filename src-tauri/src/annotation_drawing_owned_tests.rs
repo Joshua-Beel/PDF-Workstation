@@ -142,7 +142,7 @@ fn every_deviation_from_the_app_format_keeps_the_drawing_foreign() {
         assert!(!owned.app.contains_key(&id), "{label}");
         // A foreign drawing is never deleted or rewritten, even when its page is written.
         let before = (format!("{:?}", document.get_object(id).unwrap()), document.get_object(appearance).map(|object| format!("{object:?}")).ok());
-        let mut plan: Vec<PageSpec> = (0..owned.notes.len()).map(|source| PageSpec { source, turns: 0, crop: None, notes: owned.notes[source].clone(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new() }).collect();
+        let mut plan: Vec<PageSpec> = (0..owned.notes.len()).map(|source| PageSpec { source, turns: 0, crop: None, notes: owned.notes[source].clone(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new() }).collect();
         plan[0].drawings.push(drawing(1, 2));
         write(&mut document, &plan).unwrap();
         let listed = page_annots(&document, page).unwrap().unwrap().1.to_vec();

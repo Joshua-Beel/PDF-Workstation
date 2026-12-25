@@ -420,10 +420,10 @@ pub(crate) const STORAGE_LIMIT_MESSAGE: &str = "Recovery storage limit was reach
 
 /// Whether this build can restore a record it decoded. App drawings are restored since SM3's S2 (P2-7b, SM7 B9),
 /// app shapes and patches to other apps' shapes since S3 (P2-10 8b); patches to other apps' drawings (`ink`) only
-/// once their wiring is merged and ruled (SM7 J6; 7c-2). Text boxes (version 5) wait for their wiring too (SM7 W18).
-/// A record that fails it is refused whole and kept, never ignored, and may be set aside like an unreadable one (SM7 P3-1). Taking a kind back out of this needs SM7.
+/// once their wiring is merged and ruled (SM7 J6; 7c-2). App text boxes and patches to other apps' text boxes
+/// (version 5) are restored since P2-8 was wired (SM7 W18). A record that fails it is refused whole and kept, never ignored, and may be set aside like an unreadable one (SM7 P3-1). Taking a kind back out of this needs SM7.
 pub(crate) fn restorable_here(record: &RecoveryRecord) -> bool {
-    record.edit_state.pages.iter().all(|page| !page.has_v5_content() && page.patches.iter().all(|patch| patch.subtype != crate::recovery_journal::RecoveryPatchSubtype::Ink))
+    record.edit_state.pages.iter().all(|page| page.patches.iter().all(|patch| patch.subtype != crate::recovery_journal::RecoveryPatchSubtype::Ink))
 }
 
 pub(crate) fn unreadable_notice(kind: Unreadable) -> &'static str {

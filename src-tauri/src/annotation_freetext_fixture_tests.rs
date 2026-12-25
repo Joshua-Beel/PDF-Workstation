@@ -151,7 +151,7 @@ fn freetext_with_real_metrics_renders_where_predicted_in_pdfium() {
     const SCALE: f32 = 2.0;
     const INK: u8 = 24;
     let engine = crate::pdf_engine::InProcessEngine::bind(library).unwrap();
-    let spec = crate::editor::PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new() };
+    let spec = crate::editor::PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new() };
     let (w, h) = ((612.0 * SCALE) as usize, (792.0 * SCALE) as usize);
     let render = |document: &Document| -> Vec<u8> {
         let loaded = engine.load_from_vec(saved(document), None).unwrap();

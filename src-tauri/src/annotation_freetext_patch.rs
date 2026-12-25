@@ -338,7 +338,7 @@ fn patch_with<'m>(document: &mut Document, id: ObjectId, change: FreeTextChange<
         document.objects.insert(id, Object::Dictionary(after));
         return Ok(None);
     }
-    let mut freetext = foreign.edit.map_err(|reason| format!("{reason} It can be moved, but its {}.", match (restyles, text.is_some()) { (true, true) => "text and colours stay as they are", (true, false) => "colours stay as they are", _ => "text stays as it is" }))?;
+    let mut freetext = foreign.edit.map_err(|reason| move_only(&reason, style, text))?;
     freetext.rect = rect;
     if let Some(fill) = &style.fill {
         freetext.fill = fill.clone();
@@ -366,6 +366,12 @@ fn patch_with<'m>(document: &mut Document, id: ObjectId, change: FreeTextChange<
     let appearance = freetext_appearance_with(&freetext, metrics).map_err(|error| format!("{error} Nothing was changed."))?;
     commit(document, id, &before, after, &allowed, appearance.form, appearance.content)?;
     Ok(Some(appearance.overflow))
+}
+
+/// The refusal of a colour or text change to a box the app can only move, for `reason`.
+pub(crate) fn move_only(reason: &str, style: &FreeTextStyle, text: Option<&str>) -> String {
+    let kept = match (style.fill.is_some() || style.text_colour.is_some(), text.is_some()) { (true, true) => "text and colours stay as they are", (true, false) => "colours stay as they are", _ => "text stays as it is" };
+    format!("{reason} It can be moved, but its {kept}.")
 }
 
 fn default_appearance(freetext: &FreeText) -> DefaultAppearance { DefaultAppearance { font: freetext.font, size: freetext.size, colour: freetext.text_colour.clone() } }

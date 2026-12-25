@@ -124,6 +124,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Text boxes, back end only: new boxes, and move, colour and text edits of other apps' boxes, are saved and crash-recoverable; the app has no controls for them yet (SM3; source build).
 - The annotation list says for each text box from another app whether it could be moved or edited, and why not; no text box edit exists yet (SM3; source build).
 - Crash-recovery data can hold text boxes (record version 5); nothing makes such data yet, and this build keeps it without restoring it (SM3; source build).
 - Set aside refuses crash-recovery data that another open tab is using, and data that restore would refuse is checked again once this copy owns it (SM5; source build).

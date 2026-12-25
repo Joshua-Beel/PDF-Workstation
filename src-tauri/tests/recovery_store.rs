@@ -533,18 +533,24 @@ fn set_aside_moves_only_unreadable_records_and_never_deletes() {
     assert!(path.is_dir());
 }
 
-/// SM7 W18: a version 5 record (text boxes) decodes and is stored, and until text boxes are wired it reads as
-/// unrestorable, is never replaced and keeps its exact bytes.
+/// SM7 W18: a version 5 record (text boxes) reads as an offer and may be replaced like any other, now that text boxes
+/// are wired. Beside an Ink patch it still reads as unrestorable and keeps its exact bytes.
 #[test]
-fn a_text_box_record_is_kept_and_not_offered_until_text_boxes_are_wired() {
+fn a_text_box_record_is_restorable_and_still_not_beside_an_ink_patch() {
     let text_box = RecoveryTextBox { id: "0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a".into(), rect: RecoveryRect { left: 50.0, bottom: 50.0, right: 150.0, top: 120.0 }, text: "Text".into(), font: RecoveryFont::Helvetica, size: 12.0, text_colour: vec![0.0], fill: Vec::new(), opacity: 1.0, align: RecoveryAlign::Left, rotation: RecoveryRotation::R0, created: "D:20261225120000Z".into(), modified: "D:20261225120000Z".into() };
     let root = fresh_root("text-box");
     let mut held = record(1, 1);
     held.edit_state.pages[0].text_boxes.push(text_box);
+    assert!(restorable_here(&held));
+    let path = write_recovery(&root, &held).unwrap();
+    assert_eq!(u16::from_le_bytes(fs::read(&path).unwrap()[8..10].try_into().unwrap()), 5);
+    assert!(matches!(read_recovery_classified(&root, identity()).unwrap(), StoredRecovery::Readable(found) if found == held));
+    write_recovery(&root, &tombstone(2, 1)).unwrap();
+    let root = fresh_root("text-box-ink-patch");
+    held.edit_state.pages[0].patches.push(RecoveryPatch { number: 5, generation: 0, subtype: RecoveryPatchSubtype::Ink, before: RecoveryRect { left: 10.0, bottom: 10.0, right: 20.0, top: 20.0 }, dx: 4.0, dy: 0.0, stroke: None, interior: None, width: None, endings: None, modified: "D:20261225120000Z".into() });
     assert!(!restorable_here(&held));
     let path = write_recovery(&root, &held).unwrap();
     let bytes = fs::read(&path).unwrap();
-    assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), 5);
     assert!(matches!(read_recovery_classified(&root, identity()).unwrap(), StoredRecovery::Unreadable(Unreadable::Unrestorable)));
     assert_eq!(write_recovery(&root, &tombstone(2, 1)).unwrap_err(), UNRESTORABLE_RECORD_NOTICE);
     assert_eq!(write_recovery(&root, &record(2, 2)).unwrap_err(), UNRESTORABLE_RECORD_NOTICE);

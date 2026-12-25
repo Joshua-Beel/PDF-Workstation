@@ -235,3 +235,27 @@ fn a_newer_record_must_name_what_it_leaves_out() {
     record.edit_state.pages[0].deleted.pop();
     assert_eq!(restored(&source, &record).err().unwrap(), crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
 }
+
+/// SM7 W18: the same for a record with text boxes (version 5). It restores when it names the deleted note, and refuses
+/// when it leaves a saved annotation out without naming it. A saved text box is never the app's own, so it is never
+/// counted as missing.
+#[test]
+fn a_record_with_text_boxes_must_name_what_it_leaves_out() {
+    let base = saved(vec![note(1), highlight(2)], Vec::new());
+    let mut session = EditSession::new(base, 6);
+    let next = session.proposed_text_box(0, crate::annotation_freetext_plan::tests::plain("Saved box")).unwrap(); session.commit_comments(next);
+    let source = session.export(None).unwrap();
+    let mut session = EditSession::new(source.clone(), 6);
+    assert!(session.plan[0].text_boxes.is_empty());
+    let next = session.proposed_text_box(0, crate::annotation_freetext_plan::tests::plain("New box")).unwrap(); session.commit_comments(next);
+    assert_eq!(restored(&source, &journaled(&session)).unwrap().plan, session.plan, "nothing is missing");
+    let mut next = session.plan.clone(); next[0].notes.remove(0); session.commit_comments(next);
+    let mut record = journaled(&session);
+    assert_eq!(record.edit_state.pages[0].deleted, [crate::comments::id(1)]);
+    assert_eq!(restored(&source, &record).unwrap().plan, session.plan);
+    record.edit_state.pages[0].deleted.clear();
+    assert_eq!(restored(&source, &record).err().unwrap(), crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
+    // Text boxes alone must not read as content an older build could have written.
+    assert!(crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage::default()] }));
+    assert!(!crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage { text_boxes: record.edit_state.pages[0].text_boxes.clone(), ..Default::default() }] }));
+}

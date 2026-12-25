@@ -60,7 +60,7 @@ pub struct CommentList { pub document_id: u64, pub revision: u64, pub status: &'
 pub struct AnnotationInfo { pub id: String, pub kind: AnnotationKind, pub page: usize, pub rect: Option<DisplayRect>, pub contents: Option<String>, pub quads: Option<Vec<DisplayRect>> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AnnotationList { pub document_id: u64, pub revision: u64, pub status: &'static str, pub reason: Option<String>, pub annotations: Vec<AnnotationInfo>, pub drawings: Vec<DrawingInfo>, pub shapes: Vec<ShapeInfo>, pub view_only: Vec<ViewOnlyInfo>, pub view_only_truncated: usize }
+pub struct AnnotationList { pub document_id: u64, pub revision: u64, pub status: &'static str, pub reason: Option<String>, pub annotations: Vec<AnnotationInfo>, pub drawings: Vec<DrawingInfo>, pub shapes: Vec<ShapeInfo>, pub text_boxes: Vec<crate::freetext_input::TextBoxInfo>, pub view_only: Vec<ViewOnlyInfo>, pub view_only_truncated: usize }
 /// One of the app's own shapes in the plan (P2-10 8c): its ID, for `update_shape` and `delete_shape`, and every value
 /// `update_shape` takes, in displayed fractions of the shown page, so the UI can move or restyle it without resetting
 /// anything. `rect` is the box of a rectangle or oval, or the `/Rect` around a line. Nothing is clipped: a value can
@@ -115,8 +115,10 @@ pub fn validate_plan(plan: &[PageSpec]) -> Result<(), String> {
     }
     // App shapes and patches to other apps' shapes (P2-10 8b, SM7 S11 and S16): shapes join the count, the ID set
     // and the point total.
-    crate::annotation_shape_plan::validate_plan_shapes(plan, &mut ids, &mut count, &mut points)?;
-    if count > MAX_NOTES { return Err("This document is limited to 1,000 notes, highlights, drawings and shapes in total.".into()); }
+    let patched = crate::annotation_shape_plan::validate_plan_shapes(plan, &mut ids, &mut count, &mut points)?;
+    // App text boxes and patches to other apps' text boxes (SM7 FreeText wiring ruling, W3 and W7).
+    crate::annotation_freetext_plan::validate_plan_text_boxes(plan, &mut ids, &mut count, &mut total, patched)?;
+    if count > MAX_NOTES { return Err("This document is limited to 1,000 notes, highlights, drawings, shapes and text boxes in total.".into()); }
     if total > MAX_TOTAL_BYTES { return Err("This document is limited to 1 MiB of total annotation text.".into()); }
     if slots > MAX_GEOMETRY_SLOTS { return Err("This document is limited to 4,096 annotation geometry slots; each text-highlight character uses one slot and each note or area highlight uses one.".into()); }
     Ok(())

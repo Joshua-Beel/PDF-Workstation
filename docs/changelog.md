@@ -2,6 +2,16 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Text boxes are wired in the back end: plan, writer, commands and crash recovery (SM3 P2-8 wiring, SM7 W1 to W20; branch `sm3/freetext-wiring`; source build). The interface has no text box tool yet and the running app was not exercised.
+  - **Own boxes:** `create_text_box`, `update_text_box`, `delete_text_box`. Values left out get Helvetica 12, black, no fill, left aligned, upright on the page as shown. A box never has a border or an author. No form or form font is added to the PDF.
+  - **Other apps' boxes:** `move_other_text_box` and `edit_other_text_box` (text, fill, text colour); `other_text_box` returns the current values. Each edit is merged into one change per box, which goes away when the original values come back. The PDF's own copy is checked again (place, source text, locks) when the edit is made, when a copy is saved and when crash recovery restores.
+  - **After saving:** a saved text box is treated like another app's when the copy is opened again: it can be edited but not deleted.
+  - **Cut text:** every text or colour edit returns `textOverflow`, and the listed values carry `overflow`. The box is never resized and the text never shrunk.
+  - **Limits:** 1,000 app objects with text boxes counted; 4,096 changes together with shape changes; 1 MiB of annotation text; 1 MiB of redrawn text in other apps' boxes.
+  - **Pages:** deleting a page is refused while a page that stays has a text box added in this app, and extracting pages while any page has one.
+  - **Recovery:** version 5 records are now offered and restored, all or nothing. A record with text boxes that leaves out a saved note or drawing without naming it is refused.
+  - **Tests:** 296 annotation, editor, input and recovery tests, and one new service probe run alone: each edit renders the same after a crash and restore, and a failed record leaves everything as it was. `scripts/run-ignored-probes.ps1` and its contract test now hold 26.
+
 - Other apps' text boxes: one combined change function and what may be offered (SM3 P2-8 wiring, SM7 W1, W6, W8, W13; branch `sm3/freetext-wiring`; source build). No command uses the change function yet.
   - **One function:** a move, new colours and new text are applied together, with at most one new appearance. The result equals the three steps one after another.
   - **Locks:** ReadOnly or Locked refuses every change; LockedContents refuses a colour or text change; flags that cannot be read refuse every change.

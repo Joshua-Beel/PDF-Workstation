@@ -17,7 +17,6 @@
 //! - J3: when the clip cuts any ink, the generator reports overflow so the caller can warn. The box is never resized
 //!   and the text never shrunk. The ink is Adobe's, not the viewer's: a substitute font can pass it slightly (1.27
 //!   points at most in the PDFium tests), so a box that only just fits can lose a sliver unreported.
-#![allow(dead_code, reason = "groundwork: wired to FreeText editing in a later P2-8 slice")]
 use crate::annotation_font_metrics::{standard_metrics, FontMetrics};
 use crate::editor::CropBox;
 use lopdf::{dictionary, Dictionary, Object};
