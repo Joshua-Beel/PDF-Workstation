@@ -9,7 +9,7 @@ const DATE: &str = "D:20261207120000Z";
 const LATER: &str = "D:20261207120500Z";
 
 fn uuid(index: u32) -> String { format!("00000000-0000-4000-8000-{index:012x}") }
-fn page(source: usize) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new() } }
+fn page(source: usize) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() } }
 fn app(index: u32, shape: Shape) -> AppShape {
     let mut shape = shape;
     shape.rect = fitted_rect(&shape).unwrap();
@@ -395,7 +395,7 @@ fn a_restyle_cannot_empty_the_stroke_or_zero_the_width_of_another_apps_line() {
 fn a_planned_move_shifts_the_listed_rect_of_its_own_shape_only() {
     use crate::annotation_shape_survey::{Access, AnnotationRef, ShapeAccess};
     let offered = Access { allowed: true, reason: None };
-    let access = ShapeAccess { object: Some(AnnotationRef::from((7, 0))), rect: Some(CropBox { left: 100.0, bottom: 500.0, right: 200.0, top: 560.0 }), moving: offered.clone(), styling: offered, unseen: false };
+    let access = ShapeAccess { object: Some(AnnotationRef::from((7, 0))), rect: Some(CropBox { left: 100.0, bottom: 500.0, right: 200.0, top: 560.0 }), moving: offered.clone(), styling: offered, unseen: false, line: None, arrow: false };
     let moved = moved_access(&access, &[patch((7, 0), ShapeKind::Square, 5.0, -10.0, ShapeStyle::default())]);
     assert_eq!(moved.rect, Some(CropBox { left: 105.0, bottom: 490.0, right: 205.0, top: 550.0 }));
     assert_eq!(moved_access(&access, &[patch((8, 0), ShapeKind::Square, 5.0, -10.0, ShapeStyle::default())]), access);

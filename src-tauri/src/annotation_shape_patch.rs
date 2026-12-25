@@ -21,7 +21,7 @@
 //! save is a full rewrite with prune, failing closed; and the UI says the shape is redrawn by the app from its
 //! saved values and that Undo restores it.
 use crate::annotation_model::valid_pdf_date;
-use crate::annotation_shapes::{shape_appearance, validate_dash, LineEnding, Shape, ShapeKind, MAX_SHAPE_COORDINATE, MAX_SHAPE_VERTICES, MAX_SHAPE_WIDTH};
+use crate::annotation_shapes::{shape_appearance, validate_dash, LineEnding, Shape, ShapeKind, MAX_SHAPE_COORDINATE, MAX_SHAPE_VERTICES, MAX_SHAPE_WIDTH, NOT_FIT};
 use crate::editor::CropBox;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 
@@ -290,6 +290,8 @@ pub(crate) fn move_foreign_shape(document: &mut Document, id: ObjectId, dx: f32,
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ShapeStyle { pub stroke: Option<Vec<f32>>, pub interior: Option<Vec<f32>>, pub width: Option<f32>, pub endings: Option<[LineEnding; 2]> }
 
+const OTHER_NOT_FIT: &str = "A shape from another app keeps its rectangle, and this line or arrowhead would not fit inside it. Nothing was changed.";
+
 /// Changes the colours, width or line endings of another app's shape (C1 to C5). `/AP` becomes exactly
 /// `<< /N new >>`, generated from the typed values with `/Rect` as its BBox; the old appearance objects are left as
 /// they are, and `/AS` goes with the old `/AP`. Refused for the reasons in `style_refusal`, for a value out of
@@ -312,7 +314,8 @@ pub(crate) fn restyle_foreign_shape(document: &mut Document, id: ObjectId, style
     if crate::annotation_shape_plan::open_stroke_missing(&shape) { return Err(crate::annotation_shape_plan::OPEN_SHAPE_NEEDS_STROKE.into()); }
     // SM7 N2 on 7e71faa: nor a rectangle, oval or polygon with neither a line nor a fill.
     if crate::annotation_shape_plan::closed_paint_missing(&shape) { return Err(crate::annotation_shape_plan::CLOSED_SHAPE_NEEDS_PAINT.into()); }
-    let (form, content) = shape_appearance(&shape).map_err(|error| format!("{error} Nothing was changed."))?;
+    // SM7 C3: another app's `/Rect` is not grown, so a wider line or a larger head may not fit; say so.
+    let (form, content) = shape_appearance(&shape).map_err(|error| if error == NOT_FIT { OTHER_NOT_FIT.into() } else { format!("{error} Nothing was changed.") })?;
     // Every check that can fail runs before the new stream is added (code review and SM7 P3 on 52c2a78).
     let modified = date(now)?;
     let mut border = border_style(document, &before)?.unwrap_or_else(|| dictionary! { "Type" => "Border", "S" => "S" });

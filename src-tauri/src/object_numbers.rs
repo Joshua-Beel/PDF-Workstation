@@ -85,6 +85,13 @@ pub(crate) fn reserve(document: &mut Document) -> ObjectNumbers {
 
 /// Serializes a document numbered by `reserve`, or refuses it before anything is written.
 pub(crate) fn save(document: &mut Document, numbers: &ObjectNumbers) -> Result<Vec<u8>, String> {
+    settle(document, numbers)?;
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+pub(crate) fn settle(document: &mut Document, numbers: &ObjectNumbers) -> Result<(), String> {
     let highest = document.objects.keys().next_back().map_or(0, |(number, _)| *number);
     if document.max_id > numbers.last { return Err(NO_ROOM.into()); }
     if highest > CEILING { return Err(TOO_HIGH.into()); }
@@ -94,7 +101,5 @@ pub(crate) fn save(document: &mut Document, numbers: &ObjectNumbers) -> Result<V
         // lopdf numbers the cross-reference stream it adds `max_id + 1`.
         document.max_id = (document.max_id + 1..=CEILING).find(|number| !numbers.used.contains(*number)).ok_or(NO_ROOM)? - 1;
     }
-    let mut bytes = Vec::new();
-    document.save_to(&mut bytes).map_err(|error| error.to_string())?;
-    Ok(bytes)
+    Ok(())
 }

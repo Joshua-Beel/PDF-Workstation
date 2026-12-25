@@ -34,6 +34,8 @@ pub(crate) const EDIT_OWNED_BY_TAB: &str = "Another open tab owns recovery for t
 pub(crate) const EDIT_OWNED_ELSEWHERE: &str = "Another window or copy of the app owns recovery for this PDF. Close or resolve it there before editing this tab.";
 /// Shown when a PDF opens without an offer although it has, or may have, crash-recovery data.
 pub(crate) const HELD_ELSEWHERE_NOTICE: &str = "This PDF has crash-recovery data that another window or copy of the app is using, so it is not offered here. It was not changed. If no other window has this PDF open, close it here and open it again in a moment.";
+/// Draft wording, for Joshua to confirm. For a PDF that did not load for editing (`EditSession::view_only_reason`).
+pub(crate) const VIEW_ONLY_NOTICE: &str = "Unsaved edits from an earlier session are stored for this PDF, but this version cannot apply them safely. They have been kept.";
 pub(crate) const UNCHECKED_NOTICE: &str = "Crash-recovery data for this PDF could not be checked, so no recovered edits are offered. Nothing was changed. Close this PDF and open it again to retry. Edits that need crash recovery are refused until it can be checked.";
 
 /// The byte that stands for `source`. Two sources that shared one would only refuse each other's edits.

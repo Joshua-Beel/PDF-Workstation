@@ -23,15 +23,15 @@
 //!   container, an in-use entry at offset 0 that an object stream fills, a direct entry lopdf read from elsewhere,
 //!   an offset that holds a different object number) removes the objects when nothing reachable from the trailer
 //!   uses them (a saved copy prunes them anyway), and otherwise refuses the load;
-//! - refuses a file whose raw bytes show object streams (`/ObjStm` or `/XRefStm`) when its chain cannot be walked
-//!   or lopdf had to rebuild its table by scanning; without them every reader's scan finds the same direct objects,
-//!   so lopdf's load is kept.
-//! A refusal reaches the open path as `xref_resolve::AMBIGUOUS`: viewing, search, selection and OCR keep working
+//! - refuses a file whose table is not clean: lopdf rebuilt it by scanning, or did not start from the last
+//!   `startxref`; the chain cannot be walked, or a pointer in it had to be corrected; a section lists a number twice; or
+//!   the first entry misses its object. PDFium and lopdf then choose revisions and objects in different ways.
+//! A refusal reaches the open path as `xref_resolve::AMBIGUOUS`: viewing, search and selection keep working
 //! (see `editor.rs`), while every lopdf-backed feature (edits, saved copies, comments, forms, page labels) shows it.
 //! The resulting `reference_table` is the standard one (in-use entries only, as lopdf keeps it).
 
 use crate::open_limits::{MAX_LOAD_OBJECTS, MAX_LOAD_STREAM_DECODE_BYTES};
-use lopdf::{xref::XrefEntry, Dictionary, Document, Object, Stream, StringFormat};
+use lopdf::{xref::XrefEntry, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use std::collections::{BTreeMap, HashSet};
 
 const MAX_SECTIONS: usize = 1024;
@@ -58,7 +58,9 @@ type Section = BTreeMap<u32, Entry>;
 type Walk<T> = Result<T, &'static str>;
 
 /// Work charged across one walk: rows, and the encoded plus decoded bytes of every cross-reference stream.
-struct Budget { rows: usize, stream_bytes: usize }
+/// `clean` turns false when a pointer had to be corrected or a section lists a number twice: PDFium may then read
+/// something else.
+struct Budget { rows: usize, stream_bytes: usize, clean: bool }
 
 impl Budget {
     fn rows(&mut self, count: usize) -> Walk<()> {
@@ -77,30 +79,31 @@ fn dictionary(buf: &[u8], pos: usize) -> Walk<(Dictionary, usize)> {
     match object(window, pos, 0)? { (Object::Dictionary(dict), end) => Ok((dict, end)), _ => Err("expected a dictionary") }
 }
 
-/// The object number and generation written at `offset`, looked for only within `HEADER_WINDOW` bytes.
-fn header_at(buf: &[u8], offset: usize) -> Option<(u64, u64)> {
+/// The object number and generation written at `offset` and where that header ends, looked for only within `HEADER_WINDOW` bytes.
+pub(crate) fn header_at(buf: &[u8], offset: usize) -> Option<((u64, u64), usize)> {
     let window = buf.get(..buf.len().min(offset.saturating_add(HEADER_WINDOW)))?;
     let (number, pos) = uint(window, skip_ws(window, offset)).ok()?;
     let (generation, pos) = uint(window, skip_ws(window, pos)).ok()?;
-    keyword(window, skip_ws(window, pos), b"obj").then_some((number, generation))
+    let pos = skip_ws(window, pos);
+    keyword(window, pos, b"obj").then_some(((number, generation), pos + 3))
 }
 
 fn is_whitespace(byte: u8) -> bool { matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ') }
 fn is_delimiter(byte: u8) -> bool { matches!(byte, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%') }
-fn is_regular(byte: u8) -> bool { !is_whitespace(byte) && !is_delimiter(byte) }
+pub(crate) fn is_regular(byte: u8) -> bool { !is_whitespace(byte) && !is_delimiter(byte) }
 
-fn skip_ws(buf: &[u8], mut pos: usize) -> usize {
+pub(crate) fn skip_ws(buf: &[u8], mut pos: usize) -> usize {
     while let Some(&byte) = buf.get(pos) {
         if is_whitespace(byte) { pos += 1; } else if byte == b'%' { while buf.get(pos).is_some_and(|byte| !matches!(byte, b'\r' | b'\n')) { pos += 1; } } else { break; }
     }
     pos
 }
 
-fn keyword(buf: &[u8], pos: usize, word: &[u8]) -> bool {
+pub(crate) fn keyword(buf: &[u8], pos: usize, word: &[u8]) -> bool {
     buf.get(pos..).is_some_and(|rest| rest.starts_with(word)) && buf.get(pos + word.len()).is_none_or(|byte| !is_regular(*byte))
 }
 
-fn uint(buf: &[u8], pos: usize) -> Walk<(u64, usize)> {
+pub(crate) fn uint(buf: &[u8], pos: usize) -> Walk<(u64, usize)> {
     let mut end = pos; let mut value: u64 = 0;
     while let Some(digit) = buf.get(end).filter(|byte| byte.is_ascii_digit()) {
         value = value.checked_mul(10).and_then(|value| value.checked_add(u64::from(digit - b'0'))).ok_or("number too large")?;
@@ -211,6 +214,17 @@ fn correct(buf: &[u8], offset: usize) -> usize {
     (start..end.saturating_sub(4)).filter(|&pos| buf[pos..].starts_with(b"xref") && !(pos >= 5 && &buf[pos - 5..pos] == b"start")).min_by_key(|pos| pos.abs_diff(offset)).unwrap_or(offset)
 }
 
+/// `correct`, noting a pointer that PDFium, which only skips blanks there, would not follow to the same place.
+fn follow(buf: &[u8], offset: usize, budget: &mut Budget) -> usize {
+    let at = correct(buf, offset);
+    if at != offset && skip_ws(&buf[..buf.len().min(offset.saturating_add(RECOVERY_WINDOW))], offset) != at { budget.clean = false; }
+    at
+}
+
+fn insert(section: &mut Section, number: u32, entry: Entry, budget: &mut Budget) {
+    if section.insert(number, entry).is_some_and(|earlier| earlier != entry) { budget.clean = false; }
+}
+
 fn table(buf: &[u8], pos: usize, budget: &mut Budget) -> Walk<(Section, Dictionary)> {
     let mut section = Section::new(); let mut pos = pos + 4;
     loop {
@@ -232,7 +246,7 @@ fn table(buf: &[u8], pos: usize, budget: &mut Budget) -> Walk<(Section, Dictiona
             pos = next + 1;
             // lopdf skips an in-use row whose generation does not fit (writers emit `0000000000 65536 n`); so does this walk.
             if kind == b'n' && generation > u64::from(u16::MAX) { continue; }
-            section.insert(number, if kind == b'n' { Entry::Normal { offset, generation } } else { Entry::Free });
+            insert(&mut section, number, if kind == b'n' { Entry::Normal { offset, generation } } else { Entry::Free }, budget);
         }
     }
     Ok((section, dictionary(buf, pos + 7)?.0))
@@ -280,7 +294,7 @@ fn xref_stream(buf: &[u8], pos: usize, budget: &mut Budget) -> Walk<(Section, Di
                 2 => Entry::Compressed { container: field(second), index: field(third) },
                 _ => Entry::Free,
             };
-            section.insert(number, entry);
+            insert(&mut section, number, entry, budget);
         }
     }
     Ok((section, dict))
@@ -294,20 +308,24 @@ fn section(buf: &[u8], offset: usize, budget: &mut Budget) -> Walk<(Section, Dic
 fn offset(value: i64, buf: &[u8]) -> Walk<usize> { usize::try_from(value).ok().filter(|offset| *offset <= buf.len()).ok_or("offset out of range") }
 
 /// The cross-reference entries a conforming reader uses, newest section first. `buf` starts at `%PDF-`.
-pub(crate) fn conforming_entries(buf: &[u8], start: usize) -> Walk<Section> {
-    let mut entries = Section::new(); let mut budget = Budget { rows: 0, stream_bytes: 0 };
+#[cfg(test)]
+pub(crate) fn conforming_entries(buf: &[u8], start: usize) -> Walk<Section> { walk(buf, start).map(|(entries, _)| entries) }
+
+/// The same entries, and whether every section was where its pointer says and listed no number twice.
+fn walk(buf: &[u8], start: usize) -> Walk<(Section, bool)> {
+    let mut entries = Section::new(); let mut budget = Budget { rows: 0, stream_bytes: 0, clean: true };
     // Keyed on the corrected offset each section is parsed at, so nearby pointers cannot re-parse one section; a
     // `/XRefStm` already merged adds nothing new (its entries are already in place, newer first), so it is skipped.
     let (mut seen, mut seen_streams) = (HashSet::new(), HashSet::new());
     let mut next = Some(start);
     while let Some(at) = next {
-        let at = correct(buf, at);
+        let at = follow(buf, at, &mut budget);
         if !seen.insert(at) { break; }
         if seen.len() > MAX_SECTIONS { return Err("too many cross-reference sections"); }
         let (mut current, trailer) = section(buf, at, &mut budget)?;
         let hybrid_at = int(&trailer, b"XRefStm").filter(|_| buf.get(at..).is_some_and(|rest| rest.starts_with(b"xref")));
         if let Some(stream_at) = hybrid_at {
-            let stream_at = correct(buf, offset(stream_at, buf)?);
+            let stream_at = follow(buf, offset(stream_at, buf)?, &mut budget);
             if seen_streams.insert(stream_at) {
                 if seen_streams.len() > MAX_SECTIONS { return Err("too many cross-reference sections"); }
                 let (hybrid, _) = xref_stream(buf, stream_at, &mut budget)?;
@@ -320,21 +338,27 @@ pub(crate) fn conforming_entries(buf: &[u8], start: usize) -> Walk<Section> {
         for (number, entry) in current { entries.entry(number).or_insert(entry); }
         next = prev(&trailer, buf)?;
     }
-    Ok(entries)
+    Ok((entries, budget.clean))
 }
 
 fn prev(trailer: &Dictionary, buf: &[u8]) -> Walk<Option<usize>> {
     match trailer.get(b"Prev") { Ok(Object::Integer(prev)) => Ok(Some(offset(*prev, buf)?)), _ => Ok(None) }
 }
 
-fn contains(haystack: &[u8], needle: &[u8]) -> bool { haystack.windows(needle.len()).any(|window| window == needle) }
+/// Whether the last `startxref` in the file names the section the load started from. lopdf looks for a complete `%%EOF`
+/// first, so it reads an older revision when the end of the newest one is damaged; PDFium reads the newest.
+fn newest_section_was_used(buf: &[u8], start: usize) -> bool {
+    let Some(at) = buf.windows(9).rposition(|window| window == b"startxref") else { return false };
+    let Ok((offset, _)) = uint(buf, skip_ws(buf, at + 9)) else { return false };
+    usize::try_from(offset).is_ok_and(|offset| offset == start || offset < start && skip_ws(&buf[..start.min(buf.len())], offset) == start)
+}
 
 fn remove_number(document: &mut Document, number: u32) {
     let ids: Vec<_> = document.objects.range((number, 0)..=(number, u16::MAX)).map(|(id, _)| *id).collect();
     for id in ids { document.objects.remove(&id); }
 }
 
-/// The text-extraction permission of a source whose load `reconcile` refused, so search, selection and OCR (which
+/// The text-extraction permission of a source whose load `reconcile` refused, so search and selection (which
 /// read PDFium's text) keep working. It goes through the same check as any open (`encryption_state` first: lopdf
 /// removes `/Encrypt` from the trailer once the empty user password decrypts the file), on lopdf's unreconciled load.
 pub(crate) fn refused_source_permission(source: &[u8]) -> Result<(), String> {
@@ -342,26 +366,27 @@ pub(crate) fn refused_source_permission(source: &[u8]) -> Result<(), String> {
     crate::editor::source_text_extraction_permission(&document)
 }
 
-/// Makes a loaded document resolve objects as a conforming reader does, or refuses it (see the module notes).
-pub(crate) fn reconcile(document: &mut Document, source: &[u8]) -> Result<(), String> {
+/// Makes a loaded document resolve objects as a conforming reader does, or refuses it (see the module notes). Returns the
+/// numbers reachable from the trailer.
+pub(crate) fn reconcile(document: &mut Document, source: &[u8]) -> Result<HashSet<ObjectId>, String> {
     reconcile_with_reason(document, source).map_err(|_| AMBIGUOUS.to_string())
 }
 
 /// `reconcile`, with the rule that refused the load (for the tests and the real-file probe).
-pub(crate) fn reconcile_with_reason(document: &mut Document, source: &[u8]) -> Result<(), &'static str> {
+pub(crate) fn reconcile_with_reason(document: &mut Document, source: &[u8]) -> Result<HashSet<ObjectId>, &'static str> {
     let header = source.windows(5).position(|window| window == b"%PDF-").unwrap_or(0);
     let buf = &source[header..];
-    // Judged from the raw bytes: lopdf may have loaded none of the object streams it was meant to.
-    let may_compress = contains(buf, b"/ObjStm") || contains(buf, b"/XRefStm");
-    // lopdf rebuilt its table by scanning for object headers. Without object streams every reader's scan finds the
-    // same direct objects; with them, which copy of a member wins is each reader's own guess.
-    if document.xref_start == 0 { return if may_compress { Err("rebuilt table in a file with object streams") } else { Ok(()) }; }
-    let entries = match conforming_entries(buf, document.xref_start) {
-        Ok(entries) => entries,
-        Err(_) if !may_compress => return Ok(()),
-        Err(_) => return Err("chain cannot be walked in a file with object streams"),
-    };
-    let live: HashSet<u32> = crate::pdf_load::reachable(document).into_iter().map(|(number, _)| number).collect();
+    // Without a clean table each reader scans the file its own way (inside attached PDFs, within a line, into object
+    // streams), so which copy of an object wins is a guess.
+    if document.xref_start == 0 { return Err("the cross-reference table was rebuilt"); }
+    if !newest_section_was_used(buf, document.xref_start) { return Err("the last cross-reference section was not used"); }
+    let entries = match walk(buf, document.xref_start) { Ok((entries, true)) => entries, _ => return Err("the cross-reference chain is not clean") };
+    // PDFium rebuilds the whole table when the lowest object in it is not where its entry says.
+    if let Some((&number, offset)) = entries.iter().find_map(|(number, entry)| match entry { Entry::Normal { offset, .. } if *offset != 0 => Some((number, *offset)), _ => None }) {
+        if usize::try_from(offset).ok().and_then(|offset| header_at(buf, offset)).map(|((found, _), _)| found) != Some(u64::from(number)) { return Err("the first entry does not point at its object"); }
+    }
+    let reachable = crate::pdf_load::reachable(document);
+    let live: HashSet<u32> = reachable.iter().map(|(number, _)| *number).collect();
     let has = |document: &Document, number: u32| document.objects.range((number, 0)..=(number, u16::MAX)).next().is_some();
     // Each disagreement is refused when a reachable number is involved; otherwise the numbers are dropped (a saved
     // copy prunes unreachable objects anyway) and left out of the resulting table.
@@ -381,7 +406,7 @@ pub(crate) fn reconcile_with_reason(document: &mut Document, source: &[u8]) -> R
                     continue;
                 }
                 // lopdf keys a direct object by the header it finds at the offset, not by the entry's number.
-                let found = usize::try_from(offset).ok().and_then(|offset| header_at(buf, offset));
+                let found = usize::try_from(offset).ok().and_then(|offset| header_at(buf, offset)).map(|(id, _)| id);
                 if found != Some((u64::from(number), generation)) {
                     let other = found.and_then(|(found, _)| u32::try_from(found).ok());
                     if live.contains(&number) || other.is_some_and(|other| live.contains(&other)) { return Err("an entry's offset holds a different object number"); }
@@ -415,7 +440,7 @@ pub(crate) fn reconcile_with_reason(document: &mut Document, source: &[u8]) -> R
     document.reference_table.size = table.keys().next_back().map_or(1, |number| number.saturating_add(1));
     document.reference_table.entries = table;
     if let Some(&(highest, _)) = document.objects.keys().next_back() { document.max_id = document.max_id.max(highest); }
-    Ok(())
+    Ok(reachable)
 }
 
 #[cfg(test)]

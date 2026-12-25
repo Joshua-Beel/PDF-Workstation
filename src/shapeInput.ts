@@ -15,6 +15,9 @@ export const ARROWHEADS: readonly { value: string; name: string }[] = [
   { value: 'ClosedArrow', name: 'Closed arrow' },
 ];
 export const KIND_NAMES: Record<ShapeKind, string> = { square: 'Rectangle', circle: 'Oval', line: 'Line', polygon: 'Polygon', polyline: 'Polygon line' };
+/** A line with a head at either end is what the Arrow tool draws, so it is named as one. */
+export const shapeName = (kind: ShapeKind, arrow: boolean) => kind === 'line' && arrow ? 'Arrow' : KIND_NAMES[kind];
+export const hasHead = (endings: readonly string[]) => endings.some(ending => ending !== 'None');
 const SUBTYPE_KINDS: Record<string, ShapeKind> = { Square: 'square', Circle: 'circle', Line: 'line', Polygon: 'polygon', PolyLine: 'polyline' };
 
 export const isOpenKind = (kind: ShapeKind) => kind === 'line' || kind === 'polyline';
@@ -85,7 +88,7 @@ export function partlyOffPage(shape: AppShape): boolean {
 }
 
 /** Another app's shape as the annotation list offers it. */
-export type OtherShape = { key: string; page: number; kind: ShapeKind; object: AnnotationRef; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen: boolean };
+export type OtherShape = { key: string; page: number; kind: ShapeKind; object: AnnotationRef; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen: boolean; line?: ShapePoint[]; arrow?: boolean };
 
 export const appKey = (id: string) => `app:${id}`;
 export const otherKey = (object: AnnotationRef) => `other:${object.number}.${object.generation}`;
@@ -94,5 +97,5 @@ export function otherShape(item: ViewOnlyAnnotation): OtherShape | null {
   const kind = SUBTYPE_KINDS[item.subtype];
   const object = item.shape?.object;
   if (!kind || !item.shape || !object) return null;
-  return { key: otherKey(object), page: item.page, kind, object, rect: item.shape.rect, move: item.shape.move, style: item.shape.style, unseen: !!item.shape.unseen };
+  return { key: otherKey(object), page: item.page, kind, object, rect: item.shape.rect, move: item.shape.move, style: item.shape.style, unseen: !!item.shape.unseen, line: item.shape.line, arrow: !!item.shape.arrow };
 }

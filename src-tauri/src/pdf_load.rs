@@ -210,7 +210,10 @@ fn load_limited(bytes: &[u8], reconcile: bool, password: Option<&str>) -> Result
     if reason != TRIP_NONE { return Err(LoadFailure::Limit(trip_message(reason))); }
     let mut document = loaded.map_err(|error| LoadFailure::Parse(error.to_string()))?;
     if document.objects.len() > MAX_LOAD_OBJECTS { return Err(LoadFailure::Limit(objects_message())); }
-    if reconcile { crate::xref_resolve::reconcile(&mut document, bytes).map_err(LoadFailure::Parse)?; }
+    if reconcile {
+        let live = crate::xref_resolve::reconcile(&mut document, bytes).map_err(LoadFailure::Parse)?;
+        crate::faithful_load::check(&document, bytes, live).map_err(LoadFailure::Parse)?;
+    }
     Ok(document)
 }
 

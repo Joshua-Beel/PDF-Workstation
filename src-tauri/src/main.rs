@@ -11,9 +11,19 @@ mod object_numbers;
 #[cfg(test)]
 mod object_numbers_tests;
 mod xref_resolve;
+mod faithful_load;
 mod owner_unlock;
 mod editor;
 mod signed_guard;
+// Fill & Sign's model and writer. No command or toolbar button reaches them yet.
+#[allow(dead_code)]
+mod fill_items;
+#[allow(dead_code)]
+mod fill_content;
+#[allow(dead_code)]
+mod fill_write;
+#[cfg(test)]
+mod fill_tests;
 mod printing;
 mod print_commands;
 mod document_properties;
@@ -23,6 +33,7 @@ mod text_edit_commands;
 mod split;
 mod combine;
 mod annotations;
+mod attachments;
 mod annotation_model;
 mod annotation_write;
 mod annotation_patch;
@@ -152,6 +163,8 @@ async fn unlock_document(service: State<'_, PdfService>, request_id: u64, passwo
 #[tauri::command]
 async fn owner_unlock_document(service: State<'_, PdfService>, id: u64, revision: u64, password: String) -> Result<(), String> { service.owner_unlock(id, revision, password).await }
 #[tauri::command]
+async fn engine_started(service: State<'_, PdfService>) -> Result<(), String> { service.started().await }
+#[tauri::command]
 async fn cancel_password_request(service: State<'_, PdfService>, request_id: u64) -> Result<(), String> { service.cancel_password(request_id).await }
 #[cfg(windows)]
 #[tauri::command]
@@ -277,6 +290,15 @@ async fn document_page_labels(service: State<'_, PdfService>, id: u64, revision:
 
 #[tauri::command]
 async fn document_properties(service: State<'_, PdfService>, id: u64, revision: u64) -> Result<document_properties::DocumentProperties, String> { service.properties(id, revision).await }
+#[tauri::command]
+async fn document_attachments(service: State<'_, PdfService>, id: u64, revision: u64) -> Result<attachments::AttachmentList, String> { service.attachments(id, revision).await }
+#[tauri::command]
+async fn save_attachment(app: tauri::AppHandle, service: State<'_, PdfService>, id: u64, revision: u64, attachment: String) -> Result<Option<attachments::AttachmentReceipt>, String> {
+    let window = app.get_webview_window("main").ok_or("Application window is unavailable")?;
+    service.save_attachment_via(id, revision, attachment, |suggested| async move {
+        tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().set_parent(&window).set_title("Save attachment as").set_file_name(suggested).save_file()).await.map_err(|error| error.to_string())
+    }).await
+}
 #[tauri::command]
 async fn document_comments(service: State<'_, PdfService>, id: u64, revision: u64) -> Result<comments::CommentList, String> { service.comments(id, revision).await }
 #[tauri::command]
@@ -551,6 +573,6 @@ fn main() {
         app.manage(text_edit_commands::TextReplacementSelections::default());
         app.manage(recovery_commands::RecoveryCommands::default());
         Ok(())
-    }).invoke_handler(tauri::generate_handler![recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, print_commands::print_document, print_commands::cancel_print])
+    }).invoke_handler(tauri::generate_handler![recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment])
       .run(context).expect("Desktop application failed");
 }

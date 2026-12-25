@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Merge of `sm0/integration-f` into `sm3/freetext-wiring` (SM3; source build). Both sides are kept.
+  - Page plans hold text boxes, text box changes and page marks together. The shared "has overlays" test counts all three, so form filling, image replacement and text replacement refuse a plan with a text box through that one test.
+  - Page removal passes the writer's list of added text boxes on, then writes the marks of the kept pages only. One new test covers text boxes and marks together.
+  - Text boxes keep recovery record version 5. Page marks still cannot be recovered on this branch, and an edit that would leave them out of the record is refused.
+  - `scripts/run-ignored-probes.ps1` and its contract test now hold 29.
+  - Results: 584 targeted native tests, `--test recovery_store` 33, the journal tests 31, all 29 ignored probes each run alone, 36 interface tests, and `npx tsc --noEmit` clean. The full suites were not run and the running app was not exercised.
+
 - Text boxes added in a session no longer block page changes (SM3; branch `sm3/freetext-wiring`; source build). Fixes from the code and security reviews of `9c7b5a1`. The interface has no text box tool yet and the running app was not exercised.
   - **Pages:** pages can be deleted and extracted, before and after text boxes are added, changed or deleted, as with notes and shapes. A removed page takes its text boxes out of the copy. The writer reports the text boxes it added, and only those are left out of the count of other apps' annotations.
   - **Still refused:** removing pages while the file holds another app's text box, changed or not, or a link. That includes a text box from this app once the saved copy is opened again. Combining, inserting and replacing pages still refuse any PDF with annotations, as for notes and shapes.
@@ -34,6 +41,124 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **Restore:** at that commit a record with text boxes was kept, not offered and never replaced (`restorable_here`). The wiring entry above offers and restores it.
   - **Tests:** `recovery_journal_v5.rs` (8 tests), one store test, and the limit equalities. The mutation loop ran 1,002,000 frames over three seeds with no panic and no invalid record. The 0.3.1 reader and the version 4 reader, compiled from their own source, both refused a version 5 record and left it unchanged; the version 4 one shows the "newer version" notice. Those two checks were one-off and are not in the tree.
 
+- Shape bugs from the first trial in the running app (SM3; branch `sm3/shape-trial-fixes`). Tests for the first two faults failed before the change.
+  - **Picking a saved line:** after a reopen, only the edges of an arrow's box selected it, and a click on the arrow opened a new comment. The annotation list now carries a line's two ends, and the page hit-tests along them.
+  - **Wider saved arrow:** a restyle refused with "would not fit its rectangle". One of the app's own shapes, exactly as saved, is now written again with a `/Rect` fitted to the new line or head. Another app's shape keeps its `/Rect`, and the refusal now says that.
+  - **Smaller:** a line with a head is called an arrow, and the list of saved annotations no longer calls your own shapes another app's.
+
+- Fixes from trying the new tools in the running app (SM1; source build).
+  - **Held keys:** Enter or Space held on a Menu item opened its dialog, then closed it and opened the Menu again. Repeats of a held key now count only on the control where the key was first pressed. This covers every Menu item and every other button that moves focus (`src/heldKey.ts`). The first press is forgotten when the window loses focus.
+  - **Waiting at start:** a PDF opened while the app is still starting crash recovery (tidying finished records, or waiting for another copy that is) left only greyed-out buttons. After one second a message now says why, and it goes when the start is done. The new `engine_started` command answers once the PDF worker has started.
+  - **Redact:** Review and Clear all look disabled while no area is marked.
+  - **Closing:** "Finish the current operation or dialog before closing." goes away once nothing holds the close, also after Split, Crop or Delete in Organize pages is cancelled.
+  - **Docs:** the Organize pages page said that saving a copy clears the unsaved mark. It keeps it, as the native tests require.
+
+- Files the app cannot read completely are now view-only (SM5; branch `sm5/faithful-load`; source build, not exercised in the running app).
+  - New `src-tauri/src/faithful_load.rs`, run by `pdf_load::load` after the cross-reference check, compares what was loaded with the source file. When they differ, every editing and saving feature refuses at its first use with "Some parts of this PDF could not be read completely, so it cannot be edited or saved safely. Viewing is unaffected." Viewing and text selection keep working.
+  - Removing security with the owner password has its own check and refuses with "...so an unlocked copy could lose content. Nothing was changed." It also decrypts text stored inside stream dictionaries, such as an image's colour table. A stream that is only an attachment does not stop the unlock when it cannot be decrypted; every copy is then refused and names it.
+  - The existing rule for files that PDF readers may resolve differently is stricter: when the app cannot tell that its two PDF engines agree, the file is view-only, with the message it already had. OCR, redaction and page images refuse these files too.
+  - Unsaved edits stored for a PDF that is now view-only are kept, not offered. The PDF opens for viewing with "Unsaved edits from an earlier session are stored for this PDF, but this version cannot apply them safely. They have been kept." (draft wording). Restoring them from the menu refuses with the same message, and nothing on disk changes.
+  - Backstop on output: page edits and unlocking refuse if a page that had content would have none in the copy. Page edits then say "The copy would have lost a page's content, so it was not saved. The original is unchanged." Form filling runs the new check after its own.
+  - The work of the check is bounded by the size of the file and the existing unpacking limits.
+  - Tests: `faithful_load_tests.rs` compares PDFium's pages before and after save, split, combine, insert, replace, page edits, comments, bookmarks, page labels and unlock. Every repository fixture stays editable. One new service probe, run alone, covers the stored edits; `scripts/run-ignored-probes.ps1` and its contract test now hold 28.
+  - Timing (release build, reading the file into memory not counted): the check adds under 1 ms to a 10 ms load of the 1,500-page fixture, and about 60 ms to a 600 ms load of a generated PDF with 300,000 objects.
+  - Read-only check over a private set of real PDFs: one file became view-only, because an object it uses did not load.
+
+- The page-marks groundwork meets the other branches (SM3; merge of `sm0/integration-c` into `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
+  - Marks are numbered and saved by the shared rule in `object_numbers.rs`, so a broken reference in the source never ends up pointing at a mark.
+  - A mark that would not fit in the object numbers left is refused when it is placed, not when the copy is saved.
+  - Tests: broken references with a cross-reference table and a cross-reference stream, a file with no number left, and marks together with a shape and a removed page.
+
+- The page-marks groundwork has tighter limits (SM3; branch `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
+  - A page's content is parsed in parts, and one operator may follow at most 65,536 values, so a small file can no longer make the reader use gigabytes of memory.
+  - Bytes read and decoded are counted for each page (64 MiB) and for all marked pages of one write (256 MiB), so naming one stream thousands of times is refused.
+  - The colour under a fully transparent pixel of a signature picture is no longer kept. It does not show, but could have been read from the saved file.
+  - A page whose own `/Resources` is null while a parent has some is refused, because viewers differ on what it shows and the copy would have lost them.
+  - Tests: one for each of these, failing before the change, and two for rules that had none: a mark must be on the visible page, and comments next to marks appear in what preview, print, page images and OCR render.
+
+- Groundwork for typed text, marks and a signature picture on a page (SM3; branch `sm3/fill-sign-a1`; source build). Nothing in the app reaches it yet: there is no button and no command, and unsaved marks cannot be recovered after a crash, so a recovery record that would leave them out is refused.
+  - `fill_items.rs` is the model: one line of Latin text, tick, cross, dot, line, box, and a signature that is drawn, typed or a picture, each with fixed limits. Marks are part of the page plan, so undo, crop, rotation and page moves cover them. A picture is held once however many undo steps use it.
+  - `fill_write.rs` writes them into the page content of the saved copy, in one Form XObject for each page. Only new objects are written: shared content, resources and picture lists of the source are not changed, and forms, tags, page labels and annotations stay as they were.
+  - `fill_content.rs` reads the page's existing content strictly before that, and refuses the page if any of it is damaged, unbalanced, too large, or uses a compression method it does not read.
+  - Signed, encrypted and XFA files, and files that say they follow PDF/A, are refused when the mark is placed. Marks hidden by a later crop, or under a form field or annotation, are reported for a warning before saving.
+  - Every command that works on the page plan either carries the marks into its result or refuses. Fill forms says to fill the form first. A new field in the plan now fails to compile until the shared "has overlays" test handles it.
+  - Tests: `fill_tests.rs`, including PDFium renders of four page rotations by four turns, with and without a crop, on a page with a `/UserUnit` and a media box away from zero. The saved files have not been opened in Acrobat.
+
+- Old records of finished PDFs are cleared at startup when crash-recovery storage is filling up (SM5; branches `sm5/tombstone-pruning` and `sm5/tombstone-pruning-2`; `recovery_store.rs`, `recovery_journal.rs`, `service.rs`, tests). Source build only; nothing was exercised in the running app.
+  - **Why:** each edited PDF leaves one small inactive record (a tombstone) after its edits are saved, discarded or undone. Nothing removed them, so at 512 files the first edit of every new PDF was refused.
+  - **Policy changed:** earlier entries say records are kept "without deleting or evicting" and are "tombstoned rather than deleted". That still holds for every record with edits. Inactive records may now be deleted, under SM7's conditions of 2026-12-25.
+  - **When:** once, at startup, before any PDF is opened, and only above 384 files. Everything the limit counts is counted (records, leftovers, quarantined files). The oldest go first, down to 256 files, at most 256 per start, and no new file is looked at after 5 seconds. If 256 cannot be reached, it stops. The 512-file and 128 MiB limits and their refusals are unchanged.
+  - **What may go:** a plain file with an exact record name, within the size limit, last written at least 7 days ago (a date in the future means keep), that this build decodes in full as inactive and without pages, and whose source hash is its name. All of it is checked on the one exclusive handle that then deletes. Active, damaged, newer, unrestorable and quarantined files are never candidates, and any doubt or error keeps the file.
+  - **Other processes:** each process now holds a shared lock file, `.smacrec-lifetime.lock`, in the recovery folder for as long as it runs. Clearing needs that lock alone, plus both writer locks; otherwise it is skipped. At startup a process waits up to 10 seconds for its share.
+  - **Without that share:** PDFs still open, with the existing "could not be checked" notice and the "No crash recovery" mark, and nothing in the recovery folder is read or changed. Edits that need crash recovery, recovery points and Restore are refused with the reason. Each of them first tries again for up to half a second, so the tab goes on without being reopened once the lock is free. A later try clears nothing. Bookmark and page-label edits, Save a copy, Discard and Close work as before. Once held, the lock is kept until the app ends, so the recovery folder cannot be renamed or moved meanwhile, and it is always taken before the ownership lock and the writer locks.
+  - **Release:** this and the ownership lock of `sm5/tab-recovery` must ship in the same release.
+  - **Known gaps:** an app left open past the limit is not helped until it is restarted. Versions 0.3.0 and 0.3.1 do not take the new lock; if one stays open more than 7 days beside a newer version, its next edit of a cleared PDF can be reported as failed although it was written, until it is restarted. The last generation number of a cleared record is lost, so an older record put back from a backup could be offered again. Deleting is not secure erasure.
+  - **Tests:** the marks, order and cap; every kind of file that must stay; another process with the store open (nothing is cleared); a write in progress; waiting for the lock. Two service probes, run alone (added to `scripts/run-ignored-probes.ps1`, now 27): PDFs open and edits are refused while another process holds the lock, then go on in the same tab; a later try clears nothing, and nobody can clear beside an open app.
+  - Results: `cargo test --test recovery_store` with the ignored cross-process probe included, 33 passed, 0 failed; the app binary's tests with `recovery` in their name, 37 passed, 18 ignored, and with `owner_unlock`, 14 passed; all 27 ignored probes, each run alone, passed. One of them renamed the recovery folder while the app ran to make a write fail; Windows now refuses that because the lock is held, so it blocks the writer lock file instead. The full native suite was not run, and no installed 0.3.x version was run beside this one.
+
+- Crash recovery's leftover temporary files, review follow-up (SM5; branch `sm5/store-cleanup`; both reviews of `65d7ea3`). Saved recovery data and the quarantine folder are not touched; app behaviour is unchanged.
+  - **Rule changed:** the entry below reverses the first storage entry's rule that failed temporaries are "retained and capped at four rather than deleted". SM7 accepted this: an edit is never acknowledged from a temporary, and nothing in the app reads one. Records are still never deleted.
+  - **Tests added:** a read-only leftover stays and is counted; a hard-linked leftover loses only its name in the recovery folder. In the two-process tests a child holding the lock now waits longer (240 s) than the test waits for any child (180 s), and every wait has a limit.
+  - **CI:** the native test step now also runs `--test recovery_store`, which was only compiled before; `scripts/ci-workflow.test.ts` pins it.
+  - Results: `cargo test --test recovery_store` with the ignored cross-process probe included, 26 passed, 0 failed; `scripts/ci-workflow.test.ts` 19 passed; `npx tsc --noEmit` clean. The same process tests in the app's own test binary were not rerun for this entry, and the changed CI step has not run on GitHub yet.
+
+- Recovery cleans up unfinished files (SM5; branch `sm5/store-cleanup`; `recovery_store.rs`, `recovery_store_process_tests.rs`, `tests/recovery_store.rs`; `MAGIC` in `recovery_journal.rs` is now visible to the store). Source build only; nothing was exercised in the running app.
+  - A recovery write removes its own temporary file when it ends without publishing. Each write, while it holds both writer locks, also removes unfinished files left by an earlier write.
+  - **What is removed:** only a plain file directly in the recovery folder with exactly the name form the store generates, no larger than a record, that nothing else has open, and whose first 8 bytes are the record marker, a cut-short part of it (or nothing), or all zero. Nothing after those bytes is checked. It is checked and removed through one exclusive handle that does not follow links. Records, the quarantine folder and everything else are left alone.
+  - **What stays:** a file in the temporary form that is not removed counts toward the 512-record and 128 MiB totals, so the limit stays fail-closed and the refusal at the limit is the storage limit message, which offers Show quarantine folder. Records, leftovers and the one new file together stay within 160 MiB (was 256 MiB).
+  - Disk use stays bounded, and `keep()` still clears the Windows "temporary" attribute before a record is published.
+  - **Tests:** a record that cannot be replaced, an interrupted write, a failed synchronization, a failed check, a process that ends before publishing, a write in progress in another process, leftovers held open, and files, folders, links and quarantined data that must stay. The disk-full and synchronization failures are injected, not produced by a full disk.
+  - Results: `--test recovery_store` 24/24 with the cross-process lock probe included, run from a scratch crate that compiles the same source files; `--bin pdf-workstation recovery_` 18/18; five recovery probes, each run alone, 1/1; `tsc --noEmit` clean. The two-process tests now wait up to 180 seconds, because 30 was too short on a loaded machine.
+
+- Three small recovery fixes from the last review of `sm5/tab-recovery` (SM5; branch `sm5/tombstone-pruning-2`; source build).
+  - A tab with only bookmark or page-label edits that could not close after its discard is no longer marked "No crash recovery". Those edits never had it.
+  - Restore from the menu reads the recovery data again once this copy owns it, and uses that reading. Before, it could open an older state if another copy wrote in between.
+  - Wording: a crash-recovery record that cannot be opened at all, for example because another program holds it, still makes Discard fail. It can be tried again. The entry below on tabs that stay open said more than that.
+  - Tests: an App test for the mark. The change to Restore has no test for a write in between.
+
+- Merge of `sm0/integration-d` into `sm1/attachments-save` (SM1; source build). The crash-recovery ownership work joins the Attachments panel. After an owner unlock the panel lists again and the PDF is marked as without crash recovery.
+
+- Owner unlock and attachments: last review notes (SM1; branch `sm1/attachments-save`; source build).
+  - The unlock also refuses a PDF with a stream whose `/Filter` names `/Crypt` through a reference, which the PDF library does not follow.
+  - Tests now cover the attachment check on Combine, page insertion and page replacement. Image and text replacement ask it too, without a test.
+  - A related-files list (`/RF`) that many file specifications share is read once. Names in the refusal are isolated, so right-to-left letters do not reorder the message.
+  - Three tests failed before the change. Native tests matching `attachments`, `owner_unlock`, `object_numbers` and `combine`: 89 passed, 2 ignored.
+
+- Merge of `sm0/integration-c` into `sm1/attachments-save` (SM1; source build). Object numbering, OCR pause, recovery clean-up and the text-box groundwork join the Attachments panel. The owner unlock reserves object numbers before it drops unused objects, checks the attachments on what is left, and saves through `object_numbers`.
+
+- Owner-password unlock: refused when the security leaves text unencrypted, and no copy path left out (SM1; branch `sm1/attachments-save`; source build). Fixes from the second code and security reviews.
+  - Some PDFs encrypt only their attachments, or nothing, and leave the pages plain (`/StmF` or `/StrF` is `/Identity` or missing). The PDF library "decrypted" those pages anyway, so the unlocked document and its copies silently lost their text. The unlock now refuses such a PDF and changes nothing; it still opens for viewing. It also refuses a PDF with a stream whose own `/Crypt` filter the library would misread.
+  - Fill forms wrote its copy without the attachment check. It now refuses like Save a Copy, Split, Combine, page insertion and replacement, and the image and text replacement copies.
+  - The refusal names up to five of the attachments, then "and N more".
+  - The check now also finds files that only a page or another object refers to (`/EF` and `/RF`), and it covers more than the 1,000 files the panel lists. It looks at up to 64 KiB of output from each of at most 4,096 attachments; a PDF with more is refused.
+  - Ten tests failed before the fix. Native tests matching `attachments`, `owner_unlock`, `pdf_load`, `open_path`, `split`, `combine` and `form`: 197 passed, 6 ignored.
+
+- No copy with scrambled attachments (SM1; branch `sm1/attachments-save`; source build). After an owner-password unlock, an attachment that could not be decrypted went into Save a Copy still scrambled. The copy is an ordinary PDF, so nothing in it showed that, and the Attachments panel would save the scrambled bytes from it.
+  - Save a Copy and Split now refuse such a document with a message, and write nothing. The image and text replacement copies ask the same check; no test covers those two.
+  - A copy is made only when every attachment is shown to be decrypted: plain data has exactly the size the PDF gives, and compressed data inflates without an error for its first 1 MiB. This also refuses a good attachment whose size the PDF leaves out, one with a filter the app cannot read, and a PDF with more than 1,000 attachments. Copies made after an owner unlock by earlier source builds cannot be recognised; make them again from the original PDF. Version 0.3.1 has no owner unlock.
+  - A long attachment name can no longer be shortened to one that ends in a class identifier, and an attachment typed `/Metadata` no longer counts as decrypted by its size.
+  - Four tests failed before the fix. Native tests matching `attachments`, `owner_unlock`, `pdf_load`, `open_path`, `split` and `combine`: 108 passed, 2 ignored.
+
+- Merge of `sm2/redact-pages` into `sm1/attachments-save` (SM1; source build). The Attachments panel sits beside the reviewed usability, drag-reorder, shape and redaction work, and the in-app feature list names it. A running attachment save counts as a running operation in `closeBlocker`, so closing the window or tab and installing an update wait for it; `App.attachments-close.test.tsx` covers the window and the tab.
+
+- Attachments: fixes from the code and security reviews (SM1; branch `sm1/attachments-save`; source build, not checked in the running app). [Guide](tools/attachments.md)
+  - lopdf reports nothing when it cannot decrypt a stream and leaves the encrypted bytes in place, so an uncompressed attachment could be saved scrambled and reported as saved. In a PDF that was encrypted, an attachment is now saved only if its last filter is Flate, whose checksum is verified, or it is unfiltered, exactly the size the PDF gives, and under a cipher lopdf applied. Everything else is listed as not decrypted. This refuses some good files, such as an uncompressed one with no stated size.
+  - An owner unlock now carries that result over from the original file, including the check that attachments do not have their own crypt filter (`/EFF`); before, the unlocked copy no longer showed either. `/EFF` is also found when its name or value is written with `#xx` escapes.
+  - The panel lists again after an owner unlock. If it is closed during a save, the result appears in the app's banner.
+  - The attachment is decoded once before the save dialog, so one that is damaged or over 32 MiB is refused before a place is chosen.
+  - A name such as `invoice.txt.{class id}` loses its braces, because Explorer hides that extension. More file types show the warning, web pages, macro documents and archives among them, and the warning also covers files that hold programs.
+  - If Windows cannot say whether the drive holds the Mark of the Web, a failed mark now refuses the save. If a folder cannot be resolved, a target with the same file name as an open PDF is refused.
+  - The listing is kept for as long as the document's source bytes are, so page edits no longer parse the PDF again.
+
+- Attachments panel: list the files stored in a PDF and save them one at a time (SM1; branch `sm1/attachments-save`; source build, not checked in the running app). [Guide](tools/attachments.md)
+  - Pages > Attachments lists document attachments (`/Names /EmbeddedFiles`), catalog associated files (`/AF`) and file-attachment annotations, with name, real extension, size, description, modified date and page. The only action is "Save attachment as…"; nothing is opened, run, previewed or decoded before that.
+  - New `src-tauri/src/attachments.rs`. The walk stops at 32 levels, 4,096 nodes, 8,192 entries and 1,000 rows, survives cycles, and says when the list was cut. External file specifications and URLs are listed as not stored in the PDF and never resolved.
+  - Suggested names keep only the last path component; control, bidi and invisible characters, stream separators, trailing dots and spaces, and device names are removed or neutralised, and shortening never cuts the extension. Program and script types show a warning.
+  - Decoding is strict (Flate, ASCIIHex, ASCII85; no predictor) and capped at 32 MiB of real output at every filter layer. lopdf's own decoder is not used because it returns partial data for damaged streams. `flate2`, already in the dependency tree, is now a direct dependency.
+  - The file is written to a temporary file beside the target, given the Mark of the Web (`ZoneId=3`, no source URL), synced and renamed. A new name never replaces a file that appeared meanwhile; an existing file is replaced only if the dialog saw that same file; every open PDF is refused by file identity and by path. If the drive cannot hold the mark the file is still saved and the panel says so.
+  - Listing and saving need the text-extraction permission. A PDF opened with a password is refused with a reason, because the password is not kept.
+  - `scripts/create-fixtures.mjs` now also writes `test-corpus/attachments.pdf` and `attachments-hostile.pdf`.
+
 - Recovery ownership and the check for unlisted notes and drawings now work together (SM5; merge of `sm5/restore-missing` into `sm5/tab-recovery`; source build).
   - Opening a PDF settles who owns its recovery data first, then reads the data again and decides from that read only. Data in use by another tab or copy is never reported as unusable, and data that changed in between gets every check.
   - Set aside refuses data that can be read when another open tab owns it. Data that cannot be read can still be set aside from a blocked tab, because it no longer protects the tab that wrote it.
@@ -50,7 +175,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - Tests: App tests for each case. The running app was not exercised.
 
 - After a Discard and close that could not finish, the open tabs stay usable and protected (SM5; branch `sm5/tab-recovery`; source build).
-  - Discard now succeeds whenever the tab has no active crash-recovery record of its own. A missing, unusable or already discarded record, or one that belongs to another tab, is left as it is and no longer keeps the tab or window open.
+  - Discard now succeeds whenever the tab has no active crash-recovery record of its own. A missing, unusable or already discarded record, or one that belongs to another tab, is left as it is and no longer keeps the tab or window open. A record that cannot be opened at all still does.
   - A tab that is still open with discarded edits keeps ownership of its PDF until it closes or the edits are undone, so another tab cannot take over in between.
   - When the window could not close, crash recovery is created again for the PDFs whose data was already discarded. The message names any PDF for which that failed, instead of saying the next edit will do it.
   - Tests: one service probe, run alone (added to `scripts/run-ignored-probes.ps1`), and the window-discard tests.
@@ -126,18 +251,6 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - Tests: 42 adversarial and 5 raster tests, 110 native tests (redaction, writer, bookmark and page label edits) and 31 frontend tests in 5 files pass. The memory measurement over 98 and 1,500 pages (`redaction_private_bytes_stay_flat_over_98_and_1500_pages`, an ignored test) has not been run yet.
   - Not exercised: drawing with a pointer and saving in the running or installed app, and real documents.
 
-- Crash recovery's leftover temporary files, review follow-up (SM5; branch `sm5/store-cleanup`; both reviews of `65d7ea3`). Saved recovery data and the quarantine folder are not touched; app behaviour is unchanged.
-  - **Rule changed:** the entry below reverses the first storage entry's rule that failed temporaries are "retained and capped at four rather than deleted". SM7 accepted this: an edit is never acknowledged from a temporary, and nothing in the app reads one. Records are still never deleted.
-  - **Tests added:** a read-only leftover stays and is counted; a hard-linked leftover loses only its name in the recovery folder. In the two-process tests a child holding the lock now waits longer (240 s) than the test waits for any child (180 s), and every wait has a limit.
-  - **CI:** the native test step now also runs `--test recovery_store`, which was only compiled before; `scripts/ci-workflow.test.ts` pins it.
-  - Results: `cargo test --test recovery_store` with the ignored cross-process probe included, 26 passed, 0 failed; `scripts/ci-workflow.test.ts` 19 passed; `npx tsc --noEmit` clean. The same process tests in the app's own test binary were not rerun for this entry, and the changed CI step has not run on GitHub yet.
-
-- Recovery cleans up unfinished files (SM5; branch `sm5/store-cleanup`; `recovery_store.rs`, `recovery_store_process_tests.rs`, `tests/recovery_store.rs`; `MAGIC` in `recovery_journal.rs` is now visible to the store). Source build only; nothing was exercised in the running app.
-  - A recovery write removes its own temporary file when it ends without publishing. Each write, while it holds both writer locks, also removes unfinished files left by an earlier write.
-  - **What is removed:** only a plain file directly in the recovery folder with exactly the name form the store generates, no larger than a record, that nothing else has open, and whose first 8 bytes are the record marker, a cut-short part of it (or nothing), or all zero. Nothing after those bytes is checked. It is checked and removed through one exclusive handle that does not follow links. Records, the quarantine folder and everything else are left alone.
-  - **What stays:** a file in the temporary form that is not removed counts toward the 512-record and 128 MiB totals, so the limit stays fail-closed and the refusal at the limit is the storage limit message, which offers Show quarantine folder. Records, leftovers and the one new file together stay within 160 MiB (was 256 MiB).
-  - Disk use stays bounded, and `keep()` still clears the Windows "temporary" attribute before a record is published.
-  - **Tests:** a record that cannot be replaced, an interrupted write, a failed synchronization, a failed check, a process that ends before publishing, a write in progress in another process, leftovers held open, and files, folders, links and quarantined data that must stay. The disk-full and synchronization failures are injected, not produced by a full disk.
   - Results: `--test recovery_store` 24/24 with the cross-process lock probe included, run from a scratch crate that compiles the same source files; `--bin pdf-workstation recovery_` 18/18; five recovery probes, each run alone, 1/1; `tsc --noEmit` clean. The two-process tests now wait up to 180 seconds, because 30 was too short on a loaded machine.
 
 - P2-8 text boxes: fixes from the code and security reviews of the metrics slice (SM3; branch `sm3/annot-p2-8-c2`; source and tests only, still not wired to editing).

@@ -23,6 +23,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Drop to open (source build): drop one `.pdf` onto the window; native drag/drop remains unverified.
 - Pages sidebar (source build): renders only nearby rows, with keyboard navigation.
 - Page labels (source build): PDF page labels beside physical page numbers. [Guide](docs/tools/page-labels.md)
+- Attachments (source build): list files stored in a PDF and save them one at a time; never opened or previewed. [Guide](docs/tools/attachments.md)
 - Bookmarks (source build): up to 1,000 nested bookmarks with destination zoom; add, rename, delete, move, indent and outdent save into a new copy (not in recovery points; no installed-app check); scroll and zoom feel in the running app unverified.
 - Passwords (in 0.3.1): open, retry or cancel; passwords aren't saved and encrypted PDFs stay read-only until Document properties > Security > "Unlock with owner password..." accepts the owner password (source build only; that action is not installed-app verified). Open, retry and cancel were verified in the signed installed app on controlled fixtures.
 - Document properties (source build): Ctrl+D shows metadata, sizes, permissions and signature count; signatures aren't validated.
@@ -124,7 +125,25 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Merged the crash-recovery, Attachments, view-only, page-marks and arrow work with the text box back end (SM3; source build).
 - Text boxes, back end only: new ones and edits of other apps' are saved and crash-recoverable, and your own no longer block deleting or extracting pages; no controls yet (SM3; source build).
+- Fixed: a saved arrow can be picked by clicking it and made thicker; lines with a head are called arrows (SM3; source build).
+- A held Enter or Space no longer runs on from a Menu item into the dialog it opens, and a PDF that waits for crash recovery at start says so (SM1; source build).
+- Files the app cannot read completely are now view-only: editing, saving and unlocking refuse with a plain message, viewing is unaffected (SM5; source build).
+- The unreachable page-marks groundwork uses the shared object-number rule, and refuses a mark that could not be saved when it is placed (SM3; source build).
+- The unreachable page-marks groundwork limits memory and repeated reading, and drops colours hidden under transparent pixels (SM3; source build).
+- Groundwork for typing text, ticks and a signature onto a page: model and writer only, not reachable in the app yet (SM3; source build).
+- When crash-recovery storage is filling up, the app now clears old records of finished PDFs at startup; records that hold unsaved edits are never removed (SM5; source build).
+- Crash recovery now removes its own leftover temporary files; saved recovery data is not touched (SM5; source build).
+- Restore reads crash-recovery data again once it owns it, and bookmark-only tabs are no longer marked as without crash recovery (SM5; source build).
+- Merged the crash-recovery ownership work with the Attachments panel; an owner unlock now both refreshes the panel and marks the PDF as without crash recovery (SM1; source build).
+- The owner-password unlock also refuses a `/Crypt` filter named through a reference, and tests now cover the attachment check on Combine, page insertion and replacement (SM1; source build).
+- Merged the object-numbering, OCR pause and recovery clean-up work with the Attachments panel and its copy checks (SM1; source build).
+- The owner-password unlock is refused when it would damage text the security left unencrypted; Fill forms joins the refused copies, which now name the attachments (SM1; source build).
+- After an owner-password unlock, Save a Copy is refused when an attachment may still be scrambled, because the copy would hide it (SM1; source build).
+- Merged the redaction, shape, drag-reorder and usability work with the Attachments panel; a running attachment save now holds closing and updating (SM1; source build).
+- Attachments: refuses any file whose decryption cannot be proven, checks size and damage before the save dialog, and refreshes after an owner unlock (SM1; source build).
+- Attachments panel: lists files stored in a PDF and saves one at a time with a cleaned name and the Mark of the Web; never opens them (SM1; source build).
 - Set aside refuses crash-recovery data that another open tab is using, and data that restore would refuse is checked again once this copy owns it (SM5; source build).
 - A PDF without crash recovery says so for as long as that lasts: a notice over that PDF only, and a mark on its tab (SM5; source build).
 - A tab left open after Discard and close could not finish can always be discarded again, and its edits get crash recovery back (SM5; source build).
@@ -141,7 +160,6 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Redaction: marks work on every page on screen, are never dropped without a question, and a failed save no longer names the folder (SM2; source build).
 - Redaction memory measured: private bytes stay flat over 98 and 1,500 synthetic pages (SM2; release test build, documentation only).
 - Redaction marks on many pages, saved as an image-only new copy that is checked from disk before it gets its name (SM2; source build, not exercised in the running app).
-- Crash recovery now removes its own leftover temporary files; saved recovery data is not touched (SM5; source build).
 - Text boxes (groundwork, not wired): review fixes. Text with no colour of its own is black over a fill; spaces no longer add, indent or split lines (SM3; source and tests).
 - Text boxes (groundwork, not wired): real Adobe widths for the 12 Latin standard fonts now drive line breaks, alignment and overflow detection (SM3; source and tests).
 - Fixed: closing a tab during the first pen stroke no longer loses the stroke (SM3, P2-10 8c; source build).

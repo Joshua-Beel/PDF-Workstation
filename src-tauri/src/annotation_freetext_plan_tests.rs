@@ -10,7 +10,7 @@ const DATE: &str = "D:20261225120000Z";
 const LATER: &str = "D:20261225120500Z";
 
 fn uuid(index: usize) -> String { format!("00000000-0000-4000-8000-{index:012x}") }
-fn page(source: usize) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new() } }
+fn page(source: usize) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() } }
 fn with(change: impl FnOnce(&mut PageSpec)) -> Vec<PageSpec> { let mut spec = page(0); change(&mut spec); vec![spec] }
 pub(crate) fn plain(text: &str) -> FreeText {
     FreeText { rect: CropBox { left: 50.0, bottom: 300.0, right: 250.0, top: 400.0 }, inset: [0.0; 4], text: text.into(), font: DaFont { font: StandardFont::Helvetica, alias: false }, size: 12.0, text_colour: vec![0.0; 3], fill: Vec::new(), border_colour: Vec::new(), border_width: 0.0, opacity: 1.0, align: Align::Left, rotation: Rotation::R0 }

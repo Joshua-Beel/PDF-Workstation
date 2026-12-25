@@ -157,7 +157,7 @@ fn an_object_stream_supplying_an_offset_zero_entry_is_refused_when_used() {
 
 fn reason(bytes: &[u8]) -> Result<(), &'static str> {
     let mut document = crate::pdf_load::load_unreconciled(bytes).unwrap();
-    reconcile_with_reason(&mut document, bytes)
+    reconcile_with_reason(&mut document, bytes).map(|_| ())
 }
 
 #[test]
@@ -199,8 +199,8 @@ fn a_word_file_with_a_later_update_is_refused_but_stays_readable() {
     assert!(!before.objects.values().any(|object| matches!(object, Object::Stream(stream) if stream.dict.has_type(b"ObjStm"))), "lopdf loads none of the containers");
     assert_eq!(reason(&bytes), Err("a used member lopdf did not take from its named container"));
     assert_eq!(load(&bytes).unwrap_err(), AMBIGUOUS);
-    // A broken /XRefStm: the walk fails, and lopdf's load (no object streams in it) is still refused from the raw bytes.
-    assert_eq!(reason(&word_then_update(true)), Err("chain cannot be walked in a file with object streams"));
+    // A broken /XRefStm: the walk fails, and lopdf's load (no object streams in it) is still refused.
+    assert_eq!(reason(&word_then_update(true)), Err("the cross-reference chain is not clean"));
 
     let session = crate::editor::EditSession::new(bytes.clone(), 1);
     assert_eq!(session.text_extraction_permission(), Ok(()), "search, selection and OCR read PDFium's text");
@@ -210,7 +210,7 @@ fn a_word_file_with_a_later_update_is_refused_but_stays_readable() {
 }
 
 #[test]
-fn a_rebuilt_table_is_kept_only_without_object_streams() {
+fn a_rebuilt_table_is_refused_with_and_without_object_streams() {
     for with_stream in [false, true] {
         let mut pdf = Pdf::new();
         let (o1, o2) = (pdf.obj(1, CATALOG), pdf.obj(2, PAGES));
@@ -219,7 +219,7 @@ fn a_rebuilt_table_is_kept_only_without_object_streams() {
         pdf.table(&rows, "<</Size 11/Root 1 0 R>>");
         let bytes = pdf.finish(999_999);
         assert_eq!(crate::pdf_load::load_unreconciled(&bytes).unwrap().xref_start, 0, "lopdf rebuilt the table");
-        assert_eq!(reason(&bytes).is_err(), with_stream);
+        assert_eq!(reason(&bytes), Err("the cross-reference table was rebuilt"));
     }
 }
 
@@ -304,7 +304,7 @@ fn prev_cycles_and_section_floods_are_bounded() {
         }
         let bytes = pdf.finish(prev.unwrap());
         assert!(conforming_entries(&bytes, prev.unwrap()).is_err());
-        assert_eq!(load(&bytes).err().as_deref(), with_stream.then_some(AMBIGUOUS), "with_stream={with_stream}");
+        assert_eq!(load(&bytes).err().as_deref(), Some(AMBIGUOUS), "with_stream={with_stream}");
     }
 
     let mut pdf = Pdf::new();
@@ -586,7 +586,8 @@ fn text_extraction_needs_lopdf_and_pdfium_to_agree() {
     assert_eq!(gate(&denied, None), (denied_message.clone(), false, false, denied_message.clone()), "both readers deny");
 
     let disagreeing = trailer_disagreement(lopdf::Permissions::all() - lopdf::Permissions::COPYABLE);
-    let lopdf_view = crate::pdf_load::load(&disagreeing).unwrap();
+    assert_eq!(load(&disagreeing).unwrap_err(), AMBIGUOUS, "not editable");
+    let lopdf_view = crate::pdf_load::load_unreconciled(&disagreeing).unwrap();
     assert!(lopdf_view.trailer.get(b"Encrypt").is_err() && lopdf_view.encryption_state.is_none() && lopdf_view.xref_start == 0, "lopdf rebuilt and sees no encryption");
     assert_eq!(gate(&disagreeing, None), (Ok(()), false, false, denied_message.clone()), "PDFium decrypts and denies, so the gate denies");
     let disagreeing_allowed = trailer_disagreement(lopdf::Permissions::all());
@@ -605,7 +606,7 @@ fn text_extraction_needs_lopdf_and_pdfium_to_agree() {
     // PDFium sees no security handler and allows; lopdf decrypts and denies. Text replacement, which checked only
     // PDFium's protection, now refuses too (its reply carries the run's text).
     let reverse = commented_encrypt_trailer(lopdf::Permissions::all() - lopdf::Permissions::COPYABLE);
-    assert!(crate::pdf_load::load(&reverse).unwrap().encryption_state.is_some(), "lopdf decrypts");
+    assert!(crate::pdf_load::load_unreconciled(&reverse).unwrap().encryption_state.is_some(), "lopdf decrypts");
     assert_eq!(gate(&reverse, None), (denied_message.clone(), true, true, denied_message.clone()), "lopdf denies, so the gate denies");
     let document = engine.load_from_vec(reverse.clone(), None).unwrap();
     let session = crate::editor::EditSession::opened(reverse.clone(), crate::pdf_load::load_for_open(&reverse).unwrap(), document.page_count(), None);
@@ -645,7 +646,7 @@ fn xref_probe_real_files() {
             let mut after = before.clone();
             match reconcile_with_reason(&mut after, &bytes) {
                 Err(reason) => { refused += 1; println!("refused: {reason}; object streams {streams}"); }
-                Ok(()) if after.objects != before.objects => {
+                Ok(_) if after.objects != before.objects => {
                     changed += 1;
                     let live = crate::pdf_load::reachable(&before);
                     let entries = walk.as_ref().unwrap();
@@ -656,7 +657,7 @@ fn xref_probe_real_files() {
                     }
                     replaced += after.objects.iter().filter(|(id, object)| before.objects.get(id).is_some_and(|old| old != *object)).count();
                 }
-                Ok(()) => {}
+                Ok(_) => {}
             }
         }
     }

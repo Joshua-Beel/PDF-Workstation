@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Undo2, Redo2 } from 'lucide-react';
 import { ArrowDownToLine, ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleHelp, Combine, File, FileCheck2, FileImage, FileOutput, FilePenLine, FilePlus2, Files, FolderOpen, Hand, Highlighter, Home, LayoutGrid, List, Maximize, Menu, MessageSquare, Minimize2, Minus, MoreHorizontal, MousePointer2, PanelLeftClose, Pencil, Plus, Printer, RotateCw, Save, ScanLine, Search, Shapes, ShieldCheck, Signature, SlidersHorizontal, Star, Sun, Type, X, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
-import { closeDocument, cancelPasswordRequest, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
+import { closeDocument, cancelPasswordRequest, engineStarted, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
 import { discardRecovery, setAsideRecovery, showQuarantineFolder, type RecoveryBlocked } from './bridge';
 import { recoveryCommittedReopenRequired } from './recoveryErrors';
 import { clampPage, toolGroups, type DocumentInfo, type PageEdit } from './model';
@@ -13,6 +13,7 @@ import ConfirmDialog from './ConfirmDialog';
 import Updates from './Updates';
 import SearchPanel, { type ActiveSearch } from './SearchPanel';
 import BookmarksPanel from './BookmarksPanel';
+import AttachmentsPanel from './AttachmentsPanel';
 import PageLabelsPanel from './PageLabelsPanel';
 import type { BookmarkDestination } from './bookmarkDestination';
 import PageText from './PageText';
@@ -44,7 +45,7 @@ import RecoveryOfferDialog from './RecoveryOfferDialog';
 import RecoveryBlockedBanner from './RecoveryBlockedBanner';
 import NoCrashRecoveryStatus, { NoCrashRecoveryMark } from './NoCrashRecovery';
 import { afterUpdate, withoutUnprotected, type UnprotectedDocs } from './recoveryUnprotected';
-import { DISCARD_UNCONFIRMED_NOTICE, OWNER_UNLOCKED_NOTICE, showsQuarantineFolder, withoutCrashRecovery } from './recoveryNotices';
+import { DISCARD_UNCONFIRMED_NOTICE, OWNER_UNLOCKED_NOTICE, showsQuarantineFolder, neverInRecovery, withoutCrashRecovery } from './recoveryNotices';
 import { withoutBlocked } from './recoveryBlocked';
 import type { TextHighlightSelection, TextHighlightSelectionSource } from './textHighlightSelection';
 import { addMark, markCount, newRedactionDraft, redactionRequest, type RedactionDraft } from './redaction';
@@ -52,6 +53,7 @@ import { readPreferences, savePreferences, type FitMode } from './preferences';
 
 import { readRecentFiles, saveRecentFiles, rememberFile } from './recentFiles';
 import { restoreModalFocus } from './modalFocus';
+import { useHeldKeyGuard } from './heldKey';
 import { useMenuKeys } from './menuKeys';
 import { buildSummary, toolWorks, workingSummary, workingTools } from './features';
 import s from './Workspace.module.css';
@@ -62,6 +64,7 @@ function IconButton({ icon: Icon, label, onClick, onPointerDown, disabled = fals
 }
 /** What follows once the redaction panel is left: nothing, the Select tool or the Pan tool. */
 type LeaveRedaction = 'close' | 'select' | 'pan';
+const FINISH_BEFORE_CLOSING = 'Finish the current operation or dialog before closing.';
 const MARKS_KEEP_OPEN = 'Unapplied redaction marks would be lost. Create the redacted copy, or press Esc to discard the marks, before closing.';
 /** What closing would lose or interrupt. Closing the window, closing a tab and installing an update all ask `closeBlocker`. */
 type CloseBlocker = 'locked' | 'live-drawing' | 'busy' | 'refused-drawing' | 'held-drawing' | 'marks' | 'sending' | 'edits';
@@ -110,6 +113,8 @@ export default function App() {
   const [activeSearch, setActiveSearch] = useState<ActiveSearch | null>(null);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false);
+  const [ownerUnlocks, setOwnerUnlocks] = useState(0);
   const [labelsEpoch, setLabelsEpoch] = useState(0);
   const [labelsPending, setLabelsPending] = useState<Record<number, boolean>>({});
   const [pageTextOpen, setPageTextOpen] = useState(false);
@@ -124,7 +129,7 @@ export default function App() {
   const [passwordRequest, setPasswordRequest] = useState<{ challenge: Extract<OpenResult, { status: 'password_required' }>; organize: boolean } | null>(null);
   const passwordBlocking = useRef(false);
   useEffect(() => { if (searchOpen) setBookmarksOpen(false); }, [searchOpen]);
-  useEffect(() => { if (searchOpen || bookmarksOpen || !nav) setLabelsOpen(false); }, [searchOpen, bookmarksOpen, nav]);
+  useEffect(() => { if (searchOpen || bookmarksOpen || !nav) { setLabelsOpen(false); setAttachmentsOpen(false); } }, [searchOpen, bookmarksOpen, nav]);
   const [menu, setMenu] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [dark, setDark] = useState(preferences.dark);
@@ -175,6 +180,7 @@ export default function App() {
   const [unprotectedDocs, setUnprotectedDocs] = useState<UnprotectedDocs>({});
   const menuButton = useRef<HTMLButtonElement | null>(null);
   const menuKeys = useMenuKeys(menu, menuButton, () => setMenu(false));
+  useHeldKeyGuard();
   const lastWorkspaceFocus = useRef<HTMLElement | null>(null);
   const modalReturnFocus = useRef<HTMLElement | null>(null);
   const modalWasOpen = useRef(false);
@@ -213,6 +219,19 @@ export default function App() {
     }).catch(() => { if (!disposed) setOcr(unavailableOcr('OCR is unavailable in this build.')); });
     return () => { disposed = true; };
   }, []);
+  const [starting, setStarting] = useState(native);
+  const [startWait, setStartWait] = useState(false);
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    void (async () => engineStarted())().catch(() => {}).then(() => { if (!disposed) setStarting(false); });
+    return () => { disposed = true; };
+  }, []);
+  useEffect(() => {
+    if (!busy || !starting) return;
+    const timer = setTimeout(() => setStartWait(true), 1000);
+    return () => { clearTimeout(timer); setStartWait(false); };
+  }, [busy, starting]);
   const latest = useRef({ documents, busy, active, dialogOpen: false, dialogBesidesUpdates: false, recoveryLocked: false, unsavedMarks: false, drawing: null as 'held' | 'refused' | null, liveDrawing: false });
   latest.current = {
     documents, busy, active, liveDrawing: false,
@@ -246,7 +265,7 @@ export default function App() {
       if (!blocker) return;
       event.preventDefault();
       if (blocker === 'locked') setNotice('Close the recovery-locked PDF before closing the window.');
-      else if (blocker === 'busy' || blocker === 'sending') setNotice('Finish the current operation or dialog before closing.');
+      else if (blocker === 'busy' || blocker === 'sending') setNotice(FINISH_BEFORE_CLOSING);
       else if (blocker === 'refused-drawing') setDiscardDrawing('window');
       else if (blocker === 'live-drawing' || blocker === 'held-drawing') setNotice(DRAWING_CLOSE_REFUSED);
       else if (blocker === 'marks') { setError(''); setNotice(MARKS_KEEP_OPEN); }
@@ -283,6 +302,19 @@ export default function App() {
   if (pen.stroking || shapes.drawing) latest.current.dialogOpen = true;
   latest.current.liveDrawing = shapes.drawing || pen.stroking;
   latest.current.drawing = !pen.pending ? null : pen.failed ? 'refused' : 'held';
+  useEffect(() => {
+    if (notice !== FINISH_BEFORE_CLOSING) return;
+    const clearWhenFree = () => {
+      const now = latest.current;
+      if (!now.busy && !now.dialogOpen && closingDocument.current === null && !overlayEdits.current.size && !dialogOnScreen()) setNotice('');
+    };
+    clearWhenFree();
+    // Organize pages keeps its own dialogs, so closing one renders nothing here.
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(clearWhenFree);
+    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['open'] });
+    return () => observer.disconnect();
+  });
   const formsRequest = doc ? `${doc.id}:${doc.revision}` : '';
   useEffect(() => {
     if (!doc || !formsOpen) { setFormsLoad({ request: '', fields: null, error: '' }); return; }
@@ -450,7 +482,7 @@ export default function App() {
   const recreateRecovery = async (list: { id: number; revision: number; name: string }[]) => {
     for (const { id, revision, name } of list) {
       let kept = false;
-      try { await checkpointRecovery(id, revision, readingPages.current.get(id) ?? 0); kept = true; } catch {}
+      try { await checkpointRecovery(id, revision, readingPages.current.get(id) ?? 0); kept = true; } catch (reason) { if (neverInRecovery(reason)) continue; }
       if (!mounted.current) continue;
       setUnprotectedDocs(current => kept ? withoutUnprotected(current, [id]) : current[id]?.until === 'closed' ? current : { ...current, [id]: { notice: withoutCrashRecovery([name]), revision, until: 'journaled', edits: true } });
     }
@@ -464,7 +496,7 @@ export default function App() {
       if (blocker === 'live-drawing') setNotice(DRAWING_CLOSE_REFUSED);
       else if (blocker === 'refused-drawing' || blocker === 'held-drawing') setDiscardDrawing(id);
       else if (blocker === 'marks') { setError(''); setNotice(MARKS_KEEP_OPEN); }
-      else if (blocker === 'sending') setNotice('Finish the current operation or dialog before closing.');
+      else if (blocker === 'sending') setNotice(FINISH_BEFORE_CLOSING);
       else if (blocker === 'edits') setPendingClose(id);
       return;
     }
@@ -952,7 +984,7 @@ export default function App() {
     {native && <LargeOcrPanel document={doc ? { id: doc.id, revision: doc.revision } : null} refresh={largeOcrRefresh} openCopy={path => void reopen(path)} />}
     {passwordRequest && <PasswordDialog key={passwordRequest.challenge.request_id} challenge={passwordRequest.challenge} onOpened={info => { passwordBlocking.current = false; opened(info, passwordRequest.organize); setPasswordRequest(null); }} onClose={() => { passwordBlocking.current = false; setPasswordRequest(null); }} onRefused={message => { passwordBlocking.current = false; setPasswordRequest(null); setError(message); }} />}
     {printOpen && doc && <PrintDialog document={doc} page={page} setBusy={setBusy} close={() => setPrintOpen(false)} />}
-    {propertiesOpen && doc && <DocumentProperties key={`${doc.id}-${doc.revision}`} document={doc} close={() => setPropertiesOpen(false)} onUnlocked={() => setUnprotectedDocs(current => ({ ...current, [doc.id]: { notice: OWNER_UNLOCKED_NOTICE, revision: doc.revision, until: 'closed', edits: false } }))} />}
+    {propertiesOpen && doc && <DocumentProperties key={`${doc.id}-${doc.revision}`} document={doc} close={() => setPropertiesOpen(false)} onUnlocked={() => { setOwnerUnlocks(count => count + 1); setUnprotectedDocs(current => ({ ...current, [doc.id]: { notice: OWNER_UNLOCKED_NOTICE, revision: doc.revision, until: 'closed', edits: false } })); }} />}
     {noticesOpen && <DependencyNotices close={() => setNoticesOpen(false)} />}
     {createOpen && <CreatePdfDialog busy={busy} create={createPdf} close={() => setCreateOpen(false)} />}
     {multiImageOpen && <MultiImagePdfDialog busy={busy} choose={chooseImagePdfSources} create={createMultiImagePdf} cancel={cancelImagePdfSources} close={() => setMultiImageOpen(false)} />}
@@ -974,6 +1006,7 @@ export default function App() {
       <div className={s.globalActions}><IconButton icon={Search} label="Find text" disabled={!doc || busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen} active={searchOpen} onClick={() => { if (!newCopyModalOpen) { setView('document'); setOrganizing(false); searchOpen ? closeSearch() : setSearchOpen(true); } }} /><span className={s.divider} /><IconButton icon={Undo2} label="Undo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || (!doc?.can_undo && !pen.pending)} penSurface={!!pen.pending} onClick={() => { if (pen.pending) pen.undoStroke(); else void edit({ kind: 'undo' }); }} /><IconButton icon={Redo2} label="Redo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc?.can_redo} onClick={() => void edit({ kind: 'redo' })} /><IconButton icon={Save} label="Save a copy" penSave disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => void save()} /><IconButton icon={Printer} label="Print" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => { if (!searchableOcrTarget && !newCopyModalOpen) setPrintOpen(true); }} /><IconButton icon={Sun} label="Toggle theme" onClick={() => setDark(v => !v)} /><IconButton icon={CircleHelp} label="Build information" onClick={() => setNotice(buildSummary(ocr.available))} /><button className={s.openButton} onClick={() => void open()} disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen}><FolderOpen size={16} /> {busy ? 'Working…' : 'Open a file'}</button></div>
     </div>
     {(error || notice || lostDrawing) && <div className={`${s.banner} ${error || lostDrawing ? s.error : ''}`} data-pen-passthrough="" role={error || lostDrawing ? 'alert' : 'status'}><span>{[error || notice, lostDrawing].filter(Boolean).join(' ')}</span>{error && showsQuarantineFolder(error) && <button onClick={revealQuarantine}>Show quarantine folder</button>}<IconButton icon={X} label="Dismiss message" onClick={() => { setError(''); setNotice(''); setLostDrawing(''); }} /></div>}
+    {startWait && <div className={s.banner} role="status">Getting crash recovery ready. This usually takes less than 15 seconds.</div>}
     <NoCrashRecoveryStatus className={s.banner} hiddenClassName={s.visuallyHidden} notice={onScreen === undefined ? undefined : unprotectedDocs[onScreen]?.notice} others={documents.filter(document => document.id !== onScreen && lacksRecovery(document.id)).map(document => document.name)} />
     {doc && recoveryBlockedDocs[doc.id] && <RecoveryBlockedBanner className={s.banner} notice={recoveryBlockedDocs[doc.id].notice} busy={busy} setAside={() => void setAside(doc.id)} showFolder={revealQuarantine} />}
     <main className={s.main}>
@@ -996,7 +1029,8 @@ export default function App() {
         {!organizing && bookmarksOpen && <BookmarksPanel key={`${doc.id}-${doc.revision}`} document={doc} page={clampPage(page, doc.pages.length)} go={go} close={() => setBookmarksOpen(false)} onDocument={applyOverlayEdit} onSending={trackOverlayEdit(doc.id)} />}
         {!organizing && searchOpen && !bookmarksOpen && <SearchPanel key={`${doc.id}-${doc.revision}`} document={doc} go={go} close={closeSearch} onHighlights={receiveSearch} />}
         {!organizing && nav && !searchOpen && !bookmarksOpen && labelsOpen && <PageLabelsPanel key={`${doc.id}-${doc.revision}`} document={doc} page={clampPage(page, doc.pages.length)} close={() => setLabelsOpen(false)} onDocument={applyOverlayEdit} onSending={trackOverlayEdit(doc.id)} onChanged={() => setLabelsEpoch(value => value + 1)} onPending={pending => setLabelsPending(current => current[doc.id] === pending ? current : { ...current, [doc.id]: pending })} />}
-        {!organizing && nav && !searchOpen && !bookmarksOpen && !labelsOpen && <aside className={s.pagesPanel} aria-label="Pages"><div className={s.panelHeading}><h2>Pages</h2><IconButton icon={X} label="Close pages" onClick={() => setNav(false)} /></div><button onClick={() => setBookmarksOpen(true)}>Bookmarks</button><button onClick={() => setLabelsOpen(true)}>Page labels</button><PageList key={`${doc.id}:${doc.revision}:${doc.pages.length}`} document={doc} page={page} pageLabels={pageLabels} go={go} /></aside>}
+        {!organizing && nav && !searchOpen && !bookmarksOpen && !labelsOpen && attachmentsOpen && <AttachmentsPanel key={`${doc.id}-${ownerUnlocks}`} document={doc} blocked={busy} close={() => setAttachmentsOpen(false)} onBusy={setBusy} onClosedResult={(message, failed) => (failed ? setError : setNotice)(message)} />}
+        {!organizing && nav && !searchOpen && !bookmarksOpen && !labelsOpen && !attachmentsOpen && <aside className={s.pagesPanel} aria-label="Pages"><div className={s.panelHeading}><h2>Pages</h2><IconButton icon={X} label="Close pages" onClick={() => setNav(false)} /></div><button onClick={() => setBookmarksOpen(true)}>Bookmarks</button><button onClick={() => setLabelsOpen(true)}>Page labels</button><button onClick={() => setAttachmentsOpen(true)}>Attachments</button><PageList key={`${doc.id}:${doc.revision}:${doc.pages.length}`} document={doc} page={page} pageLabels={pageLabels} go={go} /></aside>}
         <aside className={s.rightRail} aria-label="Panels and page controls"><div><IconButton icon={MessageSquare} label="Comments" active={commentsOpen} disabled={busy || !!redactionDraft} onClick={() => { closeSearch(); setBookmarksOpen(false); setOrganizing(false); setCommentsOpen(value => !value); }} /><IconButton icon={Bookmark} label="Bookmarks" active={bookmarksOpen} onClick={() => { closeSearch(); setCommentsOpen(false); setOrganizing(false); setBookmarksOpen(v => !v); }} /><IconButton icon={Files} label="Pages" active={nav && !bookmarksOpen && !searchOpen} onClick={() => { closeSearch(); setCommentsOpen(false); setBookmarksOpen(false); setNav(v => !v); }} /></div><div className={s.pageControls}><IconButton icon={ChevronLeft} label="Previous page" disabled={page === 0} onClick={() => go(page - 1)} /><input aria-label="Page number" key={`${doc.id}-${page}`} type="number" min={1} max={doc.pages.length} defaultValue={page + 1} onKeyDown={e => { if (e.key === 'Enter') go(Number(e.currentTarget.value) - 1); }} onBlur={e => go(Number(e.currentTarget.value) - 1)} /><span className={s.pageCount}>/ {doc.pages.length}</span><IconButton icon={ChevronRight} label="Next page" disabled={page === doc.pages.length - 1} onClick={() => go(page + 1)} /><span className={s.horizontalDivider} /><IconButton icon={RotateCw} label="Rotate view" disabled /><IconButton icon={Maximize} label="Fit width" active={fit === 'width'} onClick={() => setFit('width')} /><IconButton icon={Minimize2} label="Fit page" active={fit === 'page'} onClick={selectPageFit} /><IconButton icon={ZoomIn} label="Zoom in" onClick={() => changeZoom(zoom + 25)} /><IconButton icon={ZoomOut} label="Zoom out" onClick={() => changeZoom(zoom - 25)} /></div></aside>
       </> : null}
     </main>

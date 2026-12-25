@@ -19,7 +19,9 @@ fn rotate(service: &PdfService, id: u64) -> Result<DocumentInfo, String> {
 }
 struct Fixture { recovery: PathBuf, path: PathBuf, source: Vec<u8>, identity: crate::recovery_journal::SourceIdentity, service: PdfService, _folder: tempfile::TempDir }
 fn fixture() -> Fixture { fixture_of(std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf")).unwrap()) }
-fn fixture_of(source: Vec<u8>) -> Fixture {
+fn fixture_of(source: Vec<u8>) -> Fixture { fixture_prepared(source, |_| ()).0 }
+/// `prepare` gets the recovery folder before the worker starts.
+fn fixture_prepared<T>(source: Vec<u8>, prepare: impl FnOnce(&std::path::Path) -> T) -> (Fixture, T) {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let temporary = tempfile::tempdir().unwrap();
     let folder = temporary.path().to_path_buf();
@@ -27,8 +29,9 @@ fn fixture_of(source: Vec<u8>) -> Fixture {
     std::fs::create_dir(&recovery).unwrap();
     let path = folder.join("source.pdf");
     std::fs::write(&path, &source).unwrap();
+    let prepared = prepare(&recovery);
     let service = PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"), 4096, Some(recovery.clone()));
-    Fixture { recovery, path, identity: recovery_source_identity(&source).unwrap(), source, service, _folder: temporary }
+    (Fixture { recovery, path, identity: recovery_source_identity(&source).unwrap(), source, service, _folder: temporary }, prepared)
 }
 impl Fixture {
     fn record_path(&self) -> PathBuf {
@@ -305,4 +308,159 @@ fn refused_recovery_data_is_blocked_or_set_aside_only_when_nobody_else_owns_it()
     assert_eq!(set_aside(viewer.id).unwrap(), vec![viewer.id]);
     assert!(!path.exists());
     assert_eq!(std::fs::read(&fixture.path).unwrap(), fixture.source);
+}
+
+fn welcome() -> Vec<u8> { std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf")).unwrap() }
+/// Stands for another running app that is pruning: it has the lifetime lock to itself.
+fn hold_lifetime_lock_alone(recovery: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(0).open(recovery.join(".smacrec-lifetime.lock"))
+}
+/// Every file in the recovery folder but the lifetime lock, which cannot be read while it is held.
+fn contents(recovery: &std::path::Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    std::fs::read_dir(recovery).unwrap().map(|entry| entry.unwrap().path()).filter(|path| !path.ends_with(".smacrec-lifetime.lock"))
+        .map(|path| { let bytes = std::fs::read(&path).unwrap(); (path, bytes) }).collect()
+}
+
+/// SM7's design ruling of 2026-12-25: without the lifetime lock, PDFs open and crash recovery is off.
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn without_the_lifetime_lock_pdfs_open_and_edits_wait_until_it_is_held() {
+    use crate::recovery_journal::{RecoveryEditState, RecoveryPage, RecoveryRecord};
+    let with_record = [welcome().as_slice(), b"\n"].concat();
+    let record = RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages: 1, source: recovery_source_identity(&with_record).unwrap(), edit_state: RecoveryEditState { pages: vec![RecoveryPage::default()] } };
+    let (fixture, pruning) = fixture_prepared(welcome(), |recovery| {
+        crate::recovery_store::write_recovery(recovery, &record).unwrap();
+        hold_lifetime_lock_alone(recovery).unwrap()
+    });
+    let service = &fixture.service;
+    let recorded = fixture._folder.path().join("recorded.pdf");
+    std::fs::write(&recorded, &with_record).unwrap();
+    let before = contents(&fixture.recovery);
+
+    let mut tabs = Vec::new();
+    for path in [&fixture.path, &recorded] {
+        let (tab, offered, notice) = open_explained(service, path);
+        assert!(!offered);
+        assert_eq!(notice, crate::recovery_owner::UNCHECKED_NOTICE);
+        assert_eq!(rotate(service, tab).err().unwrap(), "Recovery storage is busy in another process.");
+        assert_eq!(direct(service, |reply| Request::CheckRevision(tab, 0, reply)), Ok(()), "the refused edit changed nothing");
+        assert!(direct(service, |reply| Request::KeepRecoveredEdits(tab, 0, reply)).is_err());
+        assert!(direct(service, |reply| Request::OpenOriginal(tab, 0, reply)).is_err());
+        assert!(direct(service, |reply| Request::SetAsideRecovery(tab, reply)).is_err());
+        assert!(direct(service, |reply| Request::CheckpointRecovery(fixture.recovery.clone(), tab, 0, 0, reply)).is_err());
+        tabs.push(tab);
+    }
+    let restore = || direct(service, |reply| Request::RestoreRecovery(fixture.recovery.clone(), recorded.clone(), reply));
+    assert_eq!(restore().err().unwrap(), "Recovery storage is busy in another process.");
+    // A PDF made from an image is created and opened.
+    let (image, created) = (fixture._folder.path().join("image.png"), fixture._folder.path().join("created.pdf"));
+    image::RgbImage::from_raw(1, 1, vec![10, 20, 30]).unwrap().save(&image).unwrap();
+    let options = crate::image_pdf::ImagePdfOptions { page_size: crate::image_pdf::ImagePdfPageSize::A4, orientation: crate::image_pdf::ImagePdfOrientation::Portrait, margin_points: 0.0 };
+    let made = direct(service, |reply| Request::CreateImagePdf(image, created.clone(), options, reply)).unwrap().accept().document;
+    assert!(created.exists() && rotate(service, made.id).is_err());
+    direct(service, |reply| Request::Close(made.id, reply)).unwrap();
+    // Page labels are never part of crash recovery, so they still change, and such a tab can be discarded and closed.
+    let (labelled, _, _) = open_explained(service, &fixture.path);
+    let version = direct(service, |reply| Request::PageLabelEdit(labelled, 0, None, reply)).unwrap().view.version;
+    let op = crate::page_label_edit::LabelOp::Set { start_page: 0, style: None, prefix: "A".into(), first: 1 };
+    let revision = direct(service, |reply| Request::PageLabelEdit(labelled, 0, Some((version, op)), reply)).unwrap().document.revision;
+    direct(service, |reply| Request::DiscardRecovery(labelled, revision, reply)).unwrap();
+    direct(service, |reply| Request::Close(labelled, reply)).unwrap();
+    assert_eq!(contents(&fixture.recovery), before, "nothing in the recovery folder was changed or added");
+
+    // The other app is done. The same tabs go on without being reopened.
+    drop(pruning);
+    assert!(rotate(service, tabs[0]).unwrap().dirty);
+    let kept = crate::recovery_store::read_recovery(&fixture.recovery, fixture.identity, None, 1).unwrap().unwrap();
+    assert!(kept.active && kept.edit_state.pages[0].turns == 1);
+    assert!(rotate(service, tabs[1]).err().unwrap().contains("Recovery edits already exist"));
+    assert_eq!(crate::recovery_store::read_recovery(&fixture.recovery, record.source, None, 0).unwrap().unwrap(), record);
+}
+
+/// Old finished records are cleared once, when the worker starts, and by nobody while a worker runs.
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn a_later_try_for_the_lifetime_lock_prunes_nothing_and_no_one_prunes_beside_it() {
+    use crate::recovery_journal::{encode_recovery, RecoveryEditState, RecoveryRecord, SourceIdentity};
+    let (fixture, pruning) = fixture_prepared(welcome(), |recovery| {
+        for index in 0..400u64 {
+            let mut sha256 = [0x33; 32];
+            sha256[..8].copy_from_slice(&index.to_be_bytes());
+            let finished = RecoveryRecord { active: false, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: SourceIdentity { bytes: 4096, sha256 }, edit_state: RecoveryEditState { pages: Vec::new() } };
+            let path = recovery.join(format!("{}.smacrec", sha256.iter().map(|byte| format!("{byte:02x}")).collect::<String>()));
+            std::fs::write(&path, encode_recovery(&finished).unwrap()).unwrap();
+            std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 24 * 60 * 60)).unwrap();
+        }
+        hold_lifetime_lock_alone(recovery).unwrap()
+    });
+    let service = &fixture.service;
+    let records = || std::fs::read_dir(&fixture.recovery).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_some_and(|extension| extension == "smacrec")).count();
+    // The worker answers only after its first try.
+    fixture.settle();
+    drop(pruning);
+    let (tab, _, notice) = open_explained(service, &fixture.path);
+    assert_eq!((records(), notice.as_str()), (400, ""));
+    assert!(hold_lifetime_lock_alone(&fixture.recovery).is_err(), "an open PDF keeps others from pruning");
+    rotate(service, tab).unwrap();
+    direct(service, |reply| Request::Close(tab, reply)).unwrap();
+    fixture.settle();
+    assert!(hold_lifetime_lock_alone(&fixture.recovery).is_err(), "so does one that was edited and closed");
+    drop(crate::recovery_store::start_session(&fixture.recovery, std::time::Duration::ZERO).unwrap());
+    assert_eq!(records(), 401);
+}
+
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn a_view_only_pdf_keeps_its_stored_edits_and_can_be_viewed_and_closed() {
+    let notice = crate::recovery_owner::VIEW_ONLY_NOTICE;
+    let mut fixture = fixture();
+    for (source, reason) in crate::faithful_load::tests::view_only_files() {
+        std::fs::write(&fixture.path, &source).unwrap();
+        fixture.identity = recovery_source_identity(&source).unwrap();
+        fixture.source = source;
+        let fixture = &fixture;
+        let service = &fixture.service;
+        let page = crate::recovery_journal::RecoveryPage { source: 1, turns: 1, ..Default::default() };
+        let pages = vec![crate::recovery_journal::RecoveryPage { source: 0, ..Default::default() }, page];
+        let record = crate::recovery_journal::RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 2, source: fixture.identity, edit_state: crate::recovery_journal::RecoveryEditState { pages } };
+        crate::recovery_store::write_recovery(&fixture.recovery, &record).unwrap();
+        let valid = fixture.record_bytes();
+        for stored in [valid.clone(), valid[..valid.len() - 1].to_vec()] {
+            std::fs::write(fixture.record_path(), &stored).unwrap();
+            let kept = || assert_eq!(fixture.record_bytes(), stored, "{reason}: the stored edits are untouched");
+            let (tab, offered, shown) = open_explained(service, &fixture.path);
+            assert!(!offered, "{reason}: nothing to choose, so no dialog");
+            assert_eq!(shown, notice);
+            kept();
+            for page in 0..2 { assert!(direct(service, |reply| Request::Render(tab, page, 240, reply)).is_ok(), "{reason}: viewable"); }
+            assert_eq!(rotate(service, tab).err().unwrap(), reason);
+            assert_eq!(direct(service, |reply| Request::OpenOriginal(tab, 0, reply)).err().unwrap(), notice);
+            assert_eq!(direct(service, |reply| Request::KeepRecoveredEdits(tab, 0, reply)).err().unwrap(), notice);
+            assert!(direct(service, |reply| Request::SetAsideRecovery(tab, reply)).is_err());
+            let _ = direct(service, |reply| Request::DiscardRecovery(tab, 0, reply));
+            kept();
+            if stored == valid { assert_eq!(direct(service, |reply| Request::RestoreRecovery(fixture.recovery.clone(), fixture.path.clone(), reply)).err().unwrap(), notice); }
+            direct(service, |reply| Request::Close(tab, reply)).unwrap();
+            fixture.settle();
+            kept();
+        }
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), fixture.source);
+        std::fs::remove_file(fixture.record_path()).unwrap();
+    }
+}
+
+/// No PDFium here, so it need not run alone.
+#[test]
+fn started_answers_only_after_the_wait_for_the_recovery_folder() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("recovery");
+    std::fs::create_dir(&root).unwrap();
+    let pruning = std::fs::OpenOptions::new().read(true).write(true).create_new(true).share_mode(0).open(root.join(".smacrec-lifetime.lock")).unwrap();
+    let begun = std::time::Instant::now();
+    let service = PdfService::start_worker(folder.path().join("no-engine.dll"), 1, Some(root));
+    tauri::async_runtime::block_on(service.started()).unwrap();
+    assert!(begun.elapsed() >= std::time::Duration::from_millis(400), "it answered while the start still waited");
+    drop(pruning);
 }

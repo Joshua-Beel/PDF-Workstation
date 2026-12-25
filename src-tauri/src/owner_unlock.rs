@@ -77,6 +77,7 @@ fn key_bytes(dictionary: &lopdf::Dictionary, revision: i64) -> Result<usize, Str
     Ok(bytes)
 }
 
+const PARTLY_PLAIN: &str = "This PDF's security leaves some of its content unencrypted, and removing it would damage that content. Nothing was changed. You can still view this PDF.";
 const NON_ASCII_USER_PASSWORD: &str = "This PDF also has a user password with non-ASCII characters, which this build cannot use to remove its security.";
 
 /// The user password inside the padded 32 bytes `user_password_from_owner` returns, as the printable ASCII string
@@ -89,15 +90,44 @@ fn ascii_user_password(recovered: &[u8]) -> Option<String> {
     password.iter().all(|byte| (0x20..=0x7E).contains(byte)).then(|| String::from_utf8_lossy(password).into_owned())
 }
 
+/// Whether lopdf "decrypted" something that was never encrypted. It uses RC4 for a filter it cannot find in `/CF`, the
+/// standard name `/Identity` included, and the default filter for a stream with its own `/Crypt` filter unless
+/// `/Filter` holds no reference and `/DecodeParms` is a plain dictionary. Either silently scrambles readable text.
+fn decrypts_plain_parts(document: &Document) -> bool {
+    let Some(state) = document.encryption_state.as_ref().filter(|state| state.version() >= 4) else { return false };
+    [state.default_stream_filter(), state.default_string_filter()].iter().any(|name| !state.crypt_filters().contains_key(*name))
+        || document.objects.values().filter_map(|object| object.as_stream().ok()).any(|stream| {
+            let seen = stream.filters().is_ok_and(|filters| filters.contains(&&b"Crypt"[..])) && stream.dict.get(b"DecodeParms").is_ok_and(|parameters| parameters.as_dict().is_ok());
+            !seen && names_crypt_filter(document, stream)
+        })
+}
+
+/// Whether `/Filter` names `/Crypt`, with references followed, which lopdf does not do.
+fn names_crypt_filter(document: &Document, stream: &lopdf::Stream) -> bool {
+    let resolve = |object| crate::attachments::follow(document, object).map(|(_, object)| object);
+    let crypt = |object: &Object| object.as_name().is_ok_and(|name| name == b"Crypt");
+    match stream.dict.get(b"Filter").ok().and_then(resolve) {
+        Some(Object::Array(filters)) => filters.iter().filter_map(resolve).any(crypt),
+        Some(filter) => crypt(filter),
+        None => false,
+    }
+}
+
 enum Source { Locked, Opened }
 
 /// Checks `password` as the owner password of `source` and, only when it is correct, returns the same document
-/// re-saved without encryption (no `/Encrypt`, no permission restrictions). `Err(INCORRECT)` leaves nothing changed.
-pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<Vec<u8>, String> {
+/// re-saved without encryption (no `/Encrypt`, no permission restrictions), with what is known about the decryption of
+/// its attachments, which the copy no longer shows. `Err(INCORRECT)` leaves nothing changed.
+pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>, crate::attachments::Protection), String> {
     if password.is_empty() { return Err(EMPTY.into()); }
     if password.len() > MAX_PASSWORD_BYTES { return Err("Passwords cannot be longer than 1 KiB.".into()); }
     if password.contains('\0') { return Err("Passwords cannot contain a null character.".into()); }
-    let probe = crate::pdf_load::load(source).map_err(|error| error.to_string())?;
+    let probe = crate::pdf_load::load(source).map_err(|error| {
+        let error = error.to_string();
+        // lopdf reads no object of a PDF whose security dictionary is written directly in the trailer.
+        let direct = || crate::pdf_load::load_unreconciled(source).is_ok_and(|document| document.trailer.get(b"Encrypt").is_ok_and(|value| value.as_dict().is_ok()));
+        if error == crate::faithful_load::INCOMPLETE && direct() { UNREADABLE.to_owned() } else { error }
+    })?;
     let kind = if probe.is_encrypted() { Source::Locked } else if probe.encryption_state.is_some() { Source::Opened } else { return Err(NOT_PROTECTED.into()); };
 
     // The /Encrypt values to check against. A file lopdf already decrypted (empty user password) no longer holds its
@@ -143,19 +173,23 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<Vec<u8>, 
             document
         }
     };
-    document.encryption_state = None;
+    if decrypts_plain_parts(&document) { return Err(PARTLY_PLAIN.into()); }
+    crate::faithful_load::check_decrypted(&mut document, source)?;
     document.trailer.remove(b"Encrypt");
     let numbers = crate::object_numbers::reserve(&mut document);
     crate::pdf_load::prune_unreachable(&mut document);
+    let attachments = crate::attachments::protection_for_copy(&document, source);
+    document.encryption_state = None;
     let page_count = document.get_pages().len();
     if page_count == 0 { return Err(UNREADABLE.into()); }
+    let content = |document: &Document| document.get_pages().into_values().map(|id| crate::faithful_load::page_content_bytes(document, id)).collect::<Vec<_>>();
 
     let bytes = crate::object_numbers::save(&mut document, &numbers).map_err(|error| format!("The unlocked copy could not be written: {error}"))?;
     let check = crate::pdf_load::load(&bytes).map_err(|error| error.to_string())?;
-    if check.is_encrypted() || check.encryption_state.is_some() || check.get_pages().len() != page_count {
+    if check.is_encrypted() || check.encryption_state.is_some() || check.get_pages().len() != page_count || content(&check) != content(&document) {
         return Err("The unlocked copy did not pass its own check, so nothing was changed.".into());
     }
-    Ok(bytes)
+    Ok((bytes, attachments))
 }
 
 #[cfg(test)]

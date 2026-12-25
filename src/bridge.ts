@@ -13,6 +13,8 @@ export async function openDocument(example = false): Promise<OpenResult | null> 
   if (!native) throw new Error('Open the Windows desktop application to load a PDF. This browser view previews the workspace only.');
   return example ? { status: 'opened', document: await invoke<DocumentInfo>('open_example') } : invoke<OpenResult | null>('open_document');
 }
+/** Settles once the PDF worker has finished its start, which may tidy or wait for the crash-recovery folder. */
+export const engineStarted = () => invoke<void>('engine_started');
 export const closeDocument = (id: number) => invoke<void>('close_document', { id });
 export const retryPdfEngine = (id: number) => invoke<void>('retry_pdf_engine', { id });
 export const reopenDocument = (path: string) => invoke<OpenResult>('reopen_document', { path });
@@ -69,6 +71,11 @@ export type DocumentPropertiesInfo = {
   reported_signature_count: number | null; signature_validation: 'not_performed';
 };
 export const documentProperties = (id: number, revision: number) => invoke<DocumentPropertiesInfo>('document_properties', { id, revision });
+export type AttachmentInfo = { id: string; name: string; extension: string | null; risky: boolean; size: number | null; sizeStated: boolean; description: string | null; modified: string | null; page: number | null; annotation: boolean; unavailable: string | null };
+export type AttachmentList = { items: AttachmentInfo[]; truncated: boolean };
+export type AttachmentReceipt = { fileName: string; bytes: number; marked: boolean; statedBytes: number | null };
+export const documentAttachments = (id: number, revision: number) => invoke<AttachmentList>('document_attachments', { id, revision });
+export const saveAttachment = (id: number, revision: number, attachment: string) => invoke<AttachmentReceipt | null>('save_attachment', { id, revision, attachment });
 export const documentPageLabels = (id: number, revision: number) => invoke<DocumentPageLabels>('document_page_labels', { id, revision });
 export type PageLabelStyle = 'decimal' | 'roman_upper' | 'roman_lower' | 'alpha_upper' | 'alpha_lower';
 export type PageLabelRange = { start_page: number; end_page: number; style: PageLabelStyle | null; prefix: string; first: number; first_label: string; last_label: string };
@@ -142,7 +149,7 @@ export type Annotation = { id: string; kind: 'note' | 'highlight'; page: number;
 export type ShapeReason = { code: string; text: string };
 export type ShapeOffer = { allowed: boolean; reason: ShapeReason | null };
 export type AnnotationRef = { number: number; generation: number };
-export type ShapeAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen?: boolean };
+export type ShapeAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen?: boolean; line?: [ShapePoint, ShapePoint]; arrow?: boolean };
 export type ViewOnlyAnnotation = { page: number; subtype: string; author: string | null; subject: string | null; contents: string | null; modified: string | null; reply: boolean; shape?: ShapeAccess };
 export type DrawingStyle = { color: [number, number, number]; width: number; opacity: number };
 export type Drawing = { id: string; page: number; rect: CommentRect | null } & DrawingStyle;

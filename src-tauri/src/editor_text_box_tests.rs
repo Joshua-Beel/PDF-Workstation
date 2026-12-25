@@ -263,3 +263,26 @@ fn form_filling_refuses_a_plan_with_text_boxes_or_text_box_changes() {
         assert!(crate::forms::FormDocument::parse(&session).err().unwrap_or_else(|| panic!("{label}: must refuse")).contains("original page plan"), "{label}");
     }
 }
+
+/// Text boxes beside the page marks of Fill & Sign: both are written, a removed page takes both out, and a page with
+/// only a text box or a text box change counts as changed for the tools that edit the source bytes.
+#[test]
+fn text_boxes_and_page_marks_are_saved_together_and_leave_with_their_page() {
+    let mut session = EditSession::new(three_pages(|_, _| ()), 3);
+    for page in [0, 1] {
+        add(&mut session, page, "Own");
+        assert!(!session.plan[page].is_untouched(page) && session.plan[2].is_untouched(2));
+        let next = session.proposed_fill(page, CropBox { left: 100.0, bottom: 100.0, right: 200.0, top: 200.0 }, 0, [0.0; 3], crate::fill_items::FillKind::Mark { mark: crate::fill_items::Mark::Tick, width: 2.0 }).unwrap(); session.commit_comments(next);
+    }
+    let marked = |bytes: &[u8]| { let document = lopdf::Document::load_mem(bytes).unwrap(); document.get_pages().into_values().map(|page| document.get_dictionary(page).unwrap().has(b"Contents")).collect::<Vec<_>>() };
+    let check = |bytes: Vec<u8>, boxes: &[&[&str]], marks: &[bool]| { assert_eq!(saved_texts(&bytes), texts(boxes)); assert_eq!(marked(&bytes), marks); };
+    check(session.export(None).unwrap(), &[&["Own"], &["Own"], &[]], &[true, true, false]);
+    check(session.export(Some(&[1])).unwrap(), &[&["Own"]], &[true]);
+    session.apply(PageEdit::Delete { pages: vec![0] }).unwrap();
+    add(&mut session, 1, "Later");
+    check(session.export(None).unwrap(), &[&["Own"], &["Later"]], &[true, false]);
+    let (bytes, object) = source(|_| ());
+    let mut other = EditSession::new(bytes, 1);
+    commit(&mut other, 0, object, TextBoxChange::Move(1.0, 0.0));
+    assert!(!other.plan[0].is_untouched(0));
+}
