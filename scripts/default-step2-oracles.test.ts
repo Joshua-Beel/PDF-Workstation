@@ -244,7 +244,7 @@ describe('default Step 2 oracles', () => {
     expect(recovery).toContain("-and[int]$v.p1w-gt[int]$v.p1h-and[int]$v.p1h-gt0-and[int]$v.p2h-gt[int]$v.p2w-and[int]$v.p2w-gt0} 'Recovery A acknowledged edit'");
     const organizer = readFileSync('src/Organizer.tsx', 'utf8');
     expect(organizer).toContain('useState<number[]>(() => [clampPage(currentPage, document.pages.length)])');
-    expect(organizer).toContain("onClick={() => void edit({ kind: 'rotate', pages: selected, clockwise: true })}");
+    expect(organizer).toContain("onClick={() => void runEdit({ kind: 'rotate', pages: selected, clockwise: true })}");
     expect(organizer).toContain('alt={`Page ${index + 1} preview`}');
     expect(recovery).toContain("[string]$v.page-ceq'2'-and[bool]$v.previousEnabled-and[bool]$v.undo-and(Test-RecoveryQuarterTurnRender");
     const reactDom = readFileSync('node_modules/react-dom/cjs/react-dom.development.js', 'utf8');
