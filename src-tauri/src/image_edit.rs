@@ -20,7 +20,7 @@ pub struct ImageEditTargetInfo {
 pub fn inspect_flat_raster_image(source: &[u8], physical_page: u32) -> Result<ImageEditTargetInfo, String> {
     if source.len() > MAX_IMAGE_EDIT_INPUT { return Err("image-edit source exceeds the input limit".into()); }
     require_exact_eof(source)?;
-    let document = Document::load_mem(source).map_err(|error| format!("image-edit source is malformed: {error}"))?;
+    let document = crate::load_budget::load(source, crate::load_budget::Purpose::Admitted, None).map_err(|error| format!("image-edit source is malformed: {error}"))?;
     let profile = validate_profile(&document)?;
     let target = profile.pages.get(usize::try_from(physical_page).unwrap_or(usize::MAX).wrapping_sub(1)).ok_or("image-edit page is outside the document")?;
     Ok(ImageEditTargetInfo { page_width: target.page_width, page_height: target.page_height, pixel_width: target.width, pixel_height: target.height })
@@ -35,7 +35,7 @@ pub fn replace_flat_raster_image(
         return Err("image-edit source exceeds the input limit".into());
     }
     require_exact_eof(source)?;
-    let mut document = Document::load_mem(source)
+    let mut document = crate::load_budget::load(source, crate::load_budget::Purpose::Admitted, None)
         .map_err(|error| format!("image-edit source is malformed: {error}"))?;
     let profile = validate_profile(&document)?;
     let target = profile
@@ -72,7 +72,7 @@ pub fn replace_flat_raster_image(
         return Err("image-edit output exceeds the output limit".into());
     }
     require_exact_eof(&output)?;
-    let reopened = Document::load_mem(&output)
+    let reopened = crate::load_budget::load(&output, crate::load_budget::Purpose::Admitted, None)
         .map_err(|error| format!("image-edit output cannot be reopened: {error}"))?;
     let output_profile = validate_profile(&reopened)?;
     let output_target = output_profile
@@ -209,13 +209,8 @@ fn validate_profile(document: &Document) -> Result<Profile, String> {
             return Err("image-edit content stream is shared or aliased".into());
         }
         validate_content(document, contents_id, name, page_width, page_height)?;
-        let (width, height) = validate_image(document, image_id)?;
-        pixels = pixels
-            .checked_add(u64::from(width) * u64::from(height))
-            .ok_or_else(|| "image-edit pixel count overflows".to_string())?;
-        if pixels > MAX_IMAGE_EDIT_PIXELS {
-            return Err("image-edit source exceeds the aggregate pixel limit".into());
-        }
+        let (width, height) = validate_image(document, image_id, MAX_IMAGE_EDIT_PIXELS - pixels)?;
+        pixels += u64::from(width) * u64::from(height);
         result.push(ImageTarget { image_id, width, height, page_width, page_height });
     }
     let xref_ids: BTreeSet<_> = document.objects.iter().filter_map(|(id, object)| {
@@ -262,7 +257,8 @@ fn validate_content(document: &Document, id: ObjectId, name: &[u8], width: f32, 
     Ok(())
 }
 
-fn validate_image(document: &Document, id: ObjectId) -> Result<(u32, u32), String> {
+/// `pixels_left` is what remains of the aggregate limit; an image over it is refused before anything is decoded.
+fn validate_image(document: &Document, id: ObjectId, pixels_left: u64) -> Result<(u32, u32), String> {
     let stream = document.get_object(id).and_then(Object::as_stream)
         .map_err(|_| "image-edit target is not an image stream".to_string())?;
     for key in stream.dict.iter().map(|(key, _)| key.as_slice()) {
@@ -280,6 +276,7 @@ fn validate_image(document: &Document, id: ObjectId) -> Result<(u32, u32), Strin
     let height = positive_u32(stream.dict.get(b"Height").map_err(|_| "image-edit image has no height".to_string())?)?;
     let image_pixels = u64::from(width).checked_mul(u64::from(height))
         .ok_or_else(|| "image-edit image pixel count overflows".to_string())?;
+    if image_pixels > pixels_left { return Err("image-edit source exceeds the aggregate pixel limit".into()); }
     let expected = usize::try_from(image_pixels.checked_mul(3)
         .ok_or_else(|| "image-edit image RGB length overflows".to_string())?)
         .map_err(|_| "image-edit image length overflows".to_string())?;

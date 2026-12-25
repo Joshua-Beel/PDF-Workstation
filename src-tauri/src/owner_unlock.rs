@@ -113,6 +113,19 @@ fn names_crypt_filter(document: &Document, stream: &lopdf::Stream) -> bool {
     }
 }
 
+/// Checks that `document` was decrypted, and leaves in it only what the copy without encryption keeps. Everything here
+/// that reads or decrypts the file again runs within the limits for opening a file.
+fn prepare(document: &mut Document, source: &[u8]) -> Result<(crate::object_numbers::ObjectNumbers, crate::attachments::Protection), String> {
+    if document.is_encrypted() || document.encryption_state.is_none() { return Err(UNREADABLE.into()); }
+    if decrypts_plain_parts(document) { return Err(PARTLY_PLAIN.into()); }
+    let undecrypted = crate::faithful_load::check_decrypted(document, source)?;
+    document.trailer.remove(b"Encrypt");
+    let numbers = crate::object_numbers::reserve(document);
+    crate::pdf_load::prune_unreachable(document);
+    let attachments = crate::attachments::protection_for_copy(document, source, &undecrypted);
+    Ok((numbers, attachments))
+}
+
 enum Source { Locked, Opened }
 
 /// Checks `password` as the owner password of `source` and, only when it is correct, returns the same document
@@ -122,7 +135,7 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
     if password.is_empty() { return Err(EMPTY.into()); }
     if password.len() > MAX_PASSWORD_BYTES { return Err("Passwords cannot be longer than 1 KiB.".into()); }
     if password.contains('\0') { return Err("Passwords cannot contain a null character.".into()); }
-    let probe = crate::pdf_load::load(source).map_err(|error| {
+    let probe = crate::pdf_load::load_admitted(source).map_err(|error| {
         let error = error.to_string();
         // lopdf reads no object of a PDF whose security dictionary is written directly in the trailer.
         let direct = || crate::pdf_load::load_unreconciled(source).is_ok_and(|document| document.trailer.get(b"Encrypt").is_ok_and(|value| value.as_dict().is_ok()));
@@ -156,8 +169,13 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
     // A file with a user password is decrypted by loading it with a password lopdf derives its key from. For revisions
     // 5 and 6 that is the (SASLprep-ed) owner password. For revisions 2 to 4 lopdf derives the key from the user
     // password, so the loader is given the user password recovered from /O.
-    let mut document = match kind {
-        Source::Opened => probe,
+    let (mut document, (numbers, attachments)) = match kind {
+        Source::Opened => {
+            let mut document = probe;
+            // The open did not read the file this second time, so the limits for opening apply here as well.
+            let prepared = crate::load_budget::limited(source, crate::load_budget::Purpose::Open, || prepare(&mut document, source)).map_err(|error| error.to_string())?;
+            (document, prepared)
+        }
         Source::Locked => {
             let dictionary = probe.get_encrypted().map_err(|_| UNREADABLE)?;
             let revision = dictionary.get(b"R").and_then(Object::as_i64).map_err(|_| UNREADABLE)?;
@@ -168,24 +186,18 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
                 let recovered = user_password_from_owner(&encoded, owner_value, revision, key_bytes(dictionary, revision)?);
                 ascii_user_password(&recovered).ok_or(NON_ASCII_USER_PASSWORD)?
             };
-            let document = crate::pdf_load::load_with_password(source, &load_password).map_err(|error| error.to_string())?;
-            if document.is_encrypted() || document.encryption_state.is_none() { return Err(UNREADABLE.into()); }
-            document
+            let mut prepared = None;
+            let document = crate::pdf_load::load_with_password(source, &load_password, |document| { prepared = Some(prepare(document, source)?); Ok(()) }).map_err(|error| error.to_string())?;
+            (document, prepared.ok_or(UNREADABLE)?)
         }
     };
-    if decrypts_plain_parts(&document) { return Err(PARTLY_PLAIN.into()); }
-    let undecrypted = crate::faithful_load::check_decrypted(&mut document, source)?;
-    document.trailer.remove(b"Encrypt");
-    let numbers = crate::object_numbers::reserve(&mut document);
-    crate::pdf_load::prune_unreachable(&mut document);
-    let attachments = crate::attachments::protection_for_copy(&document, source, &undecrypted);
     document.encryption_state = None;
     let page_count = document.get_pages().len();
     if page_count == 0 { return Err(UNREADABLE.into()); }
     let content = |document: &Document| document.get_pages().into_values().map(|id| crate::faithful_load::page_content_bytes(document, id)).collect::<Vec<_>>();
 
     let bytes = crate::object_numbers::save(&mut document, &numbers).map_err(|error| format!("The unlocked copy could not be written: {error}"))?;
-    let check = crate::pdf_load::load(&bytes).map_err(|error| error.to_string())?;
+    let check = crate::pdf_load::load_admitted(&bytes).map_err(|error| error.to_string())?;
     if check.is_encrypted() || check.encryption_state.is_some() || check.get_pages().len() != page_count || content(&check) != content(&document) {
         return Err("The unlocked copy did not pass its own check, so nothing was changed.".into());
     }

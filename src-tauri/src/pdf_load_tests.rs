@@ -157,7 +157,7 @@ fn fixtures() -> Vec<(String, Vec<u8>)> {
     paths.into_iter().map(|path| (path.display().to_string(), std::fs::read(&path).unwrap())).collect()
 }
 
-fn with_object_streams(bytes: &[u8]) -> Vec<u8> {
+pub(crate) fn with_object_streams(bytes: &[u8]) -> Vec<u8> {
     let mut document = Document::load_mem(bytes).unwrap();
     let mut out = Vec::new();
     document.save_with_options(&mut out, lopdf::SaveOptions::builder().use_object_streams(true).use_xref_streams(true).build()).unwrap();

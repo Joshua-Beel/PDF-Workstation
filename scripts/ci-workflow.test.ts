@@ -44,6 +44,7 @@ describe('push and pull request CI workflow', () => {
       'run: npx tsc -b',
       'run: cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml',
       'run: node scripts/dependency-notices.mjs --check',
+      'run: node scripts/vendored-lopdf.mjs',
       'run: npm test -- --pool=threads --maxWorkers=1 --no-file-parallelism',
       'run: npm run build',
       'run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bins --tests\n',
@@ -211,7 +212,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
   const listed = listedProbes();
 
   it('lists the recovery, shape, drawing and unwired probes, each a full test path, once', () => {
-    expect(listed.length).toBe(33);
+    expect(listed.length).toBe(35);
     expect(new Set(listed).size).toBe(listed.length);
     for (const name of [
       'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',

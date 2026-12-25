@@ -234,7 +234,7 @@ fn assemble_many(images: impl IntoIterator<Item = Result<DynamicImage, String>>,
     let mut bytes = Vec::new();
     document.save_to(&mut bytes).map_err(|error| format!("Could not serialize the image PDF: {error}"))?;
     if bytes.len() > MAX_OUTPUT_BYTES { return Err("The converted PDF exceeds the 256 MiB output limit.".into()); }
-    let check = Document::load_mem(&bytes).map_err(|error| format!("The converted PDF is invalid: {error}"))?;
+    let check = crate::load_budget::load(&bytes, crate::load_budget::Purpose::Admitted, None).map_err(|error| format!("The converted PDF is invalid: {error}"))?;
     let checked_pages = check.get_pages();
     if check.is_encrypted() || checked_pages.len() != page_sizes.len() { return Err("The converted PDF failed its page structure check.".into()); }
     let mut checked_images = std::collections::HashSet::new();

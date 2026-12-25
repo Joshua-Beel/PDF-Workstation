@@ -235,7 +235,7 @@ impl EditSession {
     }
     pub fn new(source: impl Into<SourceBytes>, count: usize) -> Self {
         let source = source.into();
-        let parsed = crate::pdf_load::load(&source).map_err(|error| error.to_string());
+        let parsed = crate::pdf_load::load_admitted(&source).map_err(|error| error.to_string());
         Self::opened(source, parsed, count, None)
     }
     /// A session for a source already parsed by `pdf_load::load_for_open`, so an open parses it once.
@@ -764,7 +764,7 @@ impl EditSession {
     fn load_checked(&self) -> Result<Document, String> {
         #[cfg(test)]
         LOADED.with(|count| count.set(count.get() + 1));
-        let document = crate::pdf_load::load(&self.source).map_err(|e| e.to_string())?;
+        let document = crate::pdf_load::load_admitted(&self.source).map_err(|e| e.to_string())?;
         if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be edited in this build.".into()); }
         let pages = document.get_pages();
         if pages.len() != self.source_page_count {

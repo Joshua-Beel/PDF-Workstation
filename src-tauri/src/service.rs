@@ -513,7 +513,7 @@ impl PdfService {
                             let bytes = crate::editor::SourceBytes::from(finished.read_checked()?);
                             ensure_copy_capacity(&sessions, bytes.len(), document_limit)?;
                             let failed = |what: String| format!("The redacted copy did not reopen correctly ({what}). Nothing was saved.");
-                            let parsed = crate::pdf_load::load_for_open(&bytes)?;
+                            let parsed = crate::pdf_load::load_for_open(&bytes).map_err(|refusal| format!("{refusal} No file was written."))?;
                             let check = pdfium.as_ref().map_err(Clone::clone)?.load_shared(&bytes, None).map_err(|error| failed(error.to_string()))?;
                             let pages = check.page_sizes().map_err(failed)?;
                             if pages.len() != finished.pages.len() || pages.iter().zip(&finished.pages).any(|(page, planned)| (page.width - planned.page_width).abs() > 0.01 || (page.height - planned.page_height).abs() > 0.01) { return Err(failed("page sizes".into())); }
@@ -731,7 +731,10 @@ impl PdfService {
                             let engine = pdfium.as_ref().map_err(Clone::clone)?;
                             if password.contains('\0') { return Err("Passwords cannot contain a null character.".into()); }
                             let bytes = crate::editor::SourceBytes::from(crate::open_limits::read_open_source(&path, sessions.values().map(|(session, _)| session.source.len() as u64), document_limit)?);
-                            let parsed = crate::pdf_load::load_for_open(&bytes)?;
+                            let parsed = match crate::pdf_load::load_for_open(&bytes) {
+                                Ok(parsed) => parsed,
+                                Err(refusal) => load_for_recovery_offer(recovery_root.as_deref(), &bytes, refusal)?,
+                            };
                             let document = match engine.load_shared(&bytes, Some(&password)) {
                                 Ok(document) => document,
                                 Err(error) if error.is_password() => return Ok(OpenResult::PasswordRequired { request_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), incorrect: !password.is_empty() }),
@@ -766,8 +769,12 @@ impl PdfService {
                                     // SM7 N5: a record that may only seem to delete saved notes or drawings is
                                     // handled like any other record restore refuses, so Open original cannot
                                     // replace it. This build's own records always name what the user deleted.
-                                    StoredRecovery::Readable(record) if record.active && crate::recovery_absence::unexplained(&session, &record) => { blocked = Some(Unreadable::Unlisted); Ok(None) }
-                                    StoredRecovery::Readable(record) => Ok(Some(record).filter(|record| record.active)),
+                                    StoredRecovery::Readable(record) if record.active => match crate::recovery_absence::unexplained(&session, &record) {
+                                        Ok(false) => Ok(Some(record)),
+                                        Ok(true) => { blocked = Some(Unreadable::Unlisted); Ok(None) }
+                                        Err(_) => { notice = Some(crate::recovery_owner::LOW_MEMORY_NOTICE); Ok(None) }
+                                    },
+                                    StoredRecovery::Readable(_) => Ok(None),
                                     StoredRecovery::Missing => Ok(None),
                                     StoredRecovery::Unreadable(kind) => { blocked = Some(kind); Ok(None) }
                                 }
@@ -799,7 +806,7 @@ impl PdfService {
                             if documents.get(&id).ok_or("Document is closed")?.is_unprotected() { return Err(crate::owner_unlock::NOT_PROTECTED.to_owned()); }
                             let (stripped, attachments) = crate::owner_unlock::remove_security(&session.source, &password).map_err(|error| if error == crate::owner_unlock::NOT_PROTECTED { crate::owner_unlock::UNREADABLE.to_owned() } else { error })?;
                             let stripped = crate::editor::SourceBytes::from(stripped);
-                            let parsed = crate::pdf_load::load_for_open(&stripped)?;
+                            let parsed = crate::pdf_load::load_for_admitted(&stripped)?;
                             let unlocked = engine.load_shared(&stripped, None).map_err(|error| format!("The unlocked copy could not be opened: {error}"))?;
                             let pages = unlocked.page_sizes()?;
                             if !unlocked.is_unprotected() || pages.len() != info.pages.len() || pages.iter().zip(&info.pages).any(|(a, b)| a.width != b.width || a.height != b.height) { return Err("The unlocked copy did not match the open document, so nothing was changed.".to_owned()); }
@@ -866,14 +873,14 @@ impl PdfService {
                             let Some(record) = read()? else { return Ok(None); };
                             accept_recovery_record(&mut recovery_floors, &record)?;
                             let bytes = crate::editor::SourceBytes::from(bytes);
-                            let parsed = crate::pdf_load::load_for_open(&bytes)?;
-                            let document = engine.load_shared(&bytes, None).map_err(|error| format!("Unable to open PDF: {error}"))?;
+                            let parsed = crate::pdf_load::load_for_admitted(&bytes).map_err(draft_kept)?;
+                            let document = engine.load_shared(&bytes, None).map_err(|error| draft_kept(format!("Unable to open PDF: {error}")))?;
                             if !document.is_unprotected() { return Err("Encrypted or restricted PDFs cannot be restored from recovery.".into()); }
                             let pages = document.page_sizes()?;
                             let mut session = EditSession::opened(bytes, parsed, pages.len(), None);
                             if session.view_only_reason().is_some() { return Err(crate::recovery_owner::VIEW_ONLY_NOTICE.into()); }
-                            restore_recovery_session(&mut session, &record)?;
-                            session.export(None)?;
+                            restore_recovery_session(&mut session, &record).map_err(draft_kept)?;
+                            session.export(None).map_err(draft_kept)?;
                             let id = next_id; next_id += 1;
                             let original = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
                             let info = current_info(&session, &original, &document)?;
@@ -903,7 +910,7 @@ impl PdfService {
                             if current!=record || !current.active { return Err("Recovery choice is stale. Reopen the PDF.".into()); }
                             let snapshot = session.snapshot();
                             if let Err(error) = restore_recovery_session(session, &record).and_then(|_| session.export(None).map(|_| ())) {
-                                session.restore(snapshot); return Err(error);
+                                session.restore(snapshot); return Err(draft_kept(error));
                             }
                             let info = match documents.get(&id).ok_or_else(||"Document is closed".to_owned()).and_then(|document| current_info(session, original, document)) { Ok(info) => info, Err(error) => { session.restore(snapshot); return Err(error); } };
                             recovery_offers.retain(|_,offer|offer.source!=record.source);
@@ -1002,9 +1009,11 @@ impl PdfService {
                             let source = recovery_source_identity(&session.source)?;
                             // A record that can be read may be the live one of another tab. One that cannot be read protects nobody.
                             let owned = recovery_owned_by_other(&recovery_heads, &recovery_locked, &recovery_discarded, Some(id), source);
-                            let mut refused_as_owned = false;
-                            crate::recovery_store::set_aside_unreadable(root, source, |record| { refused_as_owned = owned; !owned && crate::recovery_absence::unexplained(session, record) })
-                                .map_err(|error| if refused_as_owned { crate::recovery_owner::OWNED_BY_TAB.into() } else { error })?;
+                            let (mut refused_as_owned, mut unknown) = (false, None);
+                            crate::recovery_store::set_aside_unreadable(root, source, |record| {
+                                refused_as_owned = owned;
+                                !owned && crate::recovery_absence::unexplained(session, record).unwrap_or_else(|message| { unknown = Some(message); false })
+                            }).map_err(|error| if refused_as_owned { crate::recovery_owner::OWNED_BY_TAB.into() } else { unknown.unwrap_or(error) })?;
                             recovery_floors.remove(&source);
                             // SM0 P3 (1): the reply names every tab unblocked here, so the app clears banners by id.
                             let mut unblocked = Vec::new();
@@ -1642,6 +1651,8 @@ impl PdfService {
                             let validate = |bytes: &[u8], expected| {
                                 if reply.is_closed() { return Err(format!("{operation} was canceled.")); }
                                 ensure_copy_capacity(&sessions, bytes.len(), document_limit)?;
+                                // The new file must open again later, so it is read as any file to open is, before it is written.
+                                let parsed = crate::pdf_load::load_for_open(bytes).map_err(|refusal| format!("{refusal} No file was written."))?;
                                 let document = engine.load_from_vec(bytes.to_vec(), None).map_err(|error| format!("Output could not be opened: {error}"))?;
                                 let pages = document.page_sizes()?;
                                 if pages.len() != expected { return Err(format!("Output page count differs from the {operation} plan.")); }
@@ -1649,7 +1660,7 @@ impl PdfService {
                                     if !output_thumbnail(&document, index)? { return Err(format!("Output page {} has an invalid bitmap.", index + 1)); }
                                 }
                                 if reply.is_closed() { return Err(format!("{operation} was canceled.")); }
-                                prepared = Some((document, pages));
+                                prepared = Some((document, pages, parsed));
                                 Ok(())
                             };
                             let bytes = match copy {
@@ -1657,10 +1668,10 @@ impl PdfService {
                                 CopyOperation::Replace { start, count } => crate::combine::prepare_replacement_and_write(first, second, start, count, &path, validate)?,
                                 CopyOperation::Combine => crate::combine::prepare_and_write(first, second, &path, validate)?,
                             };
-                            let (document, pages) = prepared.ok_or("New copy output was not validated")?;
+                            let (document, pages, parsed) = prepared.ok_or("New copy output was not validated")?;
                             let id = next_id; next_id += 1;
                             let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
-                            sessions.insert(id, (EditSession::new(bytes, info.pages.len()), info.clone()));
+                            sessions.insert(id, (EditSession::opened(bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -2391,6 +2402,20 @@ fn ensure_recovery_owner(root: Option<&std::path::Path>, sessions: &mut crate::r
 fn restore_crop(rect: crate::recovery_journal::RecoveryRect) -> CropBox {
     CropBox { left: rect.left, bottom: rect.bottom, right: rect.right, top: rect.top }
 }
+/// A failed restore leaves the recovery record as it was; the message says so.
+fn draft_kept(error: String) -> String { if error.contains("was kept") { error } else { format!("{error} The recovered edits were kept.") } }
+
+/// The limits refused a file. When it has a recovery record, it opened here before and holds unsaved edits, so it is
+/// read again without the memory and time limits and opens with the usual offer to restore them. Any other file stays refused.
+fn load_for_recovery_offer(root: Option<&std::path::Path>, bytes: &[u8], refusal: String) -> Result<Result<lopdf::Document, String>, String> {
+    let Some(root) = root else { return Err(refusal) };
+    match crate::recovery_store::read_recovery_classified(root, recovery_source_identity(bytes)?) {
+        Ok(crate::recovery_store::StoredRecovery::Readable(record)) if record.active => crate::pdf_load::load_for_admitted(bytes).map_err(draft_kept),
+        Ok(crate::recovery_store::StoredRecovery::Unreadable(_)) => Err(draft_kept(refusal)),
+        _ => Err(refusal),
+    }
+}
+
 pub(crate) fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     if usize::try_from(record.source_pages).ok() != Some(session.plan.len()) { return Err("Recovery source page count changed.".into()); }
     // App drawings (S2, SM7 B8 and B9), app shapes and patches to other apps' shapes (S3, P2-10 8b), and app text boxes
@@ -2399,7 +2424,7 @@ pub(crate) fn restore_recovery_session(session: &mut EditSession, record: &crate
     // disk; it is never ignored.
     if !crate::recovery_store::restorable_here(record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
     // SM7 N5: a saved note or drawing the record does not list is dropped only when the user deleted it.
-    if crate::recovery_absence::unexplained(session, record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
+    if crate::recovery_absence::unexplained(session, record)? { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
     let mut marks = crate::fill_journal::restored(record.edit_state.marks.as_ref())?;
     let plan = record.edit_state.pages.iter().map(|page| {
         let notes = page.annotations.iter().map(|annotation| {
@@ -2793,7 +2818,7 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let folder = tempfile::tempdir().unwrap();
         let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll"));
-        for (name, bytes, expected) in [("bomb.pdf", crate::pdf_load::tests::object_stream_bomb(1, 1 + 258 * 200_000), "expands past 32 MiB"), ("objects.pdf", crate::pdf_load::tests::many_objects(crate::open_limits::MAX_LOAD_OBJECTS + 1), "more than 1,000,000 objects")] {
+        for (name, bytes, expected) in [("bomb.pdf", crate::pdf_load::tests::object_stream_bomb(1, 1 + 258 * 200_000), "expands past 32 MiB"), ("objects.pdf", crate::pdf_load::tests::many_objects(crate::load_budget::MAX_LOAD_OBJECTS + 1), "more than 1,000,000 objects")] {
             let path = folder.path().join(name);
             std::fs::write(&path, bytes).unwrap();
             let error = call(&service, |reply| Request::Open(path.clone(), reply)).err().unwrap();
@@ -6469,6 +6494,44 @@ mod tests {
         let kept=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).unwrap();assert_eq!((kept.document.id,kept.document.revision,kept.current_page),(clean.id,edited.revision,1));assert_eq!((kept.document.pages[0].width,kept.document.pages[0].height),(edited.pages[0].width,edited.pages[0].height));
         let rotated=size(clean.id);assert_eq!(rotated.0,602);assert!(rotated.1<rotated.0,"page 1 after Keep must render rotated, got {rotated:?}");
         call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
+    }
+
+    /// A file that is over the memory limit but has unsaved edits kept for it opens anyway, with the offer, and those
+    /// edits can be kept, saved and restored. The same file without a record is refused. When a restore fails, the
+    /// record is unchanged byte for byte and the message says that the edits were kept.
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn a_file_over_the_limits_still_gives_back_its_recovered_edits(){
+        use crate::load_budget::lowered;
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");let source=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();std::fs::write(&source_path,&source).unwrap();
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let restore=||{let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();rx.blocking_recv().unwrap()};
+        let begin=||call(&service,|reply|Request::BeginOpen(source_path.clone(),reply));
+        let over=lowered::over_the_limit(&source);
+        let refused=begin().err().unwrap();assert!(refused.contains("too much memory")&&refused.ends_with("Nothing was opened."),"{refused}");
+        drop(over);
+        let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();
+        let over=lowered::over_the_limit(&source);
+        let edited=call(&service,|reply|Request::Edit(opened.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).unwrap();
+        let first=folder.path().join("first.pdf");call(&service,|reply|Request::Save(edited.id,None,first.clone(),reply)).unwrap();
+        call(&service,|reply|Request::CheckpointRecovery(recovery.clone(),edited.id,edited.revision,1,reply)).unwrap();call(&service,|reply|Request::Close(edited.id,reply)).unwrap();
+        let record_path=std::fs::read_dir(&recovery).unwrap().map(|entry|entry.unwrap().path()).find(|path|path.extension().is_some_and(|extension|extension=="smacrec")).unwrap();let record=std::fs::read(&record_path).unwrap();
+        let short=lowered::no_memory_left(&source);
+        for error in [restore().err().unwrap(),begin().err().unwrap()]{assert!(error.contains("Close other files or programs, then try again.")&&error.ends_with("The recovered edits were kept."),"{error}");}
+        assert_eq!(std::fs::read(&record_path).unwrap(),record,"a failed restore changed the record");
+        drop(short);
+        let (clean,offer)=match begin().unwrap().accept(){OpenResult::Opened{document,recovery,..}=>(document,recovery.expect("the offer")),_=>panic!("the file must open")};assert_eq!((clean.revision,offer.revision),(0,edited.revision));
+        assert_eq!(std::fs::read(&record_path).unwrap(),record,"opening changed the record");
+        let short=lowered::no_memory_left(&source);
+        let error=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).err().unwrap();assert!(error.ends_with("The recovered edits were kept."),"{error}");
+        assert_eq!(std::fs::read(&record_path).unwrap(),record,"a failed keep changed the record");
+        drop(short);
+        let kept=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).unwrap();assert_eq!(kept.document.revision,edited.revision);
+        let second=folder.path().join("second.pdf");call(&service,|reply|Request::Save(kept.document.id,None,second.clone(),reply)).unwrap();assert_eq!(std::fs::read(&second).unwrap(),std::fs::read(&first).unwrap());
+        call(&service,|reply|Request::Close(kept.document.id,reply)).unwrap();
+        let restored=restore().unwrap().unwrap().accept();assert_eq!((restored.document.revision,restored.current_page),(edited.revision,1));
+        let third=folder.path().join("third.pdf");call(&service,|reply|Request::Save(restored.document.id,None,third.clone(),reply)).unwrap();assert_eq!(std::fs::read(&third).unwrap(),std::fs::read(&first).unwrap());
+        drop(over);
     }
 
     /// S0 (SM7 J9, J10, J12): a record this build cannot read no longer stops its PDF opening. It opens with no

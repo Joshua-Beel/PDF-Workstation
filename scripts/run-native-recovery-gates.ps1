@@ -15,6 +15,8 @@ $required = @(
   @{ Name = 'service::recovery_restart_tests::restart_recovery_survives_fresh_workers'; Target = @('--bin', 'pdf-workstation'); Ignored = $true },
   @{ Name = 'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations'; Target = @('--bin', 'pdf-workstation'); Ignored = $true },
   @{ Name = 'service::tests::open_refuses_past_the_document_cap_and_non_files_without_loading_anything'; Target = @('--bin', 'pdf-workstation'); Ignored = $true },
+  @{ Name = 'service::tests::a_file_over_the_limits_still_gives_back_its_recovered_edits'; Target = @('--bin', 'pdf-workstation'); Ignored = $true },
+  @{ Name = 'load_budget_tests::a_small_limit_stops_an_ordinary_file'; Target = @('--release', '--bin', 'pdf-workstation'); Ignored = $false },
   @{ Name = 'aggregate_record_count_rejects_new_sources_but_allows_exact_replacement'; Target = @('--test', 'recovery_store'); Ignored = $false }
 )
 foreach ($probe in $required) {

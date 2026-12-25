@@ -132,7 +132,7 @@ fn read_source(source: &[u8], source_pages: usize) -> SourcePageLabels {
     if source_pages == 0 || source_pages > MAX_PAGES {
         return SourcePageLabels::unavailable("Page labels are unavailable for this source page count.");
     }
-    let document = match crate::pdf_load::load(source) {
+    let document = match crate::pdf_load::load_admitted(source) {
         Ok(document) => document,
         Err(crate::pdf_load::LoadFailure::Parse(reason)) if crate::faithful_load::is_view_only(&reason) => return SourcePageLabels::unavailable(reason),
         Err(_) => return SourcePageLabels::unavailable("The PDF page-label structure could not be read."),
