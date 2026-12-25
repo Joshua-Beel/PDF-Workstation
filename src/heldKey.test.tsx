@@ -19,7 +19,7 @@ function mount() {
     expect(event.stopPropagation.mock.calls.length).toBe(event.preventDefault.mock.calls.length);
     return event.preventDefault.mock.calls.length > 0;
   };
-  return { ui, listeners, press, release: (key: string) => listeners.get('keyup')!.run({ key }) };
+  return { ui, listeners, press, release: (key: string) => listeners.get('keyup')!.run({ key }), blur: () => listeners.get('blur')?.run({}) };
 }
 const [item, closeButton, menuButton] = [{}, {}, {}];
 
@@ -51,6 +51,13 @@ it('refuses a repeat whose first press or release it did not see', () => {
   expect(press('Enter', menuButton, true)).toBe(true);
   press('Enter', item);
   release('Enter');
+  expect(press('Enter', item, true)).toBe(true);
+});
+
+it('forgets the first press when the window loses focus, as the release may go elsewhere', () => {
+  const { press, blur } = mount();
+  press('Enter', item);
+  blur();
   expect(press('Enter', item, true)).toBe(true);
 });
 
