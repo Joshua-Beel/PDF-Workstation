@@ -222,21 +222,24 @@ fn session_export_applies_pending_bookmarks_and_extraction_keeps_only_bookmarks_
 }
 
 #[test]
-fn closing_or_discarding_after_a_bookmark_only_edit_works_and_drops_the_edit() {
+fn a_bookmark_only_edit_survives_a_discard_until_the_tab_closes() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
-    let (info, _, _) = outlined(folder.path(), "discard.pdf", &service);
+    let (info, path, _) = outlined(folder.path(), "discard.pdf", &service);
     let start = view(&service, &info);
     let changed = edit(&service, &info, start.view.version, BookmarkOp::Delete { uid: uid(&start, "C") }).unwrap();
     assert!(changed.document.dirty);
     assert!(direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision + 1, reply)).err().unwrap().contains("Discard again"));
     direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).expect("a bookmark-only edit can be discarded");
+    // Discard and close may still fail for another PDF or for the window, and this tab then stays open.
     let after = view(&service, &info);
-    assert!(!after.view.changed && !after.document.dirty);
-    assert_eq!(rows(&after), rows(&start), "the discarded edit is gone");
-    assert!(direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).err().unwrap().contains("Only unsaved edits"), "a clean document still has nothing to discard");
-    let again = edit(&service, &info, after.view.version, BookmarkOp::Delete { uid: uid(&after, "C") }).unwrap();
-    assert!(again.document.dirty);
+    assert!(after.view.changed && after.document.dirty);
+    assert_eq!(rows(&after), rows(&changed), "the edit is still there");
+    direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).expect("the discard can be repeated");
     direct(&service, |reply| Request::Close(info.id, reply)).expect("close after a bookmark-only edit");
+    let reopened = reopen(&service, path);
+    let clean = view(&service, &reopened);
+    assert!(!clean.document.dirty && rows(&clean) == rows(&start), "the closed tab's edit is gone");
+    assert!(direct(&service, |reply| Request::DiscardRecovery(reopened.id, reopened.revision, reply)).err().unwrap().contains("Only unsaved edits"), "a clean document has nothing to discard");
 }
 
 #[test]

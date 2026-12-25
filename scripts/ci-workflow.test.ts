@@ -185,6 +185,7 @@ const notProbes: string[] = [
   ...under('comments::tests', 'write_dialog_annotation_fixture'),
   ...under('comments::lockdown_tests', 'annotation_census_real_files', 'ink_points_per_file_census_real_files', 'ink_highlight_render_comparison_real_files'),
   ...under('forms::hardening', 'forms_hardening_probe_measures_scale', 'forms_hardening_probe_writes_load_fixtures', 'forms_hardening_probe_parses_one_file'),
+  ...under('recovery_owner::tests', 'owner_child_holds_a_claim'),
   ...under('recovery_store::process_tests', 'store_process_child'),
   ...under('searchable_ocr_job::tests', 'real_engine_creates_searchable_copies_that_pdfium_extracts', 'scan_pages_save_through_the_searchable_copy_path'),
   ...under('large_ocr_job::tests', 'private_bytes_stay_flat_on_a_large_job'),
@@ -207,7 +208,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
   const listed = listedProbes();
 
   it('lists the recovery, shape, drawing and unwired probes, each a full test path, once', () => {
-    expect(listed.length).toBe(18);
+    expect(listed.length).toBe(25);
     expect(new Set(listed).size).toBe(listed.length);
     for (const name of [
       'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',

@@ -124,6 +124,13 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Set aside refuses crash-recovery data that another open tab is using, and data that restore would refuse is checked again once this copy owns it (SM5; source build).
+- A PDF without crash recovery says so for as long as that lasts: a notice over that PDF only, and a mark on its tab (SM5; source build).
+- A tab left open after Discard and close could not finish can always be discarded again, and its edits get crash recovery back (SM5; source build).
+- A PDF whose crash-recovery data cannot be offered right now opens anyway and says why; messages name another window or copy of the app when that is the owner (SM5; source build).
+- A PDF that was moved or changed on disk after editing can now be undone, saved as a copy, discarded and closed (SM5; source build).
+- If Discard and close cannot finish, every open PDF now keeps its edits, bookmarks and page labels (SM5; source build).
+- Opening a PDF that is already being edited in another tab or another running copy of the app no longer offers or replaces its crash-recovery data (SM5; source build).
 - Large-document OCR: a pause or cancel no longer writes the finished pages still waiting; up to 5 are redone on resume (SM4; source build).
 - A saved copy no longer gives a new object a number that a broken reference in the file already names, and object numbers above 8,388,607 are refused (SM5; source build).
 - Closing the window, closing a tab and installing an update now share one check, which covers shapes and pen strokes under the pointer (SM2; source build).
@@ -182,6 +189,8 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - PDFium setup and draft reconstruction now run Windows' own `tar.exe` by full path, so a Git `tar` first on PATH no longer breaks extraction (SM6).
 - Test only: the ignored-probe test keeps its local scratch off drive C: when the checkout is on another drive; CI is unchanged (SM6).
 - Test only: the ignored-probe contract test now reads the Rust module tree, checking full test paths and forms the old scan missed (SM6).
+- Recovery data now names the saved notes and drawings you deleted, so deleting the last one and changing pages can be recovered again (SM5; review follow-up; source build).
+- Keep recovered edits no longer deletes saved notes or drawings that an older version's recovery data never listed; that data is kept and can be set aside (SM5; source build).
 - The old project name is gone from script and test names, variables, paths and doc links; recovery files keep `.smacrec`, and nothing changed for installed copies (SM0).
 - Test only: the ignored-probe contract test no longer depends on terminal colour or wrapping, which failed CI on `b906c13` (SM0).
 - Shapes review follow-up: refuse patch object 0 and lines with no stroke; AltGr dead keys stay in text fields; more restore tests; 18th ignored probe (SM3, P2-10 8b-p3; source build).

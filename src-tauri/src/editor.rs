@@ -231,7 +231,6 @@ impl EditSession {
     pub fn overlay_guard(&self) -> Result<(), String> {
         if self.overlay_pending() { Err("Save a copy with your bookmark and page-label edits first, or discard them.".into()) } else { Ok(()) }
     }
-    pub fn discard_outline_and_labels(&mut self) { self.outline.discard(); self.labels.discard(); }
     fn load_labels(&mut self) {
         if self.labels.loaded() { return; }
         let count = self.source_page_count;
@@ -258,6 +257,8 @@ impl EditSession {
     pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
     pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
     pub fn mark_saved(&mut self) { self.saved = self.plan.clone(); }
+    /// The notes and drawings this build owns in the source, by source page; empty when it cannot read them.
+    pub(crate) fn saved_annotations(&self) -> (&[Vec<crate::comments::Note>], &[Vec<crate::comments::AppDrawing>]) { (&self.source_notes, &self.source_drawings) }
     pub fn comments_reason(&self) -> Option<&str> { self.comments_reason.as_deref() }
     pub fn view_only_annotations(&self) -> Option<&crate::annotations::Survey> { self.view_only.as_ref() }
     pub fn text_extraction_permission(&self) -> Result<(), String> { self.text_extraction_permission.clone() }

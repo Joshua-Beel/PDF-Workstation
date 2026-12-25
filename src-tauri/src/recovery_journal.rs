@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 pub(crate) const MAGIC: &[u8; 8] = b"SMACREC\0";
 /// The newest record version this build reads. A record is written at the lowest version that can hold its
 /// content (`record_version`): 2 for plain page edits and numbered notes, 3 when an annotation carries dates or a
-/// UUID ID, 4 when a page holds an app drawing, an app shape or a patch to another app's object.
+/// UUID ID or a page names deleted annotations, 4 when a page holds an app drawing, an app shape or a patch to another app's object.
 const VERSION: u16 = 4;
 /// The newest record version this build reads; a record stamped higher was written by a newer build.
 pub const NEWEST_VERSION: u16 = VERSION;
@@ -153,6 +153,7 @@ fn bounded_option<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: 
 }
 fn pages_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryPage>, D::Error> { bounded(deserializer, MAX_PAGES) }
 fn annotations_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryAnnotation>, D::Error> { bounded(deserializer, MAX_APP_OBJECTS) }
+fn deleted_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> { bounded(deserializer, MAX_APP_OBJECTS) }
 fn quads_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryRect>, D::Error> { bounded(deserializer, MAX_QUADS) }
 fn drawings_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryDrawing>, D::Error> { bounded(deserializer, MAX_APP_OBJECTS) }
 fn shapes_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryShape>, D::Error> { bounded(deserializer, MAX_APP_OBJECTS) }
@@ -242,6 +243,11 @@ pub struct RecoveryPage {
     pub crop: Option<RecoveryRect>,
     #[serde(deserialize_with = "annotations_seq")]
     pub annotations: Vec<RecoveryAnnotation>,
+    /// The IDs of saved notes and drawings on this source page that the user deleted, in source order; omitted when
+    /// empty. Restore treats any other saved annotation missing from the page as unexplained and refuses, so the
+    /// record says what its writer knew (SM7 R8). 0.3.x refuses the version it needs (3 and up).
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "deleted_seq")]
+    pub deleted: Vec<String>,
     /// Version 4 lists, omitted when empty so earlier records stay byte-identical.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "drawings_seq")]
     pub drawings: Vec<RecoveryDrawing>,
@@ -289,12 +295,17 @@ pub fn valid_annotation_date(value: &str) -> bool {
 }
 
 /// The lowest version that can hold `state`: 4 when any page holds a drawing, shape or patch; 3 when any
-/// annotation carries dates or a UUID ID (0.3.x reads only numbered IDs, SM7 M-1 on 684b33e); 2 otherwise, which
+/// annotation carries dates or a UUID ID (0.3.x reads only numbered IDs, SM7 M-1 on 684b33e) or a page names
+/// deleted annotations, so 0.3.x refuses the record instead of losing that; 2 otherwise, which
 /// is byte-identical to what 0.3.x writes.
 fn record_version(state: &RecoveryEditState) -> u16 {
     if state.pages.iter().any(RecoveryPage::has_v4_content) { return 4; }
+    if state.pages.iter().any(|page| !page.deleted.is_empty()) { return 3; }
     if state.pages.iter().flat_map(|page| &page.annotations).any(|annotation| annotation.created.is_some() || annotation.modified.is_some() || annotation_uuid(&annotation.id)) { 3 } else { 2 }
 }
+
+/// True when 0.3.x could have written `state`: it holds nothing newer than version 2.
+pub fn released_content(state: &RecoveryEditState) -> bool { record_version(state) == 2 }
 
 fn positive_rect(rect: RecoveryRect) -> bool {
     [rect.left, rect.bottom, rect.right, rect.top].iter().all(|value| value.is_finite())
@@ -416,6 +427,7 @@ fn validate(record: &RecoveryRecord) -> Result<(), String> {
     let mut points = 0usize;
     let mut patches = 0usize;
     let mut ids = HashSet::new();
+    let mut deleted = HashSet::new();
     let mut patched = HashSet::new();
     for page in &record.edit_state.pages {
         if page.source as usize >= source_pages || !sources.insert(page.source) || page.turns > 3 || page.crop.is_some_and(|rect| !valid_crop(rect)) { return Err("Recovery page state is invalid.".into()); }
@@ -435,6 +447,10 @@ fn validate(record: &RecoveryRecord) -> Result<(), String> {
             geometry_slots = geometry_slots.checked_add(slots).ok_or("Recovery annotation geometry is invalid.")?;
             if geometry_slots > MAX_TOTAL_QUADS { return Err("Recovery annotation geometry is invalid.".into()); }
         }
+        for id in &page.deleted {
+            let known = annotation_number(id, "pdf-workstation-note-") || annotation_number(id, "pdf-workstation-highlight-");
+            if !known || !deleted.insert(id.as_str()) || deleted.len() > MAX_APP_OBJECTS { return Err("Recovery deletion state is invalid.".into()); }
+        }
         for drawing in &page.drawings {
             if !ids.insert(drawing.id.as_str()) { return Err("Recovery drawing state is invalid.".into()); }
             validate_drawing(drawing, &mut points)?;
@@ -451,6 +467,7 @@ fn validate(record: &RecoveryRecord) -> Result<(), String> {
             validate_patch(patch)?;
         }
     }
+    if deleted.iter().any(|id| ids.contains(id)) { return Err("Recovery deletion state is invalid.".into()); }
     Ok(())
 }
 

@@ -2,6 +2,51 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Recovery ownership and the check for unlisted notes and drawings now work together (SM5; merge of `sm5/restore-missing` into `sm5/tab-recovery`; source build).
+  - Opening a PDF settles who owns its recovery data first, then reads the data again and decides from that read only. Data in use by another tab or copy is never reported as unusable, and data that changed in between gets every check.
+  - Set aside refuses data that can be read when another open tab owns it. Data that cannot be read can still be set aside from a blocked tab, because it no longer protects the tab that wrote it.
+  - A second tab is not offered the edits of the first, also when those edits deleted saved notes.
+  - Tests: one new service probe, run alone; `scripts/run-ignored-probes.ps1` and its contract test now hold 25.
+
+- A tab without crash recovery says so for as long as that lasts (SM5; branch `sm5/tab-recovery`; source build).
+  - The notice now belongs to the PDF it is about. It shows only over that PDF, stays through other work, and cannot be dismissed. Before, the next action cleared it and it could show over another PDF.
+  - The tab has a mark labelled "No crash recovery", also when its recovery data is blocked. Screen readers hear the notice, and the names of other open PDFs without crash recovery.
+  - The notice and mark go away when an edit or a recovery point in that tab is kept again, when the edits are saved, or when the blocked data is set aside.
+  - A single tab that was discarded but could not close now gets its crash recovery created again, as a window close already did. If that fails, the tab says so.
+  - A PDF unlocked with the owner password has no crash recovery until it closes; it now says so outside Document properties too.
+  - Bookmark and page-label edits are still not part of crash recovery. Their panels say so; the tab is not marked for them.
+  - Tests: App tests for each case. The running app was not exercised.
+
+- After a Discard and close that could not finish, the open tabs stay usable and protected (SM5; branch `sm5/tab-recovery`; source build).
+  - Discard now succeeds whenever the tab has no active crash-recovery record of its own. A missing, unusable or already discarded record, or one that belongs to another tab, is left as it is and no longer keeps the tab or window open.
+  - A tab that is still open with discarded edits keeps ownership of its PDF until it closes or the edits are undone, so another tab cannot take over in between.
+  - When the window could not close, crash recovery is created again for the PDFs whose data was already discarded. The message names any PDF for which that failed, instead of saying the next edit will do it.
+  - Tests: one service probe, run alone (added to `scripts/run-ignored-probes.ps1`), and the window-discard tests.
+
+- Crash-recovery data that cannot be offered is explained (SM5; branch `sm5/tab-recovery`; source build).
+  - When another window or copy of the app holds the data, the app waits up to about half a second for it to let go, then opens the PDF without the offer and shows a notice. The data is read again once this copy owns it.
+  - A recovery record or owner lock file that cannot be used no longer stops the PDF opening. A notice says the data could not be checked. Edits are still refused in that state.
+  - Refusals name "another window or copy of the app" when the owner is not a tab of this one.
+  - The owner lock file cannot be deleted or renamed while it is in use.
+  - Tests: one service probe, run alone (added to `scripts/run-ignored-probes.ps1`), lock-file unit tests and an App test for the notice.
+
+- A PDF that was moved or changed on disk after it was edited no longer holds its tab open (SM5; branch `sm5/tab-recovery`; source build).
+  - Discard, Undo and Redo no longer read the file on disk. They work from the bytes the tab opened, and recovery data stays tied to those bytes. The file on disk is not written or used.
+  - Undo and Redo only return to states that were already kept for recovery, and the state they return to is kept too. A new edit is still refused, because it could not be offered again after a crash.
+  - Save a copy already worked in this case and still refuses the original's path. The tab stays marked as unsaved, and can then be discarded and closed.
+  - Test: one service probe, run alone (added to `scripts/run-ignored-probes.ps1`), covers a changed and a moved source.
+
+- A Discard and close that cannot finish keeps everything open as it was (SM5; branch `sm5/tab-recovery`; source build).
+  - Discarding used to drop a PDF's bookmark and page-label edits at once, before it was known that every PDF and the window could close. They now go only when the tab closes, and a discard can be repeated.
+  - When the discard of one PDF could not be confirmed while the window was closing, its tab was closed. It now stays open with a message, and Discard and close can be chosen again.
+  - Tests: the bookmark and page-label service tests and the window-discard tests cover a discard that is not followed by a close.
+
+- Crash-recovery data has one owner at a time (SM5; branch `sm5/tab-recovery`; source build).
+  - Opening a PDF that another tab is editing no longer offers that tab's edits as recovered ones. Open original, Keep and Restore refuse while another tab owns the data, as editing already did. Set aside refuses while another running copy owns it.
+  - The rule now also holds between running copies of the app that share a recovery folder. The new `src-tauri/src/recovery_owner.rs` takes a Windows byte-range lock on `.smacrec-owners.lock` in that folder, one byte per source PDF. The file stays empty. Windows drops the lock when a process ends for any reason, so edits left by a crash are still offered.
+  - A copy holds the lock while one of its tabs has recovery-protected edits or an undecided offer. Versions before this one do not take the lock.
+  - Tests: two service probes, run alone (both added to `scripts/run-ignored-probes.ps1`), and unit tests for the lock, one of them with a second process.
+
 - Large-document OCR: a pause or cancel stops writing queued pages (SM4; branch `sm4/pause-drain`; `large_ocr_job.rs`; source build).
   - The coordinator now looks at the request before it takes the next finished page. A page already being appended finishes or rolls back as before, the final checkpoint and its disk-error reason are unchanged, and a job whose pages are all written still goes to finalising, where a pause is refused at commit.
   - Cost: up to workers + 1 recognised pages (at most 5) are done again on resume. A pause waits for the append in progress, up to 2 s for the workers and the final checkpoint; on a slow disk there is still no upper bound, and no new timing was measured.
@@ -299,6 +344,25 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - It now follows `mod` declarations (including `#[path]` and inline modules) from `main.rs` and compares full test paths, so a probe listed under the wrong module fails here and not only as "0 passed" in CI.
   - It reads tokens, so a doc comment, `async` or `unsafe`, an attribute containing `]`, or a reason split with `\` no longer hides a probe, and text in comments or strings is not counted. The number of written "must run alone" reasons must equal the number of tests found.
   - `scripts/run-ignored-probes.ps1` is unchanged. `ci-workflow.test.ts` 18/18 on the source tree.
+
+- Recovery records name the saved annotations the user deleted (SM5; branch `sm5/restore-missing`; code review P1 and P2 and SM7 N1 to N4 on `f02a125`). Source build and targeted tests only; not exercised in the running app.
+  - **P1, reproduced first:** deleting the last saved note, highlight or drawing and also rotating, cropping, moving or deleting a page gave a record that restore refused (12 of 12 cases). Every PDF with notes saved by this build was affected.
+  - **Record change:** a page may carry `deleted`, the IDs of saved annotations the user removed from it. Such a record is version 3 (4 with drawings, shapes or patches); 0.3.0 and 0.3.1 refuse versions above 2, and no release writes 3 or 4. Records without deletions are byte-identical to before. The IDs must be the app's own, unique, and not also listed. The version still follows from the content, as for shapes.
+  - **Rule:** a saved annotation missing from a kept page is a deletion if the record names it. If the record holds nothing newer than version 2, it is also one when the 0.3.1 reader lists that note in the source. Anything else refuses the whole restore. The earlier "lists some annotation" and "pages untouched" rules are gone; the 0.3.1 reader answers both exactly.
+  - **Frozen reader:** `src-tauri/src/released_notes.rs` is the 0.3.1 reader copied from the tag, returning only IDs. It uses no current code, so accepting more kinds of file later cannot change what 0.3.1 is taken to have listed. A test pins its text and its use, and others check forms, tagged PDFs, page labels, article threads, `/Perms` and signatures directly, and Acrobat quad order, dates, popups and UUID names one by one.
+  - **Second tab:** this build's own records are never blocked now, so an offer in a second tab can no longer fail for this reason or replace a refused record.
+  - **Notice:** a blocked 0.3.x record has its own open result, `unlisted`, and its own notice (draft wording, for Joshua) instead of "can't be used by this version".
+  - **Limit:** records from unreleased builds made before this change that leave out a saved annotation are refused, unless 0.3.1 could have written them and listed it. They are kept and can be set aside.
+  - **Results**, from a private build folder: `recovery` 24/24 (8 in `recovery_absence_tests`); `editor::` 31/31; `comments::` 40/40; `annotation_` 125/125; `--test recovery_journal` 8/8, `recovery_journal_v4` 14/14, `recovery_journal_peak` 1/1, `recovery_store` 16 passed, 2 ignored; all 19 ignored probes, each run alone; `tsc --noEmit` clean; the probe-list and recovery app tests 40/40.
+
+- Restoring recovery data no longer deletes saved notes and drawings the data never listed (SM7 N5; SM5; branch `sm5/restore-missing`). Source build and targeted tests only; not exercised in the running app.
+  - **Cause:** 0.3.0 and 0.3.1 refuse to comment on a whole PDF when it holds one annotation they did not write (a link, a drawing, a UUID-named note), but still allow page edits. Their recovery record then lists no annotations on any page. This build does own the saved notes and drawings in such a file, so it took the empty lists for deletions, and Keep recovered edits dropped them. Reproduced first with a record built byte for byte from the 0.3.1 encoder's code.
+  - **Rule (`src-tauri/src/recovery_absence.rs`):** a saved note or drawing missing from a page the record keeps counts as deleted only when one of these proves the writer knew it: the record lists some annotation or patch; the pages are untouched, so the deletion is the only edit; or the source is in a form 0.3.1 could read, so every build that writes records would have listed it. Otherwise the whole restore is refused. A deleted page is always an explicit deletion.
+  - **Behaviour:** such a record is treated like the other records this version can't restore. The PDF opens for viewing with the existing notice and no offer, so Open original cannot replace the record, and Set aside moves it unchanged to the quarantine folder. No new wording, and no change to the record format or version.
+  - **Known limit (removed by the entry above):** a record that lists no annotations and also changes pages, for a PDF 0.3.1 could not read, is the same bytes whether 0.3.1 wrote it or this build did after the user deleted every saved note and drawing. Both are refused. Telling them apart needs the record to say what its writer knew, which is a format change. That is also needed before this build owns more kinds of annotation.
+  - **Also checked, by reading:** a missing crop means "no crop edit" and keeps the source's crop; form values, bookmarks and page labels are not in recovery records; export after a restore uses the restored plan.
+  - **Tests:** four in `service::recovery_absence_tests`, a set-aside case in `--test recovery_store`, and the ignored probe `a_released_record_without_the_saved_notes_is_kept_and_can_be_set_aside`; the probe list and its contract test now hold 19.
+  - Results, from a private build folder: `recovery` 20/20; `editor::` 31/31; `--test recovery_journal` 7/7; `--test recovery_journal_v4` 14/14; `--test recovery_store` 16 passed, 2 ignored; all 19 ignored probes, each run alone; `ci-workflow.test.ts` and `native-recovery-gates.test.ts` 19/19. The new restore test failed before the fix ("saved annotations were silently deleted").
 
 - Old project name removed from the code (Joshua's request; SM0; branch `sm0/rename`). The working name "Smacrobat" is now "PDF Workstation" in helper type names, temporary-folder prefixes, environment variables, example paths and test identities. The product name, app identifier, data folders, installer and update address already used PDF Workstation names and did not change. File formats and versions did not change either.
   - **Renamed environment variables:** every `SMACROBAT_*` variable is now `PDF_WORKSTATION_*`, including the debug-only `PDF_WORKSTATION_TEST_DATA_DIR` and `PDF_WORKSTATION_PDF_ENGINE_HELPER`. The old names are no longer read. Release builds read neither.
