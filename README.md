@@ -34,7 +34,8 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 
 **[OCR](docs/features.md#ocr)** (in the 0.3.1 installer; installed use checked only on the packaged sample, including on the published installer, run 40672496983)
 - Current-page OCR: recognize one page into a copyable dialog with a local English engine; accuracy and real-document use unverified.
-- Searchable OCR copy: save a new 150-DPI raster PDF with an invisible text layer; real-scan accuracy unverified.
+- Searchable OCR copy (up to 32 pages): save a new 150-DPI raster PDF with an invisible text layer. No installed build has created one in a check, expect 0.3.1 to refuse most real scans without saving a file (source measurements), and real-scan accuracy is unverified.
+- In source only, not in any release: a [fix for those refusals and other OCR changes](docs/features.md#ocr), and large-document OCR.
 
 **[Printing](docs/features.md#printing)**
 - Ctrl+P prints all pages, the current page, or ranges, with current edits. Verified in the signed installed app with Microsoft Print to PDF; physical paper and other drivers unverified.
@@ -52,6 +53,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
 - Comments and highlights: sticky notes and area highlights (in 0.3.1; installed check: add, save a copy, reopen); selected-text highlights (source build). [Guide](docs/tools/comments.md)
 - Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
+- Shapes (source build): rectangle, oval, line and arrow; not tried in the running app. [Guide](docs/tools/comments.md)
 - Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
@@ -70,6 +72,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 | Previous / next page; first / last page | Page Up / Page Down; Home / End |
 | Toggle page list / tools panel | F4 / Shift+F4 |
 | Select the hand tool | H |
+| Draw / shape tools (source build) | D / S |
 
 ## What's still missing
 
@@ -121,12 +124,32 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Closing the window, closing a tab and installing an update now share one check, which covers shapes and pen strokes under the pointer (SM2; source build).
 - Escape now asks before dropping redaction marks; the same key press used to cancel its own question (SM2; source build).
 - Installing an update is refused, with the reason, whenever closing the window would be refused or asked about (SM2; source build).
 - The window stays open, and says why, while any page has unapplied redaction marks (SM2; source build).
 - Redaction: marks work on every page on screen, are never dropped without a question, and a failed save no longer names the folder (SM2; source build).
 - Redaction memory measured: private bytes stay flat over 98 and 1,500 synthetic pages (SM2; release test build, documentation only).
 - Redaction marks on many pages, saved as an image-only new copy that is checked from disk before it gets its name (SM2; source build, not exercised in the running app).
+- Fixed: closing a tab during the first pen stroke no longer loses the stroke (SM3, P2-10 8c; source build).
+- Merged the SM1 unsaved-drawing, drag-reorder and usability work with the shape tools (SM3, P2-10 8c; source build).
+- Fixed: moving or restyling a shape in a reopened copy no longer stops Save or recovery after a page is deleted (SM3, P2-10 8c; source build).
+- Fixed: adding a shape no longer stops Save after deleting or extracting pages, also after reopening the copy (SM3, P2-10 8c; source build).
+- Shape review fixes: clicks inside a shape reach the page; locked and read-only annotations are not moved or restyled (SM3, P2-10 8c; source build).
+- Shape tools: draw rectangles, ovals, lines and arrows; move and restyle them and other apps' shapes; a drawing in progress blocks closing (SM3, P2-10 8c; source build, not tried in the app).
+- The signed-file check that runs on open stops, and refuses the file, after a fixed amount of work (SM3; source build).
+- Signed files are recognised in more forms, so page tools, comments, saving and form filling refuse them (SM3; source build).
+- Large-document OCR: screen readers hear "Pausing…" when Pause is clicked (SM4; source build).
+- OCR tests (SM4, test code only): the cancel, unwind and host-exit tests now fail if the engine is not killed.
+- OCR docs: 0.3.1's searchable copy refuses real scans for two reasons; both are now named (review P2-1; SM4; docs only).
+- Large-document OCR: Pause now shows "Pausing…" until the job has stopped, which can take many seconds on a slow disk (SM4; source build).
+- OCR docs match 0.3.1 and mark what is only in source, including that 0.3.1's searchable copy can refuse real scans (SM4; docs only).
+- OCR tests (SM4, test code only): the pause test's waits report instead of hanging, the stop wait and engine timeout are pinned, and fake-engine tests no longer depend on 30 s.
+- Test only: each vitest run writes under its own `target/vitest-*` folder, removed when all tests pass and kept when any fails (SM5).
+- Test only: the 16 load failures were test deadlines; CPU budgets now count processor time and child-process tests have longer backstops (SM5).
+- Internal: the worker's new-render bookkeeping is now one function, shared with the test helper; no behaviour change (SM5).
+- Test only: an idle-machine probe and a fixed 2 to 10 s band catch a wrong child reap timeout without a load-dependent assertion (SM5).
+- Test only: the guard against starting processes outside the spawn lock now catches multi-line and stored-command forms (SM5).
 - Redaction marks can no longer strand the window, and a refused drawing no longer blocks Save a copy (SM1; source build).
 - A drawing that cannot be saved no longer traps the tab or window, and closing warns in more cases (SM1; source build).
 - Split and Extract of selected pages work again after all page labels are removed (SM1; source build).
@@ -156,7 +179,7 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Test only: the ignored-probe contract test now reads the Rust module tree, checking full test paths and forms the old scan missed (SM6).
 - The old project name is gone from script and test names, variables, paths and doc links; recovery files keep `.smacrec`, and nothing changed for installed copies (SM0).
 - Test only: the ignored-probe contract test no longer depends on terminal colour or wrapping, which failed CI on `b906c13` (SM0).
-- Shapes review follow-up: refuse patch object 0 and lines that draw nothing; AltGr dead keys stay in text fields; more restore tests; 18th ignored probe (SM3, P2-10 8b-p3; source build).
+- Shapes review follow-up: refuse patch object 0 and lines with no stroke; AltGr dead keys stay in text fields; more restore tests; 18th ignored probe (SM3, P2-10 8b-p3; source build).
 - Test only: load-flake fixes. The cleanup-ordering test hands its backlog to the worker in one piece; child-process and qpdf tests no longer count child start-up against tight clocks (SM5).
 - Recovery storage P3s: overflow guards use the shared storage-limit text; app tests pin that closing a tab drops its recovery block (SM5, review nits; source build).
 - OCR tests load-tolerant (SM4, test code only): the stderr-allowlist test's fake engine now reads stdin first, and the prompt-pause test times only the stop's own wait (no disk in it) with a latched render.

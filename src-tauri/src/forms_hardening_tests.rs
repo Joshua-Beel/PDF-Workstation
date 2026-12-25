@@ -1,6 +1,7 @@
 use super::*;
 use lopdf::{EncryptionState, EncryptionVersion, Permissions, SaveOptions};
 use std::time::{Duration, Instant};
+use crate::test_cpu::cpu_timed;
 
 const PLAIN: &[u8] = include_bytes!("../tests/fixtures/reportlab-plain-fields.pdf");
 const MIXED: &[u8] = include_bytes!("../tests/fixtures/reportlab-mixed-fields.pdf");
@@ -25,7 +26,8 @@ fn refuse(bytes: &[u8], pages: usize, case: &str) -> String {
 /// work that is linear in the input. A refusal must stay within 20 times that plus 2 s. The check targets a
 /// refusal that walks hierarchies, cycles or option lists without bound (seconds to minutes), and machine
 /// load and build profile hit both timings alike. The old fixed totals also timed fixture construction and
-/// failed under load (24.5 s alone against 30 s).
+/// failed under load (24.5 s alone against 30 s). All timings here are processor time (`cpu_timed`), which
+/// waiting for a processor on a busy machine does not add to.
 ///
 /// `Scaled` also keeps per-test totals: at the end the summed refusal time must stay under 10 times the summed
 /// load time plus 5 s, so many moderate slowdowns that add up are still caught. Every single timing (loads
@@ -36,9 +38,9 @@ struct Scaled { loads: Duration, refusals: Duration }
 const CEILING: Duration = Duration::from_secs(if cfg!(debug_assertions) { 300 } else { 60 });
 impl Scaled {
     fn refuse(&mut self, bytes: &[u8], pages: usize, case: &str) -> String {
-        let started = Instant::now(); let _ = crate::pdf_load::load(bytes); let load = started.elapsed();
+        let ((), load) = cpu_timed(|| { let _ = crate::pdf_load::load(bytes); });
         assert!(load < CEILING, "{case}: loading alone took {load:?}");
-        let started = Instant::now(); let reason = refuse(bytes, pages, case); let elapsed = started.elapsed();
+        let (reason, elapsed) = cpu_timed(|| refuse(bytes, pages, case));
         assert!(elapsed < load * 20 + Duration::from_secs(2) && elapsed < CEILING, "{case}: refusal took {elapsed:?}, loading the same bytes {load:?}");
         self.loads += load; self.refusals += elapsed;
         reason
@@ -80,12 +82,13 @@ pub(crate) fn grid(pages: usize, per_page: usize) -> Vec<u8> { text_form(pages, 
 #[test]
 fn forms_hardening_scale_fills_the_full_budget_on_any_page_layout_and_refuses_larger_forms_whole() {
     for (pages, per_page) in [(1, 256), (256, 1), (4, 64), (16, 16)] {
-        let bytes = grid(pages, per_page); let started = Instant::now();
-        let parsed = parse(&bytes, pages).unwrap(); assert_eq!(parsed.fields.len(), 256);
-        assert!(parsed.fields.iter().enumerate().all(|(index, field)| field.dto.page == index / per_page && field.dto.value == "Original"));
-        let patches = all_text_patches(&parsed, "Filled at scale");
-        let (output, fields) = parsed.prepare(&patches).unwrap();
-        let elapsed = started.elapsed();
+        let bytes = grid(pages, per_page);
+        let ((output, fields), elapsed) = cpu_timed(|| {
+            let parsed = parse(&bytes, pages).unwrap(); assert_eq!(parsed.fields.len(), 256);
+            assert!(parsed.fields.iter().enumerate().all(|(index, field)| field.dto.page == index / per_page && field.dto.value == "Original"));
+            let patches = all_text_patches(&parsed, "Filled at scale");
+            parsed.prepare(&patches).unwrap()
+        });
         let reparsed = parse(&output, pages).unwrap();
         assert_eq!(fields.len(), 256); assert!(reparsed.fields.iter().all(|field| field.dto.value == "Filled at scale"));
         assert!(elapsed < Duration::from_secs(20), "{pages}x{per_page} parse+prepare took {elapsed:?}");
@@ -93,9 +96,9 @@ fn forms_hardening_scale_fills_the_full_budget_on_any_page_layout_and_refuses_la
     let spread = text_form(4096, &(0..256).map(|index| index * 16).collect::<Vec<_>>());
     let parsed = parse(&spread, 4096).unwrap(); assert_eq!(parsed.fields.len(), 256); assert_eq!(parsed.fields[255].dto.page, 4080);
     for (bytes, pages, case) in [(grid(2, 129), 2, "258 fields over two pages"), (grid(1, 257), 1, "257 widgets on one page"), (grid(16, 256), 16, "4,096 fields"), (text_form(4097, &[0]), 4097, "4,097 pages")] {
-        let started = Instant::now(); let reason = refuse(&bytes, pages, case);
+        let (reason, elapsed) = cpu_timed(|| refuse(&bytes, pages, case));
         assert!(reason.contains("256") || reason.contains("4,096") || reason.contains("too large"), "{case}: {reason}");
-        assert!(started.elapsed() < Duration::from_secs(10), "{case} refusal took {:?}", started.elapsed());
+        assert!(elapsed < Duration::from_secs(10), "{case} refusal took {elapsed:?}");
     }
 }
 

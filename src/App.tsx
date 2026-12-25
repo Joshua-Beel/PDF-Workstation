@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Undo2, Redo2 } from 'lucide-react';
-import { ArrowDownToLine, ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleHelp, Combine, File, FileCheck2, FileImage, FileOutput, FilePenLine, FilePlus2, Files, FolderOpen, Hand, Highlighter, Home, LayoutGrid, List, Maximize, Menu, MessageSquare, Minimize2, Minus, MoreHorizontal, MousePointer2, PanelLeftClose, Pencil, Plus, Printer, RotateCw, Save, ScanLine, Search, ShieldCheck, Signature, SlidersHorizontal, Star, Sun, Type, X, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleHelp, Combine, File, FileCheck2, FileImage, FileOutput, FilePenLine, FilePlus2, Files, FolderOpen, Hand, Highlighter, Home, LayoutGrid, List, Maximize, Menu, MessageSquare, Minimize2, Minus, MoreHorizontal, MousePointer2, PanelLeftClose, Pencil, Plus, Printer, RotateCw, Save, ScanLine, Search, Shapes, ShieldCheck, Signature, SlidersHorizontal, Star, Sun, Type, X, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
 import { closeDocument, cancelPasswordRequest, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
 import { discardRecovery, setAsideRecovery, showQuarantineFolder, type RecoveryBlocked } from './bridge';
 import { recoveryCommittedReopenRequired } from './recoveryErrors';
@@ -38,6 +38,8 @@ import CommentsPanel from './CommentsPanel';
 import RedactPanel from './RedactPanel';
 import CommentEditor, { type AnnotationDraft } from './CommentEditor';
 import { DrawingEditor, PenOptions, usePenTool } from './PenTool';
+import { ShapeOptions, useShapeTool } from './ShapeTool';
+import ShapeStylePanel from './ShapeStylePanel';
 import RecoveryOfferDialog from './RecoveryOfferDialog';
 import RecoveryBlockedBanner from './RecoveryBlockedBanner';
 import { showsQuarantineFolder } from './recoveryNotices';
@@ -58,14 +60,16 @@ function IconButton({ icon: Icon, label, onClick, onPointerDown, disabled = fals
 }
 /** What follows once the redaction panel is left: nothing, the Select tool or the Pan tool. */
 type LeaveRedaction = 'close' | 'select' | 'pan';
-const MARKS_KEEP_WINDOW = 'Unapplied redaction marks would be lost. Create the redacted copy, or press Esc to discard the marks, before closing the window.';
-/** What closing the app would lose or interrupt. Closing the window and installing an update both ask `closeBlocker`. */
-type CloseBlocker = 'locked' | 'busy' | 'refused-drawing' | 'drawing' | 'marks' | 'edits';
+const MARKS_KEEP_OPEN = 'Unapplied redaction marks would be lost. Create the redacted copy, or press Esc to discard the marks, before closing.';
+/** What closing would lose or interrupt. Closing the window, closing a tab and installing an update all ask `closeBlocker`. */
+type CloseBlocker = 'locked' | 'live-drawing' | 'busy' | 'refused-drawing' | 'held-drawing' | 'marks' | 'sending' | 'edits';
 const UPDATE_REFUSED: Record<CloseBlocker, string> = {
   locked: 'Close the recovery-locked PDF before updating.',
+  'live-drawing': 'Finish or undo the drawing in progress before updating.',
   busy: 'Finish the current operation or dialog before updating.',
+  sending: 'Finish the current operation or dialog before updating.',
   'refused-drawing': 'A drawing could not be saved. Finish or undo it before updating.',
-  drawing: 'Finish or undo the drawing in progress before updating.',
+  'held-drawing': 'Finish or undo the drawing in progress before updating.',
   marks: 'Unapplied redaction marks would be lost. Create the redacted copy, or close Software updates and press Esc to discard the marks, before updating.',
   edits: 'Save a copy of every edited document or discard those edits before updating.',
 };
@@ -73,6 +77,7 @@ type AnnotationsLoad = { request: string; annotations: DocumentAnnotations | nul
 type FormsLoad = { request: string; fields: DocumentFormFields | null; error: string };
 type PageLabelsLoad = { request: string; labels: DocumentPageLabels | null };
 
+const DRAWING_CLOSE_REFUSED = 'Finish or undo the drawing in progress before closing.';
 const annotationRequests = new Map<string, Promise<DocumentAnnotations>>();
 const formRequests = new Map<string, Promise<DocumentFormFields>>();
 function shareRequest<T>(requests: Map<string, Promise<T>>, key: string, start: () => Promise<T>): Promise<T> {
@@ -150,6 +155,7 @@ export default function App() {
   const [commentMode, setCommentMode] = useState(false);
   const [highlightMode, setHighlightMode] = useState(false);
   const [penMode, setPenMode] = useState(false);
+  const [shapeMode, setShapeMode] = useState(false);
   const [redactionDraft, setRedactionDraft] = useState<RedactionDraft | null>(null);
   const markedAreas = redactionDraft ? markCount(redactionDraft) : 0;
   const [discardMarks, setDiscardMarks] = useState<LeaveRedaction | null>(null);
@@ -204,24 +210,26 @@ export default function App() {
     }).catch(() => { if (!disposed) setOcr(unavailableOcr('OCR is unavailable in this build.')); });
     return () => { disposed = true; };
   }, []);
-  const latest = useRef({ documents, busy, active, dialogOpen: false, dialogBesidesUpdates: false, recoveryLocked: false, unsavedMarks: false, drawing: null as 'held' | 'refused' | null });
+  const latest = useRef({ documents, busy, active, dialogOpen: false, dialogBesidesUpdates: false, recoveryLocked: false, unsavedMarks: false, drawing: null as 'held' | 'refused' | null, liveDrawing: false });
   latest.current = {
-    documents, busy, active,
+    documents, busy, active, liveDrawing: false,
     dialogOpen: modalOpen,
     dialogBesidesUpdates: modalBesidesUpdates,
     recoveryLocked: recoveryLocked.size > 0,
     unsavedMarks: markedAreas > 0,
     drawing: null,
   };
-  /** Reads only refs, so that every caller sees the state at the moment it asks. */
-  const closeBlocker = (busyNow: boolean, dialogNow: boolean): CloseBlocker | null => {
+  /** Reads only refs, so that every caller sees the state at the moment it asks. With `tab`, only what closing that tab would lose. */
+  const closeBlocker = (busyNow: boolean, dialogNow: boolean, tab?: number): CloseBlocker | null => {
     const now = latest.current;
-    if (now.recoveryLocked) return 'locked';
+    if (tab === undefined && now.recoveryLocked) return 'locked';
+    // A shape or pen stroke still under the pointer; released strokes that wait or failed come below.
+    if (now.liveDrawing) return 'live-drawing';
     if (busyNow || dialogNow || closingDocument.current !== null) return 'busy';
-    if (now.drawing) return now.drawing === 'refused' ? 'refused-drawing' : 'drawing';
+    if (tab === undefined ? now.drawing : pen.holds(tab)) return now.drawing === 'refused' ? 'refused-drawing' : 'held-drawing';
     if (now.unsavedMarks) return 'marks';
-    if (overlayEdits.current.size) return 'busy';
-    return now.documents.some(document => document.dirty) ? 'edits' : null;
+    if (tab === undefined ? overlayEdits.current.size : overlayEdits.current.has(tab)) return 'sending';
+    return now.documents.some(document => document.dirty && (tab === undefined || document.id === tab)) ? 'edits' : null;
   };
   /** Why an update cannot be installed now. `downloading` leaves out the busy state the update itself sets. */
   const updateBlocked = (downloading = false) => {
@@ -235,10 +243,10 @@ export default function App() {
       if (!blocker) return;
       event.preventDefault();
       if (blocker === 'locked') setNotice('Close the recovery-locked PDF before closing the window.');
-      else if (blocker === 'busy') setNotice('Finish the current operation or dialog before closing.');
+      else if (blocker === 'busy' || blocker === 'sending') setNotice('Finish the current operation or dialog before closing.');
       else if (blocker === 'refused-drawing') setDiscardDrawing('window');
-      else if (blocker === 'drawing') setNotice('Finish or undo the drawing in progress before closing.');
-      else if (blocker === 'marks') { setError(''); setNotice(MARKS_KEEP_WINDOW); }
+      else if (blocker === 'live-drawing' || blocker === 'held-drawing') setNotice(DRAWING_CLOSE_REFUSED);
+      else if (blocker === 'marks') { setError(''); setNotice(MARKS_KEEP_OPEN); }
       else setPendingClose('window');
     });
     return () => { void unlisten.then(stop => stop()); };
@@ -250,7 +258,7 @@ export default function App() {
   useEffect(() => { setCommentMode(false); setHighlightMode(false); setCommentsOpen(false); setCommentEditor(null); setFormsOpen(false); }, [active]);
   useEffect(() => { setRedactionDraft(null); }, [active, doc?.revision]);
   useEffect(() => { retainedTextHighlightSelection.current = null; pointerTextHighlightSelection.current = null; setTextHighlightSelection(null); }, [active, doc?.revision, hand, commentMode, highlightMode]);
-  const annotationsNeeded = commentMode || highlightMode || penMode || commentsOpen || commentEditor !== null || textHighlightSelection !== null;
+  const annotationsNeeded = commentMode || highlightMode || penMode || shapeMode || commentsOpen || commentEditor !== null || textHighlightSelection !== null;
   const annotationsRequest = doc ? `${doc.id}:${doc.revision}` : '';
   useEffect(() => {
     if (!doc || !annotationsNeeded) { setAnnotationsLoad({ request: '', annotations: null, error: '' }); return; }
@@ -264,7 +272,11 @@ export default function App() {
   }, [annotationsNeeded, annotationsRequest, doc?.id, doc?.revision]);
   const annotations = annotationsLoad.request === annotationsRequest ? annotationsLoad.annotations : null;
   const pen = usePenTool({ doc, busy, annotations, active: penMode, setActive: setPenMode, otherToolActive: hand || commentMode || highlightMode || !!redactionDraft || organizing || view !== 'document', selecting: commentMode && !hand && !highlightMode && !redactionDraft, mutate: operation => mutateAnnotation(operation), report: setError, lost: setLostDrawing, locked: recoveryLocked, openDocuments: documents });
-  if (pen.selected) latest.current.dialogOpen = latest.current.dialogBesidesUpdates = true;
+  const shapes = useShapeTool({ doc, busy, annotations, active: shapeMode, setActive: setShapeMode, otherToolActive: hand || commentMode || highlightMode || !!redactionDraft || organizing || view !== 'document', selecting: commentMode && !hand && !highlightMode && !redactionDraft, loadError: annotationsLoad.request === annotationsRequest ? annotationsLoad.error : '', mutate: operation => mutateAnnotation(operation), report: setError });
+  if (pen.selected || shapes.selected) latest.current.dialogOpen = latest.current.dialogBesidesUpdates = true;
+  // A stroke or shape under the pointer only: held and failed pen drawings are handled below.
+  if (pen.stroking || shapes.drawing) latest.current.dialogOpen = true;
+  latest.current.liveDrawing = shapes.drawing || pen.stroking;
   latest.current.drawing = !pen.pending ? null : pen.failed ? 'refused' : 'held';
   const formsRequest = doc ? `${doc.id}:${doc.revision}` : '';
   useEffect(() => {
@@ -428,10 +440,17 @@ export default function App() {
   }
   const close = async (id: number, discard = false) => {
     const locked = recoveryLocked.has(id);
-    if (busy || recoveryOffer && (!locked || recoveryOffer.document.id !== id) || redactionDraft || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
-    if (!locked && overlayEdits.current.has(id)) { setNotice('Finish the current operation or dialog before closing.'); return; }
-    if (!locked && pen.holds(id)) { setDiscardDrawing(id); return; }
-    if (!discard && !locked && documents.find(document => document.id === id)?.dirty) { setPendingClose(id); return; }
+    const dialog = !!recoveryOffer && (!locked || recoveryOffer.document.id !== id) || !!redactionDraft && (locked || !markedAreas) || !!searchableOcrTarget || newCopyModalOpen;
+    // A recovery-locked tab takes no more edits, so only a running operation holds it.
+    const blocker = !locked ? closeBlocker(busy, dialog, id) : busy || dialog || closingDocument.current !== null ? 'busy' : null;
+    if (blocker && !(blocker === 'edits' && discard)) {
+      if (blocker === 'live-drawing') setNotice(DRAWING_CLOSE_REFUSED);
+      else if (blocker === 'refused-drawing' || blocker === 'held-drawing') setDiscardDrawing(id);
+      else if (blocker === 'marks') { setError(''); setNotice(MARKS_KEEP_OPEN); }
+      else if (blocker === 'sending') setNotice('Finish the current operation or dialog before closing.');
+      else if (blocker === 'edits') setPendingClose(id);
+      return;
+    }
     if (pageOcrTarget?.id === id) setPageOcrTarget(null);
     closingDocument.current = id; setBusy(true); setError('');
     try {
@@ -485,7 +504,7 @@ export default function App() {
     pen.discard(target === 'window' ? undefined : target);
     if (target !== 'window') void close(target);
     // Asked for on their own: the question about edits does not mention marks.
-    else if (markedAreas) { setError(''); setNotice(MARKS_KEEP_WINDOW); }
+    else if (markedAreas) { setError(''); setNotice(MARKS_KEEP_OPEN); }
     else if (documents.some(document => document.dirty)) setPendingClose('window');
     else if (!overlayEdits.current.size) void getCurrentWindow().destroy();
   };
@@ -638,7 +657,12 @@ export default function App() {
   const launchPen = () => {
     if (penMode) { setPenMode(false); return; }
     if (!doc || busy || redactionDraft || newCopyModalOpen) return;
-    setOrganizing(false); setView('document'); setHand(false); setCommentMode(false); setHighlightMode(false); setPenMode(true);
+    setOrganizing(false); setView('document'); setHand(false); setCommentMode(false); setHighlightMode(false); setShapeMode(false); setPenMode(true);
+  };
+  const launchShapes = () => {
+    if (shapeMode) { setShapeMode(false); return; }
+    if (!doc || busy || redactionDraft || newCopyModalOpen) return;
+    setOrganizing(false); setView('document'); setHand(false); setCommentMode(false); setHighlightMode(false); setPenMode(false); setShapeMode(true);
   };
   const launchRedaction = () => {
     if (!doc || busy || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
@@ -652,7 +676,7 @@ export default function App() {
     setDiscardMarks(null); setRedactionDraft(null);
     if (next === 'close') return;
     setHand(next === 'pan'); setCommentMode(false); setHighlightMode(false);
-    if (next === 'select') setPenMode(false);
+    if (next === 'select') { setPenMode(false); setShapeMode(false); }
   };
   const addRedaction = (redactionPage: number, rect: RasterRedactionRect) => {
     if (!busy) setRedactionDraft(draft => addMark(draft, doc, redactionPage, rect));
@@ -832,7 +856,7 @@ export default function App() {
       if (event.ctrlKey && event.key.toLowerCase() === 'p' && doc) { event.preventDefault(); if (!busy) setPrintOpen(true); return; }
       if (event.ctrlKey && event.key.toLowerCase() === 'd' && doc) { event.preventDefault(); if (!busy) setPropertiesOpen(true); return; }
       if (event.key === 'Escape' && searchOpen) { closeSearch(); return; }
-      if (event.key === 'Escape' && (commentsOpen || commentMode || highlightMode || penMode || redactionDraft)) { event.preventDefault(); setCommentsOpen(false); setCommentMode(false); setHighlightMode(false); setPenMode(false); leaveRedaction('close'); return; }
+      if (event.key === 'Escape' && (commentsOpen || commentMode || highlightMode || penMode || shapeMode || redactionDraft)) { event.preventDefault(); setCommentsOpen(false); setCommentMode(false); setHighlightMode(false); setPenMode(false); setShapeMode(false); leaveRedaction('close'); return; }
       if ((event.target as HTMLElement).matches('input,select,textarea') || (event.target as HTMLElement).isContentEditable) return;
       if (event.key === 'F4') { event.preventDefault(); event.shiftKey ? setToolsOpen(v => !v) : setNav(v => !v); }
       if (event.ctrlKey && event.key === '2') { event.preventDefault(); setFit('width'); }
@@ -849,6 +873,7 @@ export default function App() {
       if (event.key === 'End') { event.preventDefault(); go(doc.pages.length - 1); }
       if (event.key.toLowerCase() === 'h' && !event.ctrlKey) leaveRedaction('pan');
       if (event.key.toLowerCase() === 'd' && !event.ctrlKey && !event.altKey && !event.metaKey && !organizing) { event.preventDefault(); launchPen(); }
+      if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.altKey && !event.metaKey && !organizing) { event.preventDefault(); launchShapes(); }
       if (event.ctrlKey && event.key === 'Tab') { event.preventDefault(); const i = documents.findIndex(d => d.id === active); activate(documents[(i + 1) % documents.length].id); }
       if (event.ctrlKey && event.key.toLowerCase() === 'w') { event.preventDefault(); void close(doc.id); }
     };
@@ -922,7 +947,7 @@ export default function App() {
       : commentEditor.kind === 'create' ? commentEditor.type === 'note' ? mutateAnnotation((current, currentPage) => createComment(current.id, current.revision, commentEditor.page, commentEditor.rect, contents || '', currentPage)) : mutateAnnotation((current, currentPage) => createHighlight(current.id, current.revision, commentEditor.page, commentEditor.rect, contents, currentPage))
       : commentEditor.annotation.kind === 'note' ? mutateAnnotation((current, currentPage) => updateComment(current.id, current.revision, commentEditor.annotation.id, contents || '', currentPage)) : mutateAnnotation((current, currentPage) => updateHighlight(current.id, current.revision, commentEditor.annotation.id, contents, currentPage))}
       remove={commentEditor.kind === 'edit' ? () => commentEditor.annotation.kind === 'note' ? mutateAnnotation((current, currentPage) => deleteComment(current.id, current.revision, commentEditor.annotation.id, currentPage)) : mutateAnnotation((current, currentPage) => deleteHighlight(current.id, current.revision, commentEditor.annotation.id, currentPage)) : undefined} close={() => setCommentEditor(null)} />}
-    {doc && <DrawingEditor pen={pen} pageSize={index => doc.pages[index] ?? null} />}
+    {doc && <DrawingEditor pen={pen} pageSize={index => doc.pages[index] ?? null} />}{doc && <ShapeStylePanel shapes={shapes} pageSize={index => doc.pages[index] ?? null} />}
     <div className={s.globalbar}>
       <nav className={s.primaryNav} aria-label="Primary"><button className={toolsOpen && view !== 'home' ? s.selectedNav : ''} aria-pressed={toolsOpen && view !== 'home'} disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) view === 'document' ? setToolsOpen(v => !v) : setView('tools'); }}>All tools</button><button disabled>Edit</button><button disabled>Convert</button><button disabled>E-sign</button></nav>
       <div className={s.globalActions}><IconButton icon={Search} label="Find text" disabled={!doc || busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen} active={searchOpen} onClick={() => { if (!newCopyModalOpen) { setView('document'); setOrganizing(false); searchOpen ? closeSearch() : setSearchOpen(true); } }} /><span className={s.divider} /><IconButton icon={Undo2} label="Undo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || (!doc?.can_undo && !pen.pending)} penSurface={!!pen.pending} onClick={() => { if (pen.pending) pen.undoStroke(); else void edit({ kind: 'undo' }); }} /><IconButton icon={Redo2} label="Redo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc?.can_redo} onClick={() => void edit({ kind: 'redo' })} /><IconButton icon={Save} label="Save a copy" penSave disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => void save()} /><IconButton icon={Printer} label="Print" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => { if (!searchableOcrTarget && !newCopyModalOpen) setPrintOpen(true); }} /><IconButton icon={Sun} label="Toggle theme" onClick={() => setDark(v => !v)} /><IconButton icon={CircleHelp} label="Build information" onClick={() => setNotice(buildSummary(ocr.available))} /><button className={s.openButton} onClick={() => void open()} disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen}><FolderOpen size={16} /> {busy ? 'Working…' : 'Open a file'}</button></div>
@@ -943,9 +968,9 @@ export default function App() {
       </> : view === 'tools' ? <section className={s.toolsCatalog}><div className={s.catalogHeading}><div><p className={s.eyebrow}>THE COMPLETE WORKSPACE</p><h1>All tools</h1><p>{workingSummary(ocr.available)} Other advanced tools are planned for later milestones.</p></div><label className={s.search}><Search size={16} /><input aria-label="Search tools" placeholder="Find a tool" value={query} onChange={e => setQuery(e.target.value)} /></label></div>{toolGroups.map(group => <section key={group.name}><h2>{group.name}</h2><div className={s.catalogGrid}>{group.tools.filter(name => name.toLowerCase().includes(query.toLowerCase())).map((name, i) => <div className={s.catalogCard} key={name}>{toolRow(name, i)}<span className={s.planned}>{toolWorks(name, ocr.available) ? 'Available' : 'Not available yet'}</span></div>)}</div></section>)}</section> : doc ? <>
         {toolsOpen && <aside className={s.toolsPanel} aria-label="All tools"><div className={s.panelHeading}><h2>All tools</h2><IconButton icon={PanelLeftClose} label="Collapse all tools" disabled={newCopyModalOpen} onClick={() => {if(!newCopyModalOpen)setToolsOpen(false);}} /></div>{['Export a PDF', 'Edit a PDF', 'Create a PDF', 'Combine files', 'Organize pages', 'Comment', 'Fill forms', 'Redact a PDF', 'Scan & OCR', 'Protect a PDF', 'Compress a PDF'].map(toolRow)}<button className={s.textButton} disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setView('tools'); }}>View all tools <ChevronRight size={15} /></button><div className={s.panelNote}>Working now: {workingTools(ocr.available)}. More tools are in development.</div></aside>}
         {!organizing && <h1 className={s.srOnly}>{doc.name}</h1>}
-        {organizing ? <Organizer key={doc.id} document={doc} currentPage={page} pageLabels={pageLabels} labelEditsPending={!!labelsPending[doc.id]} busy={busy} edit={edit} save={save} split={split} crop={crop} resetCrop={resetCrop} insert={launchInsert} replace={launchReplace} close={() => setOrganizing(false)} /> : <div className={s.documentArea}><Viewer key={`${doc.id}-${doc.revision}`} document={doc} zoom={zoom} fit={fit} target={target} onPage={trackPage} onView={applyDestinationView} hand={hand} search={activeSearch} annotations={annotations?.status === 'supported' ? annotations.annotations : []} commentMode={commentMode} highlightMode={highlightMode} redactions={redactionDraft?.pages ?? null} annotationAvailable={annotations?.status === 'supported'} annotationInteractive={commentMode && !hand && !highlightMode && !redactionDraft} onCommentCreate={beginComment} onHighlightCreate={beginHighlight} onRedactionCreate={addRedaction} onAnnotationSelect={selectAnnotation} onTextSelection={receiveTextHighlightSelection} pen={pen.view} /><PenOptions pen={pen} /><div className={s.quickToolbar}><IconButton icon={MousePointer2} label="Select text on page" disabled={newCopyModalOpen || busy && !!redactionDraft} active={!hand && !commentMode && !highlightMode && !penMode && !redactionDraft} onClick={() => { if (!newCopyModalOpen) leaveRedaction('select'); }} /><IconButton icon={Highlighter} label="Highlight selected text" disabled={busy || !!redactionDraft || newCopyModalOpen || !textHighlightSelection || annotations?.status !== 'supported'} onPointerDown={captureTextHighlightSelection} onClick={beginTextHighlight} /><IconButton icon={Hand} label="Pan document" disabled={newCopyModalOpen || busy && !!redactionDraft} active={hand} onClick={() => { if (!newCopyModalOpen) leaveRedaction('pan'); }} /><IconButton icon={Type} label="Read and copy page text" disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setPageTextOpen(true); }} /><span className={s.horizontalDivider} /><IconButton icon={MessageSquare} label="Add comment" active={commentMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchCommentMode} /><IconButton icon={Highlighter} label="Add area highlight" active={highlightMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchHighlightMode} /><IconButton icon={Pencil} label="Draw (D)" active={penMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchPen} /><IconButton icon={Type} label="Fill existing fields" disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchForms} /><IconButton icon={Signature} label="Add signature" disabled /><span className={s.horizontalDivider} /><IconButton icon={MoreHorizontal} label="Customize quick tools" disabled /></div></div>}
+        {organizing ? <Organizer key={doc.id} document={doc} currentPage={page} pageLabels={pageLabels} labelEditsPending={!!labelsPending[doc.id]} busy={busy} edit={edit} save={save} split={split} crop={crop} resetCrop={resetCrop} insert={launchInsert} replace={launchReplace} close={() => setOrganizing(false)} /> : <div className={s.documentArea}><Viewer key={`${doc.id}-${doc.revision}`} document={doc} zoom={zoom} fit={fit} target={target} onPage={trackPage} onView={applyDestinationView} hand={hand} search={activeSearch} annotations={annotations?.status === 'supported' ? annotations.annotations : []} commentMode={commentMode} highlightMode={highlightMode} redactions={redactionDraft?.pages ?? null} annotationAvailable={annotations?.status === 'supported'} annotationInteractive={commentMode && !hand && !highlightMode && !redactionDraft} onCommentCreate={beginComment} onHighlightCreate={beginHighlight} onRedactionCreate={addRedaction} onAnnotationSelect={selectAnnotation} onTextSelection={receiveTextHighlightSelection} pen={pen.view} shapes={shapes.view} /><PenOptions pen={pen} /><ShapeOptions shapes={shapes} /><div className={s.quickToolbar}><IconButton icon={MousePointer2} label="Select text on page" disabled={newCopyModalOpen || busy && !!redactionDraft} active={!hand && !commentMode && !highlightMode && !penMode && !shapeMode && !redactionDraft} onClick={() => { if (!newCopyModalOpen) leaveRedaction('select'); }} /><IconButton icon={Highlighter} label="Highlight selected text" disabled={busy || !!redactionDraft || newCopyModalOpen || !textHighlightSelection || annotations?.status !== 'supported'} onPointerDown={captureTextHighlightSelection} onClick={beginTextHighlight} /><IconButton icon={Hand} label="Pan document" disabled={newCopyModalOpen || busy && !!redactionDraft} active={hand} onClick={() => { if (!newCopyModalOpen) leaveRedaction('pan'); }} /><IconButton icon={Type} label="Read and copy page text" disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setPageTextOpen(true); }} /><span className={s.horizontalDivider} /><IconButton icon={MessageSquare} label="Add comment" active={commentMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchCommentMode} /><IconButton icon={Highlighter} label="Add area highlight" active={highlightMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchHighlightMode} /><IconButton icon={Pencil} label="Draw (D)" active={penMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchPen} /><IconButton icon={Shapes} label="Draw shapes (S)" active={shapeMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchShapes} /><IconButton icon={Type} label="Fill existing fields" disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchForms} /><IconButton icon={Signature} label="Add signature" disabled /><span className={s.horizontalDivider} /><IconButton icon={MoreHorizontal} label="Customize quick tools" disabled /></div></div>}
         {!organizing && redactionDraft && doc && <RedactPanel document={doc} draft={redactionDraft} page={clampPage(page, doc.pages.length)} busy={busy} change={setRedactionDraft} go={go} apply={() => void applyRedaction()} close={() => leaveRedaction('close')} />}
-        {!organizing && commentsOpen && doc && <CommentsPanel key={`${doc.id}-${doc.revision}`} document={doc} page={page} annotations={annotations} error={annotationsLoad.request === annotationsRequest ? annotationsLoad.error : ''} selectedId={commentEditor?.kind === 'edit' ? commentEditor.annotation.id : null} onAddComment={addCommentOnCurrentPage} onAddHighlight={addHighlightOnCurrentPage} onSelect={selectAnnotation} onSelectDrawing={drawing => { go(drawing.page); pen.select(drawing); }} close={() => setCommentsOpen(false)} />}
+        {!organizing && commentsOpen && doc && <CommentsPanel key={`${doc.id}-${doc.revision}`} document={doc} page={page} annotations={annotations} error={annotationsLoad.request === annotationsRequest ? annotationsLoad.error : ''} selectedId={commentEditor?.kind === 'edit' ? commentEditor.annotation.id : null} onAddComment={addCommentOnCurrentPage} onAddHighlight={addHighlightOnCurrentPage} onSelect={selectAnnotation} onSelectDrawing={drawing => { go(drawing.page); pen.select(drawing); }} onSelectShape={(key, shapePage) => { go(shapePage); shapes.selectKey(key); }} close={() => setCommentsOpen(false)} />}
         {!organizing && bookmarksOpen && <BookmarksPanel key={`${doc.id}-${doc.revision}`} document={doc} page={clampPage(page, doc.pages.length)} go={go} close={() => setBookmarksOpen(false)} onDocument={applyOverlayEdit} onSending={trackOverlayEdit(doc.id)} />}
         {!organizing && searchOpen && !bookmarksOpen && <SearchPanel key={`${doc.id}-${doc.revision}`} document={doc} go={go} close={closeSearch} onHighlights={receiveSearch} />}
         {!organizing && nav && !searchOpen && !bookmarksOpen && labelsOpen && <PageLabelsPanel key={`${doc.id}-${doc.revision}`} document={doc} page={clampPage(page, doc.pages.length)} close={() => setLabelsOpen(false)} onDocument={applyOverlayEdit} onSending={trackOverlayEdit(doc.id)} onChanged={() => setLabelsEpoch(value => value + 1)} onPending={pending => setLabelsPending(current => current[doc.id] === pending ? current : { ...current, [doc.id]: pending })} />}

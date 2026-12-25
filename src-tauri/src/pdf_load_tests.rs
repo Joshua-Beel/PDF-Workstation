@@ -1,6 +1,7 @@
 use super::*;
 use lopdf::{dictionary, Stream};
 use std::{collections::BTreeSet, path::PathBuf, time::{Duration, Instant}};
+use crate::test_cpu::cpu_timed;
 
 /// A zlib stream that inflates to `prefix` followed by `len` copies of `byte` (literals, then length-258
 /// distance-1 copies in one fixed-Huffman block, 13 bits per 258 output bytes), with a correct Adler-32. Built
@@ -176,10 +177,9 @@ fn header_count_matches_indirect_objects_only() {
 fn flate_bomb_object_stream_is_refused_at_the_per_stream_limit() {
     let bomb = object_stream_bomb(1, 1 + 258 * 4_161_536);
     assert!(bomb.len() < 8 * 1024 * 1024, "the 1 GiB bomb is {} bytes on the wire", bomb.len());
-    let started = Instant::now();
-    let message = limit(load(&bomb));
+    let (message, elapsed) = cpu_timed(|| limit(load(&bomb)));
     assert!(message.contains("expands past 32 MiB") && message.ends_with("Nothing was opened."), "{message}");
-    assert!(started.elapsed() < Duration::from_secs(30), "refused in {:?}", started.elapsed());
+    assert!(elapsed < Duration::from_secs(30), "refused in {elapsed:?}");
 }
 
 #[test]
@@ -202,10 +202,9 @@ fn many_object_streams_are_refused_at_the_total_decode_limit() {
 #[test]
 fn many_objects_are_refused_before_lopdf_parses_them() {
     let bytes = many_objects(MAX_LOAD_OBJECTS + 1);
-    let started = Instant::now();
-    let message = limit(load(&bytes));
+    let (message, elapsed) = cpu_timed(|| limit(load(&bytes)));
     assert!(message.contains("more than 1,000,000 objects") && message.ends_with("Nothing was opened."), "{message}");
-    assert!(started.elapsed() < Duration::from_secs(10), "refused in {:?}", started.elapsed());
+    assert!(elapsed < Duration::from_secs(10), "refused in {elapsed:?}");
     assert!(load(&many_objects(5_000)).is_ok());
 }
 
@@ -217,10 +216,10 @@ fn object_stream_entries_count_toward_the_object_limit() {
 
 #[test]
 fn overlapping_object_stream_entries_are_refused() {
-    let started = Instant::now();
-    let message = limit(load(&overlapping_object_stream(20_000, 20_000)));
+    let bytes = overlapping_object_stream(20_000, 20_000);
+    let (message, elapsed) = cpu_timed(|| limit(load(&bytes)));
     assert!(message.contains("entries overlap") && message.ends_with("Nothing was opened."), "{message}");
-    assert!(started.elapsed() < Duration::from_secs(10), "refused in {:?}", started.elapsed());
+    assert!(elapsed < Duration::from_secs(10), "refused in {elapsed:?}");
 }
 
 #[test]
@@ -275,9 +274,7 @@ pub(crate) fn chain_document(count: usize) -> Document {
 #[test]
 fn prune_is_linear_at_scale() {
     let mut document = chain_document(200_000);
-    let started = Instant::now();
-    prune_unreachable(&mut document);
-    let elapsed = started.elapsed();
+    let ((), elapsed) = cpu_timed(|| prune_unreachable(&mut document));
     assert_eq!(document.objects.len(), 200_000 + 3);
     assert!(elapsed < Duration::from_secs(10), "200,000-object prune took {elapsed:?}");
 }

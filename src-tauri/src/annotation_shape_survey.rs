@@ -16,8 +16,8 @@
 //! P2-7c slice 1 (SM7 ruling K6 and K7, Addendum 1) gives other apps' drawings (`/Ink`) the same block through
 //! `ink_access`: S2 with `/Subtype /Ink`, `read_foreign_ink` as the strict read, `ink_style_refusal` as the style dry
 //! run, reasons from `INK_REASONS`, and a separate budget of `MAX_SURVEY_INK_POINTS`. No appearance stream is read.
-use crate::annotation_patch::{ink_style_refusal, read_foreign_ink};
-use crate::annotation_shape_patch::{read_foreign_shape, style_refusal};
+use crate::annotation_patch::{drawing_lock_refusal, ink_style_refusal, read_foreign_ink};
+use crate::annotation_shape_patch::{annotation_flags, read_foreign_shape, shape_lock_refusal, style_refusal};
 use crate::annotation_shapes::ShapeKind;
 use crate::annotations::{MAX_ENTRIES_PER_PAGE, MAX_ENTRIES_TOTAL};
 use crate::editor::CropBox;
@@ -109,6 +109,10 @@ pub const STRICT_REASONS: &[ShapeReason] = &[
     reason("apple_preview", "This shape was made in Apple Preview; edit it there."),
     reason("opacity_split", "This shape has different stroke and fill opacity, which the app cannot redraw."),
     reason("path_move", "This shape uses /Path, which the app does not move."),
+    reason("flags_unreadable", "This shape has unreadable flags (/F), so the app does not change it."),
+    reason("read_only", "This shape is marked read-only, so the app does not change it."),
+    reason("locked", "This shape is locked, so the app does not move or restyle it."),
+    reason("locked_contents", "This shape has locked contents, so the app does not restyle it."),
 ];
 
 const PATH_MOVE: &str = "This shape uses /Path, which the app does not move.";
@@ -143,6 +147,10 @@ pub const INK_REASONS: &[ShapeReason] = &[
     reason("ink_stroke_empty", "A drawing stroke has no points."),
     reason("ink_point_range", "A drawing has an invalid point."),
     reason("ink_path_move", "This drawing uses /Path, which the app does not move."),
+    reason("ink_flags_unreadable", "This drawing has unreadable flags (/F), so the app does not change it."),
+    reason("ink_read_only", "This drawing is marked read-only, so the app does not change it."),
+    reason("ink_locked", "This drawing is locked, so the app does not move or restyle it."),
+    reason("ink_locked_contents", "This drawing has locked contents, so the app does not restyle it."),
     reason("ink_undrawn_be", "This drawing uses /BE, which the app cannot redraw, so its colour and width stay as they are."),
     reason("ink_undrawn_path", "This drawing uses /Path, which the app cannot redraw, so its colour and width stay as they are."),
     reason("ink_undrawn_bm", "This drawing uses /BM, which the app cannot redraw, so its colour and width stay as they are."),
@@ -182,9 +190,9 @@ impl Access {
 /// What the survey found for one listed shape. `rect` is the typed, normalised `/Rect` in source space, present when
 /// the strict read passed.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ShapeAccess { pub object: Option<AnnotationRef>, pub rect: Option<CropBox>, pub moving: Access, pub styling: Access }
+pub struct ShapeAccess { pub object: Option<AnnotationRef>, pub rect: Option<CropBox>, pub moving: Access, pub styling: Access, pub unseen: bool }
 impl ShapeAccess {
-    fn refused(object: Option<AnnotationRef>, reason: ShapeReason) -> Self { Self { object, rect: None, moving: Access::refused(reason), styling: Access::refused(reason) } }
+    fn refused(object: Option<AnnotationRef>, reason: ShapeReason) -> Self { Self { object, rect: None, moving: Access::refused(reason), styling: Access::refused(reason), unseen: false } }
     /// Refuses both kinds of edit with `reason` (a document-level refusal the survey itself does not see).
     pub fn refuse_all(&mut self, reason: ShapeReason) { self.moving = Access::refused(reason); self.styling = Access::refused(reason); }
 }
@@ -192,7 +200,7 @@ impl ShapeAccess {
 /// What the annotation list sends for a shape: its object, its rectangle as fractions of the displayed page (`None`
 /// where it is not visible, or when nothing is offered), and the two offers.
 #[derive(Clone, Debug, Serialize)]
-pub struct ShapeView { pub object: Option<AnnotationRef>, pub rect: Option<crate::annotation_model::DisplayRect>, #[serde(rename = "move")] pub moving: Access, #[serde(rename = "style")] pub styling: Access }
+pub struct ShapeView { pub object: Option<AnnotationRef>, pub rect: Option<crate::annotation_model::DisplayRect>, #[serde(rename = "move")] pub moving: Access, #[serde(rename = "style")] pub styling: Access, #[serde(skip_serializing_if = "std::ops::Not::not")] pub unseen: bool }
 
 /// The list form of `access`, without its displayed rectangle, and the source `/Rect` to display when something is
 /// offered. `refused` is a document-level refusal the survey does not see (commenting refused), which refuses both
@@ -201,7 +209,7 @@ fn view_without_rect(access: &ShapeAccess, refused: Option<ShapeReason>) -> (Sha
     let mut access = access.clone();
     if let Some(reason) = refused { access.refuse_all(reason); }
     let offered = access.moving.allowed || access.styling.allowed;
-    (ShapeView { object: access.object, rect: None, moving: access.moving, styling: access.styling }, access.rect.filter(|_| offered))
+    (ShapeView { object: access.object, rect: None, moving: access.moving, styling: access.styling, unseen: access.unseen }, access.rect.filter(|_| offered))
 }
 
 /// The list form of one page's entries (`None` where an entry is not a shape). `display` maps every offered shape's
@@ -337,9 +345,9 @@ pub fn ink_access(document: &Document, entry: &Object, counts: &ReferenceCounts,
     let cost = match ink_read_cost(document, annotation) { Ok(cost) => cost, Err(message) => return ShapeAccess::refused(object, reason_for(message)) };
     if !budget.take(cost) { return ShapeAccess::refused(object, BUDGET); }
     let ink = match read_foreign_ink(document, annotation) { Ok(ink) => ink, Err(message) => return ShapeAccess::refused(object, reason_for(&message)) };
-    let moving = if annotation.has(b"Path") { Access::refused(reason_for(INK_PATH_MOVE)) } else { Access::ALLOWED };
-    let styling = match ink_style_refusal(document, annotation, &ink) { Ok(_) => Access::ALLOWED, Err(message) => Access::refused(reason_for(message)) };
-    ShapeAccess { object, rect: Some(ink.rect), moving, styling }
+    let moving = match drawing_lock_refusal(document, annotation, false) { Some(message) => Access::refused(reason_for(message)), None if annotation.has(b"Path") => Access::refused(reason_for(INK_PATH_MOVE)), None => Access::ALLOWED };
+    let styling = match drawing_lock_refusal(document, annotation, true).map_or_else(|| ink_style_refusal(document, annotation, &ink).map(|_| ()), Err) { Ok(()) => Access::ALLOWED, Err(message) => Access::refused(reason_for(message)) };
+    ShapeAccess { object, rect: Some(ink.rect), moving, styling, unseen: unseen(document, annotation) }
 }
 
 /// What may be offered for the listed shape behind `entry` (an `/Annots` entry). `app_owned` are the app's own
@@ -351,10 +359,16 @@ pub fn shape_access(document: &Document, entry: &Object, counts: &ReferenceCount
     let Some(Object::Dictionary(annotation)) = document.objects.get(id) else { return ShapeAccess::refused(object, MISSING) };
     if !budget.take(read_cost(document, annotation)) { return ShapeAccess::refused(object, BUDGET); }
     let foreign = match read_foreign_shape(document, annotation) { Ok(foreign) => foreign, Err(message) => return ShapeAccess::refused(object, reason_for(&message)) };
-    let moving = if annotation.has(b"Path") { Access::refused(reason_for(PATH_MOVE)) } else { Access::ALLOWED };
-    let styling = match style_refusal(document, annotation, &foreign) { Ok(None) => Access::ALLOWED, Ok(Some(message)) | Err(message) => Access::refused(reason_for(&message)) };
-    ShapeAccess { object, rect: Some(foreign.shape.rect), moving, styling }
+    let moving = match shape_lock_refusal(document, annotation, false) { Some(message) => Access::refused(reason_for(message)), None if annotation.has(b"Path") => Access::refused(reason_for(PATH_MOVE)), None => Access::ALLOWED };
+    let styling = match shape_lock_refusal(document, annotation, true) {
+        Some(message) => Access::refused(reason_for(message)),
+        None => match style_refusal(document, annotation, &foreign) { Ok(None) => Access::ALLOWED, Ok(Some(message)) | Err(message) => Access::refused(reason_for(&message)) },
+    };
+    ShapeAccess { object, rect: Some(foreign.shape.rect), moving, styling, unseen: unseen(document, annotation) }
 }
+
+/// Hidden (2) or NoView (32): the page does not show it, so it gets no on-page target (SM7 N1 on 7e71faa).
+fn unseen(document: &Document, annotation: &lopdf::Dictionary) -> bool { annotation_flags(document, annotation).is_some_and(|flags| flags & (2 | 32) != 0) }
 
 #[cfg(test)]
 mod tests {

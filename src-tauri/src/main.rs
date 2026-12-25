@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod service;
 mod pdf_engine;
+#[cfg(test)]
+mod test_cpu;
 mod pdf_helper;
 mod open_path;
 mod open_limits;
@@ -8,6 +10,7 @@ mod pdf_load;
 mod xref_resolve;
 mod owner_unlock;
 mod editor;
+mod signed_guard;
 mod printing;
 mod print_commands;
 mod document_properties;
@@ -21,6 +24,7 @@ mod annotation_model;
 mod annotation_write;
 mod annotation_patch;
 mod annotation_shapes;
+mod annotation_shape_owned;
 mod annotation_shape_patch;
 mod annotation_shape_survey;
 mod annotation_shape_plan;

@@ -400,7 +400,7 @@ impl EditSession {
         let spec = next.get_mut(page).ok_or("Page is out of range")?;
         let now = service_date()?;
         spec.shapes.push(crate::annotation_shape_plan::AppShape { id: self.fresh_id()?, shape, created: now.clone(), modified: now });
-        crate::comments::validate_plan(&next)?; Ok(next)
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
     }
     fn find_shape(&self, id: &str) -> Result<(usize, usize), String> {
         self.plan.iter().enumerate()
@@ -422,7 +422,7 @@ impl EditSession {
         let mut next = self.plan.clone();
         let current = &mut next[page].shapes[position];
         current.shape = shape; current.modified = now;
-        crate::comments::validate_plan(&next)?; Ok(next)
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
     }
     /// The plan without the app shape `id`. By UUID only: an object id or another app's `/NM` is never resolved, so
     /// no command deletes another app's annotation (the ruling's §4). Refused while commenting is unavailable (C6).
@@ -432,7 +432,7 @@ impl EditSession {
         let (page, position) = self.find_shape(id)?;
         let mut next = self.plan.clone();
         next[page].shapes.remove(position);
-        crate::comments::validate_plan(&next)?; Ok(next)
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
     }
     /// The plan with `change` merged into the net patch for another app's shape `object` on plan page `page` (S2, S6,
     /// S11, S12). The object is resolved again on a fresh copy of the source: it must be listed on that page, be
@@ -451,6 +451,7 @@ impl EditSession {
         let original = target(&document, page_id, object, &targets)?;
         if let PatchChange::Style(_) = change {
             let Some(lopdf::Object::Dictionary(annotation)) = document.objects.get(&object) else { return Err("This shape is not a plain annotation object in the document.".into()) };
+            if let Some(reason) = crate::annotation_shape_patch::shape_lock_refusal(&document, annotation, true) { return Err(reason.into()); }
             if let Some(reason) = crate::annotation_shape_patch::style_refusal(&document, annotation, &original)? { return Err(format!("{reason} Its colours and width stay as they are.")); }
         }
         let position = spec.shape_patches.iter().position(|patch| patch.object == object);
@@ -464,7 +465,7 @@ impl EditSession {
         let patches = &mut next[page].shape_patches;
         if let Some(position) = position { patches.remove(position); }
         if let Some(patch) = patch { let at = patches.partition_point(|other| other.object < patch.object); patches.insert(at, patch); }
-        crate::comments::validate_plan(&next)?; Ok(next)
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
     }
     /// A new random annotation ID (`/NM`, UUID v4) used by none of the app's own notes in the source, the plan
     /// or the undo and redo history. Other apps' `/NM` values are not checked: a clash is astronomically
@@ -502,7 +503,16 @@ impl EditSession {
     /// Writes `plan` onto a fresh copy of the source and discards it: every write-time check (SM7 S8) without a save.
     pub fn verify_plan(&self, plan: &[PageSpec]) -> Result<(), String> {
         let mut document = self.load_source()?;
-        crate::comments::write(&mut document, plan)
+        crate::comments::write(&mut document, plan).map(drop)
+    }
+    /// SM7 F1: with pages removed, a plan that holds shapes or shape patches is built in full before it is committed,
+    /// so anything Save a Copy would refuse is refused at the edit.
+    fn removes_pages_with_shapes(&self, plan: &[PageSpec]) -> bool {
+        plan.len() < self.source_page_count && plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty())
+    }
+    fn check_shape_removal(&self, plan: &[PageSpec]) -> Result<(), String> {
+        if self.removes_pages_with_shapes(plan) { self.build(plan, plan, self.load_source()?)?; }
+        Ok(())
     }
     pub fn note_source(&self, plan: &[PageSpec]) -> Result<Option<Vec<u8>>, String> {
         if !self.notes_changed(plan) { return Ok(None); }
@@ -544,6 +554,7 @@ impl EditSession {
         match edit {
             PageEdit::Undo => {
                 if self.labels.changed() && !self.undo.back().is_some_and(|previous| crate::page_label_edit::plan_in_source_order(previous, self.source_page_count)) { return Err(crate::page_label_edit::PENDING_REFUSAL.into()); }
+                if let Some(previous) = self.undo.back() { self.check_shape_removal(previous)?; }
                 let previous = self.undo.pop_back().ok_or("Nothing to undo")?;
                 self.history_bytes -= snapshot_bytes(&previous);
                 let current = std::mem::replace(&mut self.plan, previous);
@@ -552,6 +563,7 @@ impl EditSession {
             }
             PageEdit::Redo => {
                 if self.labels.changed() && !self.redo.back().is_some_and(|next| crate::page_label_edit::plan_in_source_order(next, self.source_page_count)) { return Err(crate::page_label_edit::PENDING_REFUSAL.into()); }
+                if let Some(next) = self.redo.back() { self.check_shape_removal(next)?; }
                 let next = self.redo.pop_back().ok_or("Nothing to redo")?;
                 self.history_bytes -= snapshot_bytes(&next);
                 let current = std::mem::replace(&mut self.plan, next);
@@ -627,7 +639,7 @@ impl EditSession {
                 // Only a document whose copy rewrites outlines, names or labels, or whose source names a page by
                 // number, can have that copy refused; everything else skips the build (one source load per edit).
                 let rewrites = document.catalog().is_ok_and(|catalog| [b"Outlines".as_slice(), b"Dests", b"Names", b"PageLabels"].iter().any(|key| catalog.has(key)));
-                if structural && (rewrites || self.source_has_page_numbers(&document)) { self.build(&next, document)?; }
+                if self.removes_pages_with_shapes(&next) || structural && (rewrites || self.source_has_page_numbers(&document)) { self.build(&next, &next, document)?; }
                 self.commit_plan(next);
                 return Ok(());
             }
@@ -645,7 +657,7 @@ impl EditSession {
             }
             None => self.plan.clone(),
         };
-        let mut document = self.build(&plan, self.load_source()?)?;
+        let mut document = self.build(&self.plan, &plan, self.load_source()?)?;
         let mut bytes = Vec::new();
         document.save_to(&mut bytes).map_err(|e| e.to_string())?;
         Ok(bytes)
@@ -653,14 +665,15 @@ impl EditSession {
 
     /// The output document for `plan`, before serialization. Structural page edits also run it when they are
     /// made, so a page order whose copy would be refused is refused at the edit instead of at save time.
-    fn build(&self, plan: &[PageSpec], mut document: Document) -> Result<Document, String> {
+    /// `annotated` is the whole plan whose annotations are written; `plan` is the pages the output keeps.
+    fn build(&self, annotated: &[PageSpec], plan: &[PageSpec], mut document: Document) -> Result<Document, String> {
         let numbered = self.source_has_page_numbers(&document);
-        if self.notes_changed(&self.plan) { crate::comments::write(&mut document, &self.plan)?; }
+        let others = if self.notes_changed(annotated) { crate::comments::write(&mut document, annotated)? } else { HashSet::new() };
         let original: Vec<_> = document.get_pages().values().copied().collect();
         if plan.iter().any(|p| p.source >= original.len()) { return Err("Source page mapping is invalid.".into()); }
         let structural = plan.len() != original.len() || plan.iter().enumerate().any(|(i, p)| p.source != i);
         let removal = plan.len() < original.len();
-        check_supported(&document, structural, removal)?;
+        check_written(&document, structural, removal, &others)?;
         // A structural copy rewrites the source outline and named destinations too: entries whose target page
         // is not kept are dropped (bookmark children promoted), and page-number destinations (`[3 /Fit]`) are
         // turned into references to the page they named. The outline is read before the names are rewritten.
@@ -822,9 +835,14 @@ fn inherited(document: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option
 }
 
 fn check_supported(document: &Document, structural: bool, removal: bool) -> Result<(), String> {
+    check_written(document, structural, removal, &HashSet::new())
+}
+
+/// `check_supported` on a document `comments::write` has changed; `others` are the patched objects it returned.
+fn check_written(document: &Document, structural: bool, removal: bool, others: &HashSet<ObjectId>) -> Result<(), String> {
     if document.is_encrypted() { return Err("Encrypted PDFs cannot be edited in this build.".into()); }
     let catalog = document.catalog().map_err(|e| e.to_string())?;
-    if catalog.has(b"Perms") || document.objects.values().any(|object| object.as_dict().is_ok_and(|dict| dict.has(b"ByteRange") || dict.get(b"Type").is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Sig")))) {
+    if crate::signed_guard::is_signed(document) {
         return Err("Signed or certified PDFs cannot be edited in this build; signatures must remain intact.".into());
     }
     if structural && [b"AcroForm".as_slice(), b"StructTreeRoot", b"Threads"].iter().any(|key| catalog.has(key)) {
@@ -842,7 +860,14 @@ fn check_supported(document: &Document, structural: bool, removal: bool) -> Resu
         // removing pages under them stays refused until that cleanup exists; the app's own are page-local.
         match crate::comments::read_owned(document) {
             Err(reason) => return Err(format!("Deleting/extracting pages is not supported yet for this document's annotations: {reason}")),
-            Ok(owned) if owned.foreign > 0 => return Err("Deleting/extracting pages is not supported yet for PDFs with links or annotations made by other apps.".into()),
+            // The app's own shapes, untouched and unreferenced, are page-local too (P2-10 8c).
+            Ok(owned) if owned.foreign > 0 => {
+                let own = crate::annotation_shape_owned::exact_app_shapes(document)?;
+                if owned.foreign > own.shapes.keys().filter(|id| !others.contains(id)).count() {
+                    return Err(if own.capped { "Deleting/extracting pages is not supported yet for PDFs with more than 1,000 shapes." }
+                        else { "Deleting/extracting pages is not supported yet for PDFs with links or annotations made by other apps." }.into());
+                }
+            }
             Ok(_) => {}
         }
     }
@@ -1558,13 +1583,11 @@ mod tests {
         let count = Document::load_mem(&source).unwrap().get_pages().len();
         let mut session = EditSession::new(source, count);
         session.apply(PageEdit::Rotate { pages: vec![0], clockwise: true }).unwrap();
-        let started = std::time::Instant::now();
-        let output = session.export(None).unwrap();
-        let elapsed = started.elapsed();
+        let (output, elapsed) = crate::test_cpu::cpu_timed(|| session.export(None).unwrap());
         eprintln!("SM2-PRUNE 1500-page rotate export: {elapsed:?}, {} bytes", output.len());
         assert_eq!(Document::load_mem(&output).unwrap().get_pages().len(), count);
-        // Measured about 130 ms in a debug build; 5 s leaves room for a loaded machine while still
-        // catching a regression to a much slower walk.
+        // Measured about 130 ms in a debug build; 5 s of processor time leaves room for a slower machine while
+        // still catching a regression to a much slower walk.
         assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
     }
 

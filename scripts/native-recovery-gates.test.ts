@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { testRunRoot } from './vitest-run-root';
 
 it('runs the isolated process and integration storage probes through the bounded receipt gate', () => {
   const helper = readFileSync('scripts/run-native-recovery-gates.ps1', 'utf8');
@@ -16,7 +17,7 @@ it('runs the isolated process and integration storage probes through the bounded
 });
 
 it('rejects a zero-test Cargo success receipt before accepting a required recovery probe', () => {
-  const root = join('target', `native-recovery-gate-${randomUUID()}`);
+  const root = join(testRunRoot(), `native-recovery-gate-${randomUUID()}`);
   mkdirSync(root, { recursive: true });
   try {
     const fakeCargo = join(root, 'cargo.cmd');

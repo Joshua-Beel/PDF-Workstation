@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- One check for closing (SM2; merge of `sm0/integration-b` into `sm2/redact-pages`; source build). Closing the window, closing a tab and installing an update all ask `closeBlocker` in `src/App.tsx`. It covers a shape or pen stroke still under the pointer, held and refused drawings, redaction marks, edits being sent, unsaved edits and a running operation. New here: an update is refused during a shape drag or pen stroke. A tab still looks only at its own drawings and edits. Two new cases in `App.updates.test.tsx`; not exercised in the running app.
+
 - Escape asks before dropping redaction marks (SM2; branch `sm2/redact-pages`; source build). The key press opened the question and the browser then used the same press to cancel it, so nothing seemed to happen and the marks stayed. The press is now used up by opening the question. The test treats an Escape that is not prevented as the browser does, and failed before the fix.
 
 - Installing an update no longer loses work (SM2; branch `sm2/redact-pages`; source build). It restarts the app, but only looked at unsaved edits and the busy state. Redaction marks, unfinished or refused drawings and bookmark or label edits still being sent were lost without a word.
@@ -32,6 +34,104 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - `flate2` is a direct dependency now (same locked version); the notices inventory was regenerated.
   - Tests: 42 adversarial and 5 raster tests, 110 native tests (redaction, writer, bookmark and page label edits) and 31 frontend tests in 5 files pass. The memory measurement over 98 and 1,500 pages (`redaction_private_bytes_stay_flat_over_98_and_1500_pages`, an ignored test) has not been run yet.
   - Not exercised: drawing with a pointer and saving in the running or installed app, and real documents.
+
+- P2-10 8c, closing during a first pen stroke (SM3; branch `sm3/annot-p2-10-8c`): Ctrl+W while the first stroke was still under the pointer closed a clean tab and lost it (the new test failed before the change). Tab and window close now refuse with "Finish or undo the drawing in progress before closing." for a pen stroke or shape under the pointer. A test also pins that held strokes stop the window and ask before the tab closes. A stale sentence in the Comments guide about shapes and page removal is gone. Source build and tests only.
+
+- Merge of `sm1/ui-loss-fixes` (`1b420be`: unsaved drawings and closing, drag to reorder, usability fixes) into `sm3/annot-p2-10-8c` (SM3). Held or refused pen drawings follow the incoming close handling; a shape under the pointer refuses tab and window close. Source build and tests only; the app was not run.
+
+- P2-10 8c, shapes changed after reopening (SM3; branch `sm3/annot-p2-10-8c`): both reviews of `b2b3d84`, under SM7 conditions M1 to M4. Source build and targeted tests only; the app was not run.
+  - **Fault:** reopen a saved copy, move (or restyle) a shape and delete another page: Save a Copy and crash recovery refused. New tests failed on it before the change.
+  - **Fix:** the app's shapes are recognised in the file as loaded; a planned move or restyle of one is written again in the app's own form (same ID, creation date and place on the page, new date and appearance). Recognition now also needs a unique `/NM`. A shape another program changed is still not rewritten.
+  - **At the edit:** with pages removed and shapes in the plan, page edits, shape edits, Undo and Redo run the full save build first. Past 1,000 shapes the edit is refused with its own message.
+  - **Closing:** the drawing-in-progress refusal is now only for a shape under the pointer, so that held and failed pen drawings stay with the close handling on `sm1/ui-loss-fixes`. A pen stroke under the pointer still blocks closing the window.
+  - **Also:** switching to the Hand tool during a pen drag no longer leaves closing blocked; a 1 pt nudge moves a shape on very large pages; the selected swatch uses the theme colour; `docs/features.md` lists Shapes.
+
+- P2-10 8c, page removal with app shapes (SM3; branch `sm3/annot-p2-10-8c`). Source build and targeted tests only.
+  - **Fault:** after a shape was added, Save a Copy refused a deleted page and Extract Pages refused, saying the PDF had annotations made by other apps, both in the same session and after the saved copy was reopened. A test reproduced it before the change.
+  - **Fix:** page removal now allows a shape that is key for key what the app writes, with that appearance, listed once and referred to by nothing else (`annotation_shape_owned.rs`). Such a shape is still not editable as the app's own after reopening.
+  - **Still refused:** a shape changed by another program. (This entry also said a shape restyled after reopening is refused; that was wrong for a colour or width change that keeps the exact form. A move was refused. Both are handled in the entry above.)
+  - Results, built in a cargo target of this branch only: `cargo test --bins` filters `editor::` 33/33; `shape` 79 passed, 4 ignored; `annotation` 159 passed, 6 ignored; `comment` 49 passed, 4 ignored. These replace the native counts of the entry below, which came from a target shared between worktrees.
+
+- P2-10 8c review follow-up (SM3; branch `sm3/annot-p2-10-8c`): the code review and SM7 review of `7e71faa`. Source build and targeted tests only; the app was not run. The two layers' hit testing was checked once in a browser with a temporary page.
+  - **Clicks (P2-1):** a shape's target takes presses on its outline only, so a comment can be placed inside a page-sized shape. Shapes that cannot be edited, and hidden or no-view ones, get no target. Another app's line or polygon is hit on the edges of its box.
+  - **Drawing in progress (P3-1, P3-2):** a drag is dropped when shapes stop being selectable or pointer capture is lost; a move drag and a pen stroke still under the pointer now block closing.
+  - **Editing (P3-3 to P3-7):** the arrow preview matches the written head; a shape partly outside a later crop can be restyled; arrow-key moves keep focus; the Comments list no longer calls editable shapes view only and marks a cropped-away shape; the shape bar says when annotations are loading or failed to load.
+  - **Flags (SM7 N1):** `/F` ReadOnly and Locked refuse move and restyle, LockedContents refuses restyle, an unreadable `/F` refuses both, for shapes and drawings, in the survey and in the writers.
+  - **Empty paint (SM7 N2):** a restyle cannot leave another app's rectangle, oval or polygon with neither line nor fill. **Lookup (SM7 N3):** the list finds a shape's planned patch by binary search.
+  - **Test only:** the locked-folder case in `pdfium-provenance.test.ts` removes PowerShell's line wrapping before it compares. The script and that test were unchanged from `189a6fc`.
+  - **Choices kept from the first commit:** one toolbar button with shortcut S; an arrow defaults to an open head, with None, Open and Closed offered; the redraw notice shows whenever restyle is offered for another app's shape; editing needs Comment mode or the Comments list; controls for another app's shape start at "Keep current" and both arrowheads are chosen together; another app's Ink is not editable.
+  - Results: `cargo test --bins` filters `annotation` 159 passed, 6 ignored; `shape` 77 passed, 4 ignored; `comment` 49 passed, 4 ignored; `tsc --noEmit` clean; `vitest run src` 478/478; `vitest run scripts` 447 passed, 1 skipped.
+
+- P2-10 8c, shape-drawing UI (SM3; branch `sm3/annot-p2-10-8c`). Source build and targeted tests only; nothing was exercised in the running app.
+  - **Tools:** a **Draw shapes (S)** quick-toolbar button with Rectangle, Oval, Line and Arrow. Defaults are red, 1 pt, no fill, 100% opacity, with the pen's preset colours and a custom picker. A drag shorter than 4 pt adds nothing. Escape or Ctrl+Z cancels a drag.
+  - **Editing:** in Comment mode, or from the Comments list, a shape moves (drag, arrow keys, 5 pt buttons) and restyles through `update_shape`; the app's own shapes of the session also delete. Other apps' shapes use `move_other_shape` and `restyle_other_shape`, send only the changed values, show the offer's reason or the command's refusal, and show the redraw notice.
+  - **Closing:** while pen strokes are held or a shape is being dragged, closing the window or tab is refused with "Finish or undo the drawing in progress before closing."
+  - **Annotation list:** it now carries the app's shapes in displayed fractions, and lists another app's shape where its planned move puts it.
+  - **Restyle refusal (SM7 INFO-1):** restyling another app's line or polyline to an empty stroke or zero width is refused by the plan and the writer, and the dictionary stays unchanged.
+  - **Review nits:** the open-shape comment and the README wording no longer say such a line "draws nothing"; a stray Ink-patch comment in `service.rs` moved to its assertions.
+  - **Not done:** deleting a shape after save and reopen; keyboard-only shape creation; polygons, polylines and dashes.
+  - Results: `cargo test --bins` filters `annotation_shape` 56/56, `shape_input` 5/5, `the_annotation_list` 2/2, `shapes_and_shape_patches` 1/1, `editor::shape_tests` 4/4; `tsc --noEmit` clean; vitest `App`, `CommentsPanel`, `Viewer`, `Pen`, `Shape` and `shapeInput` files 174/174. The source-pin test in `installed-reading-tools-workflow.test.ts` now includes the shape mode. `scripts` vitest: 444 passed, 1 skipped, 2 failed; one of the two passes when run alone, and the other (the locked-folder case in `pdfium-provenance.test.ts`) finds its expected PowerShell message split across lines in this shell.
+
+- The signed-file check does a limited amount of work (SM3; branch `sm3/fill-sign-a1`; source build). It runs when a file is opened, so a file built to make it slow must not be able to.
+  - A list of child fields that several fields share is read once, and the references followed and links looked at are counted. A file that passes the fixed limit is treated as signed and not edited.
+  - A field with a value whose type cannot be read now counts as signed too.
+  - Tests: the work for a file with a widely shared list is counted and compared with the length of the file; an ordinary form with 5,000 fields and an empty signature field stays editable; opening a file runs the check once; form filling's refusals are checked by their text, next to an unsigned file that is accepted.
+
+- Signed files are recognised in more forms (SM3; branch `sm3/fill-sign-a1`; source build). Builds up to and including 0.3.1 can miss some signed files. The original file is never changed, but the signature in a copy saved from such a file would no longer be valid. Editing a signed PDF breaks its signature, so the app refuses to; the three checks for that are now one shared check, `src-tauri/src/signed_guard.rs`.
+  - `editor.rs` (page tools, crop, labels, bookmarks, save, split, combine, page images, OCR), `comments.rs` and `forms.rs` all ask it. Their messages are unchanged.
+  - It reads every dictionary, also those written directly inside other dictionaries, arrays and stream dictionaries, and follows references to names and values. It looks for `/ByteRange`, `/Type /Sig` and `/DocTimeStamp`, a catalog `/Perms`, permission entries and transforms (`DocMDP`, `UR`, `UR3`, `FieldMDP`), the append-only bit of `/SigFlags`, and any signature field with a value, where the type or the value may come from a parent field.
+  - A signature field nobody has signed is still accepted by the page tools, as is the `/SigFlags` bit that only says such a field exists. A signature value or flag that cannot be read counts as signed. Form filling still refuses every signature field, as before.
+  - Tests: `signed_guard_tests.rs` tries each form for rotate, crop, save, page images, comments and form filling, and checks that nothing changed.
+
+- Large-document OCR: "Pausing…" is announced in the panel's status region (review P3; SM4; source build). `LargeOcrPanel.test.tsx`: 14 passed; `tsc --noEmit` clean. Not tried with a screen reader.
+
+- The OCR reap tests fail when the engine process is not killed (review P3; SM4; test code only, `ocr_process.rs`).
+  - The fake engine's sleep was 30 s, shorter than the 120 s reap wait, so the child ended by itself and the tests passed. It is now 900 s, and the two cancel tests check the process before joining the run, which reports `Cancelled` however the child ended.
+  - `ocr_process::` and `large_ocr_job::`: 46 passed, 3 ignored, in the worker's own target folder. Temporary mutants (cancel never observed; no kill on drop or job close) failed all four tests with "remains alive".
+
+- OCR docs name both reasons 0.3.1's searchable copy refuses real scans (code and SM7 review of `05b3007`; SM4; docs only).
+  - The parser figure (seven of ten) read as the whole refusal rate. The exact-text check also refused: it matched on at most one of the ten in source measurements. The docs now say to expect 0.3.1 to fail on most real scans.
+  - A pause during "Checking the copy…" is stated to take effect only when the check ends. Nothing was re-measured.
+
+- Large-document OCR: the Pause button shows that it was clicked (SM4; branch `sm4/timing-followups`; source build).
+  - Pause returns only after the finished pages are saved, which a slow or busy disk can stretch to many seconds; the panel showed no change in that time. The button is now disabled and reads "Pausing…" until the job has stopped, and returns to "Pause" if the request fails.
+  - The pause itself is no faster. `LargeOcrPanel.test.tsx`: 14 passed; `tsc --noEmit` clean. Not clicked in a running app.
+
+- OCR wording now matches what shipped in 0.3.1 (SM4; branch `sm4/timing-followups`; docs only: `README.md`, `docs/features.md`, `docs/ocr-feasibility.md`).
+  - Stated as a 0.3.1 limitation: its searchable copy can refuse real scans. This rests on the existing source measurement with the same engine arguments and parser (seven of ten real scanned pages refused); `searchable_ocr.rs` is unchanged between `v0.3.1` and the commit measured. The installed app was not tried.
+  - Preprocessing, automatic page layout, the looser parser, word separators, the counted-character reopen check and large-document OCR are marked as source only.
+  - Stale statements corrected in `ocr-feasibility.md`: the 0.3.1 installed recognition check, the `tsv` config fault (fixed before 0.3.1) and the setup recipe's use by the release workflow. Nothing was re-run for this change.
+
+- OCR test robustness (SM4; branch `sm4/timing-followups`; test code only, `large_ocr_job.rs` and `ocr_process.rs`).
+  - The prompt-pause test had two loops with no clock. Both now have a 600 s deadline and watch the job's channel with `try_recv`, so a job that ends early, dies, or never gets there fails with a message instead of hanging.
+  - New tests pin `STOP_WAIT` (2 s; the pause test's bounds are relative to it) and the production engine timeout (30 s).
+  - The fake-engine tests that ran under the 30 s production timeout now use 600 s through `recognize_p6_patiently`; only the timeout differs, and no assertion changed. The real-engine tests (ignored by default) keep the production timeout.
+  - `ocr_process::` and `large_ocr_job::` tests: 46 passed, 3 ignored, on a busy machine. Temporary mutants each made their test fail: stop wait 20 s, engine timeout 31 s, a stop that never gives up, a stop that is never stamped, ignored exit code, ignored stdout cap, any stderr accepted.
+
+- Test only: vitest leftovers under `target/` (charter Open 9, SM5).
+  - `scripts/vitest-run-root.ts` (vitest `globalSetup`) makes `target/vitest-<random>/`; test files create their folders inside it. It is removed only when every test module passed with no unhandled error; otherwise it is kept and its path printed. Only that folder is removed; a junction inside it is removed, not followed.
+  - All `scripts/*.test.ts` files, run as two groups (20 files, 177 tests; 27 files, 246 tests), passed. The vitest runs left nothing in `target/`. The Rust OCR tests still write `target/ocr-process-tests`.
+  - A temporary failing test kept its folder and file. `npx tsc --noEmit` passes (it does not cover `scripts/`). The `src/` tests and the full suite were not run.
+  - Open 10: no SM5-owned test file has a PowerShell-spawning test without an explicit timeout, so none changed.
+
+- Test only: the 16 failures of the loaded `--bins` run (charter Open 25), judged from the source; that run was stopped before it printed any failure message. None was judged a product bug.
+  - CPU-bound budgets (annotations, the 1500-page export, forms hardening, pdf_load) now measure processor time through `cpu_timed` (`test_cpu.rs`): the work runs on a one-thread rayon pool, so lopdf's parallel parsing is counted and other tests are not. The limits are unchanged.
+  - `ocr_process`: fake-engine tests that are not about the deadline use 600 s instead of the 30 s production timeout.
+  - `pdf_helper`: the request backstop is 300 s (was 60); the "stopped engine refuses at once" bound is 30 s (was 2; the spawn count is what shows no restart); t12 allows 60 s for the helper to be gone, and its 1 s bound moved to the ignored `sm5_t12_idle_probe` (16.6 ms here), which CI does not run.
+  - `large_ocr_job` cancel: the 60 s now starts at the cancel, not at the job start, and the test checks the cancel came after 40 engine calls.
+  - Production limits are untouched. Worth knowing: on a saturated machine the 30 s OCR timeout and the helper's 20 s start-up deadline include process start and can expire; both fail closed.
+  - Run from a copy of the test binary (child_job, test_cpu, annotations, forms hardening, pdf_load, pdf_helper, large_ocr_job, ocr_process, the pruned export, service): 0 failures; the run was stopped with six long service corpus tests and some queued ones unfinished. Not re-run under synthetic load.
+
+- Internal, no behaviour change (SM5): `send_render` and the test-only `admit_render_unsent` now admit a new render through `RenderAdmission::admit_new`, and ticket registration is `RenderAdmission::register`. The 23 render, queue and unread-reply tests gave 22 passed, 1 ignored. Source build.
+
+- Test only: `REAP_TIMEOUT` is now checked (SM5).
+  - `the_reap_timeout_is_long_enough_to_reap_and_short_enough_to_wait_for` keeps the value between 2 and 10 s and runs with the suite.
+  - `sm5_reap_probe` (ignored; run by name on an idle machine) drops and terminates 20 running children. Each must be gone on return, the slowest within a tenth of the timeout. Slowest here: 7.5 ms. It is not in CI's ignored-probe list.
+  - The probe was not run against a shortened timeout: the mutant build never got the shared cargo target.
+
+- Test only: the spawn-lock guard reads whole statements (SM5; branch `sm5/test-hygiene`). It flagged only `Command::new(..)` and `.spawn()`/`.output()`/`.status()` on one line, so a builder spread over lines or a stored command passed unseen.
+  - With comments and string contents blanked, it flags every `.spawn()`, `.output()` and `.status()` call and every `Command::spawn(..)` form. The two `status()` calls that are not processes are listed by file and receiver.
+  - A table test covers eight flagged and seven allowed layouts, and the scan fails if it reads fewer than 11 `Command::new(` sites. A temporary multi-line start added to a real file failed the guard. Source build.
 
 - Second review round for unsaved drawings and closing (SM1, branch `sm1/ui-loss-fixes`; source build).
   - "View all tools" is disabled during redaction, and the refused window close names the unapplied marks and how to get out.

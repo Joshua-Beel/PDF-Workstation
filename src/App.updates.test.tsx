@@ -72,6 +72,13 @@ it('refuses an update while a drawing is held', async () => {
   expectRefused(ui, 'Finish or undo the drawing in progress before updating.');
 });
 
+it.each([['pen stroke', 'Draw (D)', 'pen', 'onStroking'], ['shape', 'Draw shapes (S)', 'shapes', 'onDrawing']])('refuses an update while a %s is under the pointer', async (_name, tool, view, report) => {
+  const ui = await start(); await act(async () => button(ui, tool).props.onClick());
+  await act(async () => viewer(ui).props[view][report](true));
+  await install(ui);
+  expectRefused(ui, 'Finish or undo the drawing in progress before updating.');
+});
+
 it('refuses an update while a drawing could not be saved', async () => {
   vi.mocked(createDrawing).mockRejectedValue('Refused.');
   const ui = await start(); await act(async () => button(ui, 'Draw (D)').props.onClick());

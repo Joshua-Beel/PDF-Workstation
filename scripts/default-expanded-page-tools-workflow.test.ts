@@ -2,12 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { testRunRoot } from './vitest-run-root';
 
 const workflow = readFileSync('.github/workflows/default-expanded-page-tools-verification.yml', 'utf8');
 const verifier = readFileSync('scripts/verify-default-expanded-page-tools.ps1', 'utf8');
 
 function runPowerShell(source: string) {
-  const root = `target/default-expanded-test-${randomUUID()}`; mkdirSync(root, { recursive: true });
+  const root = `${testRunRoot()}/default-expanded-test-${randomUUID()}`; mkdirSync(root, { recursive: true });
   const path = `${root}/run.ps1`; writeFileSync(path, source, 'utf8');
   try { return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout: 30_000 }); }
   finally { rmSync(root, { recursive: true, force: true }); }
