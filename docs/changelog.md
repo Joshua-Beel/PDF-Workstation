@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Fixes from trying the new tools in the running app (SM1; source build).
+  - **Held keys:** Enter or Space held on a Menu item opened its dialog, then closed it and opened the Menu again. Repeats of a held key now count only on the control where the key was first pressed. This covers every Menu item and every other button that moves focus (`src/heldKey.ts`).
+  - **Waiting at start:** a PDF opened while the app is still starting crash recovery (tidying finished records, or waiting for another copy that is) left only greyed-out buttons. After one second a message now says why, and it goes when the start is done. The new `engine_started` command answers once the PDF worker has started.
+  - **Redact:** Review and Clear all look disabled while no area is marked.
+  - **Closing:** "Finish the current operation or dialog before closing." goes away once nothing holds the close.
+  - **Docs:** the Organize pages page said that saving a copy clears the unsaved mark. It keeps it, as the native tests require.
 - The page-marks groundwork meets the other branches (SM3; merge of `sm0/integration-c` into `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
   - Marks are numbered and saved by the shared rule in `object_numbers.rs`, so a broken reference in the source never ends up pointing at a mark.
   - A mark that would not fit in the object numbers left is refused when it is placed, not when the copy is saved (`object_numbers::check`).

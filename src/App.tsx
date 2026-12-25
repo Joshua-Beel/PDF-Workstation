@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Undo2, Redo2 } from 'lucide-react';
 import { ArrowDownToLine, ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleHelp, Combine, File, FileCheck2, FileImage, FileOutput, FilePenLine, FilePlus2, Files, FolderOpen, Hand, Highlighter, Home, LayoutGrid, List, Maximize, Menu, MessageSquare, Minimize2, Minus, MoreHorizontal, MousePointer2, PanelLeftClose, Pencil, Plus, Printer, RotateCw, Save, ScanLine, Search, Shapes, ShieldCheck, Signature, SlidersHorizontal, Star, Sun, Type, X, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
-import { closeDocument, cancelPasswordRequest, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
+import { closeDocument, cancelPasswordRequest, engineStarted, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
 import { discardRecovery, setAsideRecovery, showQuarantineFolder, type RecoveryBlocked } from './bridge';
 import { recoveryCommittedReopenRequired } from './recoveryErrors';
 import { clampPage, toolGroups, type DocumentInfo, type PageEdit } from './model';
@@ -53,6 +53,7 @@ import { readPreferences, savePreferences, type FitMode } from './preferences';
 
 import { readRecentFiles, saveRecentFiles, rememberFile } from './recentFiles';
 import { restoreModalFocus } from './modalFocus';
+import { useHeldKeyGuard } from './heldKey';
 import { useMenuKeys } from './menuKeys';
 import { buildSummary, toolWorks, workingSummary, workingTools } from './features';
 import s from './Workspace.module.css';
@@ -63,6 +64,7 @@ function IconButton({ icon: Icon, label, onClick, onPointerDown, disabled = fals
 }
 /** What follows once the redaction panel is left: nothing, the Select tool or the Pan tool. */
 type LeaveRedaction = 'close' | 'select' | 'pan';
+const FINISH_BEFORE_CLOSING = 'Finish the current operation or dialog before closing.';
 const MARKS_KEEP_OPEN = 'Unapplied redaction marks would be lost. Create the redacted copy, or press Esc to discard the marks, before closing.';
 /** What closing would lose or interrupt. Closing the window, closing a tab and installing an update all ask `closeBlocker`. */
 type CloseBlocker = 'locked' | 'live-drawing' | 'busy' | 'refused-drawing' | 'held-drawing' | 'marks' | 'sending' | 'edits';
@@ -178,6 +180,7 @@ export default function App() {
   const [unprotectedDocs, setUnprotectedDocs] = useState<UnprotectedDocs>({});
   const menuButton = useRef<HTMLButtonElement | null>(null);
   const menuKeys = useMenuKeys(menu, menuButton, () => setMenu(false));
+  useHeldKeyGuard();
   const lastWorkspaceFocus = useRef<HTMLElement | null>(null);
   const modalReturnFocus = useRef<HTMLElement | null>(null);
   const modalWasOpen = useRef(false);
@@ -216,6 +219,19 @@ export default function App() {
     }).catch(() => { if (!disposed) setOcr(unavailableOcr('OCR is unavailable in this build.')); });
     return () => { disposed = true; };
   }, []);
+  const [starting, setStarting] = useState(native);
+  const [startWait, setStartWait] = useState(false);
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    void (async () => engineStarted())().catch(() => {}).then(() => { if (!disposed) setStarting(false); });
+    return () => { disposed = true; };
+  }, []);
+  useEffect(() => {
+    if (!busy || !starting) return;
+    const timer = setTimeout(() => setStartWait(true), 1000);
+    return () => { clearTimeout(timer); setStartWait(false); };
+  }, [busy, starting]);
   const latest = useRef({ documents, busy, active, dialogOpen: false, dialogBesidesUpdates: false, recoveryLocked: false, unsavedMarks: false, drawing: null as 'held' | 'refused' | null, liveDrawing: false });
   latest.current = {
     documents, busy, active, liveDrawing: false,
@@ -249,7 +265,7 @@ export default function App() {
       if (!blocker) return;
       event.preventDefault();
       if (blocker === 'locked') setNotice('Close the recovery-locked PDF before closing the window.');
-      else if (blocker === 'busy' || blocker === 'sending') setNotice('Finish the current operation or dialog before closing.');
+      else if (blocker === 'busy' || blocker === 'sending') setNotice(FINISH_BEFORE_CLOSING);
       else if (blocker === 'refused-drawing') setDiscardDrawing('window');
       else if (blocker === 'live-drawing' || blocker === 'held-drawing') setNotice(DRAWING_CLOSE_REFUSED);
       else if (blocker === 'marks') { setError(''); setNotice(MARKS_KEEP_OPEN); }
@@ -286,6 +302,11 @@ export default function App() {
   if (pen.stroking || shapes.drawing) latest.current.dialogOpen = true;
   latest.current.liveDrawing = shapes.drawing || pen.stroking;
   latest.current.drawing = !pen.pending ? null : pen.failed ? 'refused' : 'held';
+  useEffect(() => {
+    if (notice !== FINISH_BEFORE_CLOSING) return;
+    const now = latest.current;
+    if (!now.busy && !now.dialogOpen && closingDocument.current === null && !overlayEdits.current.size && !dialogOnScreen()) setNotice('');
+  });
   const formsRequest = doc ? `${doc.id}:${doc.revision}` : '';
   useEffect(() => {
     if (!doc || !formsOpen) { setFormsLoad({ request: '', fields: null, error: '' }); return; }
@@ -467,7 +488,7 @@ export default function App() {
       if (blocker === 'live-drawing') setNotice(DRAWING_CLOSE_REFUSED);
       else if (blocker === 'refused-drawing' || blocker === 'held-drawing') setDiscardDrawing(id);
       else if (blocker === 'marks') { setError(''); setNotice(MARKS_KEEP_OPEN); }
-      else if (blocker === 'sending') setNotice('Finish the current operation or dialog before closing.');
+      else if (blocker === 'sending') setNotice(FINISH_BEFORE_CLOSING);
       else if (blocker === 'edits') setPendingClose(id);
       return;
     }
@@ -977,6 +998,7 @@ export default function App() {
       <div className={s.globalActions}><IconButton icon={Search} label="Find text" disabled={!doc || busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen} active={searchOpen} onClick={() => { if (!newCopyModalOpen) { setView('document'); setOrganizing(false); searchOpen ? closeSearch() : setSearchOpen(true); } }} /><span className={s.divider} /><IconButton icon={Undo2} label="Undo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || (!doc?.can_undo && !pen.pending)} penSurface={!!pen.pending} onClick={() => { if (pen.pending) pen.undoStroke(); else void edit({ kind: 'undo' }); }} /><IconButton icon={Redo2} label="Redo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc?.can_redo} onClick={() => void edit({ kind: 'redo' })} /><IconButton icon={Save} label="Save a copy" penSave disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => void save()} /><IconButton icon={Printer} label="Print" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => { if (!searchableOcrTarget && !newCopyModalOpen) setPrintOpen(true); }} /><IconButton icon={Sun} label="Toggle theme" onClick={() => setDark(v => !v)} /><IconButton icon={CircleHelp} label="Build information" onClick={() => setNotice(buildSummary(ocr.available))} /><button className={s.openButton} onClick={() => void open()} disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen}><FolderOpen size={16} /> {busy ? 'Working…' : 'Open a file'}</button></div>
     </div>
     {(error || notice || lostDrawing) && <div className={`${s.banner} ${error || lostDrawing ? s.error : ''}`} data-pen-passthrough="" role={error || lostDrawing ? 'alert' : 'status'}><span>{[error || notice, lostDrawing].filter(Boolean).join(' ')}</span>{error && showsQuarantineFolder(error) && <button onClick={revealQuarantine}>Show quarantine folder</button>}<IconButton icon={X} label="Dismiss message" onClick={() => { setError(''); setNotice(''); setLostDrawing(''); }} /></div>}
+    {startWait && <div className={s.banner} role="status">Getting crash recovery ready. This can take up to 15 seconds.</div>}
     <NoCrashRecoveryStatus className={s.banner} hiddenClassName={s.visuallyHidden} notice={onScreen === undefined ? undefined : unprotectedDocs[onScreen]?.notice} others={documents.filter(document => document.id !== onScreen && lacksRecovery(document.id)).map(document => document.name)} />
     {doc && recoveryBlockedDocs[doc.id] && <RecoveryBlockedBanner className={s.banner} notice={recoveryBlockedDocs[doc.id].notice} busy={busy} setAside={() => void setAside(doc.id)} showFolder={revealQuarantine} />}
     <main className={s.main}>

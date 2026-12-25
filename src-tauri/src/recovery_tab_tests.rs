@@ -409,3 +409,18 @@ fn a_later_try_for_the_lifetime_lock_prunes_nothing_and_no_one_prunes_beside_it(
     drop(crate::recovery_store::start_session(&fixture.recovery, std::time::Duration::ZERO).unwrap());
     assert_eq!(records(), 401);
 }
+
+/// No PDFium here, so it need not run alone.
+#[test]
+fn started_answers_only_after_the_wait_for_the_recovery_folder() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("recovery");
+    std::fs::create_dir(&root).unwrap();
+    let pruning = std::fs::OpenOptions::new().read(true).write(true).create_new(true).share_mode(0).open(root.join(".smacrec-lifetime.lock")).unwrap();
+    let begun = std::time::Instant::now();
+    let service = PdfService::start_worker(folder.path().join("no-engine.dll"), 1, Some(root));
+    tauri::async_runtime::block_on(service.started()).unwrap();
+    assert!(begun.elapsed() >= std::time::Duration::from_millis(400), "it answered while the start still waited");
+    drop(pruning);
+}
