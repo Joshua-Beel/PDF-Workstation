@@ -128,6 +128,8 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Merge: Fill & Sign with the warning in "About this build" when autofill stays on (SM3; source build).
+- "About this build" warns if autofill could not be switched off; Fill forms choice fields tried in a debug build (SM3; source build).
 - Merge: Fill & Sign with autofill and password saving switched off (SM3; source build).
 - Merge: Fill & Sign with Compare files, Select as the start tool, deleting saved shapes and text boxes, and the no-recovery tab mark (SM3; source build).
 - Fill & Sign tool: text, date, tick, cross, dot and a picture of a signature on a page; not a digital signature (SM3; source build).

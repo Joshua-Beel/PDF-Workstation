@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Second merge of `sm3/no-autofill` into `sm3/fill-sign-join`, for the warning in "About this build" (SM3; source build). Conflicts in the README and the command list in `main.rs` only; both sides kept. The new field test still fails on this commit alone.
+
 - Merge of `sm3/no-autofill` into `sm3/fill-sign-join` (SM3; source build). Conflicts in the README and this file only; both sides kept. The new field test fails on this commit alone: two Fill & Sign fields get their attribute in the next one.
 
 - Merge of `sm0/integration-j` into `sm3/fill-sign-join` (SM3; source build). Seven files conflicted: this file, the README, `docs/features.md`, `App.tsx`, `Viewer.tsx`, `editor.rs` and `main.rs`. Both sides are kept. Two test files got a stand-in for the check for additions that saving now makes.
@@ -33,6 +35,8 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
 - Typed text is no longer kept by the web view (SM3; source build).
   - **Settings:** general autofill is off for the configured window (`generalAutofillEnabled`), and general autofill and password autosave are off in every web view as it is created. Text and password fields also set `autocomplete="off"`.
   - **Seen before the change:** in a debug build with a new test profile, made-up text from a named form field added for the check was stored in the profile's `Web Data` file. Made-up text typed into the search field and the PDF password prompt was not found anywhere in the profile.
+  - **If it fails:** "About this build" adds a warning; no document details are included. The failure path has not been triggered in the app.
+  - **Fill forms pick lists** (debug app, generated forms): an editable field's list opens and a mouse click sets the value. Choosing with the keyboard could not be scripted, with autofill on or off, so it still needs a check by hand. A fixed choice field accepts a choice by mouse and by the arrow keys.
   - **Existing profiles:** turning the settings off stops new saving and suggestions; it does not remove anything already stored. Removing it would take a separate step (clearing the profile's general autofill data). Nothing is deleted by this change.
 
 - Merge of `sm0/integration-i` into `sm3/delete-after-reopen` (SM3; source build). Conflicts in the README and this file only; both sides kept.
