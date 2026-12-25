@@ -40,7 +40,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Ctrl+P prints all pages, the current page, or ranges, with current edits. Verified in the signed installed app with Microsoft Print to PDF; physical paper and other drivers unverified.
 
 **[Pages and documents](docs/features.md#pages-and-documents)**
-- Organize pages: rotate, move, delete, extract; 0.3.1 adds Split, Crop, Reset crop, Insert and Replace pages; Move to page is source build. [Guide](docs/tools/organize-pages.md)
+- Organize pages: rotate, move, delete, extract; 0.3.1 adds Split, Crop, Reset crop, Insert and Replace pages; drag to reorder and Move to page are source build. [Guide](docs/tools/organize-pages.md)
 - Combine two PDFs into a new copy (in 0.3.1).
 - Saving: undo/redo, then **Save a Copy**; the original is never overwritten.
 - Create a PDF from one PNG/JPEG image (in 0.3.1) or up to 32 (source build; installed-app behaviour unverified). [Guide](docs/tools/create-pdf.md)
@@ -118,6 +118,9 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Organize pages: a slip near the grid edge or a release outside it no longer moves pages, and undo or any outside change clears the page selection (SM2; source build).
+- Organize pages: **Move to page** now takes several selected pages, so a multi-page move works from the keyboard (SM2; source build).
+- Organize pages: drag one page or the whole selection to a new place, with a marker, edge scrolling and Escape to cancel; one undo step per drop (SM2; source build).
 - Review fixes: every installer build and the publisher signer now refuse a debug-only executable; recovery and comments/forms are marked from the 0.3.1 checks (SM6).
 - Installer scripts honour `CARGO_TARGET_DIR`, and `release.yml` rechecks the tracked tree after its test gates; not yet run hosted (SM6).
 - Release build: `release.yml` now fails if the packaged executable contains either debug-only setting name; not yet run hosted (SM6).
