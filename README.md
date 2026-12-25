@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Shapes review follow-up: refuse patch object 0 and lines that draw nothing; AltGr dead keys stay in text fields; more restore tests; 18th ignored probe (SM3, P2-10 8b-p3; source build).
 - Test only: load-flake fixes. The cleanup-ordering test hands its backlog to the worker in one piece; child-process and qpdf tests no longer count child start-up against tight clocks (SM5).
 - Recovery storage P3s: overflow guards use the shared storage-limit text; app tests pin that closing a tab drops its recovery block (SM5, review nits; source build).
 - OCR tests load-tolerant (SM4, test code only): the stderr-allowlist test's fake engine now reads stdin first, and the prompt-pause test times only the stop's own wait (no disk in it) with a latched render.
@@ -132,4 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Pen review fixes: Ctrl+Z and toolbar Undo take back a held stroke; D/H stay out of text fields; D ignored in Organize; scroll-safe strokes (SM3, P2-7b UI).
 - Pen frontend, part 2: Draw tool (D); strokes drawn without leaving it become one drawing; red, 1 pt, 100%, palette and custom colour; move, restyle, delete (SM3, P2-7b UI).
 - Pen frontend, part 1: bridge types and calls for the four drawing commands, and the drawing list now reports each drawing's colour, width and opacity (SM3, P2-7b UI).
-- Set aside now returns the tab ids it unblocked and the app clears banners by those ids; a closed tab drops its blocked entry; the page-image test creates its probe folder first (SM5, source build).

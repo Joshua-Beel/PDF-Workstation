@@ -17,6 +17,7 @@ $probes = @(
   'service::tests::drawings_are_created_and_deleted_durably_and_roll_back_when_the_journal_fails',
   'service::tests::shapes_are_edited_durably_and_roll_back_when_the_journal_fails',
   'service::tests::every_shape_command_refuses_on_each_document_level_refusal',
+  'service::tests::a_stale_shape_patch_record_refuses_keep_and_restore_and_stays_on_offer',
   'service::tests::drawings_move_and_restyle_durably_and_restore_to_the_same_render',
   'service::tests::a_saved_drawing_reopens_as_the_apps_own_and_can_be_deleted',
   'service::tests::recovery_checkpoint_ack_is_durable_and_explicit_restore_replays_exact_state',
