@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Review fixes for unsaved drawings and closing (SM1, branch `sm1/ui-loss-fixes`; source build).
+  - While a drawing is refused, dialogs, the recovery banner and the close buttons stay clickable. Closing the tab or window asks before discarding it.
+  - A refused drawing no longer holds back the others. Nothing is sent to a recovery-locked PDF, and the message about a dropped drawing is shown beside the recovery instruction, not instead of it.
+  - Closing the window is refused while redaction marks are unapplied; closing the tab or window is refused until a bookmark or page-label edit has its reply.
+  - Nine new tests in `App.held-drawing.test.tsx` fail without the changes. App, pen, panel, Organizer and recovery-banner tests: 201/201; `tsc` clean. Not exercised in the running app.
+  - Correction: the panel entry below says those files passed 36/36; the run showed 31/31.
+
 - Split and Extract work after every page label is removed (SM1, branch `sm1/ui-loss-fixes`; source build). Both failed with "The page-label ranges do not cover every source page."
   - `output_ranges` in `page_label_edit.rs` now writes no labels for a subset or split when none are left, so the output pages are numbered 1, 2, 3.
   - A new test in `page_label_edit_service_tests.rs` fails without the fix. `cargo test --bins page_label` with a private target folder: 36/36. Not exercised in the running app.

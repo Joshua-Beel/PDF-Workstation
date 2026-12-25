@@ -22,7 +22,7 @@ export const describeRange = (range: PageLabelRange) => {
 
 type Form = { start: string; style: PageLabelStyle | 'none'; prefix: string; first: string };
 
-export default function PageLabelsPanel({ document, page = 0, close, onDocument, onChanged, onPending }: { document: DocumentInfo; page?: number; close: () => void; onDocument?: (info: DocumentInfo) => void; onChanged?: () => void; onPending?: (pending: boolean) => void }) {
+export default function PageLabelsPanel({ document, page = 0, close, onDocument, onChanged, onPending, onSending }: { document: DocumentInfo; page?: number; close: () => void; onDocument?: (info: DocumentInfo) => void; onChanged?: () => void; onPending?: (pending: boolean) => void; onSending?: (sending: boolean) => void }) {
   const [edit, setEdit] = useState<PageLabelEditResult | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
@@ -47,6 +47,7 @@ export default function PageLabelsPanel({ document, page = 0, close, onDocument,
   const run = useCallback(async (op: PageLabelOp, message: string, refocus = false) => {
     if (!edit || working.current) return;
     working.current = true; setBusy(true); setStatus(''); setError('');
+    onSending?.(true);
     try {
       const result = await editPageLabels(document.id, document.revision, { version: edit.view.version, op });
       onPending?.(result.view.changed); onDocument?.(result.document); onChanged?.();
@@ -54,8 +55,8 @@ export default function PageLabelsPanel({ document, page = 0, close, onDocument,
       if (refocus) refocusAfterDelete.current = true;
       setEdit(result); setStatus(message);
     } catch (reason) { if (mounted.current) setError(String(reason)); }
-    finally { working.current = false; if (mounted.current) setBusy(false); }
-  }, [edit, document.id, document.revision, onDocument, onChanged, onPending]);
+    finally { onSending?.(false); working.current = false; if (mounted.current) setBusy(false); }
+  }, [edit, document.id, document.revision, onDocument, onChanged, onPending, onSending]);
 
   useEffect(() => {
     if (!refocusAfterDelete.current) return;

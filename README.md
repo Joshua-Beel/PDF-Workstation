@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A drawing that cannot be saved no longer traps the tab or window, and closing warns in more cases (SM1; source build).
 - Split and Extract of selected pages work again after all page labels are removed (SM1; source build).
 - Dropping a PDF on the window is refused while redaction marks are unapplied or any dialog, including Organizer's, is open (SM1; source build).
 - Closing Bookmarks or Page labels before an edit finishes no longer leaves the tab unmarked as unsaved (SM1; source build).
