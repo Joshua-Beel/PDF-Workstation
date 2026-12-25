@@ -125,6 +125,9 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- When crash-recovery storage is filling up, the app now clears old records of finished PDFs at startup; records that hold unsaved edits are never removed (SM5; source build).
+- Crash recovery now removes its own leftover temporary files; saved recovery data is not touched (SM5; source build).
+- Restore reads crash-recovery data again once it owns it, and bookmark-only tabs are no longer marked as without crash recovery (SM5; source build).
 - Merged the crash-recovery ownership work with the Attachments panel; an owner unlock now both refreshes the panel and marks the PDF as without crash recovery (SM1; source build).
 - The owner-password unlock also refuses a `/Crypt` filter named through a reference, and tests now cover the attachment check on Combine, page insertion and replacement (SM1; source build).
 - Merged the object-numbering, OCR pause and recovery clean-up work with the Attachments panel and its copy checks (SM1; source build).

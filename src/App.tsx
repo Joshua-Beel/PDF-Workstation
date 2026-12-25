@@ -45,7 +45,7 @@ import RecoveryOfferDialog from './RecoveryOfferDialog';
 import RecoveryBlockedBanner from './RecoveryBlockedBanner';
 import NoCrashRecoveryStatus, { NoCrashRecoveryMark } from './NoCrashRecovery';
 import { afterUpdate, withoutUnprotected, type UnprotectedDocs } from './recoveryUnprotected';
-import { DISCARD_UNCONFIRMED_NOTICE, OWNER_UNLOCKED_NOTICE, showsQuarantineFolder, withoutCrashRecovery } from './recoveryNotices';
+import { DISCARD_UNCONFIRMED_NOTICE, OWNER_UNLOCKED_NOTICE, showsQuarantineFolder, neverInRecovery, withoutCrashRecovery } from './recoveryNotices';
 import { withoutBlocked } from './recoveryBlocked';
 import type { TextHighlightSelection, TextHighlightSelectionSource } from './textHighlightSelection';
 import { addMark, markCount, newRedactionDraft, redactionRequest, type RedactionDraft } from './redaction';
@@ -453,7 +453,7 @@ export default function App() {
   const recreateRecovery = async (list: { id: number; revision: number; name: string }[]) => {
     for (const { id, revision, name } of list) {
       let kept = false;
-      try { await checkpointRecovery(id, revision, readingPages.current.get(id) ?? 0); kept = true; } catch {}
+      try { await checkpointRecovery(id, revision, readingPages.current.get(id) ?? 0); kept = true; } catch (reason) { if (neverInRecovery(reason)) continue; }
       if (!mounted.current) continue;
       setUnprotectedDocs(current => kept ? withoutUnprotected(current, [id]) : current[id]?.until === 'closed' ? current : { ...current, [id]: { notice: withoutCrashRecovery([name]), revision, until: 'journaled', edits: true } });
     }

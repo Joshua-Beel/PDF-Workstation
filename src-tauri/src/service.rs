@@ -282,6 +282,9 @@ impl PdfService {
         let queue_pending = sender.pending.clone();
         std::thread::Builder::new().name("pdf-worker".into()).spawn(move || {
             let _worker_alive = worker_alive;
+            // Kept as long as this thread, which owns `recovery_floors`, runs. Declared before `recovery_claims`, so it is
+            // dropped after them. Lock order: this lifetime lock, then a claim, then the store's writer locks.
+            let mut recovery_sessions = crate::recovery_store::StoreSessions::start(recovery_root.as_deref());
             let pdfium = Engine::bind(library);
             let mut documents = HashMap::new();
             let mut sessions = HashMap::<u64, (EditSession, DocumentInfo)>::new();
@@ -733,6 +736,8 @@ impl PdfService {
                             // When it cannot be offered for another reason than a tab the user can see, the PDF opens with a notice.
                             let recovery = recovery_root.as_deref().filter(|_| document.is_unprotected()).and_then(|root| recovery_source_identity(&session.source).and_then(|source| {
                                 use crate::recovery_store::{read_recovery_classified, StoredRecovery, Unreadable};
+                                // Without the lifetime lock nothing is read, remembered or claimed, and edits are refused (SM7, 2026-12-25).
+                                recovery_sessions.join(root)?;
                                 match read_recovery_classified(root, source)? {
                                     StoredRecovery::Readable(record) if record.active => {}
                                     StoredRecovery::Readable(_) | StoredRecovery::Missing => return Ok(None),
@@ -819,7 +824,7 @@ impl PdfService {
                             if session.revision != revision { return Err("Document changed. Save recovery again.".into()); }
                             if !session.dirty() { return Err(if session.outline.changed() { "Bookmark edits are not included in recovery points. Save a copy to keep them." } else if session.labels.changed() { "Page-label edits are not included in recovery points. Save a copy to keep them." } else { "Only unsaved edits can be stored for recovery." }.into()); }
                             if current_page as usize >= session.plan.len() { return Err("Current page is out of range.".into()); }
-                            ensure_recovery_owner(Some(&root), &recovery_heads, &recovery_locked, &recovery_discarded, &mut recovery_claims, &mut recovery_floors, id, session)?;
+                            ensure_recovery_owner(Some(&root), &mut recovery_sessions, &recovery_heads, &recovery_locked, &recovery_discarded, &mut recovery_claims, &mut recovery_floors, id, session)?;
                             if recovery_checkpoint_current(&root, recovery_heads.get(&id), session, original, current_page)? { return Ok(()); }
                             let record = persist_recovery_state(Some(&root), &mut recovery_floors, session, original, current_page)?.ok_or("Recovery is unavailable.")?;
                             recovery_heads.insert(id, (record.source, record.generation));
@@ -836,11 +841,14 @@ impl PdfService {
                             let engine = pdfium.as_ref().map_err(Clone::clone)?;
                             let bytes = crate::open_limits::read_open_source(&path, sessions.values().map(|(session, _)| session.source.len() as u64), document_limit)?;
                             let source = recovery_source_identity(&bytes)?;
-                            let Some(record) = crate::recovery_store::read_recovery(&root, source, None, 1)? else { return Ok(None); };
-                            if !record.active { return Ok(None); }
-                            accept_recovery_record(&mut recovery_floors, &record)?;
+                            recovery_sessions.join_soon(&root)?;
+                            let read = || crate::recovery_store::read_recovery(&root, source, None, 1).map(|record| record.filter(|record| record.active));
+                            if read()?.is_none() { return Ok(None); }
                             if recovery_owned_by_other(&recovery_heads, &recovery_locked, &recovery_discarded, None, source) { return Err(crate::recovery_owner::OWNED_BY_TAB.into()); }
                             if !recovery_claims.claim(&root, source)? { return Err(crate::recovery_owner::OWNED_ELSEWHERE.into()); }
+                            // Only what is read once the PDF is owned counts, as when it is opened.
+                            let Some(record) = read()? else { return Ok(None); };
+                            accept_recovery_record(&mut recovery_floors, &record)?;
                             let bytes = crate::editor::SourceBytes::from(bytes);
                             let parsed = crate::pdf_load::load_for_open(&bytes)?;
                             let document = engine.load_shared(&bytes, None).map_err(|error| format!("Unable to open PDF: {error}"))?;
@@ -870,6 +878,7 @@ impl PdfService {
                             let (session, original) = sessions.get_mut(&id).ok_or("Document is closed")?;
                             if session.revision != revision || revision != 0 { return Err("Document changed. Reopen it to choose recovery.".into()); }
                             let root=recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
+                            recovery_sessions.join(root)?;
                             if recovery_owned_by_other(&recovery_heads, &recovery_locked, &recovery_discarded, Some(id), record.source) { return Err(crate::recovery_owner::OWNED_BY_TAB.into()); }
                             if !recovery_claims.claim(root, record.source)? { return Err(crate::recovery_owner::OWNED_ELSEWHERE.into()); }
                             let current=crate::recovery_store::read_recovery(root,record.source,None,0)?.ok_or("Recovery choice is no longer available.")?;
@@ -893,6 +902,7 @@ impl PdfService {
                             let (session, original) = sessions.get(&id).ok_or("Document is closed")?;
                             if session.revision != revision || revision != 0 { return Err("Document changed. Reopen it to choose recovery.".into()); }
                             let root = recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
+                            recovery_sessions.join(root)?;
                             if recovery_owned_by_other(&recovery_heads, &recovery_locked, &recovery_discarded, Some(id), record.source) { return Err(crate::recovery_owner::OWNED_BY_TAB.into()); }
                             if !recovery_claims.claim(root, record.source)? { return Err(crate::recovery_owner::OWNED_ELSEWHERE.into()); }
                             let current=crate::recovery_store::read_recovery(root,record.source,None,0)?.ok_or("Recovery choice is no longer available.")?;
@@ -912,6 +922,7 @@ impl PdfService {
                             if let Some(lock) = recovery_locked.get(&id).cloned() {
                                 if revision != lock.requested_revision { return Err(format!("Recovery discard is stale ({revision} != {}).", lock.requested_revision)); }
                                 let root = recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
+                                recovery_sessions.join(root)?;
                                 // As below: without an active record there is nothing to discard.
                                 let crate::recovery_store::StoredRecovery::Readable(current) = crate::recovery_store::read_recovery_classified(root, lock.source)? else { return Ok(()); };
                                 if !current.active { return Ok(()); }
@@ -930,9 +941,10 @@ impl PdfService {
                             let root = recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
                             let source = recovery_source_identity(&session.source)?;
                             // Only this tab's own active record is discarded. A missing, unusable or inactive record, or one that
-                            // is not this tab's, is left as it is, so nothing on disk can keep the tab from closing.
+                            // is not this tab's, is left as it is and does not keep the tab from closing. A record that cannot
+                            // be opened, such as one another program holds, does: it may still be active. Discard can be repeated.
                             let current = match recovery_heads.get(&id) {
-                                Some(head) => match crate::recovery_store::read_recovery_classified(root, source)? {
+                                Some(head) => match recovery_sessions.join(root).and_then(|_| crate::recovery_store::read_recovery_classified(root, source))? {
                                     crate::recovery_store::StoredRecovery::Readable(record) if record.active && *head == (source, record.generation) => Some(record),
                                     _ => None,
                                 },
@@ -966,7 +978,7 @@ impl PdfService {
                             let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
                             if !recovery_blocked.contains_key(&id) { return Err("This PDF has no crash-recovery data to set aside.".into()); }
                             // Data this version cannot read may be the live record of a newer app that has this PDF open.
-                            if let Some(root) = recovery_root.as_deref() { if !recovery_claims.claim(root, recovery_source_identity(&session.source)?)? { return Err(crate::recovery_owner::OWNED_ELSEWHERE.into()); } }
+                            if let Some(root) = recovery_root.as_deref() { recovery_sessions.join(root)?; if !recovery_claims.claim(root, recovery_source_identity(&session.source)?)? { return Err(crate::recovery_owner::OWNED_ELSEWHERE.into()); } }
                             let root = recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
                             let source = recovery_source_identity(&session.source)?;
                             // A record that can be read may be the live one of another tab. One that cannot be read protects nobody.
@@ -1154,7 +1166,7 @@ impl PdfService {
                             if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
                             if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             if durable_page.is_some_and(|page|page as usize>=session.plan.len()){return Err("Current page is out of range.".into());}
-                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
+                            ensure_recovery_owner(recovery_root.as_deref(),&mut recovery_sessions,&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let requested_revision = session.revision;
                             let snapshot = session.snapshot();
                             // Undo and redo only return to states that were already kept for recovery, so they need nothing from the
@@ -1178,7 +1190,7 @@ impl PdfService {
                             if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
                             if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             if durable_page.is_some_and(|page|page as usize>=session.plan.len()){return Err("Current page is out of range.".into());}
-                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
+                            ensure_recovery_owner(recovery_root.as_deref(),&mut recovery_sessions,&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let snapshot = session.snapshot();
                             if session.revision != revision { return Err("Document changed. Open the crop tool again.".into()); }
                             let spec = session.plan.get(index as usize).ok_or("Page is out of range")?;
@@ -1206,7 +1218,7 @@ impl PdfService {
                             if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
                             if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             if durable_page.is_some_and(|page|page as usize>=session.plan.len()){return Err("Current page is out of range.".into());}
-                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
+                            ensure_recovery_owner(recovery_root.as_deref(),&mut recovery_sessions,&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let snapshot = session.snapshot();
                             if session.revision != revision { return Err("Document changed. Open the crop tool again.".into()); }
                             let document = documents.get(&id).ok_or("Document is closed")?;
@@ -1237,7 +1249,7 @@ impl PdfService {
                             if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
                             if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             if durable_page.is_some_and(|page|page as usize>=session.plan.len()){return Err("Current page is out of range.".into());}
-                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
+                            ensure_recovery_owner(recovery_root.as_deref(),&mut recovery_sessions,&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let snapshot = session.snapshot();
                             if session.revision != revision { return Err("Document changed. Select pages again.".into()); }
                             let document = documents.get(&id).ok_or("Document is closed")?;
@@ -1329,7 +1341,7 @@ impl PdfService {
                             if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
                             if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             if durable_page.is_some_and(|page|page as usize>=session.plan.len()){return Err("Current page is out of range.".into());}
-                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
+                            ensure_recovery_owner(recovery_root.as_deref(),&mut recovery_sessions,&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let snapshot = session.snapshot();
                             if session.revision != revision { return Err("Document changed. Refresh comments.".into()); }
                             if let Some(reason) = session.comments_reason() { return Err(reason.to_owned()); }
@@ -2219,8 +2231,9 @@ fn read_record_or_notice(root: &std::path::Path, source: crate::recovery_journal
 fn recovery_owned_by_other(heads: &HashMap<u64, (crate::recovery_journal::SourceIdentity, u64)>, locks: &HashMap<u64, RecoveryLock>, discarded: &HashMap<u64, crate::recovery_journal::SourceIdentity>, id: Option<u64>, source: crate::recovery_journal::SourceIdentity) -> bool {
     heads.iter().any(|(owner, (identity, _))| Some(*owner) != id && *identity == source) || locks.iter().any(|(owner, lock)| Some(*owner) != id && lock.source == source) || discarded.iter().any(|(owner, identity)| Some(*owner) != id && *identity == source)
 }
-fn ensure_recovery_owner(root: Option<&std::path::Path>, heads: &HashMap<u64, (crate::recovery_journal::SourceIdentity, u64)>, locks: &HashMap<u64, RecoveryLock>, discarded: &HashMap<u64, crate::recovery_journal::SourceIdentity>, claims: &mut crate::recovery_owner::RecoveryClaims, floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, id: u64, session: &EditSession) -> Result<(), String> {
+fn ensure_recovery_owner(root: Option<&std::path::Path>, sessions: &mut crate::recovery_store::StoreSessions, heads: &HashMap<u64, (crate::recovery_journal::SourceIdentity, u64)>, locks: &HashMap<u64, RecoveryLock>, discarded: &HashMap<u64, crate::recovery_journal::SourceIdentity>, claims: &mut crate::recovery_owner::RecoveryClaims, floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, id: u64, session: &EditSession) -> Result<(), String> {
     if session.owner_unlocked() { return Ok(()); }
+    if let Some(root) = root { sessions.join_soon(root)?; }
     let source = recovery_source_identity(&session.source)?;
     if recovery_owned_by_other(heads, locks, discarded, Some(id), source) { return Err(crate::recovery_owner::EDIT_OWNED_BY_TAB.into()); }
     if let Some(root) = root {
@@ -6251,7 +6264,7 @@ mod tests {
     #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
     fn journal_failure_and_external_source_change_roll_back_exact_session() {
         let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");let source=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();std::fs::write(&source_path,&source).unwrap();
-        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();assert!(call(&service,|reply|Request::DurableEdit(opened.id,PageEdit::Rotate{pages:vec![0],clockwise:true},u32::MAX,reply)).err().unwrap().contains("Current page"));std::fs::write(&source_path,b"changed").unwrap();assert!(call(&service,|reply|Request::Edit(opened.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap().contains("changed outside"));assert!(call(&service,|reply|Request::CheckpointRecovery(recovery.clone(),opened.id,opened.revision,0,reply)).err().unwrap().contains("unsaved"));std::fs::write(&source_path,&source).unwrap();std::fs::rename(&recovery,folder.path().join("recovery-backup")).unwrap();std::fs::write(&recovery,b"not-a-directory").unwrap();assert!(call(&service,|reply|Request::DurableEdit(opened.id,PageEdit::Rotate{pages:vec![0],clockwise:true},0,reply)).is_err());let state=call(&service,|reply|Request::OcrWorkerState(opened.id,reply)).unwrap();assert_eq!(state.revision,0);assert!(!state.dirty&&!state.can_undo&&!state.can_redo);assert_eq!(state.plan[0].turns,0);
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();assert!(call(&service,|reply|Request::DurableEdit(opened.id,PageEdit::Rotate{pages:vec![0],clockwise:true},u32::MAX,reply)).err().unwrap().contains("Current page"));std::fs::write(&source_path,b"changed").unwrap();assert!(call(&service,|reply|Request::Edit(opened.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap().contains("changed outside"));assert!(call(&service,|reply|Request::CheckpointRecovery(recovery.clone(),opened.id,opened.revision,0,reply)).err().unwrap().contains("unsaved"));std::fs::write(&source_path,&source).unwrap();assert!(std::fs::rename(&recovery,folder.path().join("recovery-backup")).is_err(),"the worker keeps its lifetime lock in this folder");let writer=recovery.join(".smacrec-writer.lock");let _=std::fs::remove_file(&writer);std::fs::create_dir(&writer).unwrap();assert!(call(&service,|reply|Request::DurableEdit(opened.id,PageEdit::Rotate{pages:vec![0],clockwise:true},0,reply)).is_err());let state=call(&service,|reply|Request::OcrWorkerState(opened.id,reply)).unwrap();assert_eq!(state.revision,0);assert!(!state.dirty&&!state.can_undo&&!state.can_redo);assert_eq!(state.plan[0].turns,0);
     }
 
     #[test]

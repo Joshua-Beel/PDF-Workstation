@@ -115,6 +115,17 @@ it('says so when a single tab was discarded, could not close and could not be pr
   expect(spoken()).not.toContain(NO_CRASH_RECOVERY);
 });
 
+it.each(['Bookmark', 'Page-label'])('does not mark a tab that has only %s edits when it could not close', async kind => {
+  await mount(opened(first));
+  vi.mocked(closeDocument).mockRejectedValueOnce('PDF worker unavailable');
+  vi.mocked(checkpointRecovery).mockRejectedValueOnce(`${kind} edits are not included in recovery points. Save a copy to keep them.`);
+  await act(async () => labelled('Close a.pdf').props.onClick());
+  await press('Discard and close');
+  expect(checkpointRecovery).toHaveBeenCalledOnce();
+  expect(marked('a.pdf')).toBe(false); expect(banner()).toBe('');
+  expect(JSON.stringify(ui.toJSON())).toContain('PDF worker unavailable');
+});
+
 it('does not touch recovery when the discard itself was refused', async () => {
   await mount(opened(first));
   vi.mocked(discardRecovery).mockRejectedValueOnce('Recovery is unavailable.');
