@@ -121,7 +121,8 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
-- Installing an update is refused, with the reason, whenever closing the window would lose work or stop a job (SM2; source build).
+- Escape now asks before dropping redaction marks; the same key press used to cancel its own question (SM2; source build).
+- Installing an update is refused, with the reason, whenever closing the window would be refused or asked about (SM2; source build).
 - The window stays open, and says why, while any page has unapplied redaction marks (SM2; source build).
 - Redaction: marks work on every page on screen, are never dropped without a question, and a failed save no longer names the folder (SM2; source build).
 - Redaction memory measured: private bytes stay flat over 98 and 1,500 synthetic pages (SM2; release test build, documentation only).

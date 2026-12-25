@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Escape asks before dropping redaction marks (SM2; branch `sm2/redact-pages`; source build). The key press opened the question and the browser then used the same press to cancel it, so nothing seemed to happen and the marks stayed. The press is now used up by opening the question. The test treats an Escape that is not prevented as the browser does, and failed before the fix.
+
 - Installing an update no longer loses work (SM2; branch `sm2/redact-pages`; source build). It restarts the app, but only looked at unsaved edits and the busy state. Redaction marks, unfinished or refused drawings and bookmark or label edits still being sent were lost without a word.
   - Closing the window and installing an update now ask one function (`closeBlocker` in `src/App.tsx`). Software updates shows the reason and does not download. It asks again after the download, before the installer starts; the downloaded update is kept.
   - Seven refusal tests in `App.updates.test.tsx`. The four for marks, drawings and a bookmark edit in flight were run on the old code and failed there. No real update was installed.

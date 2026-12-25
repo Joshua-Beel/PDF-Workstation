@@ -42,17 +42,25 @@ it('sends captured page-point rectangles and retains the draft on picker cancel'
   act(()=>ui.unmount());
 });
 
-const press=(key:string)=>act(()=>keydown!({key,ctrlKey:false,preventDefault:vi.fn(),target:{matches:()=>false}} as unknown as KeyboardEvent));
+/** One key press as a browser handles it: after the listeners, an Escape that nobody prevented cancels the dialog on top, also one these listeners just opened. */
+const press=(ui:ReactTestRenderer,key:string)=>{
+  let prevented=false;
+  act(()=>keydown!({key,ctrlKey:false,preventDefault:()=>{prevented=true;},target:{matches:()=>false}} as unknown as KeyboardEvent));
+  if(key!=='Escape'||prevented)return;
+  const top=ui.root.findAllByType('dialog').at(-1);
+  if(top)act(()=>top.props.onCancel({preventDefault(){}}));
+};
 const click=(ui:ReactTestRenderer,label:string)=>act(()=>ui.root.findByProps({'aria-label':label}).props.onClick());
 const panels=(ui:ReactTestRenderer)=>ui.root.findAllByProps({'aria-label':'Redact a PDF'}).length;
-const leaving:[string,boolean,(ui:ReactTestRenderer)=>void][]=[['Escape',false,()=>press('Escape')],['H',true,()=>press('h')],['Select',false,ui=>click(ui,'Select text on page')],['Pan',true,ui=>click(ui,'Pan document')],['the close button',false,ui=>click(ui,'Close redaction')]];
+const leaving:[string,boolean,(ui:ReactTestRenderer)=>void][]=[['Escape',false,ui=>press(ui,'Escape')],['H',true,ui=>press(ui,'h')],['Select',false,ui=>click(ui,'Select text on page')],['Pan',true,ui=>click(ui,'Pan document')],['the close button',false,ui=>click(ui,'Close redaction')]];
 
 it.each(leaving)('asks before %s throws marked areas away, and leaves at once when there are none',async(_name,pans,leave)=>{
   let ui!:ReactTestRenderer;act(()=>{ui=create(<App/>);});await open(ui);await launch(ui);
   leave(ui);expect(ui.root.findAllByType(ConfirmDialog)).toHaveLength(0);expect(panels(ui)).toBe(0);expect(ui.root.findByType(Viewer).props.hand).toBe(pans);
   await launch(ui);act(()=>namedButton(ui,'Draw valid redaction').props.onClick());act(()=>namedButton(ui,'Draw valid redaction').props.onClick());
   leave(ui);expect(ui.root.findByType(ConfirmDialog).props.message).toContain('The 2 marked areas will be lost.');expect([panels(ui),marksOn(ui,0),ui.root.findByType(Viewer).props.hand]).toEqual([1,2,false]);
-  press('h');act(()=>ui.root.findByType(ConfirmDialog).props.onCancel());expect(ui.root.findAllByType(ConfirmDialog)).toHaveLength(0);expect([panels(ui),marksOn(ui,0)]).toEqual([1,2]);
+  press(ui,'h');act(()=>ui.root.findByType(ConfirmDialog).props.onCancel());expect(ui.root.findAllByType(ConfirmDialog)).toHaveLength(0);expect([panels(ui),marksOn(ui,0)]).toEqual([1,2]);
+  leave(ui);press(ui,'Escape');expect(ui.root.findAllByType(ConfirmDialog)).toHaveLength(0);expect(marksOn(ui,0)).toBe(2);
   leave(ui);act(()=>ui.root.findByType(ConfirmDialog).props.onConfirm());expect(ui.root.findAllByType(ConfirmDialog)).toHaveLength(0);expect(panels(ui)).toBe(0);
   expect(ui.root.findByType(Viewer).props.redactions).toBeNull();expect(ui.root.findByType(Viewer).props.hand).toBe(pans);expect(redactDocument).not.toHaveBeenCalled();act(()=>ui.unmount());
 });
