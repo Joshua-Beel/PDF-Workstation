@@ -295,6 +295,7 @@ impl PdfService {
             let mut recovery_floors = HashMap::<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>::new();
             let mut recovery_locked = HashMap::<u64, RecoveryLock>::new();
             let mut recovery_pages = HashMap::<u64, u32>::new();
+            let mut recovery_claims = crate::recovery_owner::RecoveryClaims::default();
             let mut next_request = 1;
             let mut print_snapshots = HashMap::<u64, (std::rc::Rc<EngineDoc<'_>>, Vec<crate::editor::PageSpec>)>::new();
             let mut next_print = 1;
@@ -305,7 +306,10 @@ impl PdfService {
             #[cfg(test)]
             let mut ocr_work = HashMap::<u64, OcrWork>::new();
             let mut requests = RequestQueue { pending: queue_pending, ..RequestQueue::default() };
-            while let Ok(request) = requests.next(&receiver) {
+            loop {
+                // A claim lasts while a tab here owns the record or has an undecided offer; then another running app may take it.
+                recovery_claims.release_unused(|source| recovery_offers.values().any(|offer| offer.source == *source) || recovery_owned_by_other(&recovery_heads, &recovery_locked, None, *source));
+                let Ok(request) = requests.next(&receiver) else { break };
                 let request = match request {
                     Request::DurableEdit(id,edit,page,reply)=>{recovery_pages.insert(id,page);Request::Edit(id,edit,reply)},
                     Request::DurableEditAt(id,revision,edit,page,reply)=>{if sessions.get(&id).is_some_and(|(session,_)|session.revision!=revision){let _=reply.send(Err(STALE_PAGE_PLAN.into()));continue;}recovery_pages.insert(id,page);Request::Edit(id,edit,reply)},
@@ -732,6 +736,12 @@ impl PdfService {
                             } else { None };
                             sessions.insert(id, (EditSession::opened(bytes, parsed, info.pages.len(), Some(&password)), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
+                            // A record that another tab, or another running app, is still writing is not a crashed edit: it is never offered.
+                            let offered = match (recovery_root.as_deref(), recovery) {
+                                (Some(root), Some(record)) => if recovery_owned_by_other(&recovery_heads, &recovery_locked, Some(id), record.source) { Ok(None) } else { recovery_claims.claim(root, record.source).map(|ours| ours.then_some(record)) },
+                                _ => Ok(None),
+                            };
+                            let recovery = match offered { Ok(recovery) => recovery, Err(error) => { sessions.remove(&id); documents.remove(&id); return Err(error); } };
                             let offer = recovery.as_ref().map(|record| RecoveryOffer { revision: record.revision, current_page: record.current_page });
                             if let Some(record) = recovery { recovery_offers.insert(id, record); }
                             if let Some(kind) = blocked { recovery_blocked.insert(id, kind); }
@@ -796,7 +806,7 @@ impl PdfService {
                             if session.revision != revision { return Err("Document changed. Save recovery again.".into()); }
                             if !session.dirty() { return Err(if session.outline.changed() { "Bookmark edits are not included in recovery points. Save a copy to keep them." } else if session.labels.changed() { "Page-label edits are not included in recovery points. Save a copy to keep them." } else { "Only unsaved edits can be stored for recovery." }.into()); }
                             if current_page as usize >= session.plan.len() { return Err("Current page is out of range.".into()); }
-                            ensure_recovery_owner(Some(&root), &recovery_heads, &mut recovery_floors, id, session)?;
+                            ensure_recovery_owner(Some(&root), &recovery_heads, &mut recovery_claims, &mut recovery_floors, id, session)?;
                             if recovery_checkpoint_current(&root, recovery_heads.get(&id), session, original, current_page)? { return Ok(()); }
                             let record = persist_recovery_state(Some(&root), &mut recovery_floors, session, original, current_page)?.ok_or("Recovery is unavailable.")?;
                             recovery_heads.insert(id, (record.source, record.generation));
@@ -816,7 +826,7 @@ impl PdfService {
                             let Some(record) = crate::recovery_store::read_recovery(&root, source, None, 1)? else { return Ok(None); };
                             if !record.active { return Ok(None); }
                             accept_recovery_record(&mut recovery_floors, &record)?;
-                            if recovery_heads.values().any(|(identity, _)| *identity == source) { return Err("Another open tab already owns recovery for this PDF.".into()); }
+                            if recovery_owned_by_other(&recovery_heads, &recovery_locked, None, source) || !recovery_claims.claim(&root, source)? { return Err("Another open tab already owns recovery for this PDF.".into()); }
                             let bytes = crate::editor::SourceBytes::from(bytes);
                             let parsed = crate::pdf_load::load_for_open(&bytes)?;
                             let document = engine.load_shared(&bytes, None).map_err(|error| format!("Unable to open PDF: {error}"))?;
@@ -845,8 +855,9 @@ impl PdfService {
                             let record = recovery_offers.get(&id).ok_or("Recovery choice is no longer available.")?.clone();
                             let (session, original) = sessions.get_mut(&id).ok_or("Document is closed")?;
                             if session.revision != revision || revision != 0 { return Err("Document changed. Reopen it to choose recovery.".into()); }
-                            if recovery_heads.iter().any(|(owner,(source,_))| *owner!=id && *source==record.source) { return Err("Another open tab already owns recovery for this PDF.".into()); }
-                            let root=recovery_root.as_deref().ok_or("Recovery is unavailable.")?;let current=crate::recovery_store::read_recovery(root,record.source,None,0)?.ok_or("Recovery choice is no longer available.")?;
+                            let root=recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
+                            if recovery_owned_by_other(&recovery_heads, &recovery_locked, Some(id), record.source) || !recovery_claims.claim(root, record.source)? { return Err("Another open tab already owns recovery for this PDF.".into()); }
+                            let current=crate::recovery_store::read_recovery(root,record.source,None,0)?.ok_or("Recovery choice is no longer available.")?;
                             if current!=record || !current.active { return Err("Recovery choice is stale. Reopen the PDF.".into()); }
                             let snapshot = session.snapshot();
                             if let Err(error) = restore_recovery_session(session, &record).and_then(|_| session.export(None).map(|_| ())) {
@@ -867,6 +878,7 @@ impl PdfService {
                             let (session, original) = sessions.get(&id).ok_or("Document is closed")?;
                             if session.revision != revision || revision != 0 { return Err("Document changed. Reopen it to choose recovery.".into()); }
                             let root = recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
+                            if recovery_owned_by_other(&recovery_heads, &recovery_locked, Some(id), record.source) || !recovery_claims.claim(root, record.source)? { return Err("Another open tab already owns recovery for this PDF.".into()); }
                             let current=crate::recovery_store::read_recovery(root,record.source,None,0)?.ok_or("Recovery choice is no longer available.")?;
                             if current!=record || !current.active { return Err("Recovery choice is stale. Reopen the PDF.".into()); }
                             let tombstone = crate::recovery_journal::RecoveryRecord { active: false, generation: record.generation.checked_add(1).ok_or("Recovery generation is exhausted.")?, revision: record.revision, current_page: 0, source_pages: record.source_pages, source: record.source, edit_state: crate::recovery_journal::RecoveryEditState { pages: Vec::new() } };
@@ -930,6 +942,8 @@ impl PdfService {
                         let result = (|| {
                             let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
                             if !recovery_blocked.contains_key(&id) { return Err("This PDF has no crash-recovery data to set aside.".into()); }
+                            // Data this version cannot read may be the live record of a newer app that has this PDF open.
+                            if let Some(root) = recovery_root.as_deref() { if !recovery_claims.claim(root, recovery_source_identity(&session.source)?)? { return Err("Another open tab already owns recovery for this PDF.".into()); } }
                             let root = recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
                             let source = recovery_source_identity(&session.source)?;
                             crate::recovery_store::set_aside_unreadable(root, source)?;
@@ -1097,7 +1111,7 @@ impl PdfService {
                             if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
                             if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             if durable_page.is_some_and(|page|page as usize>=session.plan.len()){return Err("Current page is out of range.".into());}
-                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&mut recovery_floors,id,session)?;
+                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let requested_revision = session.revision;
                             let snapshot = session.snapshot();
                             session.apply(edit)?;
@@ -1118,7 +1132,7 @@ impl PdfService {
                             if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
                             if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             if durable_page.is_some_and(|page|page as usize>=session.plan.len()){return Err("Current page is out of range.".into());}
-                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&mut recovery_floors,id,session)?;
+                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let snapshot = session.snapshot();
                             if session.revision != revision { return Err("Document changed. Open the crop tool again.".into()); }
                             let spec = session.plan.get(index as usize).ok_or("Page is out of range")?;
@@ -1146,7 +1160,7 @@ impl PdfService {
                             if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
                             if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             if durable_page.is_some_and(|page|page as usize>=session.plan.len()){return Err("Current page is out of range.".into());}
-                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&mut recovery_floors,id,session)?;
+                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let snapshot = session.snapshot();
                             if session.revision != revision { return Err("Document changed. Open the crop tool again.".into()); }
                             let document = documents.get(&id).ok_or("Document is closed")?;
@@ -1177,7 +1191,7 @@ impl PdfService {
                             if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
                             if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             if durable_page.is_some_and(|page|page as usize>=session.plan.len()){return Err("Current page is out of range.".into());}
-                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&mut recovery_floors,id,session)?;
+                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let snapshot = session.snapshot();
                             if session.revision != revision { return Err("Document changed. Select pages again.".into()); }
                             let document = documents.get(&id).ok_or("Document is closed")?;
@@ -1264,7 +1278,7 @@ impl PdfService {
                             if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
                             if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             if durable_page.is_some_and(|page|page as usize>=session.plan.len()){return Err("Current page is out of range.".into());}
-                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&mut recovery_floors,id,session)?;
+                            ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let snapshot = session.snapshot();
                             if session.revision != revision { return Err("Document changed. Refresh comments.".into()); }
                             if let Some(reason) = session.comments_reason() { return Err(reason.to_owned()); }
@@ -2137,11 +2151,17 @@ fn read_record_or_notice(root: &std::path::Path, source: crate::recovery_journal
         crate::recovery_store::StoredRecovery::Unreadable(kind) => Err(crate::recovery_store::unreadable_notice(kind).into()),
     }
 }
-fn ensure_recovery_owner(root: Option<&std::path::Path>, heads: &HashMap<u64, (crate::recovery_journal::SourceIdentity, u64)>, floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, id: u64, session: &EditSession) -> Result<(), String> {
+/// Whether a tab of this app other than `id` owns the recovery record of `source`: it has journaled unsaved edits, or
+/// it is locked because its last journal write could not be confirmed.
+fn recovery_owned_by_other(heads: &HashMap<u64, (crate::recovery_journal::SourceIdentity, u64)>, locks: &HashMap<u64, RecoveryLock>, id: Option<u64>, source: crate::recovery_journal::SourceIdentity) -> bool {
+    heads.iter().any(|(owner, (identity, _))| Some(*owner) != id && *identity == source) || locks.iter().any(|(owner, lock)| Some(*owner) != id && lock.source == source)
+}
+fn ensure_recovery_owner(root: Option<&std::path::Path>, heads: &HashMap<u64, (crate::recovery_journal::SourceIdentity, u64)>, claims: &mut crate::recovery_owner::RecoveryClaims, floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, id: u64, session: &EditSession) -> Result<(), String> {
     if session.owner_unlocked() { return Ok(()); }
     let source = recovery_source_identity(&session.source)?;
     if heads.iter().any(|(owner, (identity, _))| *owner != id && *identity == source) { return Err("Another open tab owns recovery for this PDF. Close or resolve it before editing this tab.".into()); }
     if let Some(root) = root {
+        if !claims.claim(root, source)? { return Err("Another open tab owns recovery for this PDF. Close or resolve it before editing this tab.".into()); }
         if let Some(record) = read_record_or_notice(root, source)? {
             accept_recovery_record(floors, &record)?;
             if record.active && heads.get(&id) != Some(&(source, record.generation)) { return Err("Recovery edits already exist for this PDF. Reopen it and choose which version to keep before editing.".into()); }
@@ -2413,6 +2433,9 @@ mod page_label_edit_service_tests;
 #[cfg(test)]
 #[path = "structural_refs_tests.rs"]
 mod structural_refs_tests;
+#[cfg(test)]
+#[path = "recovery_tab_tests.rs"]
+mod recovery_tab_tests;
 
 #[cfg(test)]
 mod tests {

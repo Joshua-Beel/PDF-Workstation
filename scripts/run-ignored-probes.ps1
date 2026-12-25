@@ -22,6 +22,8 @@ $probes = @(
   'service::tests::a_saved_drawing_reopens_as_the_apps_own_and_can_be_deleted',
   'service::tests::recovery_checkpoint_ack_is_durable_and_explicit_restore_replays_exact_state',
   'service::recovery_restart_tests::restart_recovery_survives_fresh_workers',
+  'service::recovery_tab_tests::a_second_tab_is_never_offered_the_live_record_of_the_first',
+  'service::recovery_tab_tests::a_record_another_app_owns_is_not_offered_replaced_or_set_aside',
   'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations'
 )
 

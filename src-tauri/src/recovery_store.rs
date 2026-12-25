@@ -124,7 +124,7 @@ fn plain_file_len(path: &Path) -> Option<u64> {
     (metadata.is_file() && metadata.file_attributes() & REPARSE_POINT == 0).then(|| metadata.len())
 }
 
-fn ensure_plain_directory(root: &Path) -> Result<(), String> {
+pub(crate) fn ensure_plain_directory(root: &Path) -> Result<(), String> {
     if !root.is_absolute() {
         return Err("Recovery directory is unsafe.".into());
     }

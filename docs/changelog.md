@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Crash-recovery data has one owner at a time (SM5; branch `sm5/tab-recovery`; source build).
+  - Opening a PDF that another tab is editing no longer offers that tab's edits as recovered ones. Open original, Keep, Restore and Set aside refuse while another tab owns the data, as editing already did, and with the same messages.
+  - The rule now also holds between running copies of the app that share a recovery folder. The new `src-tauri/src/recovery_owner.rs` takes a Windows byte-range lock on `.smacrec-owners.lock` in that folder, one byte per source PDF. The file stays empty. Windows drops the lock when a process ends for any reason, so edits left by a crash are still offered.
+  - A copy holds the lock while one of its tabs has recovery-protected edits or an undecided offer. Versions before this one do not take the lock.
+  - Tests: two service probes, run alone (both added to `scripts/run-ignored-probes.ps1`), and unit tests for the lock, one of them with a second process.
+
 - Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
   - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.
   - The text is the copyright line of each of the 14 AFM files, Adobe's paragraph unchanged, and a line saying only extracted advance widths are included. It was copied from Apache PDFBox's copy of the AFM set and `MustRead.html`; the paragraph matches PDFBox's `LICENSE.txt` and SPDX `APAFML`.

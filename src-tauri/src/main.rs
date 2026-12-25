@@ -49,6 +49,7 @@ mod page_image;
 mod recovery_journal;
 mod recovery_store;
 mod recovery_commands;
+mod recovery_owner;
 mod sanitization;
 mod raster_redaction;
 #[cfg(windows)]
