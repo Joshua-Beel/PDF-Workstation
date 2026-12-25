@@ -127,6 +127,11 @@ jobs:
             throw 'The release installer proof did not package the publisher-signed OCR engine, model, and license texts.'
           }
           Write-Output ('RELEASE_OCR_PROOF identity={0} setupManifestSha256={1} installerBytes={2} installerSha256={3}' -f $receipt.ocr.identity, $receipt.ocr.setupManifestSha256, $receipt.installer.bytes, $receipt.installer.sha256)
+      - name: Refuse debug-only setting names in the release executable
+        shell: pwsh
+        run: |
+          $receipt = Get-Content -LiteralPath (Join-Path $env:RELEASE_PROOF_ROOT 'installer-verification.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+          ./scripts/assert-release-exe-clean.ps1 -Path (Join-Path $env:RELEASE_PROOF_ROOT $receipt.application.path)
       - name: Verify exact release asset inventory
         shell: pwsh
         run: |

@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Release executable check (SM6, SM5 Open 19; branch `sm6/followups-1225`).
+  - New `scripts/assert-release-exe-clean.ps1` fails if an executable contains `PDF_WORKSTATION_TEST_DATA_DIR` or `PDF_WORKSTATION_PDF_ENGINE_HELPER` (ASCII or UTF-16), or is missing or not an executable.
+  - `release.yml` runs it on the application extracted from the installer, after the build and before any upload. `ci.yml` has no release-profile build, so it is unchanged.
+  - Contract tests in `scripts/release-workflow.test.ts`.
+  - Tried locally: a source release build passes and a source debug build is refused. The workflow step has not run hosted.
+
 - Docs: "(source build)" labels re-checked against the 0.3.1 evidence (SM6 Open 40; branch `sm6/followups-1225`). No code changes; nothing was run.
   - Relabelled "in 0.3.1" in README and `docs/features.md`: passwords, on-page text selection, search (signed reading-tools check); Split, Crop, Reset crop, Insert, Replace, Combine, one-image PDF creation and page export (expanded page tools checks, export as PNG at 150 DPI only); preferences and recent files (persistence check); printing (print-dialog check). The checks are listed in `docs/releases.md` § 0.3.1 (published).
   - Kept "source build" where no installed check was found: restoring a tab's last page, drop to open, Pages sidebar, page labels, bookmarks, document properties, page text, Move to page, multi-image PDF, strict image replacement, raster redaction and the 32 MiB undo limit.

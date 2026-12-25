@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { scratchFolder } from './test-scratch';
 
 const workflow = readFileSync('.github/workflows/release.yml', 'utf8').replace(/\r\n/g, '\n');
 const versionValidator = readFileSync('scripts/assert-release-version.ps1', 'utf8');
@@ -223,4 +224,45 @@ describe('release workflow contract', () => {
     expect(workflow.indexOf('Verify the release OCR installer proof')).toBeLessThan(workflow.indexOf('Verify exact release asset inventory'));
     expect([...workflow.matchAll(/secrets\.([A-Z_]+)/g)].map(match => match[1]).filter((name, index, all) => all.indexOf(name) === index).sort()).toEqual(['AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_SIGNING_ACCOUNT', 'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_PROFILE', 'AZURE_TENANT_ID', 'TAURI_SIGNING_PRIVATE_KEY']);
   });
+
+  it('checks the packaged executable for debug-only setting names after the build and before any upload', () => {
+    const steps = workflow.split(/\n      - /).filter(text => text.includes('assert-release-exe-clean.ps1'));
+    expect(steps).toHaveLength(1);
+    const [step] = steps;
+    expect(step).toContain('./scripts/assert-release-exe-clean.ps1 -Path (Join-Path $env:RELEASE_PROOF_ROOT $receipt.application.path)');
+    expect(step).not.toMatch(/continue-on-error|^\s+if:|secrets\./m);
+    const at = workflow.indexOf('assert-release-exe-clean.ps1');
+    expect(at).toBeGreaterThan(workflow.indexOf('./scripts/build-installer.ps1 -AzureSigning'));
+    expect(at).toBeLessThan(workflow.indexOf('actions/upload-artifact@'));
+    expect(readFileSync('scripts/build-installer.ps1', 'utf8')).toContain('application = @{ path = $packagedApplication.Substring($resolvedOutput.Length + 1)');
+  });
+
+  it('fails the executable check on either name, in either encoding, and on a missing or non-executable file', () => {
+    const script = readFileSync('scripts/assert-release-exe-clean.ps1', 'utf8');
+    const markers = ['src-tauri/src/data_dirs.rs', 'src-tauri/src/pdf_helper/mod.rs']
+      .map(path => readFileSync(path, 'utf8').match(/const (?:TEST_DATA_DIR|HELPER_SETTING)_VARIABLE: &str = "([A-Z_]+)";/)![1]);
+    expect(markers).toEqual(['PDF_WORKSTATION_TEST_DATA_DIR', 'PDF_WORKSTATION_PDF_ENGINE_HELPER']);
+    for (const marker of markers) expect(script).toContain(`'${marker}'`);
+    const root = scratchFolder('pdf-workstation-release-exe-');
+    const run = (name: string, content?: Buffer) => {
+      const path = join(root, name);
+      if (content) writeFileSync(path, content);
+      return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/assert-release-exe-clean.ps1', '-Path', path], { encoding: 'utf8', timeout: 30_000 });
+    };
+    const exe = (...parts: Buffer[]) => Buffer.concat([Buffer.from('MZ'), Buffer.from([0, 255, 128]), ...parts, Buffer.from([0, 200])]);
+    try {
+      const clean = run('clean.exe', exe(Buffer.from('PDF_WORKSTATION_OCR_SETUP_ROOT')));
+      expect(clean.status, clean.stderr).toBe(0);
+      expect(clean.stdout).toContain('RELEASE_EXE_CLEAN');
+      for (const marker of markers) {
+        for (const encoding of ['ascii', 'utf16le'] as const) {
+          expect(run(`${marker}-${encoding}.exe`, exe(Buffer.from(marker, encoding))).status, `${marker} ${encoding}`).not.toBe(0);
+        }
+      }
+      expect(run('text.exe', Buffer.from('not an executable')).status).not.toBe(0);
+      expect(run('missing.exe').status).not.toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
 });

@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Release build: `release.yml` now fails if the packaged executable contains either debug-only setting name; not yet run hosted (SM6).
 - Docs: features that an installed check exercised on 0.3.1 or its signed rehearsal build are now marked "in 0.3.1" instead of "source build" (SM6).
 - Test only: every ignored Rust test must now be classified, the bare-`tar` check reads every script and call form, and new test scratch stays off C: (SM6).
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
