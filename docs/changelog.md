@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Large-document OCR: the Pause button shows that it was clicked (SM4; branch `sm4/timing-followups`; source build).
+  - Pause returns only after the finished pages are saved, which a slow or busy disk can stretch to many seconds; the panel showed no change in that time. The button is now disabled and reads "Pausing…" until the job has stopped, and returns to "Pause" if the request fails.
+  - The pause itself is no faster. `LargeOcrPanel.test.tsx`: 14 passed; `tsc --noEmit` clean. Not clicked in a running app.
+
 - OCR wording now matches what shipped in 0.3.1 (SM4; branch `sm4/timing-followups`; docs only: `README.md`, `docs/features.md`, `docs/ocr-feasibility.md`).
   - Stated as a 0.3.1 limitation: its searchable copy can refuse real scans. This rests on the existing source measurement with the same engine arguments and parser (seven of ten real scanned pages refused); `searchable_ocr.rs` is unchanged between `v0.3.1` and the commit measured. The installed app was not tried.
   - Preprocessing, automatic page layout, the looser parser, word separators, the counted-character reopen check and large-document OCR are marked as source only.

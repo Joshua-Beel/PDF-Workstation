@@ -119,6 +119,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Large-document OCR: Pause now shows "Pausing…" until the job has stopped, which can take many seconds on a slow disk (SM4; source build).
 - OCR docs match 0.3.1 and mark what is only in source, including that 0.3.1's searchable copy can refuse real scans (SM4; docs only).
 - OCR tests (SM4, test code only): the pause test's waits report instead of hanging, the stop wait and engine timeout are pinned, and fake-engine tests no longer depend on 30 s.
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
