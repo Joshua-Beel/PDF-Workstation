@@ -1,4 +1,4 @@
-//! FreeText (SM3 P2-8 commit 1, groundwork; not wired to editing, the editing plan or the recovery journal): the
+//! FreeText (SM3 P2-8; `annotation_freetext_plan` wires it into the editing plan and recovery): the
 //! model of a text box, its limits, the strict `/DA` parser and builder, and the appearance generator, built to
 //! SM7's ruling `sm7-ruling-annot-p2-8-freetext` (2026-12-05). Latin text in the 12 Latin standard fonts only;
 //! everything that needs another script or an embedded font is held on Joshua's Q4.
@@ -17,7 +17,6 @@
 //! - J3: when the clip cuts any ink, the generator reports overflow so the caller can warn. The box is never resized
 //!   and the text never shrunk. The ink is Adobe's, not the viewer's: a substitute font can pass it slightly (1.27
 //!   points at most in the PDFium tests), so a box that only just fits can lose a sliver unreported.
-#![allow(dead_code, reason = "groundwork: wired to FreeText editing in a later P2-8 slice")]
 use crate::annotation_font_metrics::{standard_metrics, FontMetrics};
 use crate::editor::CropBox;
 use lopdf::{dictionary, Dictionary, Object};

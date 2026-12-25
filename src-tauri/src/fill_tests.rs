@@ -16,7 +16,7 @@ fn bytes(document: &mut Document) -> Vec<u8> { let mut bytes = Vec::new(); docum
 fn tick() -> FillKind { FillKind::Mark { mark: Mark::Tick, width: 2.0 } }
 fn typed(text: &str) -> FillKind { FillKind::Text(FillText { text: text.into(), size: 12.0 }) }
 fn item(kind: FillKind) -> FillItem { FillItem { id: crate::comments::new_id().unwrap(), rect: BOX, turns: 0, colour: BLACK, kind } }
-fn spec(source: usize, fills: Vec<FillItem>) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills } }
+fn spec(source: usize, fills: Vec<FillItem>) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills } }
 fn check(fills: Vec<FillItem>) -> Result<(), String> { fill_items::validate_plan(&[spec(0, fills)]) }
 
 /// Bytes that compression cannot shorten, the same every time.

@@ -26,7 +26,6 @@
 //! - The writer emits constants and typed values only, never anything copied from an old `/RC` or `/DS`, and no
 //!   `xfa:APIVersion`. It refuses, rather than truncates, past the limits above, and its output must parse back and
 //!   pass the gate again before it is returned. How Acrobat reads the written `/RC` is unverified.
-#![allow(dead_code, reason = "groundwork: narrowed to each item when P2-8 is wired (SM7 P3-1 on e01c686)")]
 use crate::annotation_freetext::{winansi, Align, DefaultAppearance, StandardFont};
 
 pub const MAX_RC_BYTES: usize = 8_192;
@@ -44,7 +43,9 @@ pub const MAX_RC_ENTITY: usize = 10;
 pub const MAX_RC_PARAGRAPHS: usize = 256;
 pub const MAX_RC_FAMILY_NAMES: usize = 8;
 /// The linear bound every pass is held to: `steps <= STEP_FACTOR * input bytes + STEP_SLACK`.
+#[allow(dead_code, reason = "used by the tests and by a fuzz target")]
 pub const STEP_FACTOR: usize = 4;
+#[allow(dead_code, reason = "used by the tests and by a fuzz target")]
 pub const STEP_SLACK: usize = 64;
 
 const XHTML: &str = "http://www.w3.org/1999/xhtml";
@@ -79,6 +80,7 @@ pub(crate) struct RichText { pub paragraphs: Vec<RichParagraph> }
 
 /// Why an `/RC` was refused. Fixed names only, so a census bucket or a message can never carry PDF text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "`Stream` is never returned: the strict read refuses a stream `/RC` before it is parsed")]
 pub(crate) enum RcRefusal { Stream, Encoding, TooLong, TooDeep, TooManyRuns, TooManyElements, TooManyParagraphs, Doctype, ProcessingInstruction, Comment, Cdata, Entity, Element, Attribute, Property, Value, Text, Malformed, NotUniform }
 
 impl RcRefusal {
@@ -585,6 +587,7 @@ pub(crate) fn write_rich_text(text: &str, da: &DefaultAppearance, q: Align) -> R
 
 /// One fuzz input: the bytes as an `/RC` string, through decode, parse, gate and writer, checking the properties of
 /// SM7's 3b ruling. Panics on a broken property; shaped so a cargo-fuzz target is a 3-line wrapper.
+#[allow(dead_code, reason = "used by the tests and by a fuzz target")]
 pub(crate) fn fuzz_one(bytes: &[u8]) {
     let Ok(text) = rc_text_string(bytes) else {
         assert!(bytes.len() <= MAX_RC_BYTES || rc_text_string(bytes) == Err(RcRefusal::TooLong), "over 8 KiB must refuse as too long");
@@ -616,6 +619,7 @@ pub(crate) fn fuzz_one(bytes: &[u8]) {
 
 /// The writer's properties for one text and appearance: either a refusal, or ASCII output within the limits that
 /// parses back to the canonical typed form, passes the gate, and writes itself again unchanged.
+#[allow(dead_code, reason = "used by the tests and by a fuzz target")]
 pub(crate) fn fuzz_writer(text: &str, da: &DefaultAppearance, q: Align) {
     let Ok((out, steps)) = write_rich_text_counted(text, da, q) else { return };
     assert!(out.is_ascii() && out.len() <= MAX_RC_BYTES);

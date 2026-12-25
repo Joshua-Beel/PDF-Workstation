@@ -8,8 +8,9 @@ use std::marker::PhantomData;
 pub(crate) const MAGIC: &[u8; 8] = b"SMACREC\0";
 /// The newest record version this build reads. A record is written at the lowest version that can hold its
 /// content (`record_version`): 2 for plain page edits and numbered notes, 3 when an annotation carries dates or a
-/// UUID ID or a page names deleted annotations, 4 when a page holds an app drawing, an app shape or a patch to another app's object.
-const VERSION: u16 = 4;
+/// UUID ID or a page names deleted annotations, 4 when a page holds an app drawing, an app shape or a patch to another app's object, 5 when a page
+/// holds an app text box or a patch to another app's text box (SM7 W14 to W16). Versions follow merge order with no gap.
+const VERSION: u16 = 5;
 /// The newest record version this build reads; a record stamped higher was written by a newer build.
 pub const NEWEST_VERSION: u16 = VERSION;
 /// The fixed header every version shares: magic, version, generation, revision, page, page count, source, length.
@@ -17,20 +18,26 @@ pub const HEADER_BYTES: usize = 78;
 const DIGEST_BYTES: usize = 32;
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PAGES: usize = 65_536;
-const MAX_TEXT_BYTES: usize = 8 * 1024;
-const MAX_TOTAL_TEXT_BYTES: usize = 1024 * 1024;
+pub const MAX_TEXT_BYTES: usize = 8 * 1024;
+pub const MAX_TOTAL_TEXT_BYTES: usize = 1024 * 1024;
+/// The most characters in one text box, and the most text redrawn from other apps' text boxes in one record (SM7 W7, W17).
+pub const MAX_BOX_CHARS: usize = 4_096;
+pub const MAX_REDRAWN_TEXT_BYTES: usize = 1024 * 1024;
+pub const MIN_TEXT_SIZE: f32 = 4.0;
+pub const MAX_TEXT_SIZE: f32 = 144.0;
 const MAX_QUADS: usize = 256;
 const MAX_TOTAL_QUADS: usize = 4_096;
 
 /// The journal's share of the editing budget (SM7 J1). These restate the model's limits, because this file is
 /// also compiled alone by `tests/recovery_journal.rs`; `recovery_commands` tests assert they equal the model's.
-/// App objects: notes, highlights, drawings and shapes together.
+/// App objects: notes, highlights, drawings, shapes and text boxes together.
 pub const MAX_APP_OBJECTS: usize = 1_000;
 pub const MAX_DRAWING_STROKES: usize = 1_024;
 pub const MAX_DRAWING_POINTS: usize = 131_072;
 pub const MAX_SHAPE_VERTICES: usize = 4_096;
 /// Drawing points plus shape vertices in one record: 2 M points is about 21.3 MiB of base64, inside the 32 MiB frame.
 pub const MAX_RECORD_POINTS: usize = 2_097_152;
+/// Patches to other apps' objects, text box patches included.
 pub const MAX_PATCHES: usize = 4_096;
 pub const MAX_DASH_ENTRIES: usize = 8;
 pub const MAX_DASH_VALUE: f32 = 1_000.0;
@@ -40,6 +47,7 @@ pub const MAX_MOVE: f32 = 2.0e7;
 pub const MAX_WIDTH: f32 = 100.0;
 pub const MIN_DRAWING_WIDTH: f32 = 0.1;
 const MAX_COLOUR_COMPONENTS: usize = 4;
+const MAX_TEXT_COLOUR_COMPONENTS: usize = 3;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SourceIdentity { pub bytes: u64, pub sha256: [u8; 32] }
@@ -161,6 +169,31 @@ fn patches_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Recover
 fn strokes_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<StrokePoints>, D::Error> { bounded(deserializer, MAX_DRAWING_STROKES) }
 fn colour_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f32>, D::Error> { bounded(deserializer, MAX_COLOUR_COMPONENTS) }
 fn colour_option<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<f32>>, D::Error> { bounded_option(deserializer, MAX_COLOUR_COMPONENTS) }
+fn text_boxes_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryTextBox>, D::Error> { bounded(deserializer, MAX_APP_OBJECTS) }
+fn text_patches_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<RecoveryTextPatch>, D::Error> { bounded(deserializer, MAX_PATCHES) }
+fn text_colour_seq<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f32>, D::Error> { bounded(deserializer, MAX_TEXT_COLOUR_COMPONENTS) }
+fn text_colour_option<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<f32>>, D::Error> { bounded_option(deserializer, MAX_TEXT_COLOUR_COMPONENTS) }
+/// Text box text, refused past 8 KiB or 4,096 characters before it is copied out of the frame (SM7 W17).
+fn box_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    struct TextVisitor;
+    impl Visitor<'_> for TextVisitor {
+        type Value = String;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result { formatter.write_str("text of at most 4,096 characters") }
+        fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<String, E> { if valid_box_text(text) { Ok(text.to_owned()) } else { Err(E::custom("text is too long or holds a control character")) } }
+    }
+    deserializer.deserialize_str(TextVisitor)
+}
+fn box_text_option<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    struct OptionVisitor;
+    impl<'de> Visitor<'de> for OptionVisitor {
+        type Value = Option<String>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result { formatter.write_str("null or text of at most 4,096 characters") }
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
+        fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> { box_text(deserializer).map(Some) }
+    }
+    deserializer.deserialize_option(OptionVisitor)
+}
 fn dash_option<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Vec<f32>>, D::Error> { bounded_option(deserializer, MAX_DASH_ENTRIES) }
 
 /// An app drawing (Ink, SM3 P2-7b). `/Rect` is not stored: restore derives it from the strokes and width.
@@ -235,6 +268,83 @@ pub struct RecoveryPatch {
     pub modified: String,
 }
 
+/// The 12 Latin standard fonts a text box can use, spelled as in the PDF.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum RecoveryFont {
+    Helvetica,
+    #[serde(rename = "Helvetica-Bold")] HelveticaBold,
+    #[serde(rename = "Helvetica-Oblique")] HelveticaOblique,
+    #[serde(rename = "Helvetica-BoldOblique")] HelveticaBoldOblique,
+    #[serde(rename = "Times-Roman")] TimesRoman,
+    #[serde(rename = "Times-Bold")] TimesBold,
+    #[serde(rename = "Times-Italic")] TimesItalic,
+    #[serde(rename = "Times-BoldItalic")] TimesBoldItalic,
+    Courier,
+    #[serde(rename = "Courier-Bold")] CourierBold,
+    #[serde(rename = "Courier-Oblique")] CourierOblique,
+    #[serde(rename = "Courier-BoldOblique")] CourierBoldOblique,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecoveryAlign { Left, Centre, Right }
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum RecoveryRotation {
+    #[serde(rename = "0")] R0,
+    #[serde(rename = "90")] R90,
+    #[serde(rename = "180")] R180,
+    #[serde(rename = "270")] R270,
+}
+
+/// An app text box (FreeText, SM3 P2-8). `fill` is `/C`, empty for none; it never has a border (SM7 W11).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryTextBox {
+    pub id: String,
+    pub rect: RecoveryRect,
+    #[serde(deserialize_with = "box_text")]
+    pub text: String,
+    pub font: RecoveryFont,
+    pub size: f32,
+    #[serde(deserialize_with = "text_colour_seq")]
+    pub text_colour: Vec<f32>,
+    #[serde(deserialize_with = "text_colour_seq")]
+    pub fill: Vec<f32>,
+    pub opacity: f32,
+    pub align: RecoveryAlign,
+    pub rotation: RecoveryRotation,
+    pub created: String,
+    pub modified: String,
+}
+
+/// The source text a redraw starts from (SM7 W5): its length in UTF-8 bytes, which W7 counts, and its SHA-256 as 64
+/// lowercase hex digits. The text itself is never stored for a box whose text did not change.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverySourceText { pub bytes: u32, pub sha256: String }
+
+/// The net change to another app's text box, keyed by its object id in the source bytes. `before` is the source
+/// `/Rect`, compared by f32 bits at restore. `source_text` is present exactly when a colour or the text changes.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryTextPatch {
+    pub number: u32,
+    pub generation: u16,
+    pub before: RecoveryRect,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_text: Option<RecoverySourceText>,
+    pub dx: f32,
+    pub dy: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "text_colour_option")]
+    pub fill: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "text_colour_option")]
+    pub text_colour: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "box_text_option")]
+    pub text: Option<String>,
+    pub modified: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryPage {
@@ -255,10 +365,17 @@ pub struct RecoveryPage {
     pub shapes: Vec<RecoveryShape>,
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "patches_seq")]
     pub patches: Vec<RecoveryPatch>,
+    /// Version 5 lists, omitted when empty so earlier records stay byte-identical (SM7 W16).
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "text_boxes_seq")]
+    pub text_boxes: Vec<RecoveryTextBox>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "text_patches_seq")]
+    pub text_patches: Vec<RecoveryTextPatch>,
 }
 
 impl RecoveryPage {
-    /// True when the page holds content that only a version 4 record can carry.
+    /// True when the page holds content that only a version 5 record can carry.
+    pub fn has_v5_content(&self) -> bool { !self.text_boxes.is_empty() || !self.text_patches.is_empty() }
+    /// True when the page holds content that needs at least a version 4 record.
     pub fn has_v4_content(&self) -> bool { !self.drawings.is_empty() || !self.shapes.is_empty() || !self.patches.is_empty() }
 }
 
@@ -294,11 +411,13 @@ pub fn valid_annotation_date(value: &str) -> bool {
     (1..=9999).contains(&year) && (1..=days).contains(&day) && field(8..10) <= 23 && field(10..12) <= 59 && field(12..14) <= 59
 }
 
-/// The lowest version that can hold `state`: 4 when any page holds a drawing, shape or patch; 3 when any
+/// The lowest version that can hold `state`: 5 when any page holds a text box or a text box patch, whatever else it
+/// holds; 4 when any page holds a drawing, shape or patch; 3 when any
 /// annotation carries dates or a UUID ID (0.3.x reads only numbered IDs, SM7 M-1 on 684b33e) or a page names
 /// deleted annotations, so 0.3.x refuses the record instead of losing that; 2 otherwise, which
 /// is byte-identical to what 0.3.x writes.
 fn record_version(state: &RecoveryEditState) -> u16 {
+    if state.pages.iter().any(RecoveryPage::has_v5_content) { return 5; }
     if state.pages.iter().any(RecoveryPage::has_v4_content) { return 4; }
     if state.pages.iter().any(|page| !page.deleted.is_empty()) { return 3; }
     if state.pages.iter().flat_map(|page| &page.annotations).any(|annotation| annotation.created.is_some() || annotation.modified.is_some() || annotation_uuid(&annotation.id)) { 3 } else { 2 }
@@ -323,6 +442,14 @@ fn valid_crop(rect: RecoveryRect) -> bool {
 
 /// 0 (none), 1 (gray), 3 (RGB) or 4 (CMYK) components, each 0 to 1.
 fn valid_colour(colour: &[f32]) -> bool { matches!(colour.len(), 0 | 1 | 3 | 4) && colour.iter().all(|value| (0.0..=1.0).contains(value)) }
+
+/// 0 (none), 1 (gray) or 3 (RGB) components, each 0 to 1: a text box never holds CMYK.
+fn valid_text_colour(colour: &[f32]) -> bool { colour.len() <= MAX_TEXT_COLOUR_COMPONENTS && valid_colour(colour) }
+
+/// Text a text box can hold: at most 8 KiB and 4,096 characters, with no control character except the line break.
+fn valid_box_text(text: &str) -> bool {
+    text.len() <= MAX_TEXT_BYTES && text.chars().count() <= MAX_BOX_CHARS && !text.chars().any(|character| character.is_control() && character != '\n')
+}
 
 fn valid_width(width: f32) -> bool { width.is_finite() && (0.0..=MAX_WIDTH).contains(&width) }
 
@@ -411,6 +538,31 @@ fn validate_patch(patch: &RecoveryPatch) -> Result<(), String> {
     Ok(())
 }
 
+/// An app text box: a UUID, both dates, a bounded rectangle, text that is not blank, a size of 4 to 144, a gray or RGB
+/// text colour, an optional gray or RGB fill and an opacity above 0. The model checks the encoding, the lines and the
+/// layout again at restore.
+fn validate_text_box(text_box: &RecoveryTextBox) -> Result<(), String> {
+    let valid = annotation_uuid(&text_box.id) && valid_annotation_date(&text_box.created) && valid_annotation_date(&text_box.modified) && bounded_rect(text_box.rect)
+        && valid_box_text(&text_box.text) && !text_box.text.trim().is_empty() && (MIN_TEXT_SIZE..=MAX_TEXT_SIZE).contains(&text_box.size)
+        && !text_box.text_colour.is_empty() && valid_text_colour(&text_box.text_colour) && valid_text_colour(&text_box.fill) && text_box.opacity > 0.0 && text_box.opacity <= 1.0;
+    if valid { Ok(()) } else { Err("Recovery text box state is invalid.".into()) }
+}
+
+/// A patch to another app's text box, as `validate_patch`; the source text is there exactly when the box is redrawn.
+/// Returns the redrawn text's length (SM7 W7): the new text, or the source text a colour change redraws.
+fn validate_text_patch(patch: &RecoveryTextPatch) -> Result<usize, String> {
+    const INVALID: &str = "Recovery text box patch state is invalid.";
+    if patch.number == 0 || !bounded_rect(patch.before) || !valid_annotation_date(&patch.modified) { return Err(INVALID.into()); }
+    if !(patch.dx.is_finite() && patch.dy.is_finite() && patch.dx.abs() <= MAX_MOVE && patch.dy.abs() <= MAX_MOVE) { return Err(INVALID.into()); }
+    if [&patch.fill, &patch.text_colour].into_iter().flatten().any(|colour| !valid_text_colour(colour)) || patch.text.as_deref().is_some_and(|text| !valid_box_text(text)) { return Err(INVALID.into()); }
+    let redrawn = patch.fill.is_some() || patch.text_colour.is_some() || patch.text.is_some();
+    if redrawn != patch.source_text.is_some() || !redrawn && patch.dx == 0.0 && patch.dy == 0.0 { return Err(INVALID.into()); }
+    let Some(source) = &patch.source_text else { return Ok(0) };
+    let bytes = usize::try_from(source.bytes).map_err(|_| INVALID)?;
+    if bytes > MAX_TEXT_BYTES || source.sha256.len() != 64 || !source.sha256.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) { return Err(INVALID.into()); }
+    Ok(patch.text.as_ref().map_or(bytes, String::len))
+}
+
 fn validate(record: &RecoveryRecord) -> Result<(), String> {
     if record.generation == 0 || record.source.bytes == 0 { return Err("Recovery identity is invalid.".into()); }
     let source_pages = usize::try_from(record.source_pages).map_err(|_| "Recovery page count is invalid.")?;
@@ -426,12 +578,13 @@ fn validate(record: &RecoveryRecord) -> Result<(), String> {
     let mut geometry_slots = 0usize;
     let mut points = 0usize;
     let mut patches = 0usize;
+    let mut redrawn = 0usize;
     let mut ids = HashSet::new();
     let mut deleted = HashSet::new();
     let mut patched = HashSet::new();
     for page in &record.edit_state.pages {
         if page.source as usize >= source_pages || !sources.insert(page.source) || page.turns > 3 || page.crop.is_some_and(|rect| !valid_crop(rect)) { return Err("Recovery page state is invalid.".into()); }
-        objects = objects.checked_add(page.annotations.len()).and_then(|value| value.checked_add(page.drawings.len())).and_then(|value| value.checked_add(page.shapes.len())).ok_or("Recovery annotation count is invalid.")?;
+        objects = objects.checked_add(page.annotations.len()).and_then(|value| value.checked_add(page.drawings.len())).and_then(|value| value.checked_add(page.shapes.len())).and_then(|value| value.checked_add(page.text_boxes.len())).ok_or("Recovery annotation count is invalid.")?;
         if objects > MAX_APP_OBJECTS { return Err("Recovery annotation count is invalid.".into()); }
         for annotation in &page.annotations {
             if [&annotation.created, &annotation.modified].into_iter().flatten().any(|date| !valid_annotation_date(date)) { return Err("Recovery annotation state is invalid.".into()); }
@@ -459,12 +612,26 @@ fn validate(record: &RecoveryRecord) -> Result<(), String> {
             if !ids.insert(shape.id.as_str()) { return Err("Recovery shape state is invalid.".into()); }
             validate_app_shape(shape, &mut points)?;
         }
-        patches = patches.checked_add(page.patches.len()).ok_or("Recovery patch state is invalid.")?;
+        for text_box in &page.text_boxes {
+            if !ids.insert(text_box.id.as_str()) { return Err("Recovery text box state is invalid.".into()); }
+            validate_text_box(text_box)?;
+            text_bytes += text_box.text.len();
+            if text_bytes > MAX_TOTAL_TEXT_BYTES { return Err("Recovery annotation text is invalid.".into()); }
+        }
+        patches = patches.checked_add(page.patches.len()).and_then(|value| value.checked_add(page.text_patches.len())).ok_or("Recovery patch state is invalid.")?;
         if patches > MAX_PATCHES { return Err("Recovery patch state is invalid.".into()); }
         if page.patches.windows(2).any(|pair| (pair[0].number, pair[0].generation) >= (pair[1].number, pair[1].generation)) { return Err("Recovery patch state is invalid.".into()); }
         for patch in &page.patches {
             if !patched.insert((patch.number, patch.generation)) { return Err("Recovery patch state is invalid.".into()); }
             validate_patch(patch)?;
+        }
+        if page.text_patches.windows(2).any(|pair| (pair[0].number, pair[0].generation) >= (pair[1].number, pair[1].generation)) { return Err("Recovery text box patch state is invalid.".into()); }
+        for patch in &page.text_patches {
+            // One patch per object across both lists (SM7 W3).
+            if !patched.insert((patch.number, patch.generation)) { return Err("Recovery text box patch state is invalid.".into()); }
+            redrawn += validate_text_patch(patch)?;
+            text_bytes += patch.text.as_ref().map_or(0, String::len);
+            if redrawn > MAX_REDRAWN_TEXT_BYTES || text_bytes > MAX_TOTAL_TEXT_BYTES { return Err("Recovery annotation text is invalid.".into()); }
         }
     }
     if deleted.iter().any(|id| ids.contains(id)) { return Err("Recovery deletion state is invalid.".into()); }

@@ -2,6 +2,45 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Merge of `sm0/integration-f` into `sm3/freetext-wiring` (SM3; source build). Both sides are kept.
+  - Page plans hold text boxes, text box changes and page marks together. The shared "has overlays" test counts all three, so form filling, image replacement and text replacement refuse a plan with a text box through that one test.
+  - Page removal passes the writer's list of added text boxes on, then writes the marks of the kept pages only. One new test covers text boxes and marks together.
+  - Text boxes keep recovery record version 5. Page marks still cannot be recovered on this branch, and an edit that would leave them out of the record is refused.
+  - `scripts/run-ignored-probes.ps1` and its contract test now hold 29.
+  - Results: 584 targeted native tests, `--test recovery_store` 33, the journal tests 31, all 29 ignored probes each run alone, 36 interface tests, and `npx tsc --noEmit` clean. The full suites were not run and the running app was not exercised.
+
+- Text boxes added in a session no longer block page changes (SM3; branch `sm3/freetext-wiring`; source build). Fixes from the code and security reviews of `9c7b5a1`. The interface has no text box tool yet and the running app was not exercised.
+  - **Pages:** pages can be deleted and extracted, before and after text boxes are added, changed or deleted, as with notes and shapes. A removed page takes its text boxes out of the copy. The writer reports the text boxes it added, and only those are left out of the count of other apps' annotations.
+  - **Still refused:** removing pages while the file holds another app's text box, changed or not, or a link. That includes a text box from this app once the saved copy is opened again. Combining, inserting and replacing pages still refuse any PDF with annotations, as for notes and shapes.
+  - **Tests:** the page tests failed before the change. New tests cover undo and redo of changes to other apps' text boxes, the size of text boxes in the undo history, and form filling refusing a plan with text boxes.
+  - **Recovery probe:** `unreadable_recovery_opens_view_only_and_refuses_every_edit` stamped version 5 as "newer", which this build now reads, so it failed. It now uses one more than the newest version.
+  - The README's three text box lines are one, and the older entries below say which statements held only at their own commit.
+
+- Text boxes are wired in the back end: plan, writer, commands and crash recovery (SM3 P2-8 wiring, SM7 W1 to W20; branch `sm3/freetext-wiring`; source build). The interface has no text box tool yet and the running app was not exercised.
+  - **Own boxes:** `create_text_box`, `update_text_box`, `delete_text_box`. Values left out get Helvetica 12, black, no fill, left aligned, upright on the page as shown. A box never has a border or an author. No form or form font is added to the PDF.
+  - **Other apps' boxes:** `move_other_text_box` and `edit_other_text_box` (text, fill, text colour); `other_text_box` returns the current values. Each edit is merged into one change per box, which goes away when the original values come back. The PDF's own copy is checked again (place, source text, locks) when the edit is made, when a copy is saved and when crash recovery restores.
+  - **After saving:** a saved text box is treated like another app's when the copy is opened again: it can be edited but not deleted.
+  - **Cut text:** every text or colour edit returns `textOverflow`, and the listed values carry `overflow`. The box is never resized and the text never shrunk.
+  - **Limits:** 1,000 app objects with text boxes counted; 4,096 changes together with shape changes; 1 MiB of annotation text; 1 MiB of redrawn text in other apps' boxes.
+  - **Pages:** at that commit, deleting a page was refused while a page that stays had a text box added in this app, and extracting pages while any page had one. The entry above lifts that.
+  - **Recovery:** version 5 records are now offered and restored, all or nothing. A record with text boxes that leaves out a saved note or drawing without naming it is refused.
+  - **Tests:** 296 annotation, editor, input and recovery tests, and one new service probe run alone: each edit renders the same after a crash and restore, and a failed record leaves everything as it was. `scripts/run-ignored-probes.ps1` and its contract test now hold 26.
+
+- Other apps' text boxes: one combined change function and what may be offered (SM3 P2-8 wiring, SM7 W1, W6, W8, W13; branch `sm3/freetext-wiring`; source build). At that commit no command used the change function; the entry above wires it.
+  - **One function:** a move, new colours and new text are applied together, with at most one new appearance. The result equals the three steps one after another.
+  - **Locks:** ReadOnly or Locked refuses every change; LockedContents refuses a colour or text change; flags that cannot be read refuse every change.
+  - **Survey:** each listed text box carries `textBox`: its object, its place, and whether a move, an edit and a new text colour are possible. A reason is always fixed text, never text from the PDF.
+  - **Limits:** the survey reads at most 4 MiB of text box strings, counted for every box that shares a string and before decoding. Past that a box stays listed but is not offered. Array lengths are checked before their entries are read.
+  - **Fix:** text whose first characters would be read back as a UTF-16 or UTF-8 mark (such as "þÿ") is refused instead of being saved as different text.
+  - **Tests:** 186 annotation, survey and restore tests, with the PDFium render checks.
+
+- Recovery record version 5: text boxes (SM3 P2-8 wiring, SM7 W14 to W17; branch `sm3/freetext-wiring`; source build). The record format only: at that commit no command made text boxes.
+  - **New content:** a page can hold the app's own text boxes (`text_boxes`) and changes to other apps' text boxes (`text_patches`). A change holds the source `/Rect`, and for a colour or text change the length and SHA-256 of the source text.
+  - **Version:** any record with either list is version 5. Every other record keeps its version and its exact bytes. A version 4 stamp on text box content refuses, and so does version 5 without it. The next format change takes version 6.
+  - **Limits while reading:** 4,096 characters and 8 KiB per text, 1 MiB of text in the record, 1 MiB of redrawn text, 4,096 changes together with shape changes, and 1,000 app objects. Fonts, alignments and rotations are fixed names; any other refuses.
+  - **Restore:** at that commit a record with text boxes was kept, not offered and never replaced (`restorable_here`). The wiring entry above offers and restores it.
+  - **Tests:** `recovery_journal_v5.rs` (8 tests), one store test, and the limit equalities. The mutation loop ran 1,002,000 frames over three seeds with no panic and no invalid record. The 0.3.1 reader and the version 4 reader, compiled from their own source, both refused a version 5 record and left it unchanged; the version 4 one shows the "newer version" notice. Those two checks were one-off and are not in the tree.
+
 - CI runs every native test file (SM4; branch `sm4/test-gap`; `ci.yml`, `ci-workflow.test.ts`, `tests/searchable_pdf.rs`).
   - `cargo test` in CI is now `--bins --tests` instead of `--bins --test recovery_store`. The other test files were only compiled, so two stale tests in `searchable_pdf.rs` went unnoticed.
   - The tests still expected the output from before words were separated: no separator code in the CMap or between words, and a glyph map sized by the document. The writer is right: one map per file (16,388 bytes before compression), and `searchable_pdfium` checks the extracted text.

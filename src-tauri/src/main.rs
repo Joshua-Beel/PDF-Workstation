@@ -44,11 +44,13 @@ mod annotation_shape_survey;
 mod annotation_shape_plan;
 mod annotation_freetext;
 mod annotation_freetext_patch;
+mod annotation_freetext_plan;
 mod annotation_font_metrics;
 mod annotation_rich_text;
 mod comments;
 mod drawing_input;
 mod shape_input;
+mod freetext_input;
 mod annotation_drawing_owned;
 mod forms;
 mod page_labels;
@@ -328,6 +330,18 @@ async fn move_other_shape(service: State<'_, PdfService>, id: u64, revision: u64
 #[tauri::command]
 async fn restyle_other_shape(service: State<'_, PdfService>, id: u64, revision: u64, page: u16, object: annotation_shape_survey::AnnotationRef, style: shape_input::ShapeStyleInput, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.restyle_other_shape(id, revision, page, object, style, current_page).await.map_err(Into::into) }
 #[tauri::command]
+async fn create_text_box(service: State<'_, PdfService>, id: u64, revision: u64, page: u16, text_box: freetext_input::TextBoxInput, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.create_text_box(id, revision, page, text_box, current_page).await.map_err(Into::into) }
+#[tauri::command]
+async fn update_text_box(service: State<'_, PdfService>, id: u64, revision: u64, text_box_id: String, text_box: freetext_input::TextBoxInput, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.update_text_box(id, revision, text_box_id, text_box, current_page).await.map_err(Into::into) }
+#[tauri::command]
+async fn delete_text_box(service: State<'_, PdfService>, id: u64, revision: u64, text_box_id: String, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.delete_text_box(id, revision, text_box_id, current_page).await.map_err(Into::into) }
+#[tauri::command]
+async fn move_other_text_box(service: State<'_, PdfService>, id: u64, revision: u64, page: u16, object: annotation_shape_survey::AnnotationRef, dx: f64, dy: f64, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.move_other_text_box(id, revision, page, object, dx, dy, current_page).await.map_err(Into::into) }
+#[tauri::command]
+async fn edit_other_text_box(service: State<'_, PdfService>, id: u64, revision: u64, page: u16, object: annotation_shape_survey::AnnotationRef, edit: freetext_input::TextBoxEditInput, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.edit_other_text_box(id, revision, page, object, edit, current_page).await.map_err(Into::into) }
+#[tauri::command]
+async fn other_text_box(service: State<'_, PdfService>, id: u64, revision: u64, page: u16, object: annotation_shape_survey::AnnotationRef) -> Result<freetext_input::TextBoxValues, String> { service.other_text_box(id, revision, page, object).await }
+#[tauri::command]
 async fn create_comment(service: State<'_, PdfService>, id: u64, revision: u64, page: u16, rect: service::CropRect, contents: String, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.create_comment(id, revision, page, rect, contents, current_page).await.map_err(Into::into) }
 #[tauri::command]
 async fn update_comment(service: State<'_, PdfService>, id: u64, revision: u64, note_id: String, contents: String, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.update_comment(id, revision, note_id, contents, current_page).await.map_err(Into::into) }
@@ -559,6 +573,6 @@ fn main() {
         app.manage(text_edit_commands::TextReplacementSelections::default());
         app.manage(recovery_commands::RecoveryCommands::default());
         Ok(())
-    }).invoke_handler(tauri::generate_handler![recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment])
+    }).invoke_handler(tauri::generate_handler![recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment])
       .run(context).expect("Desktop application failed");
 }
