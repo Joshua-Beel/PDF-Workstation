@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Five Rust packages updated to fix published security notices; a new weekly check reports such notices and holds a release until they are dealt with (SM5; source build).
 - Fixed: F5 and Ctrl+R no longer reload the app and lose unsaved work; with Comment on, only the edge of a text box takes clicks (SM3; source build).
 - Text boxes and the unreachable page-marks groundwork are joined: one crash-recovery record holds and restores both (SM3; source build).
 - Text boxes: the tool itself (X): click or drag, type, edit, colour, size, move and delete; typed text counts as unsaved (SM3, P2-8; source build).

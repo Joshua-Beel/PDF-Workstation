@@ -8,11 +8,16 @@ concurrency:
   group: windows-release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  audit:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dependency-audit.yml
   installer:
     runs-on: windows-2022
     environment: release
     permissions:
       contents: read
+    needs: audit
     env:
       OCR_SETUP_ROOT: target/ocr-release-setup-${{ github.run_id }}-${{ github.run_attempt }}
       RELEASE_PROOF_ROOT: target/ocr-release-build-${{ github.run_id }}-${{ github.run_attempt }}

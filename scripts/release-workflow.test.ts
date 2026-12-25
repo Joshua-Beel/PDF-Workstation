@@ -37,6 +37,8 @@ describe('release workflow contract', () => {
 
   it('pins every action to an immutable full commit SHA', () => {
     const uses = [...workflow.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)\s*(?:#.*)?$/gm)].map(match => match[1]);
+    // The audit workflow comes from the same commit; its own actions are pinned (workflow-action-pins.test.ts).
+    expect(uses.shift()).toBe('./.github/workflows/dependency-audit.yml');
     expect(uses).toEqual([
       'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
       'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',

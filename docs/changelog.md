@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Rust packages with published security notices, and a check for them (SM5; branch `sm5/dependency-updates`; lockfile, notices and workflows; source build and tests).
+  - **Updated:** `cookie` 0.18.2 to 0.18.4, `rustls-webpki` 0.103.15 to 0.103.17, `serde_json` 1.0.151 to 1.0.157, `url` 2.5.8 to 2.5.9 (with `form_urlencoded` 1.2.2 to 1.2.3) and `webpki-root-certs` 1.0.9 to 1.0.12. `cargo audit` listed seven notices in these five packages and now lists none; its warnings about unmaintained, unsound or yanked packages remain.
+  - **Check:** `.github/workflows/dependency-audit.yml` runs `cargo audit` with a pinned version on pushes and pull requests, every week, and on request. It is separate from `ci.yml`, so a new notice does not hold up other work, and it fails visibly.
+  - **Releases:** `release.yml` runs the same check first and builds nothing when it fails. `.cargo/audit.toml` holds any exception, each with its reason and a review date; it is empty now. `docs/releases.md` says to run the check before the tag.
+  - **Not run:** the workflows themselves have not run on GitHub yet.
+  - **Results:** a debug build, 218 native tests around recovery, updating, unlocking, forms and the PDF worker (0 failed, 23 ignored), the notices check (369 packages, none left to review) and the workflow tests passed.
+
 - **Review fixes for the text box tool (SM3; source build)**, on top of the merge of `sm3/text-and-marks`.
   - **Reload:** F5, Ctrl+R and Ctrl+Shift+R are stopped before the app starts and everywhere in it (`src/reloadKeys.ts`). They reloaded the page and dropped typed text and drawings without a question. The page's right-click menu has the same Refresh entry, so it now opens only on a text field or on selected text.
   - **Comment on:** only the outline of a text box takes a press, as for shapes, so notes and highlights on it can be reached and a new note can be placed there. With the text box tool the whole box still does.
