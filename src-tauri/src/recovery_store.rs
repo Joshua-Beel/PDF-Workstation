@@ -392,8 +392,9 @@ pub(crate) fn read_recovery_classified(root: &Path, source: SourceIdentity) -> R
 /// with `MoveFileExW(WRITE_THROUGH)` and no replace into `quarantine\`, under the record's own name plus a counter
 /// chosen by the app, never anything from the record's contents. It never deletes. A missing record, or a readable
 /// one this build can restore, is refused; so is a record that is not a plain file. On any failure the record stays
-/// where it was (SM7 J11).
-pub(crate) fn set_aside_unreadable(root: &Path, source: SourceIdentity) -> Result<PathBuf, String> {
+/// where it was (SM7 J11). `refused` is the caller's check, made on the record as it is under the locks, for an
+/// active record that restore refuses against its source (`recovery_absence::unexplained`).
+pub(crate) fn set_aside_unreadable(root: &Path, source: SourceIdentity, refused: impl FnOnce(&RecoveryRecord) -> bool) -> Result<PathBuf, String> {
     let _guard = writer().lock().map_err(|_| "Recovery writer is unavailable.")?;
     ensure_plain_directory(root)?;
     let _process_guard = acquire_writer_lock(root)?;
@@ -401,6 +402,7 @@ pub(crate) fn set_aside_unreadable(root: &Path, source: SourceIdentity) -> Resul
     match read_recovery_classified(root, source)? {
         StoredRecovery::Unreadable(_) => {}
         StoredRecovery::Missing => return Err("There is no recovery data to set aside.".into()),
+        StoredRecovery::Readable(record) if record.active && refused(&record) => {}
         StoredRecovery::Readable(_) => return Err("This recovery data can be read, so it is not set aside.".into()),
     }
     let name = record_name(source);

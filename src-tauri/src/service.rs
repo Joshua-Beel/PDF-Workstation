@@ -720,17 +720,23 @@ impl PdfService {
                             // S0: a record this build cannot read no longer stops the PDF opening. It opens with no
                             // offer and every edit refused (SM7 J12); the record is left untouched.
                             let mut blocked = None;
+                            let session = EditSession::opened(bytes, parsed, info.pages.len(), Some(&password));
                             let recovery = if document.is_unprotected() {
                                 recovery_root.as_deref().map(|root| {
-                                    let source = recovery_source_identity(&bytes)?;
+                                    let source = recovery_source_identity(&session.source)?;
+                                    // SM7 N5: a record that may only seem to delete saved notes or drawings is
+                                    // handled like any other record restore refuses, so Open original cannot
+                                    // replace it. A record an open tab owns was written by this build.
+                                    let owned = recovery_heads.values().any(|(identity, _)| *identity == source);
                                     Ok::<_, String>(match crate::recovery_store::read_recovery_classified(root, source)? {
+                                        crate::recovery_store::StoredRecovery::Readable(record) if record.active && !owned && crate::recovery_absence::unexplained(&session, &record) => { blocked = Some(crate::recovery_store::Unreadable::Unrestorable); None }
                                         crate::recovery_store::StoredRecovery::Readable(record) => Some(record).filter(|record| record.active),
                                         crate::recovery_store::StoredRecovery::Missing => None,
                                         crate::recovery_store::StoredRecovery::Unreadable(kind) => { blocked = Some(kind); None }
                                     })
                                 }).transpose()?.flatten()
                             } else { None };
-                            sessions.insert(id, (EditSession::opened(bytes, parsed, info.pages.len(), Some(&password)), info.clone()));
+                            sessions.insert(id, (session, info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             let offer = recovery.as_ref().map(|record| RecoveryOffer { revision: record.revision, current_page: record.current_page });
                             if let Some(record) = recovery { recovery_offers.insert(id, record); }
@@ -932,7 +938,7 @@ impl PdfService {
                             if !recovery_blocked.contains_key(&id) { return Err("This PDF has no crash-recovery data to set aside.".into()); }
                             let root = recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
                             let source = recovery_source_identity(&session.source)?;
-                            crate::recovery_store::set_aside_unreadable(root, source)?;
+                            crate::recovery_store::set_aside_unreadable(root, source, |record| crate::recovery_absence::unexplained(session, record))?;
                             recovery_floors.remove(&source);
                             // SM0 P3 (1): the reply names every tab unblocked here, so the app clears banners by id.
                             let mut unblocked = Vec::new();
@@ -2158,6 +2164,8 @@ fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_
     // Patches to other apps' drawings wait for P2-7c (SM7 J6); such a record refuses the whole restore and stays on
     // disk; it is never ignored.
     if !crate::recovery_store::restorable_here(record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
+    // SM7 N5: a saved note or drawing the record does not list is dropped only when the user deleted it.
+    if crate::recovery_absence::unexplained(session, record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
     let plan = record.edit_state.pages.iter().map(|page| {
         let notes = page.annotations.iter().map(|annotation| {
             let (kind, quads) = match annotation.kind {
@@ -2404,6 +2412,9 @@ fn current_info(session: &EditSession, original: &DocumentInfo, document: &Engin
 #[cfg(test)]
 #[path = "recovery_restart_tests.rs"]
 mod recovery_restart_tests;
+#[cfg(test)]
+#[path = "recovery_absence_tests.rs"]
+mod recovery_absence_tests;
 #[cfg(test)]
 #[path = "outline_edit_tests.rs"]
 mod outline_edit_tests;
@@ -6390,6 +6401,35 @@ mod tests {
         let fresh=crate::recovery_store::read_recovery(&recovery,identity,None,0).unwrap().unwrap();assert_eq!((fresh.active,fresh.generation,fresh.revision),(true,1,edited.revision));
         call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
         }
+    }
+
+    /// SM7 N5: a 0.3.1 record that listed no annotations, for a PDF that has saved ones, is not offered and cannot be
+    /// restored or replaced; the user can set it aside, unchanged, and edit. A second tab beside this build's own
+    /// journal of the same shape still gets the offer, so it cannot move that journal away.
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn a_released_record_without_the_saved_notes_is_kept_and_can_be_set_aside(){
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();
+        let (source,frame,record)=super::recovery_absence_tests::blind_release();let source_path=folder.path().join("source.pdf");std::fs::write(&source_path,&source).unwrap();
+        let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();assert_eq!(std::fs::read(&path).unwrap(),frame);
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let (tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();assert_eq!(rx.blocking_recv().unwrap().err().unwrap(),crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
+        let open=||match call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap(){OpenResult::Opened{document,recovery,blocked}=>(document,recovery.is_some(),blocked.map(|blocked|blocked.kind)),_=>panic!("asked for a password")};
+        let (clean,offered,blocked)=open();assert_eq!((offered,blocked),(false,Some("unrestorable")));
+        assert_eq!(call(&service,|reply|Request::Annotations(clean.id,0,reply)).unwrap().annotations.len(),1,"the saved note is shown");
+        assert!(call(&service,|reply|Request::KeepRecoveredEdits(clean.id,0,reply)).is_err());
+        assert!(call(&service,|reply|Request::OpenOriginal(clean.id,0,reply)).is_err());
+        assert_eq!(call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),crate::recovery_store::DAMAGED_RECORD_NOTICE);
+        assert_eq!(std::fs::read(&path).unwrap(),frame);
+        assert_eq!(call(&service,|reply|Request::SetAsideRecovery(clean.id,reply)).unwrap(),vec![clean.id]);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(recovery.join(crate::recovery_store::QUARANTINE_DIR).join(format!("{}.1",path.file_name().unwrap().to_str().unwrap()))).unwrap(),frame);
+        // This build's own deletion of every note, beside a rotation, while its tab stays open.
+        let edited=call(&service,|reply|Request::Edit(clean.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).unwrap();
+        call(&service,|reply|Request::DurableComment(clean.id,edited.revision,CommentMutation::Delete(crate::comments::id(1)),0,reply)).unwrap();
+        let live=std::fs::read(&path).unwrap();let (second,offered,blocked)=open();assert_eq!((offered,blocked),(true,None));
+        assert!(call(&service,|reply|Request::SetAsideRecovery(second.id,reply)).is_err());assert_eq!(std::fs::read(&path).unwrap(),live);
+        assert_eq!(std::fs::read(&source_path).unwrap(),source);
     }
 
     /// S2 (SM7 B8, B9): a record whose only version 4 content is app drawings is restorable. The explicit restore

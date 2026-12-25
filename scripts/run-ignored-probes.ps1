@@ -13,6 +13,7 @@ $probes = @(
   'service::tests::keep_recovered_edits_never_serves_a_render_cached_during_the_offer',
   'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',
   'service::tests::unwired_version_4_content_refuses_restore_and_keeps_the_record',
+  'service::tests::a_released_record_without_the_saved_notes_is_kept_and_can_be_set_aside',
   'service::tests::drawing_only_record_restores_and_renders_as_the_saved_drawing',
   'service::tests::drawings_are_created_and_deleted_durably_and_roll_back_when_the_journal_fails',
   'service::tests::shapes_are_edited_durably_and_roll_back_when_the_journal_fails',
