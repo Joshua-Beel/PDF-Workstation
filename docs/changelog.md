@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Select tool at start, a Planned group, and a safer Clear file history (SM1; branch `sm1/decided-ux`; source build; interface only).
+  - **Start tool:** the app now starts with Select. All preferences are saved together, so a stored Hand from before this change was usually just the old default; it is ignored once and every other preference is kept. A Hand chosen from now on is remembered.
+  - **Planned:** tools that are not built are plain text under a Planned heading on the All tools page and in the side panel, not buttons. OCR in a build without it is not listed as planned.
+  - **Clear file history:** asks first, removes only files without a star, and is disabled when there are none.
+  - **Move to page:** no change. The number already was where the first selected page lands; a test now checks every position.
+  - **Not tried:** the running app. The installed persistence check (`scripts/installed-persistence.ps1`) was written for 0.3.1 and still expects Clear file history to remove a starred file without asking; it needs updating before it is run against a build with this change.
 - The document view keeps its place after a change (SM1; branch `sm1/keep-scroll`; source build; interface only).
   - **Cause:** every change built the view anew and scrolled it to the top of a page. This showed most on the last page.
   - **Place and zoom:** adding a shape or note, undo, redo and saving a copy now leave the scroll position and zoom alone. If another page changes size, the place on the page is kept.

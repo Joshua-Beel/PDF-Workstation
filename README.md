@@ -126,6 +126,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Starts with Select, unbuilt tools listed under Planned, Clear file history asks and keeps starred files (SM1; source build).
 - The document view keeps its scroll position, zoom and focus after a change, undo and redo (SM1; source build).
 - Compare files: a changed minus sign or number range near a line-end hyphen is now always reported, and pages with unexplained characters are named as not read reliably (SM2; source build).
 - **Compare files** in All tools lists the text differences between two open PDFs, links each to its pages and names the pages that were not compared (SM2; source build, not tried in the running app).

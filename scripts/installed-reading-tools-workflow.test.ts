@@ -368,7 +368,7 @@ public static class ReadingNativePickerApi {
     expect(render).toBeGreaterThan(-1);
     expect(activate).toBeGreaterThan(render);
     expect(layer).toBeGreaterThan(activate);
-    expect(readFileSync('src/preferences.ts', 'utf8')).toContain('hand: true');
+    expect(readFileSync('src/preferences.ts', 'utf8')).toContain('hand: false');
     expect(readFileSync('src/Viewer.tsx', 'utf8')).toContain('selectable={!hand && !commentMode && !highlightMode && redactions === null && !pen?.active && !shapes?.active}');
   }, 30_000);
 
