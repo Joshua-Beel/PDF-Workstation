@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Compare files panel (SM2, slice C1; branch `sm2/compare-text`; source build, not tried in the running app).
+  - All tools > Compare files opens a panel beside the document. Choose an old and a new file from the open PDFs, compare, and cancel if needed; the viewer stays usable while it runs. Each difference is labelled Added, Removed or Changed, shows a few words around it, and has a button for its page in each file.
+  - The result line always says how many pages were compared, which kinds of page were not, and that pictures, drawings, comments and form entries were not compared. It never says that files are identical. The pages of each file are listed by what happened to them, limits are named, and unsaved edits are mentioned.
+  - The result is discarded when either file is edited or closed, or another file is chosen. Closing the panel cancels a running comparison. Text from the files is shown as plain text only. Marking areas to redact closes the panel.
+  - New guide: `docs/tools/compare.md`.
+  - Tests: the wording for each page state and limit, the panel (start, page buttons, progress, cancel, late answers, discarded results, errors), and opening it from All tools with two PDFs.
+
 - Text comparison of two open PDFs, back end only (SM2, slice C1; branch `sm2/compare-text`; source build). Nothing in the app reaches it yet. It only reads: no file is written, stored or logged.
   - `src-tauri/src/compare.rs` asks the PDF worker for one page at a time, Old and New in turn, so the viewer gets its turn between pages. Both files' text permission is checked before the first page is read, and their revisions with every page and again at the end; an edit or a closed tab discards the result.
   - The words of each file form one stream, so text that moves to another page is not a difference. Case, punctuation, digits, signs and currency marks count, and so does "1 000" against "1000". The amount of space, ligatures, soft hyphens inside words and hyphens at line ends do not count.
