@@ -7,11 +7,15 @@ export type PenView = {
   active: boolean;
   style: DrawingStyle;
   pending: { page: number; strokes: DrawingPoint[][]; style: DrawingStyle } | null;
+  /** Ended drawings that are not saved yet, oldest first. */
+  queued?: NonNullable<PenView['pending']>[];
   drawings: Drawing[];
   selectable: boolean;
   onStroke: (page: number, stroke: DrawingPoint[], pageWidth: number, pageHeight: number) => void;
   onSelect: (drawing: Drawing) => void;
   onMove: (drawing: Drawing, dx: number, dy: number) => void;
+  /** Whether a stroke or a move drag is under way on a page. */
+  onStroking?: (stroking: boolean) => void;
 };
 
 const positioned = (rect: { x: number; y: number; width: number; height: number }) => ({ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%` });
@@ -36,7 +40,13 @@ export default function PenLayer({ page, pageWidth, pageHeight, view, imageBound
   const [offset, setOffset] = useState<{ id: string; dx: number; dy: number } | null>(null);
   const redraw = () => setFrame(value => value + 1);
   const cancel = () => { live.current = null; drag.current = null; setOffset(null); redraw(); };
-  useEffect(() => { cancel(); }, [view.active, layoutKey]);
+  useEffect(() => { cancel(); }, [view.active, view.selectable, layoutKey]);
+  const stroking = live.current !== null || offset !== null;
+  useEffect(() => {
+    if (!stroking) return;
+    view.onStroking?.(true);
+    return () => view.onStroking?.(false);
+  }, [stroking]);
   const at = (event: { clientX: number; clientY: number }, bounds: DOMRect) => pagePoint((event.clientX - bounds.left) / bounds.width, (event.clientY - bounds.top) / bounds.height);
   const down = (event: PointerEvent<HTMLDivElement>) => {
     if (!view.active || event.button !== 0 || live.current) return;
@@ -109,13 +119,13 @@ export default function PenLayer({ page, pageWidth, pageHeight, view, imageBound
     const [dx, dy] = clampMove(drawing.rect, direction[0], direction[1]);
     if (dx !== 0 || dy !== 0) view.onMove(drawing, dx, dy);
   };
-  const pending = view.pending?.page === page ? view.pending : null;
+  const unsaved = [...view.queued ?? [], ...view.pending ? [view.pending] : []].filter(group => group.page === page);
   const stroke = live.current;
   const targets = view.selectable && !view.active ? view.drawings.filter(drawing => drawing.page === page && drawing.rect && [drawing.rect.x, drawing.rect.y, drawing.rect.width, drawing.rect.height].every(Number.isFinite) && drawing.rect.width > 0 && drawing.rect.height > 0) : [];
   const tooManyTargets = targets.length > MAX_PAGE_DRAWING_TARGETS;
   return <div className={`${s.layer} ${view.active ? s.drawing : ''}`} data-pen-surface="" data-testid="pen-layer" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={() => { if (live.current) cancel(); }}>
-    {(pending || stroke) && <svg className={s.ink} viewBox={`0 0 ${pageWidth} ${pageHeight}`} preserveAspectRatio="none" aria-hidden="true">
-      {pending && <Strokes strokes={pending.strokes} style={pending.style} pageWidth={pageWidth} pageHeight={pageHeight} />}
+    {(unsaved.length > 0 || stroke) && <svg className={s.ink} viewBox={`0 0 ${pageWidth} ${pageHeight}`} preserveAspectRatio="none" aria-hidden="true">
+      {unsaved.map((group, index) => <Strokes key={index} strokes={group.strokes} style={group.style} pageWidth={pageWidth} pageHeight={pageHeight} />)}
       {stroke && <Strokes strokes={[stroke.points]} style={view.style} pageWidth={pageWidth} pageHeight={pageHeight} />}
     </svg>}
     {tooManyTargets ? <p className={s.targetFallback} role="status">Use Comments to edit drawings on this page.</p> : targets.map(drawing => {

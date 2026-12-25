@@ -4,13 +4,14 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { displayKeyId, parsePublicKey, verifyTrustedComment, verifyUpdaterSignature } from './verify-updater-signature.mjs';
+import { testRunRoot } from './vitest-run-root';
 
 const pin = JSON.parse(readFileSync('scripts/updater-signing-key.json', 'utf8'));
 const published020Signature = readFileSync('src-tauri/src/update_commands.rs', 'utf8').match(/PUBLISHED_0_2_0_SIGNATURE: &str = "([^"]+)"/)?.[1] ?? '';
 const OLD_UPDATER_KEY = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDg1OTcwQzM0QUVBQkQ3NzUKUldSMTE2dXVOQXlYaFdZN0k1Mk1CcSt2NS81bzNRTERRbU16ejYxTDNiS3V6b1RTZ0tuTlRjZVEK';
 
 function scratch() {
-  const root = join('target', `updater-key-${randomUUID()}`);
+  const root = join(testRunRoot(), `updater-key-${randomUUID()}`);
   mkdirSync(join(root, 'scripts'), { recursive: true });
   mkdirSync(join(root, 'src-tauri'), { recursive: true });
   return root;

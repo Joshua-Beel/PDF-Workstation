@@ -124,6 +124,7 @@ fn annotation(document: &Document, id: ObjectId) -> Result<Dictionary, String> {
 pub(crate) fn move_foreign_ink(document: &mut Document, id: ObjectId, dx: f32, dy: f32, now: &str) -> Result<(), String> {
     let before = annotation(document, id)?;
     let ink = read_foreign_ink(document, &before)?;
+    if let Some(reason) = drawing_lock_refusal(document, &before, false) { return Err(reason.into()); }
     if before.has(b"Path") { return Err("This drawing uses /Path, which the app does not move.".into()); }
     if !(dx.is_finite() && dy.is_finite()) { return Err("The move distance is invalid.".into()); }
     let shift = |x: f32, y: f32| (x + dx, y + dy);
@@ -137,6 +138,17 @@ pub(crate) fn move_foreign_ink(document: &mut Document, id: ObjectId, dx: f32, d
     after.set("InkList", ink_list(&strokes));
     after.set("M", date(now)?);
     finish(document, id, &before, after, MOVE_KEYS)
+}
+
+/// The fixed refusal of a move (`redraws` false) or a restyle of a drawing its `/F` protects, as for shapes.
+pub(crate) fn drawing_lock_refusal(document: &Document, annotation: &Dictionary, redraws: bool) -> Option<&'static str> {
+    use crate::annotation_shape_patch::{flag_lock, FlagLock};
+    flag_lock(document, annotation, redraws).map(|lock| match lock {
+        FlagLock::Unreadable => "This drawing has unreadable flags (/F), so the app does not change it.",
+        FlagLock::ReadOnly => "This drawing is marked read-only, so the app does not change it.",
+        FlagLock::Locked => "This drawing is locked, so the app does not move or restyle it.",
+        FlagLock::Contents => "This drawing has locked contents, so the app does not restyle it.",
+    })
 }
 
 /// Keys that change how a drawing looks in ways the app's generator does not draw (SM7 condition 2): a colour or
@@ -207,6 +219,7 @@ fn restyle(document: &mut Document, id: ObjectId, color: Option<&[f32]>, width: 
     let before = annotation(document, id)?;
     let ink = read_foreign_ink(document, &before)?;
     if color.is_none() && width.is_none() { return Err("Nothing to change.".into()); }
+    if let Some(reason) = drawing_lock_refusal(document, &before, true) { return Err(reason.into()); }
     let blend = ink_style_refusal_with(document, &before, &ink, intents)?;
     let style = border_style(document, &before)?;
     // SM7 K5: never an empty colour. `/C []` draws nothing in many viewers while the new appearance still strokes,

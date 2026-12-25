@@ -195,8 +195,13 @@ pub(crate) fn hex(bytes: &[u8]) -> String { bytes.iter().map(|byte| format!("{by
 /// space: 1-bit gray when every pixel is pure black or white, 8-bit gray when
 /// every pixel has R = G = B, otherwise RGB. Flate with the PNG Up predictor.
 pub(crate) fn encode_image(width: u32, height: u32, rgb: &[u8]) -> Result<EncodedImage, StreamError> {
+    encode_image_within(width, height, rgb, MAX_PAGE_PIXEL_BYTES)
+}
+
+/// `encode_image` with the caller's own limit on the page's RGB bytes.
+fn encode_image_within(width: u32, height: u32, rgb: &[u8], max_bytes: usize) -> Result<EncodedImage, StreamError> {
     let pixels = usize::try_from(u64::from(width) * u64::from(height)).map_err(|_| StreamError::Invalid("OCR page image is too large.".into()))?;
-    if width == 0 || height == 0 || pixels.checked_mul(3) != Some(rgb.len()) || rgb.len() > MAX_PAGE_PIXEL_BYTES {
+    if width == 0 || height == 0 || pixels.checked_mul(3) != Some(rgb.len()) || rgb.len() > max_bytes {
         return Err(StreamError::Invalid("OCR page image has an invalid size.".into()));
     }
     let pixel_sha256 = sha256(rgb);
@@ -937,6 +942,129 @@ fn move_noclobber(from: &Path, to: &Path) -> Result<(), StreamError> {
         .map_err(|error| if to.exists() { StreamError::DestinationExists } else { StreamError::Io(error.message()) })
 }
 
+/// The largest page picture a redacted copy may hold, in RGB bytes: 32 megapixels, the app's limit for one page image.
+/// The OCR writer keeps its own, smaller `MAX_PAGE_PIXEL_BYTES`.
+pub(crate) const MAX_REDACTED_PAGE_BYTES: usize = 32_000_000 * 3;
+
+fn image_only_page_object(page: u32) -> u32 { 3 + 3 * page }
+
+/// An upper bound on what `ImageOnlyWriter::finish` writes after `pages` pages: the page-tree nodes, the root, the
+/// catalog, an xref of 20 bytes per object and the trailer.
+fn image_only_tail_upper_bound(pages: u32) -> u64 {
+    let nodes = u64::from(node_count(pages));
+    nodes * (u64::from(TREE_FAN_OUT) * 12 + 128) + nodes * 12 + 256 + 20 * (3 + 3 * u64::from(pages) + nodes) + 512
+}
+
+/// The writer for redacted copies: one picture per page and nothing else.
+///
+/// It takes only `BlackedPage`, so it cannot be given a page whose marks were not blacked. Unlike `PartialWriter` it
+/// has no font, text, manifest or journal, and it cannot resume: after any error it refuses everything, and its caller
+/// deletes the folder. Until `finish` the file starts with `%PDW-PARTIAL`, so it never opens as a PDF. It does not
+/// check its own output; `redaction_verify` does that from disk.
+///
+/// Objects: 1 catalog, 2 page-tree root, three per page (image, content, page) from 3, then the page-tree nodes.
+pub(crate) struct ImageOnlyWriter {
+    path: PathBuf,
+    part: BufWriter<File>,
+    page_count: u32,
+    size_cap: u64,
+    position: u64,
+    offsets: Vec<u64>,
+    failed: bool,
+}
+
+impl ImageOnlyWriter {
+    /// Starts `output.part` in an existing folder.
+    pub(crate) fn create(directory: &Path, page_count: u32, size_cap: u64) -> Result<Self, StreamError> {
+        if page_count == 0 || page_count > MAX_STREAM_PAGES { return Err(StreamError::Invalid("The redacted copy has an invalid page count.".into())); }
+        let path = directory.join(PART_FILE);
+        let part = OpenOptions::new().write(true).create_new(true).open(&path).map_err(io)?;
+        let mut writer = Self { path, part: BufWriter::with_capacity(1 << 20, part), page_count, size_cap: size_cap.min(MAX_STREAM_OUTPUT_BYTES), position: 0, offsets: Vec::new(), failed: false };
+        writer.put(PARTIAL_HEADER, 0)?;
+        Ok(writer)
+    }
+
+    pub(crate) fn bytes_written(&self) -> u64 { self.position }
+
+    /// `reserve` is room that must stay free after these bytes.
+    fn put(&mut self, bytes: &[u8], reserve: u64) -> Result<(), StreamError> {
+        let next = self.position + bytes.len() as u64;
+        if next + reserve > self.size_cap { return Err(StreamError::SizeLimit); }
+        self.part.write_all(bytes).map_err(io)?;
+        self.position = next;
+        Ok(())
+    }
+
+    fn start_object(&mut self) { self.offsets.push(self.position); }
+
+    /// Appends page `index`, which must be the next one.
+    pub(crate) fn append(&mut self, index: u32, page: &crate::raster_redaction::BlackedPage) -> Result<(), StreamError> {
+        if self.failed { return Err(StreamError::Invalid("The redacted copy stopped after an earlier error.".into())); }
+        let result = self.append_inner(index, page);
+        self.failed = result.is_err();
+        result
+    }
+
+    fn append_inner(&mut self, index: u32, page: &crate::raster_redaction::BlackedPage) -> Result<(), StreamError> {
+        if index >= self.page_count || self.offsets.len() as u32 != 3 * index { return Err(StreamError::Invalid("The redacted copy's pages are out of order.".into())); }
+        let invalid = |_| StreamError::Invalid(format!("Page {} cannot be written to the redacted copy.", index + 1));
+        let (page_width, page_height) = page.page_size();
+        let (page_width, page_height) = (page_dimension(page_width).map_err(invalid)?, page_dimension(page_height).map_err(invalid)?);
+        let (width, height) = page.image_size();
+        let image = encode_image_within(width, height, page.rgb(), MAX_REDACTED_PAGE_BYTES).map_err(invalid)?;
+        let reserve = image_only_tail_upper_bound(self.page_count);
+        let id = image_only_page_object(index);
+        let space = if image.colors == 1 { "DeviceGray" } else { "DeviceRGB" };
+        let filter = if image.compressed { format!(" /Filter /FlateDecode /DecodeParms << /Predictor 12 /Colors {} /BitsPerComponent {} /Columns {width} >>", image.colors, image.bits) } else { String::new() };
+        self.start_object();
+        self.put(format!("{id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /{space} /BitsPerComponent {}{filter} /Length {} >>\nstream\n", image.bits, image.data.len()).as_bytes(), reserve)?;
+        self.put(&image.data, reserve)?;
+        self.put(b"\nendstream\nendobj\n", reserve)?;
+        let content = format!("q\n{page_width} 0 0 {page_height} 0 0 cm\n/Image Do\nQ\n");
+        self.start_object();
+        self.put(format!("{} 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n", id + 1, content.len()).as_bytes(), reserve)?;
+        self.start_object();
+        self.put(format!(
+            "{} 0 obj\n<< /Type /Page /Parent {} 0 R /MediaBox [0 0 {page_width} {page_height}] /Resources << /XObject << /Image {id} 0 R >> >> /Contents {} 0 R >>\nendobj\n",
+            id + 2, self.node(index / TREE_FAN_OUT), id + 1,
+        ).as_bytes(), reserve)?;
+        self.part.flush().map_err(io)
+    }
+
+    fn node(&self, node: u32) -> u32 { image_only_page_object(self.page_count) + node }
+
+    /// Writes the page tree, catalog, xref and trailer, switches the header to `%PDF`, flushes everything to disk and
+    /// returns the still private file.
+    pub(crate) fn finish(mut self) -> Result<PathBuf, StreamError> {
+        let pages = self.page_count;
+        if self.failed || self.offsets.len() as u32 != 3 * pages { return Err(StreamError::Invalid("The redacted copy is not complete.".into())); }
+        for node in 0..node_count(pages) {
+            let first = node * TREE_FAN_OUT;
+            let last = (first + TREE_FAN_OUT).min(pages);
+            let kids = (first..last).map(|page| format!("{} 0 R", image_only_page_object(page) + 2)).collect::<Vec<_>>().join(" ");
+            self.start_object();
+            self.put(format!("{} 0 obj\n<< /Type /Pages /Parent 2 0 R /Count {} /Kids [{kids}] >>\nendobj\n", self.node(node), last - first).as_bytes(), 0)?;
+        }
+        let root_offset = self.position;
+        let kids = (0..node_count(pages)).map(|node| format!("{} 0 R", self.node(node))).collect::<Vec<_>>().join(" ");
+        self.put(format!("2 0 obj\n<< /Type /Pages /Count {pages} /Kids [{kids}] >>\nendobj\n").as_bytes(), 0)?;
+        let catalog_offset = self.position;
+        self.put(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n", 0)?;
+        let xref_offset = self.position;
+        let size = self.offsets.len() + 3;
+        let mut xref = format!("xref\n0 {size}\n0000000000 65535 f\r\n");
+        for offset in [catalog_offset, root_offset].iter().chain(&self.offsets) { xref.push_str(&format!("{offset:010} 00000 n\r\n")); }
+        xref.push_str(&format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n"));
+        self.put(xref.as_bytes(), 0)?;
+        self.part.flush().map_err(io)?;
+        let file = self.part.get_mut();
+        file.seek(SeekFrom::Start(0)).map_err(io)?;
+        file.write_all(FINAL_HEADER).map_err(io)?;
+        file.sync_all().map_err(io)?;
+        Ok(self.path)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -977,6 +1105,29 @@ pub(crate) mod tests {
         let mut writer = PartialWriter::create(directory, manifest(pages, Path::new("E:/unused.pdf"))).unwrap();
         for index in 0..pages { writer.append(&synthetic_page(index)).unwrap(); }
         writer.finalize().unwrap()
+    }
+
+    /// Pins the OCR copy's exact bytes to those the writer produced at 501b70c, before the image-only
+    /// redaction writer was added to this file: page images of every colour class, the text layer, font,
+    /// page tree, xref, trailer and the journal.
+    #[test]
+    fn the_ocr_copy_is_byte_identical_to_the_one_before_the_image_only_writer() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut hashes = Vec::new();
+        for pages in [1, 7, 300] {
+            let directory = folder.path().join(format!("job-{pages}"));
+            let finished = write_all(&directory, pages);
+            hashes.push(hex(&sha256(&std::fs::read(&finished.path).unwrap())));
+            hashes.push(hex(&sha256(&std::fs::read(directory.join(JOURNAL_FILE)).unwrap())));
+        }
+        assert_eq!(hashes, [
+            "1b1693960050c9cce480f6cfdcd9f7de066c8de9041c0c5920197ad4d96d8831",
+            "a377d6294c5228e803f431aa86b6074001a3d948a76747efba8c3d0893c09f24",
+            "4982c570edbaeee7a48a889cfdd59e3cbd67cfc44569e7e41320d1d9b6cca80c",
+            "74ca6a427903b1e7329c56d46b58e3ef6f45997cf1d1a6f00020d88f970d13b5",
+            "129c8d1e8282a7bec04f5d2e5de11e4ee24a89bda452e248c0b1c8c2ba28b77c",
+            "554986d90f8a871e5cb8686dd607bf6bccfb5e8e724103fea130854747257983",
+        ]);
     }
 
     #[test]

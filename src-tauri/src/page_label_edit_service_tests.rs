@@ -256,7 +256,7 @@ fn with_pending_label(service: &PdfService, folder: &Path, name: &str) -> Docume
     info
 }
 const OVERLAY_REFUSAL: &str = "Save a copy with your bookmark and page-label edits first, or discard them.";
-fn rect() -> Vec<crate::raster_redaction::RasterRedactionRect> { vec![crate::raster_redaction::RasterRedactionRect { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }] }
+fn marks() -> Vec<crate::redaction_job::PageMarks> { vec![crate::redaction_job::PageMarks { page: 0, rectangles: vec![crate::raster_redaction::RasterRedactionRect { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }] }] }
 
 #[test]
 fn form_fill_refuses_while_label_edits_are_pending() {
@@ -272,10 +272,10 @@ fn form_fill_refuses_while_label_edits_are_pending() {
 fn redaction_refuses_while_label_edits_are_pending() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let info = with_pending_label(&service, folder.path(), "redact.pdf");
-    let error = direct(&service, |reply| Request::PreflightRasterRedaction(info.id, info.revision, 0, rect(), reply)).err().unwrap();
+    let error = direct(&service, |reply| Request::PlanRedaction(info.id, info.revision, marks(), None, reply)).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
     let target = folder.path().join("redacted.pdf");
-    let error = direct(&service, |reply| Request::RasterRedact(info.id, info.revision, 0, rect(), target.clone(), reply)).err().unwrap();
+    let error = crate::redaction_job::tests::redact(&service, info.id, info.revision, marks(), &target).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
     assert!(!target.exists());
 }
@@ -307,6 +307,22 @@ fn discarding_the_overlay_edits_lifts_the_refusal() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let info = with_pending_label(&service, folder.path(), "lifted.pdf");
     direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).unwrap();
-    let outcome = direct(&service, |reply| Request::PreflightRasterRedaction(info.id, info.revision, 0, rect(), reply));
+    let outcome = direct(&service, |reply| Request::PlanRedaction(info.id, info.revision, marks(), None, reply));
     assert!(outcome.is_ok(), "{outcome:?}");
+}
+
+#[test]
+fn selected_pages_and_split_still_save_after_every_page_label_is_removed() {
+    let service = service(); let folder = tempfile::tempdir().unwrap();
+    let info = open_bytes(&service, folder.path(), "labels.pdf", FIXTURE);
+    let mut current = view(&service, &info);
+    while let Some(start_page) = current.view.ranges.last().map(|range| range.start_page) {
+        current = edit(&service, &info, current.view.version, LabelOp::Delete { start_page }).unwrap();
+    }
+    assert!(current.view.changed);
+    let extracted = folder.path().join("extracted.pdf");
+    save(&service, &info, Some(vec![2, 3, 12]), extracted.clone()).unwrap();
+    assert_eq!(lopdf_labels(&extracted), strs(&["1", "2", "3"]));
+    let split = direct(&service, |reply| Request::Split(info.id, info.revision, 7, folder.path().join("parts"), reply)).unwrap();
+    assert_eq!(split.files.len(), 2);
 }

@@ -347,3 +347,28 @@ fn unlocked_sessions_refuse_every_ocr_path_that_would_write_pages_to_disk() {
     assert!(service.ocr_job_source_blocking(id, revision).unwrap_err().contains("Save an unlocked copy first"));
     block(service.close(id)).unwrap();
 }
+
+#[test]
+fn an_unlocked_document_is_refused_for_redaction_and_nothing_is_written() {
+    use crate::redaction_job::{tests::redact, PageMarks};
+    let _serial = serial();
+    let service = start();
+    let folder = tempfile::tempdir().unwrap();
+    let mark = || vec![PageMarks { page: 0, rectangles: vec![crate::raster_redaction::RasterRedactionRect { x: 10.0, y: 10.0, width: 50.0, height: 20.0 }] }];
+    let output = folder.path().join("redacted.pdf");
+    let path = folder.path().join("locked.pdf");
+    std::fs::write(&path, encrypted(Flavor::R3, "reader", OWNER)).unwrap();
+    let (id, revision) = id_and_revision(&open(&service, &path, "reader"));
+    let error = redact(&service, id, revision, mark(), &output).err().unwrap();
+    assert!(error.contains("encrypted or restricted"), "{error}");
+    block(service.owner_unlock(id, revision, OWNER.into())).unwrap();
+    let error = redact(&service, id, revision, mark(), &output).err().unwrap();
+    assert!(error.contains("Save an unlocked copy first"), "{error}");
+    assert!(!output.exists());
+    // What the message advises works.
+    let unlocked = folder.path().join("unlocked.pdf");
+    block(service.save_at(id, revision, None, unlocked.clone())).unwrap();
+    let (copy, copy_revision) = id_and_revision(&open(&service, &unlocked, ""));
+    redact(&service, copy, copy_revision, mark(), &output).unwrap();
+    assert!(output.exists());
+}

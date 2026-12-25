@@ -62,6 +62,8 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
   const [status, setStatus] = useState<LargeOcrStatus | null>(null);
   const [error, setError] = useState('');
   const [confirming, setConfirming] = useState(false);
+  // A pause can take a while on a slow disk; the button says it was accepted.
+  const [pausing, setPausing] = useState(false);
   const [announced, setAnnounced] = useState('');
   const lastDecile = useRef(-1);
   const poll = useCallback(async () => {
@@ -74,6 +76,7 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
     return () => clearInterval(timer);
   }, [poll, refresh, running]);
   const job = status?.job ?? null;
+  useEffect(() => { if (!running) setPausing(false); }, [running]);
   useEffect(() => {
     if (!job) return;
     const decile = job.progress.pageCount ? Math.floor(job.progress.pagesDone * 10 / job.progress.pageCount) : 0;
@@ -86,6 +89,11 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
   const act = async (action: () => Promise<LargeOcrStatus>) => {
     setError('');
     try { setStatus(await action()); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+  };
+  const pause = () => {
+    setPausing(true);
+    setAnnounced('Pausing…');
+    void act(() => api.pause().catch(reason => { setPausing(false); setAnnounced(''); throw reason; }));
   };
   const progress = job.progress;
   const done = `Page ${Math.min(progress.pagesDone + (job.running ? 1 : 0), progress.pageCount).toLocaleString()} of ${progress.pageCount.toLocaleString()}`;
@@ -113,7 +121,7 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
         ? <div className={s.actions}><span>{hasSaved
             ? `Cancel OCR? These parts are already saved and will stay as an incomplete set: ${savedNames}. The remaining pages will not be saved. The source document is unchanged.`
             : `Cancel OCR? The ${progress.pagesDone.toLocaleString()} finished pages will be discarded and no file will be saved. The source document is unchanged.`}</span><button onClick={() => setConfirming(false)}>Keep running</button><button onClick={() => { setConfirming(false); void act(() => api.cancel(hasSaved)); }}>Cancel OCR</button></div>
-        : <div className={s.actions}><button onClick={() => void act(api.pause)}>Pause</button><button onClick={() => setConfirming(true)}>Cancel</button></div>}
+        : <div className={s.actions}><button disabled={pausing} onClick={pause}>{pausing ? 'Pausing…' : 'Pause'}</button><button onClick={() => setConfirming(true)}>Cancel</button></div>}
     </>;
   } else if (progress.state === 'published' && job.parts.length > 0) {
     body = <>

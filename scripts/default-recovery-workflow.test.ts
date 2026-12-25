@@ -3,12 +3,13 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { testRunRoot } from './vitest-run-root';
 
 const workflowPath = '.github/workflows/default-recovery-verification.yml';
 const verifierPath = 'scripts/verify-default-recovery.ps1';
 
 function retainedPowerShell(body: string) {
-  const root = join('target', 'default-recovery-contract-' + randomUUID());
+  const root = join(testRunRoot(), 'default-recovery-contract-' + randomUUID());
   mkdirSync(root, { recursive: true });
   const path = join(root, 'contract.ps1');
   writeFileSync(path, body, 'utf8');

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { testRunRoot } from './vitest-run-root';
 
 const approvedActionUses = [
   'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
@@ -21,7 +22,7 @@ function assertApprovedImmutableActionUses(workflow: string) {
 }
 
 function runPowerShell(source: string) {
-  const root = `target/ocr-upgrade-test-script-${randomUUID()}`;
+  const root = `${testRunRoot()}/ocr-upgrade-test-script-${randomUUID()}`;
   mkdirSync(root, { recursive: true });
   const path = `${root}/run.ps1`;
   writeFileSync(path, source, 'utf8');
@@ -32,7 +33,7 @@ function runPowerShell(source: string) {
 }
 
 function runPowerShell7(source: string) {
-  const root = `target/ocr-upgrade-pwsh7-${randomUUID()}`;
+  const root = `${testRunRoot()}/ocr-upgrade-pwsh7-${randomUUID()}`;
   mkdirSync(root, { recursive: true });
   const path = `${root}/run.ps1`;
   writeFileSync(path, source, 'utf8');
@@ -167,7 +168,7 @@ describe('manual signed OCR installer upgrade workflow', () => {
   it('executes the exact path initialization block under PowerShell 7', () => {
     const workflow = readFileSync('.github/workflows/ocr-installer-upgrade.yml', 'utf8');
     const block = workflowRunBlock(workflow, 'Initialize fresh runner paths');
-    const root = resolve(`target/ocr-upgrade-init-${randomUUID()}`);
+    const root = resolve(`${testRunRoot()}/ocr-upgrade-init-${randomUUID()}`);
     const runnerTemp = resolve(root, 'runner-temp');
     const githubEnv = resolve(root, 'github-env');
     mkdirSync(runnerTemp, { recursive: true });
@@ -320,7 +321,7 @@ describe('manual signed OCR installer upgrade workflow', () => {
     const check = functionHarness(
       ['Assert-ExtractedInstallerInventory'],
       String.raw`
-        $target=(Resolve-Path target).Path
+        $target=(Resolve-Path '${testRunRoot()}').Path
         $identity=('B'*64).ToLowerInvariant()
         $receipt=[pscustomobject]@{ocr=[pscustomobject]@{originalEngine=[pscustomobject]@{sha256=('A'*64)}}}
         $sets=[pscustomobject]@{
@@ -395,7 +396,7 @@ describe('manual signed OCR installer upgrade workflow', () => {
     const check = functionHarness(
       ['Assert-ExactProperties', 'Assert-FileReceipt', 'Get-Utf8TextSha256', 'Normalize-OcrSmokeText', 'Invoke-InstalledEngineOcrSmoke'],
       String.raw`
-        $root=Join-Path (Resolve-Path target) ('installed-engine-smoke-'+[Guid]::NewGuid().ToString('N'))
+        $root=Join-Path (Resolve-Path '${testRunRoot()}') ('installed-engine-smoke-'+[Guid]::NewGuid().ToString('N'))
         $engine=Join-Path $root 'resources/ocr/identity/bin/tesseract.exe'
         $model=Join-Path $root 'resources/ocr/identity/tessdata/eng.traineddata'
         $input=Join-Path $root 'smoke/known-text.pnm'
@@ -522,7 +523,7 @@ describe('manual signed OCR installer upgrade workflow', () => {
       . ./scripts/installed-publisher-ui.ps1
       $null=Get-PublisherUiCultureFacts -CultureProvider {[pscustomobject]@{Culture='en-US';UICulture='en-US'}}
       $rejected=$false;try{Get-PublisherUiCultureFacts -CultureProvider {[pscustomobject]@{Culture='fr-FR';UICulture='fr-FR'}}|Out-Null}catch{$rejected=$true};if(-not$rejected){throw 'Non-en-US publisher UI culture was accepted.'}
-      $fixture=Join-Path (Resolve-Path target) ('publisher-ui-'+[Guid]::NewGuid().ToString('N')+'.exe')
+      $fixture=Join-Path (Resolve-Path '${testRunRoot()}') ('publisher-ui-'+[Guid]::NewGuid().ToString('N')+'.exe')
       [IO.File]::WriteAllText($fixture,'signed fixture',[Text.UTF8Encoding]::new($false))
       $item=Get-Item -LiteralPath $fixture
       $receipt=[pscustomobject]@{bytes=[uint64]$item.Length;sha256=Get-PublisherUiSha256 -Path $fixture}
@@ -603,13 +604,13 @@ describe('manual signed OCR installer upgrade workflow', () => {
         foreach($bad in @([pscustomobject]@{TimedOut=$true;ExitCode=[int]0},[pscustomobject]@{TimedOut=$false;ExitCode=[int]1})){
           $rejected=$false;try{Invoke-BoundedSilentInstaller -Path 'fixture.exe' -ProcessProvider {param($p,$a,$t)$bad}.GetNewClosure()}catch{$rejected=$true};if(-not $rejected){throw 'Unsafe process result accepted.'}
         }
-        $root=[IO.Path]::GetFullPath((Join-Path (Resolve-Path target) 'mock-install'))
+        $root=[IO.Path]::GetFullPath((Join-Path (Resolve-Path '${testRunRoot()}') 'mock-install'))
         $facts=[pscustomobject]@{displayName='PDF Workstation';displayVersion='0.3.0';installLocation=$root;uninstallPath=(Join-Path $root 'uninstall.exe');appBytes=[uint64]10;appSha256=('A'*64);fileVersion='0.3.0';productVersion='0.3.0';signatureStatus='Valid';publisher='Joshua Beel';hasTimestamp=$true}
         $app=[pscustomobject]@{bytes=[uint64]10;sha256=('A'*64)}
         Assert-InstallFacts -Facts $facts -ExpectedVersion '0.3.0' -ExpectedInstallRoot $root -ExpectedApplication $app -ExpectedSignatureStatus 'Valid' -ExpectedPublisher 'Joshua Beel' -ExpectedTimestamp $true
         $wrong=$facts.PSObject.Copy();$wrong.uninstallPath=(Join-Path $root 'other.exe')
         $rejected=$false;try{Assert-InstallFacts -Facts $wrong -ExpectedVersion '0.3.0' -ExpectedInstallRoot $root -ExpectedApplication $app -ExpectedSignatureStatus 'Valid' -ExpectedPublisher 'Joshua Beel' -ExpectedTimestamp $true}catch{$rejected=$true};if(-not $rejected){throw 'Wrong uninstall registry value accepted.'}
-        $evidencePath=Join-Path (Resolve-Path target) ('hosted-publisher-'+[Guid]::NewGuid().ToString('N')+'.exe')
+        $evidencePath=Join-Path (Resolve-Path '${testRunRoot()}') ('hosted-publisher-'+[Guid]::NewGuid().ToString('N')+'.exe')
         [IO.File]::WriteAllText($evidencePath,'signed fixture',[Text.UTF8Encoding]::new($false))
         $evidenceItem=Get-Item -LiteralPath $evidencePath
         $evidenceReceipt=[pscustomobject]@{bytes=[uint64]$evidenceItem.Length;sha256=Get-PublisherUiSha256 -Path $evidencePath}
@@ -618,7 +619,7 @@ describe('manual signed OCR installer upgrade workflow', () => {
         $hostedEvidence=New-HostedPublisherUiNotAttemptedEvidence -Path $evidencePath -Receipt $evidenceReceipt -Kind installer -ExpectedPublisher 'Joshua Beel' -SignatureProvider $signatureProvider
         if($signatureCalls-ne2-or$hostedEvidence.authenticodeStatus-cne'Valid'-or-not$hostedEvidence.trustedTimestampVerified-or$hostedEvidence.shellPublisherUiAttempted-or$hostedEvidence.shellPublisherUiVerified-or$hostedEvidence.notAttemptedReason-cne'github-hosted-noninteractive-session'){throw 'Hosted publisher evidence did not preserve exact signature checks and false UI claims.'}
         $rejected=$false;try{New-HostedPublisherUiNotAttemptedEvidence -Path $evidencePath -Receipt $evidenceReceipt -Kind installer -ExpectedPublisher 'Joshua Beel' -SignatureProvider {param($path)[pscustomobject]@{Status='Valid';Publisher='Joshua Beel';HasTimestamp=$false}}|Out-Null}catch{$rejected=$true};if(-not$rejected){throw 'Hosted publisher evidence accepted a missing timestamp.'}
-        $output=Join-Path (Resolve-Path target) ('ocr-upgrade-output-'+[Guid]::NewGuid().ToString('N'))
+        $output=Join-Path (Resolve-Path '${testRunRoot()}') ('ocr-upgrade-output-'+[Guid]::NewGuid().ToString('N'))
         $receipt=[pscustomobject]@{packagedApplication=$app}
         $smoke=[ordered]@{generator=[ordered]@{target='scripts/ocr/generate-smoke.ps1';bytes=[uint64]1;sha256=('B'*64)};input=[ordered]@{format='P6';width=1200;height=240;bytes=[uint64]1;sha256=('C'*64)};engine=[ordered]@{bytes=[uint64]1;sha256=('D'*64)};model=[ordered]@{bytes=[uint64]1;sha256=('E'*64)};profile=[ordered]@{language='eng';engineMode=1;pageSegmentationMode=6;dpi=150;logLevel='ERROR'};limits=[ordered]@{inputBytesMaximum=16777216;stdoutCharactersMaximum=1048576;stderrCharactersMaximum=65536;timeoutMilliseconds=30000};expectedTextSha256=('F'*64);actualTextSha256=('F'*64);exitCode=0;stderrEmpty=$true;matched=$true}
         $launch=[ordered]@{drivers=[ordered]@{tauriDriver=[ordered]@{version='2.0.6';bytes=[uint64]1;sha256=('1'*64);sourceSha256=('2'*64)};webView2RuntimeVersion='151.0.1.2';edgeDriver=[ordered]@{version='151.0.1.3';bytes=[uint64]1;sha256=('3'*64);publisher='Microsoft Corporation';trustedTimestamp=$true}};profile=[ordered]@{state='controlled-runner-owned';binding='owned-webview-tauri-app-settings-ebwebview';prelaunchSettingsEntries=1;sentinelPreserved=$true};title='PDF Workstation';homeButton='Explore a sample PDF';ocrCapabilityStatus='Available';sample=[ordered]@{name='welcome.pdf';pages=6;firstPageDecoded=$true;naturalWidth=100;naturalHeight=100;source='blob:'};currentPageOcr=[ordered]@{sampleName='welcome.pdf';physicalPage=1;dialogTitle='Recognize text on page 1';status='recognized';language='eng';textUtf8Bytes=12;textSha256=('4'*64);sourceUiPreserved=$true;sourceFileReceiptPreserved=$true;accuracyVerified=$false};cleanup=[ordered]@{sessionDeleted=$true;ownedProcessTreeStopped=$true;relevantProcessesRemaining=0}}

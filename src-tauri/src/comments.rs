@@ -132,7 +132,7 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be commented on in this build.".into()); }
     let catalog = document.catalog().map_err(|error| error.to_string())?;
     effective_version(document)?;
-    if catalog.has(b"Perms") || document.objects.values().any(|object| object.as_dict().is_ok_and(|dict| dict.has(b"ByteRange") || dict.get(b"Type").is_ok_and(|value| value.as_name().ok() == Some(b"Sig")))) { return Err("Signed or certified PDFs cannot be commented on in this build.".into()); }
+    if crate::signed_guard::is_signed(document) { return Err("Signed or certified PDFs cannot be commented on in this build.".into()); }
     if [b"AcroForm".as_slice(), b"StructTreeRoot", b"PageLabels", b"Threads"].iter().any(|key| catalog.has(key)) { return Err("Commenting on forms, tagged PDFs, page labels, or article threads is not supported in this build.".into()); }
     let pages = document.get_pages().into_values().collect::<Vec<_>>();
     // (page index, annotation id, note, appearance id, indirect /Annots array it came from, popup)

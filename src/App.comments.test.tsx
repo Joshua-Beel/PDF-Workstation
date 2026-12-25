@@ -66,7 +66,7 @@ it('leaves panel-launched placement mode with Escape', async () => {
   await act(async () => button(ui, 'Comments').props.onClick());
   await act(async () => ui.root.findAllByType('button').find(item => item.children.join('') === 'Add comment on page 1')!.props.onClick());
   expect(ui.root.findByType(Viewer).props.commentMode).toBe(true);
-  act(() => keydown!({ key: 'Escape', ctrlKey: false, target: { matches: () => false } } as unknown as KeyboardEvent));
+  act(() => keydown!({ key: 'Escape', ctrlKey: false, preventDefault: vi.fn(), target: { matches: () => false } } as unknown as KeyboardEvent));
   expect(ui.root.findByType(Viewer).props.commentMode).toBe(false);
   act(() => ui.unmount());
 });
