@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Review follow-up on delete-after-reopen and the "No crash recovery" mark (SM3; source build).
+  - **A copy that leaves a bookmark out:** when a page is deleted, a full copy has no bookmark to it, but Undo in the tab would bring the bookmark back. Such a copy no longer ends the mark (SM7 T1).
+  - **Replies out of order:** a bookmark or label edit made while a copy is written could have its reply overtaken by the copy's, which would hide the mark. Replies now carry a count of these edits, and the window ignores an older one (SM7 T2).
+  - **Crash-recovery version unchanged:** source builds without delete-after-reopen misread the new version 4 and 5 records (deleted shapes and text boxes return, others double). Accepted, because only unreleased source builds do so and no release ships without this change; the released 0.3.1 refuses these records. Do not run older source builds on the same recovery folder.
+  - **Test repaired:** the closed table of shape messages knows the changed "This shape keeps its rectangle" refusal.
+  - **Tests:** 255 targeted native tests, 55 interface tests and `npx tsc --noEmit` pass; the full suites and the running app were not run.
+
 - Three refusal texts are true in the narrow cases SM7 found (D1 to D3 of the delete-after-reopen review; SM3; source build; draft wording).
   - **Deleting or extracting pages:** also names annotations that something else in the PDF refers to or shares, not only links and other apps' annotations.
   - **A line too wide for a shape that keeps its rectangle:** says "This shape", because it can be the app's own.

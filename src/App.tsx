@@ -5,7 +5,7 @@ import { ArrowDownToLine, ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, Chev
 import { closeDocument, cancelPasswordRequest, engineStarted, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
 import { discardRecovery, setAsideRecovery, showQuarantineFolder, type RecoveryBlocked } from './bridge';
 import { recoveryCommittedReopenRequired } from './recoveryErrors';
-import { clampPage, toolGroups, type DocumentInfo, type PageEdit } from './model';
+import { clampPage, olderReply, toolGroups, type DocumentInfo, type PageEdit } from './model';
 import { pageLabelDescription, pageLabelFor, validatePageLabels, type DocumentPageLabels } from './pageLabels';
 import Viewer from './Viewer';
 import Organizer from './Organizer';
@@ -611,14 +611,14 @@ export default function App() {
   const updateDocument = (info: DocumentInfo) => {
     const pageCount = latest.current.documents.find(document => document.id === info.id)?.pages.length;
     setUnprotectedDocs(current => afterUpdate(current, info));
-    setDocuments(list => list.map(document => document.id === info.id ? info : document));
+    setDocuments(list => list.map(document => document.id === info.id && !olderReply(info, document) ? info : document));
     // With the same number of pages the Viewer keeps its own place. Otherwise it goes to the page with the same number.
     if (pageCount === info.pages.length) return;
     const next = clampPage(readingPages.current.get(info.id) ?? 0, info.pages.length); readingPages.current.set(info.id, next);
     if (latest.current.active === info.id) { setPage(next); setTarget(value => ({ page: next, token: value.token + 1 })); }
   };
   // Bookmark and label replies can arrive after their panel closed, so one for an older revision is ignored.
-  const applyOverlayEdit = (info: DocumentInfo) => setDocuments(list => list.map(document => document.id === info.id && document.revision === info.revision ? info : document));
+  const applyOverlayEdit = (info: DocumentInfo) => setDocuments(list => list.map(document => document.id === info.id && document.revision === info.revision && !olderReply(info, document) ? info : document));
   const edit = async (action: PageEdit): Promise<boolean> => {
     if (!doc || busy || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return false;
     setBusy(true); setError(''); setNotice('');

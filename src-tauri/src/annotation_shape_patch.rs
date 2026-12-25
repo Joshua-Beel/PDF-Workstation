@@ -290,7 +290,7 @@ pub(crate) fn move_foreign_shape(document: &mut Document, id: ObjectId, dx: f32,
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ShapeStyle { pub stroke: Option<Vec<f32>>, pub interior: Option<Vec<f32>>, pub width: Option<f32>, pub endings: Option<[LineEnding; 2]> }
 
-const OTHER_NOT_FIT: &str = "This shape keeps its rectangle, and this line or arrowhead would not fit inside it. Nothing was changed.";
+pub(crate) const OTHER_NOT_FIT: &str = "This shape keeps its rectangle, and this line or arrowhead would not fit inside it. Nothing was changed.";
 
 /// Changes the colours, width or line endings of another app's shape (C1 to C5). `/AP` becomes exactly
 /// `<< /N new >>`, generated from the typed values with `/Rect` as its BBox; the old appearance objects are left as

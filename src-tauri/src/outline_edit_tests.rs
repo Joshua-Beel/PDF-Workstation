@@ -130,6 +130,25 @@ fn the_app_is_told_which_bookmark_edits_a_crash_would_lose() {
     assert_eq!(state(&page(PageEdit::Rotate { pages: vec![0], clockwise: true })), Some(OutsideRecovery::Also));
 }
 
+/// SM7 T1 and T2 on 7546067: a full copy leaves out a bookmark whose page is deleted, so it does not end the mark; and each
+/// reply says which bookmark and label edits it knows of.
+#[test]
+fn a_copy_without_a_deleted_pages_bookmark_does_not_end_the_mark() {
+    let service = service(); let folder = tempfile::tempdir().unwrap();
+    let (info, _, _) = outlined(folder.path(), "left-out.pdf", &service);
+    let start = view(&service, &info); assert_eq!(start.document.overlay_version, None);
+    let renamed = edit(&service, &info, start.view.version, BookmarkOp::Rename { uid: uid(&start, "C"), title: "Renamed".into() }).unwrap();
+    assert_eq!(renamed.document.overlay_version, Some(1));
+    let page = |edit: PageEdit| direct(&service, |reply| Request::Edit(info.id, edit, reply)).unwrap();
+    let deleted = page(PageEdit::Delete { pages: vec![5] });
+    let copied = save(&service, &deleted, None, folder.path().join("without.pdf")).unwrap().document;
+    assert_eq!((copied.outside_recovery, copied.overlay_version), (Some(OutsideRecovery::Also), Some(1)));
+    let back = page(PageEdit::Undo);
+    assert_eq!(save(&service, &back, None, folder.path().join("with.pdf")).unwrap().document.outside_recovery, None);
+    let undone = edit(&service, &back, renamed.view.version, BookmarkOp::Undo).unwrap();
+    assert_eq!(undone.document.overlay_version, Some(2), "Undo is a change too");
+}
+
 #[test]
 fn new_bookmarks_follow_page_moves_and_a_deleted_page_takes_its_bookmark_with_it() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
