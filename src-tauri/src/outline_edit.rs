@@ -345,6 +345,7 @@ pub fn write(document: &mut Document, entries: &[Entry], page_object: &dyn Fn(us
 pub(crate) mod tests;
 
 impl OutlineEdits {
+    pub fn version(&self) -> u64 { self.version }
     pub fn loaded(&self) -> bool { self.baseline.is_some() }
     pub fn load(&mut self, result: Result<Vec<Entry>, String>) {
         if let Ok(entries) = &result { self.current = entries.clone(); self.next_uid = entries.len() as u32; }

@@ -438,6 +438,57 @@ fn only_a_stream_that_is_nothing_but_an_attachment_may_stay_undecrypted() {
     }
 }
 
+/// One attachment, `a.txt`, with these stored bytes in place of its encrypted ones, and `Params`.
+fn with_attachment(user: &str, stored: Option<Vec<u8>>, parameters: lopdf::Dictionary) -> Vec<u8> {
+    let mut pdf = lopdf::Document::load_mem(&plain()).unwrap();
+    let stream = pdf.add_object(lopdf::Stream::new(lopdf::dictionary! { "Type" => "EmbeddedFile", "Params" => parameters }, b"plain text".to_vec()).with_compression(false));
+    let spec = pdf.add_object(lopdf::dictionary! { "Type" => "Filespec", "F" => lopdf::Object::string_literal("a.txt"), "EF" => lopdf::dictionary! { "F" => stream } });
+    pdf.catalog_mut().unwrap().set("AF", vec![spec.into()]);
+    aes_128(user, Some("StdCF"), Some("StdCF"), pdf, |pdf| if let Some(stored) = stored { pdf.get_object_mut(stream).unwrap().as_stream_mut().unwrap().set_content(stored); })
+}
+
+#[test]
+fn the_stated_size_does_not_prove_an_attachment_whose_bytes_never_changed() {
+    use crate::attachments::SessionAttachments;
+    for user in ["", "reader"] {
+        // 40 bytes are no AES data; 48 are, with bad padding.
+        for length in [40usize, 48] {
+            for size in [length as i64, 10] {
+                let source = with_attachment(user, Some(vec![0xA5; length]), lopdf::dictionary! { "Size" => size });
+                let (copy, protection) = remove_security(&source, OWNER).unwrap();
+                let session = SessionAttachments::after_unlock(protection);
+                assert!(session.copy_guard().is_err_and(|error| error.contains("a.txt")), "{user:?} {length} {size}");
+                assert!(session.list(&copy).unwrap().items[0].unavailable.is_some(), "{user:?} {length} {size}");
+                // An empty user password opens it at once, and the panel must not offer it then either.
+                if user.is_empty() { assert!(SessionAttachments::default().list(&source).unwrap().items[0].unavailable.is_some(), "{length} {size}"); }
+            }
+        }
+        let source = with_attachment(user, None, lopdf::dictionary! { "Size" => 10 });
+        let (copy, protection) = remove_security(&source, OWNER).unwrap();
+        let session = SessionAttachments::after_unlock(protection);
+        assert_eq!(session.copy_guard(), Ok(()), "{user:?}");
+        assert_eq!(session.list(&copy).unwrap().items[0].unavailable, None, "{user:?}");
+    }
+}
+
+#[test]
+fn an_attachment_with_a_string_that_was_not_decrypted_stops_a_copy() {
+    for user in ["", "reader"] {
+        // 16 bytes are a valid empty string; 15 are no AES data. Some writers leave these strings as plain text.
+        for (first, expected) in [(vec![0xA5; 16], true), (b"D:20260101".to_vec(), true), (vec![0xA5; 15], false)] {
+            let source = with_attachment(user, None, lopdf::dictionary! { "Size" => 10, "CheckSum" => lopdf::Object::string_literal(first.clone()), "CreationDate" => lopdf::Object::string_literal(vec![0xA5; 16]) });
+            let (copy, protection) = remove_security(&source, OWNER).unwrap();
+            let guard = crate::attachments::SessionAttachments::after_unlock(protection).copy_guard();
+            assert_eq!(guard.is_ok(), expected, "{user:?} {first:?}: {guard:?}");
+            assert!(expected || guard.unwrap_err().contains("a.txt"));
+            let copy = lopdf::Document::load_mem(&copy).unwrap();
+            let parameters = copy.objects.values().find_map(|object| object.as_stream().ok()?.dict.get(b"Params").ok()?.as_dict().ok()).unwrap();
+            assert_eq!(parameters.get(b"CreationDate").unwrap().as_str().unwrap(), b"", "one failure must not stop the others");
+            assert_eq!(parameters.get(b"CheckSum").unwrap().as_str().unwrap(), if first.len() == 16 { b"".as_slice() } else { &first });
+        }
+    }
+}
+
 #[test]
 fn security_that_leaves_parts_of_the_file_plain_is_not_removed() {
     for user in ["", "reader"] {
@@ -496,4 +547,10 @@ fn a_pdf_whose_pages_were_never_encrypted_still_opens_and_stays_readable() {
     let error = tauri::async_runtime::block_on(service.owner_unlock(info.id, info.revision, OWNER.into())).unwrap_err();
     assert!(error.contains("would damage"), "{error}");
     assert_eq!(tauri::async_runtime::block_on(service.text(info.id, 0, info.revision)).unwrap(), before);
+}
+
+#[test]
+fn a_file_the_parser_cannot_read_is_an_unlock_failure_not_an_editing_one() {
+    let [_, _, (bytes, _)] = crate::faithful_load::tests::view_only_files();
+    assert_eq!(remove_security(&bytes, "owner").err().unwrap(), UNREADABLE);
 }

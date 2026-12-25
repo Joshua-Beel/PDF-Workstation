@@ -8,7 +8,7 @@ export const native = isTauri();
 export type RecoveryOffer = { revision: number; currentPage: number };
 export type PasswordChallenge = { status: 'password_required'; request_id: number; name: string; incorrect: boolean };
 export type RecoveryBlocked = { kind: 'newer' | 'damaged' | 'unrestorable' | 'unlisted' | 'protected'; notice: string };
-export type OpenResult = { status: 'opened'; document: DocumentInfo; recovery?: RecoveryOffer | null; blocked?: RecoveryBlocked | null; notice?: string | null } | PasswordChallenge;
+export type OpenResult = { status: 'opened'; document: DocumentInfo; recovery?: RecoveryOffer | null; blocked?: RecoveryBlocked | null; notice?: string | null; view_only?: string | null } | PasswordChallenge;
 export async function openDocument(example = false): Promise<OpenResult | null> {
   if (!native) throw new Error('Open the Windows desktop application to load a PDF. This browser view previews the workspace only.');
   return example ? { status: 'opened', document: await invoke<DocumentInfo>('open_example') } : invoke<OpenResult | null>('open_document');
@@ -135,6 +135,14 @@ export type FormPatch = { fieldId: string; kind: 'text'; value: string } | { fie
 export type DocumentFormFields = { documentId: number; revision: number; status: 'supported' | 'unsupported'; reason: string | null; input: 'printable-latin1'; valueByteLimit: number; fields: FormField[] };
 export const documentFormFields = (id: number, revision: number) => invoke<DocumentFormFields>('document_form_fields', { id, revision });
 export const fillFormCopy = (id: number, revision: number, values: FormPatch[]) => invoke<SavedCopy | null>('fill_form_copy', { id, revision, values });
+/** Page numbers count from 0. */
+export type ComparedFile = { pageCount: number; unsaved: boolean; compared: number[]; noText: number[]; unreliable: number[]; unreadable: number[]; overLimit: number[] };
+export type TextChange = { oldPages: [number, number]; newPages: [number, number]; before: string; oldText: string; newText: string; after: string; uncertain: boolean };
+export type TextComparison = { old: ComparedFile; new: ComparedFile; hasText: boolean; changes: TextChange[]; changeCount: number; coarse: boolean; limit: 'pages' | 'text' | 'time' | null };
+export type ComparisonProgress = { comparing: boolean; pagesDone: number; pageCount: number };
+export const compareDocuments = (old: { id: number; revision: number }, next: { id: number; revision: number }) => invoke<TextComparison>('compare_documents', { old, new: next });
+export const comparisonProgress = () => invoke<ComparisonProgress | null>('comparison_progress');
+export const cancelComparison = () => invoke<void>('cancel_comparison');
 export const combineDocuments = (first: { id: number; revision: number }, second: { id: number; revision: number }) => invoke<SavedCopy | null>('combine_documents', { first, second });
 export const insertPagesCopy = (target: { id: number; revision: number }, donor: { id: number; revision: number }, at: number) => invoke<SavedCopy | null>('insert_pages_copy', { target, donor, at });
 export const replacePagesCopy = (target: { id: number; revision: number }, donor: { id: number; revision: number }, start: number, count: number) => invoke<SavedCopy | null>('replace_pages_copy', { target, donor, start, count });
@@ -149,10 +157,10 @@ export type Annotation = { id: string; kind: 'note' | 'highlight'; page: number;
 export type ShapeReason = { code: string; text: string };
 export type ShapeOffer = { allowed: boolean; reason: ShapeReason | null };
 export type AnnotationRef = { number: number; generation: number };
-export type ShapeAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen?: boolean; line?: [ShapePoint, ShapePoint]; arrow?: boolean };
+export type ShapeAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen?: boolean; line?: [ShapePoint, ShapePoint]; arrow?: boolean; held?: ShapeReason };
 export type ViewOnlyAnnotation = { page: number; subtype: string; author: string | null; subject: string | null; contents: string | null; modified: string | null; reply: boolean; shape?: ShapeAccess; textBox?: TextBoxAccess };
 /** What may be changed in another app's text box: its place, its text and fill (`edit`), and its text colour. */
-export type TextBoxAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; edit: ShapeOffer; textColour: ShapeOffer; unseen?: boolean };
+export type TextBoxAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; edit: ShapeOffer; textColour: ShapeOffer; unseen?: boolean; held?: ShapeReason };
 /** A text box's values. `overflow` says this app's layout of the text is cut by the box. */
 export type TextBoxValues = { text: string; font: string; size: number; textColour: number[]; fill: number[]; opacity: number; align: 'left' | 'centre' | 'right'; rotation: number; overflow: boolean };
 /** One of the app's own text boxes, in displayed fractions of the shown page. */

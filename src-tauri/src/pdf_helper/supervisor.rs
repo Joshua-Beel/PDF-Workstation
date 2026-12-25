@@ -238,6 +238,8 @@ struct Discarded {
     exit: Option<ExitKind>,
     io_cancelled: bool,
     stderr: Vec<u8>,
+    /// Why ending the job and waiting for the helper failed. Dropping the helper then tries once more.
+    reap_error: Option<String>,
 }
 
 impl Helper {
@@ -365,7 +367,7 @@ impl Helper {
     /// left detached.
     fn discard(mut self, exit_code: u32) -> Discarded {
         let exited_itself = self.child.wait_for_exit(Duration::ZERO);
-        let _ = self.child.terminate_job_and_reap(exit_code);
+        let reap_error = self.child.terminate_job_and_reap(exit_code).err().map(|error| error.0);
         let exit = if exited_itself { self.child.exit_code().ok().map(classify_exit_code) } else { None };
         self.requests = None;
         drop(std::mem::replace(&mut self.events, mpsc::sync_channel(0).1));
@@ -378,7 +380,7 @@ impl Helper {
             }
         }
         let stderr = std::mem::take(&mut *self.stderr.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        Discarded { exit, io_cancelled, stderr }
+        Discarded { exit, io_cancelled, stderr, reap_error }
     }
 }
 
@@ -499,6 +501,8 @@ pub(crate) struct SupervisorStats {
     pub(crate) last_ended_by_app: bool,
     pub(crate) last_io_cancelled: bool,
     pub(crate) last_stderr: Vec<u8>,
+    /// The last discarded helper could not be ended and reaped at the first try (Windows' error, no paths).
+    pub(crate) last_reap_error: Option<String>,
     pub(crate) process_id: Option<u32>,
     /// Peak committed memory of the running helper's job (`PeakJobMemoryUsed`).
     pub(crate) peak_commit: Option<usize>,
@@ -602,6 +606,7 @@ impl Supervisor {
             self.stats.last_exit = discarded.exit;
             self.stats.last_io_cancelled = discarded.io_cancelled;
             self.stats.last_stderr = discarded.stderr;
+            self.stats.last_reap_error = discarded.reap_error;
         }
         self.last_failure_at = Some(Instant::now());
         self.stats.last_failure = Some(failure.clone());

@@ -7,6 +7,7 @@
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::ffi::{OsStr, OsString};
+use std::os::windows::io::OwnedHandle;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -109,11 +110,19 @@ fn render(document: &RemoteDocument<'_>) -> Vec<u8> {
     pixels
 }
 
-fn process_is_alive(pid: u32) -> bool {
+/// A handle that stays with this process: while it is open, Windows gives the id to no other.
+fn open_process(pid: u32) -> Option<OwnedHandle> {
     let access = PROCESS_ACCESS_RIGHTS(PROCESS_QUERY_LIMITED_INFORMATION.0 | 0x0010_0000);
-    let Ok(process) = (unsafe { OpenProcess(access, false, pid) }) else { return false };
-    let handle = unsafe { owned_handle(process) };
-    (unsafe { WaitForSingleObject(as_windows_handle(&handle), 0) }) == WAIT_TIMEOUT
+    let process = unsafe { OpenProcess(access, false, pid) }.ok()?;
+    Some(unsafe { owned_handle(process) })
+}
+
+fn still_running(process: &OwnedHandle) -> bool {
+    (unsafe { WaitForSingleObject(as_windows_handle(process), 0) }) == WAIT_TIMEOUT
+}
+
+fn process_is_alive(pid: u32) -> bool {
+    open_process(pid).is_some_and(|process| still_running(&process))
 }
 
 fn assert_gone_within(pid: u32, limit: Duration) -> Duration {
@@ -371,6 +380,23 @@ fn t13_the_helper_inherits_only_its_pipes() {
     unsafe { CloseHandle(event) }.unwrap();
 }
 
+/// The comparison gets PDFium's text and PDFium's doubt about it through the helper too.
+#[test]
+fn comparable_text_and_its_doubt_come_through_the_helper() {
+    use crate::compare::tests::{mapped_text, text_pdf, unnamed_glyph};
+    use crate::pdf_engine::ComparableText;
+    let engine = RemotePdfEngine::start(test_config(TEST_CAP)).unwrap();
+    for (bytes, text, reliable) in [
+        (text_pdf(&["An exam-\nple here.\nNext line."]), "An exam-\r\nple here.\r\nNext line.", true),
+        (mapped_text("0002", "(coBop) Tj"), "co\u{2}op", false),
+        (unnamed_glyph(), "coBop", false),
+        (text_pdf(&[""]), "", true),
+    ] {
+        let expected = ComparableText { text: text.into(), reliable };
+        assert_eq!(engine.load_from_vec(bytes, None).unwrap().comparable_text(PageTarget::Source(0)).unwrap(), expected);
+    }
+}
+
 /// T13, read-only half: a source section reaches the helper through a handle that allows reading only, so
 /// a write mapping through it fails while a read mapping sees the app's bytes. A handle shared writable (as
 /// render targets are) does allow writing, which shows the probe can tell the difference.
@@ -410,7 +436,8 @@ fn t14_malformed_replies_end_the_helper_and_fail_only_that_request() {
     assert!(!text(&bystander) && !png(&bystander), "the probes succeed on a well-behaved helper");
     for (misreply, probe) in cases {
         let document = engine.load_from_vec(welcome(), None).unwrap();
-        let pid = engine.stats().process_id.unwrap();
+        let helper = open_process(engine.stats().process_id.unwrap()).unwrap();
+        assert!(still_running(&helper));
         assert_eq!(document.inject(Fault::Misreply(misreply), LONG), Ok(1));
         assert!(probe(&document), "{misreply:?} was accepted");
         let failure = engine.stats().last_failure.unwrap();
@@ -418,7 +445,7 @@ fn t14_malformed_replies_end_the_helper_and_fail_only_that_request() {
             Misreply::TruncatedThenExit => assert!(matches!(failure, HelperFailure::Exited(_) | HelperFailure::Malformed(_)), "{failure:?}"),
             _ => assert!(matches!(failure, HelperFailure::Malformed(_)), "{misreply:?}: {failure:?}"),
         }
-        assert!(!process_is_alive(pid), "{misreply:?}: the helper was kept");
+        assert!(!still_running(&helper), "{misreply:?}: the helper was kept ({:?})", engine.stats().last_reap_error);
         assert!(document.is_suspect());
         assert_eq!(render(&bystander), before, "{misreply:?}: the bystander recovers");
     }
@@ -822,6 +849,7 @@ fn remote_engine_matches_in_process_engine_on_the_fixtures() {
                     assert!(left_png == right_png, "{case} viewer PNG differs");
                     renders += 1;
                     same(format!("{case} text"), format!("{:?}", left.visible_text(PageTarget::Planned(&spec))), format!("{:?}", right.visible_text(PageTarget::Planned(&spec))));
+                    same(format!("{case} comparable text"), format!("{:?}", left.comparable_text(PageTarget::Planned(&spec))), format!("{:?}", right.comparable_text(PageTarget::Planned(&spec))));
                     let geometry = |document: &dyn EngineDocument| format!("{:?}", document.text_geometry(PageTarget::Planned(&spec), 7, source as u16, 3).map(|geometry| serde_json::to_string(&geometry).unwrap()));
                     same(format!("{case} geometry"), geometry(&left), geometry(&right));
                     same(format!("{case} bookmark view"), format!("{:?}", left.bookmark_page_view(&spec)), format!("{:?}", right.bookmark_page_view(&spec)));

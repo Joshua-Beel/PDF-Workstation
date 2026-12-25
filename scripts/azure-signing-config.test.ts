@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 describe('Azure signing configuration', () => {
   it('validates settings without building or reading signing credentials', () => {
@@ -40,11 +41,11 @@ describe('Azure signing configuration', () => {
       }
       Write-Output 'Validated signing configuration and all negative controls.'
     `;
-    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 15_000 });
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('all negative controls');
-  }, 20_000);
+  });
 
   it('uses automatically masked repository secrets and removes the generated override after the build', () => {
     const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
@@ -92,9 +93,9 @@ describe('Azure signing configuration', () => {
       if(-not $failed -or (Test-Path -LiteralPath $ephemeral)) { throw 'Failed build retained its ephemeral override.' }
       Write-Output 'Validated sanitized OCR override and failed-build cleanup.'
     `;
-    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 15_000 });
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('failed-build cleanup');
-  }, 20_000);
+  });
 });

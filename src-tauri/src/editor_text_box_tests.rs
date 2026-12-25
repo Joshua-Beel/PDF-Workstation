@@ -15,6 +15,7 @@ pub(crate) fn changed(extra: impl FnOnce(&mut Dictionary), change: impl FnOnce(&
     document.catalog_mut().unwrap().remove(b"AcroForm"); change(&mut document);
     let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap(); (bytes, id)
 }
+fn boxes_but(session: &EditSession, id: &str) -> Vec<crate::annotation_freetext_plan::AppTextBox> { session.plan[0].text_boxes.iter().filter(|text_box| text_box.id != id).cloned().collect() }
 fn text(text: &str) -> TextBoxChange { TextBoxChange::Edit { style: FreeTextStyle::default(), text: Some(text.into()) } }
 fn colour(colour: &[f32]) -> TextBoxChange { TextBoxChange::Edit { style: FreeTextStyle { text_colour: Some(colour.to_vec()), fill: None }, text: None } }
 fn commit(session: &mut EditSession, page: usize, object: ObjectId, change: TextBoxChange) -> Option<bool> { let (next, overflow) = session.proposed_text_box_patch(page, object, change).unwrap(); session.commit_comments(next); overflow }
@@ -40,16 +41,18 @@ fn app_text_boxes_are_created_replaced_and_deleted_by_uuid_with_service_dates() 
     let next = session.proposed_text_box_delete(&boxes[0].id).unwrap(); session.commit_comments(next);
     assert_eq!(session.plan[0].text_boxes, boxes[1..]);
     session.apply(PageEdit::Undo).unwrap(); assert_eq!(session.plan[0].text_boxes.len(), 2);
-    // W12: opened again, the saved box is another app's: it can be edited, and no command deletes it.
+    // W12: opened again, the saved box is still the app's: it is changed and deleted by UUID, not by a patch.
     let id = session.plan[0].text_boxes[1].id.clone();
     let saved = session.export(None).unwrap();
     let document = lopdf::Document::load_mem(&saved).unwrap();
     let object = crate::comments::page_annots(&document, document.get_pages()[&1]).unwrap().unwrap().1[2].as_reference().unwrap();
     let mut reopened = EditSession::new(saved, 1);
-    assert!(reopened.plan[0].text_boxes.is_empty());
-    assert!(reopened.proposed_text_box_delete(&id).is_err());
-    commit(&mut reopened, 0, object, text("Edited later"));
-    assert_eq!(saved_box(&reopened, object).text, "Edited later");
+    assert_eq!(reopened.plan[0].text_boxes, session.plan[0].text_boxes);
+    assert_eq!(reopened.proposed_text_box_patch(0, object, text("Edited later")).unwrap_err(), crate::annotation_shape_survey::APP_OWNED.text);
+    let next = reopened.proposed_text_box_update(&id, plain("Edited later")).unwrap(); reopened.commit_comments(next);
+    assert_eq!(EditSession::new(reopened.export(None).unwrap(), 1).plan[0].text_boxes[1].freetext.text, "Edited later");
+    let next = reopened.proposed_text_box_delete(&id).unwrap(); reopened.commit_comments(next);
+    assert_eq!(EditSession::new(reopened.export(None).unwrap(), 1).plan[0].text_boxes, boxes_but(&session, &id));
 }
 
 #[test]
@@ -75,12 +78,29 @@ fn other_apps_text_boxes_get_one_net_patch_that_vanishes_when_changed_back() {
     assert_eq!(session.other_text_box(0, object).unwrap(), original);
 }
 
+/// SM7 M1 (forms F0): an empty form shell allows text boxes, new and patched, and is saved unchanged.
+#[test]
+fn text_boxes_are_allowed_on_an_empty_form_shell_which_is_saved_unchanged() {
+    let shell = dictionary! { "Fields" => Vec::<Object>::new(), "DA" => Object::string_literal("/Helv 0 Tf 0 g") };
+    let (bytes, object) = changed(|_| (), |document| document.catalog_mut().unwrap().set("AcroForm", shell.clone()));
+    let mut session = EditSession::new(bytes, 1);
+    assert_eq!(session.comments_reason(), None);
+    let next = session.proposed_text_box(0, plain("On a shell")).unwrap(); session.commit_comments(next);
+    commit(&mut session, 0, object, text("Edited"));
+    assert_eq!(saved_box(&session, object).text, "Edited");
+    let saved = session.export(None).unwrap();
+    assert_eq!(lopdf::Document::load_mem(&saved).unwrap().catalog().unwrap().get(b"AcroForm").unwrap(), &Object::Dictionary(shell));
+    let reopened = EditSession::new(saved, 1);
+    assert_eq!(reopened.comments_reason(), None);
+    assert!(reopened.proposed_text_box(0, plain("Again")).is_ok());
+}
+
 /// Required test 1: each refusal, through each command, leaves the plan as it was.
 #[test]
 fn every_text_box_edit_refuses_on_each_document_level_refusal() {
     let changes: [(&str, fn(&mut lopdf::Document)); 6] = [
         ("signed", |document| document.catalog_mut().unwrap().set("Perms", dictionary! { "DocMDP" => Object::Reference((9999, 0)) })),
-        ("form", |document| document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => Vec::<Object>::new() })),
+        ("form", |document| document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => vec![Object::Null] })),
         ("tagged", |document| document.catalog_mut().unwrap().set("StructTreeRoot", dictionary! { "Type" => "StructTreeRoot" })),
         ("labels", |document| document.catalog_mut().unwrap().set("PageLabels", dictionary! { "Nums" => vec![Object::Integer(0), Object::Dictionary(dictionary! { "S" => "D" })] })),
         ("threads", |document| document.catalog_mut().unwrap().set("Threads", Vec::<Object>::new())),
@@ -182,8 +202,9 @@ fn text_boxes_of_this_session_do_not_block_page_edits() {
     assert_eq!(saved_texts(&session.export(None).unwrap()), texts(&[&[], &["Second"]]));
 }
 
-/// Only the boxes this session added are left out of the count. Another app's box, changed or not, and a link still
-/// refuse with the app's own notes, shapes and boxes beside them, and so does a box of the app's opened again (W12).
+/// Only the app's own boxes are left out of the count, saved ones included (W12). Another app's box, changed or not,
+/// and a link still refuse with the app's own notes, shapes and boxes beside them, and so does an app box another
+/// program changed.
 #[test]
 fn text_boxes_of_other_apps_and_links_still_block_removing_pages() {
     let refused = |mut session: EditSession, label: &str| {
@@ -206,7 +227,14 @@ fn text_boxes_of_other_apps_and_links_still_block_removing_pages() {
     let link = three_pages(|document, pages| { let link = document.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()], "Dest" => vec![Object::Reference(pages[2]), "Fit".into()] }); document.get_dictionary_mut(pages[1]).unwrap().set("Annots", vec![Object::Reference(link)]); });
     let mut session = EditSession::new(link, 3); add(&mut session, 0, "Own"); refused(session, "link");
     let mut session = EditSession::new(three_pages(|_, _| ()), 3); add(&mut session, 0, "Own");
-    let mut reopened = EditSession::new(session.export(None).unwrap(), 3); add(&mut reopened, 0, "Another"); refused(reopened, "opened again");
+    let mut reopened = EditSession::new(session.export(None).unwrap(), 3); add(&mut reopened, 0, "Another");
+    let mut altered = lopdf::Document::load_mem(&session.export(None).unwrap()).unwrap();
+    let id = crate::comments::page_annots(&altered, altered.get_pages()[&1]).unwrap().unwrap().1[0].as_reference().unwrap();
+    altered.get_dictionary_mut(id).unwrap().set("T", Object::string_literal("Reviewer"));
+    let mut bytes = Vec::new(); altered.save_to(&mut bytes).unwrap(); refused(EditSession::new(bytes, 3), "changed by another program");
+    reopened.apply(PageEdit::Delete { pages: vec![1] }).unwrap();
+    assert_eq!(saved_texts(&reopened.export(None).unwrap()), texts(&[&["Own", "Another"], &[]]));
+    assert_eq!(saved_texts(&reopened.export(Some(&[1])).unwrap()), texts(&[&[]]));
 }
 
 /// Each change to another app's box is one step, back and forth, and the saved copy follows it.

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 function runPowerShell(source: string) {
   const root = `${testRunRoot()}/ocr-export-test-script-${randomUUID()}`;
@@ -11,7 +12,7 @@ function runPowerShell(source: string) {
   writeFileSync(path, source, 'utf8');
   return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', path], {
     encoding: 'utf8',
-    timeout: 45_000,
+    timeout: SPAWN_HANG_MS,
   });
 }
 
@@ -269,5 +270,5 @@ describe('manual signed OCR artifact workflow', () => {
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 50_000);
+  });
 });
