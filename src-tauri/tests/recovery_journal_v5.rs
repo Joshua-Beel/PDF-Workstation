@@ -266,3 +266,12 @@ fn mutated_version_5_frames_never_panic_and_never_decode_to_an_invalid_record() 
     assert!(decoded_v5 > 0, "the loop must reach valid text box records");
     eprintln!("journal version 5 mutation loop: {total} frames, {decoded} decoded to valid records, {decoded_v5} of them with text box content");
 }
+
+/// These bytes were taken from the code before version 7, which must not change them (SM7 B1).
+#[test]
+fn version_5_payload_is_unchanged_byte_for_byte() {
+    let bytes = encode_recovery(&v5_record()).unwrap();
+    assert_eq!(version(&bytes), 5);
+    let digest = Sha256::digest(&bytes[78..bytes.len() - 32]).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    assert_eq!(digest, "GOLDEN5");
+}

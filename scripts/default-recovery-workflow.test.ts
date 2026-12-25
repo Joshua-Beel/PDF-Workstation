@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const workflowPath = '.github/workflows/default-recovery-verification.yml';
 const verifierPath = 'scripts/verify-default-recovery.ps1';
@@ -14,7 +15,7 @@ function retainedPowerShell(body: string) {
   const path = join(root, 'contract.ps1');
   writeFileSync(path, body, 'utf8');
   try {
-    return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout: 60_000 });
+    return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -50,7 +51,7 @@ function placeholderArguments(overrides: Record<string, string> = {}) {
 function dryRun(overrides: Record<string, string>, extraEnv: Record<string, string> = {}) {
   const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_TOKEN: 'placeholder-token', GH_TOKEN: '', ...extraEnv };
   for (const name of Object.keys(env)) if (/^no_proxy$/i.test(name)) delete env[name];
-  return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', absolute(verifierPath), ...placeholderArguments(overrides)], { encoding: 'utf8', timeout: 60_000, env });
+  return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', absolute(verifierPath), ...placeholderArguments(overrides)], { encoding: 'utf8', timeout: SPAWN_HANG_MS, env });
 }
 
 it('is manual, candidate-bound, immutable-action pinned, and write-scoped only on the draft-reading job', () => {
@@ -86,7 +87,7 @@ it('parses and assigns no PowerShell automatic or read-only variable', () => {
   const result = retainedPowerShell(check);
   expect(result.status, result.stderr || result.stdout).toBe(0);
   expect(result.stdout).toContain('PASS');
-}, 60_000);
+});
 
 it('resolves every command the verifier reaches through its own importer and dot-source', () => {
   const check = String.raw`
@@ -129,7 +130,7 @@ it('resolves every command the verifier reaches through its own importer and dot
   const result = retainedPowerShell(check);
   expect(result.status, result.stderr || result.stdout).toBe(0);
   expect(result.stdout).toContain('PASS');
-}, 120_000);
+});
 
 const refusedProxy = 'http://127.0.0.1:9';
 const refusedProxyEnv = { HTTPS_PROXY: refusedProxy, HTTP_PROXY: refusedProxy, ALL_PROXY: refusedProxy };
@@ -140,7 +141,7 @@ it('binds every placeholder argument and stops at input validation before any re
   expect(result.stderr + result.stdout).toContain('Step 1 run id must be one positive base-10 integer.');
   expect(result.stderr + result.stdout).not.toMatch(/CommandNotFoundException|is not recognized|ParameterBindingException|Cannot overwrite variable/);
   expect(result.stderr + result.stdout).not.toContain('127.0.0.1:9');
-}, 60_000);
+});
 
 it('passes input validation with well-formed placeholders and fails at the first GitHub request', () => {
   const result = dryRun({}, refusedProxyEnv);
@@ -149,7 +150,7 @@ it('passes input validation with well-formed placeholders and fails at the first
   expect(output).toContain('GetResult');
   expect(output).toContain('127.0.0.1:9');
   expect(output).not.toMatch(/must be one positive base-10 integer|identity input is malformed|Target identity is malformed|CommandNotFoundException|is not recognized/);
-}, 60_000);
+});
 
 it('binds the owned process identity into every process-bound open-dialog helper', () => {
   const body = String.raw`
@@ -187,7 +188,7 @@ it('binds the owned process identity into every process-bound open-dialog helper
   const result = retainedPowerShell(extractFunction('Open-RecoveryFixture', body));
   expect(result.status, result.stderr || result.stdout).toBe(0);
   expect(result.stdout).toContain('PASS');
-}, 60_000);
+});
 
 it('binds exact recovery sources, draft proof, candidate, token clearing, and retained roots', () => {
   const source = readFileSync(verifierPath, 'utf8');
@@ -220,7 +221,7 @@ it('rejects tampered lifecycle receipts', () => {
   const result = retainedPowerShell(extractFunction('Assert-RecoveryRuntimeReceipt', body));
   expect(result.status, result.stderr || result.stdout).toBe(0);
   expect(result.stdout).toContain('PASS');
-}, 60_000);
+});
 
 it('force-terminates only a revalidated PID, creation time, and executable path', () => {
   const body = String.raw`
@@ -257,7 +258,7 @@ it('force-terminates only a revalidated PID, creation time, and executable path'
   const source = readFileSync(verifierPath, 'utf8');
   const fn = source.slice(source.indexOf('function Stop-ExactRecoveryApplication'), source.indexOf('function Open-RecoveryFixture'));
   expect(fn).not.toMatch(/Get-Process\s+-Name|taskkill|Stop-Process/);
-}, 60_000);
+});
 
 it('emits only bounded controlled-fixture claims and retains all owned data', () => {
   const source = readFileSync(verifierPath, 'utf8');

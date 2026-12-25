@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const verifierPath = 'scripts/verify-default-comments-forms.ps1';
 const workflowPath = '.github/workflows/default-comments-forms-verification.yml';
@@ -13,7 +14,7 @@ function runPowerShell(source: string) {
   mkdirSync(root, { recursive: true });
   const path = join(root, 'run.ps1');
   writeFileSync(path, source, 'utf8');
-  try { return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout: 60_000 }); }
+  try { return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout: SPAWN_HANG_MS }); }
   finally { rmSync(root, { recursive: true, force: true }); }
 }
 

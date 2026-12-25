@@ -17,6 +17,8 @@ vi.mock('./bridge', () => ({
   editPages: vi.fn(), saveCopy: vi.fn(), createPdfFromImage: vi.fn(), documentPageLabels: vi.fn(), documentFormFields: vi.fn(),
   ocrCapability: vi.fn().mockResolvedValue({ available: false, reason: 'Unavailable.', language: null, searchablePdfAvailable: false, searchablePdfReason: 'Unavailable.', searchablePdfDpi: null, searchablePdfMaxPages: 32, searchablePdfMaxPixels: 33_554_432, searchablePdfMaxWords: 100_000, searchablePdfMaxTextBytes: 8_388_608, searchablePdfCharacters: null }),
 }));
+const panel = vi.hoisted(() => ({ reply: null as null | ((document: object) => void) }));
+vi.mock('./BookmarksPanel', () => ({ default: ({ onDocument }: { onDocument: (document: object) => void }) => { panel.reply = onDocument; return null; } }));
 vi.mock('./Viewer', () => ({ default: ({ document }: { document: DocumentInfo }) => <div data-viewed-document={document.id}>{document.name}</div> }));
 
 const first: DocumentInfo = { id: 1, name: 'a.pdf', path: 'C:/a.pdf', pages: [{ width: 612, height: 792 }], revision: 3, dirty: true, can_undo: true, can_redo: false };
@@ -134,6 +136,22 @@ it('marks bookmark and page-label edits, says when page edits beside them are co
   vi.mocked(saveCopy).mockResolvedValueOnce({ path: 'C:/copy.pdf', document: { ...first, revision: 2 } });
   await act(async () => { buttons().find(button => text(button).includes('Save a copy') || button.props['aria-label'] === 'Save a copy')!.props.onClick(); });
   expect(saveCopy).toHaveBeenCalledOnce(); expect(marked('a.pdf')).toBe(false); expect(partly('a.pdf')).toBe(false);
+});
+
+it('keeps the mark for a bookmark edit whose reply came before that of an earlier save', async () => {
+  const before: DocumentInfo = { ...first, outside_recovery: 'also', overlay_version: 1 };
+  await mount(opened(before));
+  await act(async () => labelled('Bookmarks').props.onClick());
+  let finish: (saved: { path: string; document: DocumentInfo }) => void = () => {};
+  vi.mocked(saveCopy).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(async () => { buttons().find(button => text(button).includes('Save a copy') || button.props['aria-label'] === 'Save a copy')!.props.onClick(); });
+  act(() => panel.reply!({ ...before, overlay_version: 2 }));
+  await act(async () => finish({ path: 'C:/copy.pdf', document: { ...first, overlay_version: 1 } }));
+  expect(partly('a.pdf')).toBe(true); expect(JSON.stringify(ui.toJSON())).toContain('Saved a copy to C:/copy.pdf');
+  act(() => panel.reply!({ ...first, overlay_version: 1 }));
+  expect(partly('a.pdf')).toBe(true);
+  act(() => panel.reply!({ ...first, overlay_version: 3 }));
+  expect(partly('a.pdf')).toBe(false);
 });
 
 it('shows the full mark when nothing in the tab has crash recovery', async () => {

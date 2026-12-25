@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { SPAWN_HANG_MS } from './test-limits';
 
 export const REV_NEW = '4a0f89c5b2f04004c77adbdd7ccee8442dd1c41d';
 export const REV_OLD = '67d238218f4796ba7b8505d072868da0f397174a';
@@ -8,7 +9,7 @@ export function psRoot() {
   return process.cwd().replaceAll("'", "''");
 }
 
-export function runPwsh(script: string, timeout = 45_000) {
+export function runPwsh(script: string, timeout = SPAWN_HANG_MS) {
   return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { cwd: process.cwd(), encoding: 'utf8', timeout });
 }
 

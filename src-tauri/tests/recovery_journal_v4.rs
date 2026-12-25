@@ -377,3 +377,12 @@ fn mutated_frames_never_panic_and_never_decode_to_an_invalid_record() {
     }
     eprintln!("journal mutation loop: {total} frames, {accepted} decoded to valid records, {accepted_v4} of them with version 4 content");
 }
+
+/// These bytes were taken from the code before version 7, which must not change them (SM7 B1).
+#[test]
+fn version_4_payload_is_unchanged_byte_for_byte() {
+    let bytes = encode_recovery(&v4_record()).unwrap();
+    assert_eq!(version(&bytes), 4);
+    let digest = Sha256::digest(&bytes[78..bytes.len() - 32]).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    assert_eq!(digest, "GOLDEN4");
+}

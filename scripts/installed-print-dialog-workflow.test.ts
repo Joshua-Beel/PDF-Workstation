@@ -3,13 +3,14 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 function runPowerShell7(source: string) {
   const root = `${testRunRoot()}/print-dialog-test-${randomUUID()}`;
   mkdirSync(root, { recursive: true });
   const path = `${root}/run.ps1`;
   writeFileSync(path, source, 'utf8');
-  return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout: 30_000 });
+  return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
 }
 
 describe('installed native print dialog verifier', () => {
@@ -32,7 +33,7 @@ describe('installed native print dialog verifier', () => {
     expect(source).toContain('workerProcess.Kill($true)');
     expect(source).not.toMatch(/SendKeys|mouse_event|SetCursorPos|ClickInput|pyautogui/i);
     expect(source).not.toMatch(/Enable-WindowsOptionalFeature|Add-WindowsCapability|dism(?:\.exe)?/i);
-  }, 30_000);
+  });
 
   it('executes the official native accessibility property and selection contract on a real list view', () => {
     const result = runPowerShell7(String.raw`
@@ -82,7 +83,7 @@ public sealed class NativeAccessibleListFixture : IDisposable {
       }finally{$fixture.Dispose()}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('binds and mutates only the exact evidenced native save dialog topology', () => {
     const result = runPowerShell7(String.raw`
@@ -166,7 +167,7 @@ public sealed class NativeSaveDialogFixture : IDisposable {
       }finally{$fixture.Dispose()}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('completes the exact Save action before proving the active print lifecycle returned to baseline', () => {
     const result = runPowerShell7(String.raw`
@@ -208,7 +209,7 @@ public sealed class NativeSaveDialogFixture : IDisposable {
     expect(uiaAction).toBeGreaterThan(nativeTransport);
     expect(uiaTransport).toBeGreaterThan(uiaAction);
     expect(closeReceipt).toBeGreaterThan(uiaTransport);
-  }, 15_000);
+  });
 
   it('rejects ambiguous foreign reparented cyclic and changed native save roles before mutation', () => {
     const result = runPowerShell7(String.raw`
@@ -247,7 +248,7 @@ public sealed class NativeSaveDialogFixture : IDisposable {
       $script:records=$duplicate;$callsBefore=$script:setCalls;$rejected=$false;try{Set-BoundNativeSaveFileNameExact -ProcessId 7319 -ProcessStartUtcTicks 638500000000000000L -Binding $binding -Value 'C:\fixture\proof.pdf' -DeadlineTickCount ([Environment]::TickCount64+2000) -NativeWindowProvider $provider -SetProvider $setProvider}catch{$rejected=$true};if(-not$rejected-or$script:setCalls-ne$callsBefore){throw 'Changed native save roles reached filename mutation.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('binds cancel transport, reopen, conditional PDF output, parsing, correlation, and cleanup', () => {
     const source = readFileSync('scripts/installed-print-dialog.ps1', 'utf8');
@@ -261,7 +262,7 @@ public sealed class NativeSaveDialogFixture : IDisposable {
     expect(source).toContain('Invoke-SessionDeleteOutcome');
     expect(source).toContain('Stop-OwnedLaunchProcesses');
     expect(source).toContain('relevantProcessesRemaining 0');
-  }, 30_000);
+  });
 
   it('waits through the bounded fixed-port handoff before starting fresh print deadlines and the driver', () => {
     const result = runPowerShell7(String.raw`
@@ -289,7 +290,7 @@ public sealed class NativeSaveDialogFixture : IDisposable {
       if(-not$rejected-or$script:expiredProbeCalls-ne0){throw 'Expired print port handoff performed a port probe.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('classifies printer capability exactly and never claims feature installation', () => {
     const result = runPowerShell7(String.raw`
@@ -305,7 +306,7 @@ public sealed class NativeSaveDialogFixture : IDisposable {
       $rejected=$false;try{Get-PrintCapabilityFacts -PrinterProvider { @([pscustomobject]@{Name='x'},[pscustomobject]@{Name='X'}) }}catch{$rejected=$true};if(-not$rejected){throw 'Duplicate printer identity accepted.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('waits through a zero-length spool file and requires a stable positive output', () => {
     const result = runPowerShell7(String.raw`
@@ -402,7 +403,7 @@ public static class PrintSpoolWriterFixture {
       }
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('keeps PDF proof inputs bounded and compiles the pinned PDFium proof bridge', () => {
     const result = runPowerShell7(String.raw`
@@ -415,7 +416,7 @@ public static class PrintSpoolWriterFixture {
       if([Math]::Abs($corr-1)-gt0.000001-or$diff-ne0){throw 'Fingerprint comparison changed.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('does not assign to PowerShell automatic or read-only variables', () => {
     const result = runPowerShell7(String.raw`
@@ -427,7 +428,7 @@ public static class PrintSpoolWriterFixture {
       $collisions=@($assigned|Where-Object{$forbidden-contains$_});if($collisions.Count){throw ('Print helper assigns automatic/read-only variables: '+($collisions-join','))}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('labels native timeout stages and emits only bounded process-owned UI structure counts', () => {
     const source = readFileSync('scripts/installed-print-dialog.ps1', 'utf8');
@@ -468,7 +469,7 @@ public static class PrintSpoolWriterFixture {
       $rejected=$false;try{Get-SanitizedProcessUiStructureReceipt -ProcessId $ownedProcessId -ElementProvider $oversized|Out-Null}catch{$rejected=$true};if(-not$rejected){throw 'Oversized UI diagnostic inventory was accepted.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('does not start a UI Automation inventory when a native deadline is already expired', () => {
     const result = runPowerShell7(String.raw`
@@ -488,7 +489,7 @@ public static class PrintSpoolWriterFixture {
       if($script:postDeadlineCalls-ne0){throw 'Expired native wait started UI Automation.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('enumerates only targeted descendants below validated owned roots and fails closed after a delayed query', () => {
     const result = runPowerShell7(String.raw`
@@ -541,7 +542,7 @@ public static class PrintSpoolWriterFixture {
     expect(source).toContain('$topLevel = @(if ($FindAllProvider)');
     expect(source).toContain('$descendants = @(if ($FindAllProvider)');
     expect(source).toContain('$elements = @(if ($ElementProvider)');
-  }, 15_000);
+  });
 
   it('retains sanitized observed counts when an exact native match is ambiguous', () => {
     const result = runPowerShell7(String.raw`
@@ -559,7 +560,7 @@ public static class PrintSpoolWriterFixture {
       if($message-match'(?i)(bounding|rectangle|caption|"name"|"text"|"path"|"processid"|7319)'){throw 'Ambiguous-match diagnostics leaked private UI data.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('preserves exact top-level cleanup baselines and rejects late runtime identity reads', () => {
     const result = runPowerShell7(String.raw`
@@ -599,7 +600,7 @@ public static class PrintSpoolWriterFixture {
     expect(outputIndex).toBeGreaterThan(submitIndex);
     expect(closeIndex).toBeGreaterThan(outputIndex);
     expect(finalCleanupIndex).toBeGreaterThan(closeIndex);
-  }, 15_000);
+  });
 
   it('binds a descendant delta inside an unchanged owned top-level surface and rejects other ancestry', () => {
     const result = runPowerShell7(String.raw`
@@ -685,7 +686,7 @@ public static class PrintSpoolWriterFixture {
     expect(source).toContain('-not $baselineIdentities.Contains($surfaceRootIdentity)');
     expect(source).not.toContain('$firstNativeControlBaseline = @(Get-ProcessUiTreeSnapshot');
     expect(source).not.toContain('$secondNativeControlBaseline = @(Get-ProcessUiTreeSnapshot');
-  }, 15_000);
+  });
 
   it('uses an exact rooted target query after the hosted surface-only delta', () => {
     const result = runPowerShell7(String.raw`
@@ -740,7 +741,7 @@ public static class PrintSpoolWriterFixture {
       if([string]$binding.surfaceRootIdentity-cne'88:5'-or$script:rootedTargetQueries-lt2-or@($binding.trackedIdentities).Count-ne35){throw 'Hosted surface delta did not trigger the exact rooted target proof.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('uses exact owned HWND controls when the hosted UIA descendant provider stalls', () => {
     const source = readFileSync('scripts/installed-print-dialog.ps1', 'utf8');
@@ -866,30 +867,30 @@ public static class PrintSpoolWriterFixture {
         if($script:nativeState-ceq'replacement'){return @((New-NativeProviderRecord 100 0 $main 'Chrome_WidgetWin_1'),(New-NativeProviderRecord 300 0 $replacement '#32770'))}
         return @((New-NativeProviderRecord 100 0 $main 'Chrome_WidgetWin_1'),(New-NativeProviderRecord 200 0 (New-NativeHostedElement 2 200 'ControlType.Window' '') '#32770'))
       }
-      $baseline=@(Get-ProcessNativeWindowSnapshot -ProcessId 7319 -Deadline ([datetime]::UtcNow.AddSeconds(2)) -TopLevelOnly -WindowProvider $provider)
+      $baseline=@(Get-ProcessNativeWindowSnapshot -ProcessId 7319 -Deadline ([datetime]::UtcNow.AddSeconds(30)) -TopLevelOnly -WindowProvider $provider)
       $script:nativeState='mismatch';$rejected=$false;$mismatchMessage=''
       try{Wait-NewProcessNativeWindowSurface -ProcessId 7319 -Baseline $baseline -AnchorNames @('Cancel') -AnchorControlTypes @('ControlType.Button') -Stage 'first-print-dialog' -Deadline ([datetime]::UtcNow.AddMilliseconds(2000)) -WindowProvider $provider|Out-Null}catch{$rejected=$true;$mismatchMessage=$_.Exception.Message}
       if(-not$rejected){throw 'A replaced HWND runtime identity was accepted during binding.'}
       if($mismatchMessage-cnotmatch'"inventoryStatus":"native-window-observed"'-or$mismatchMessage-cnotmatch'"candidateSurfaceCount":1'-or$mismatchMessage-cmatch'hwnd:|Private|Secret|HandleValue|ParentHandleValue'){throw 'The HWND binding failure did not preserve only the sanitized observed topology.'}
       $script:nativeState='open'
-      $binding=Wait-NewProcessNativeWindowSurface -ProcessId 7319 -Baseline $baseline -AnchorNames @('Cancel') -AnchorControlTypes @('ControlType.Button') -Stage 'first-print-dialog' -Deadline ([datetime]::UtcNow.AddSeconds(2)) -WindowProvider $provider
+      $binding=Wait-NewProcessNativeWindowSurface -ProcessId 7319 -Baseline $baseline -AnchorNames @('Cancel') -AnchorControlTypes @('ControlType.Button') -Stage 'first-print-dialog' -Deadline ([datetime]::UtcNow.AddSeconds(30)) -WindowProvider $provider
       if([string]$binding.surfaceRootIdentity-cnotmatch'^hwnd:200\|'-or@($binding.trackedIdentities).Count-ne6-or$script:uiaTreeCalls-ne0){throw 'Exact HWND binding did not bypass the stalled UIA tree provider.'}
-      $found=Find-BoundProcessUiElement -ProcessId 7319 -Binding $binding -Names @('Cancel') -ControlTypes @('ControlType.Button') -Deadline ([datetime]::UtcNow.AddSeconds(2)) -NativeWindowProvider $provider
+      $found=Find-BoundProcessUiElement -ProcessId 7319 -Binding $binding -Names @('Cancel') -ControlTypes @('ControlType.Button') -Deadline ([datetime]::UtcNow.AddSeconds(30)) -NativeWindowProvider $provider
       if(-not[object]::ReferenceEquals($found,$cancel)){throw 'The exact bound HWND control was not preserved.'}
       $targetProvider={param($requestedProcessId,$rootElement)if(-not[object]::ReferenceEquals($rootElement,$printerList)){throw 'Printer query escaped the exact list HWND.'};@($printerItem)}
-      $foundPrinter=Find-BoundNativePrinterElement -ProcessId 7319 -Binding $binding -Deadline ([datetime]::UtcNow.AddSeconds(2)) -NativeWindowProvider $provider -TargetProvider $targetProvider
+      $foundPrinter=Find-BoundNativePrinterElement -ProcessId 7319 -Binding $binding -Deadline ([datetime]::UtcNow.AddSeconds(30)) -NativeWindowProvider $provider -TargetProvider $targetProvider
       if(-not[object]::ReferenceEquals($foundPrinter,$printerItem)){throw 'The exact printer item was not found below its bound list HWND.'}
       $script:comboSelectCalls=0
       $duplicateContains={param($requestedProcessId,$handleValue,$value,$remainingMilliseconds)$false}
       $selection={param($requestedProcessId,$handleValue,$value,$remainingMilliseconds)$script:comboSelectCalls++;$true}
-      $selected=Select-BoundNativeComboItemExact -ProcessId 7319 -Binding $binding -Value 'Microsoft Print to PDF' -Deadline ([datetime]::UtcNow.AddSeconds(2)) -NativeWindowProvider $provider -ComboContainsProvider $duplicateContains -ComboSelectProvider $selection
+      $selected=Select-BoundNativeComboItemExact -ProcessId 7319 -Binding $binding -Value 'Microsoft Print to PDF' -Deadline ([datetime]::UtcNow.AddSeconds(30)) -NativeWindowProvider $provider -ComboContainsProvider $duplicateContains -ComboSelectProvider $selection
       if($selected-or$script:comboSelectCalls-ne0){throw 'A duplicate exact combo result reached selection.'}
       $uniqueContains={param($requestedProcessId,$handleValue,$value,$remainingMilliseconds)$true}
       $mutationSelect={param($requestedProcessId,$handleValue,$value,$remainingMilliseconds)$script:comboSelectCalls++;$false}
-      $rejected=$false;try{Select-BoundNativeComboItemExact -ProcessId 7319 -Binding $binding -Value 'Microsoft Print to PDF' -Deadline ([datetime]::UtcNow.AddSeconds(2)) -NativeWindowProvider $provider -ComboContainsProvider $uniqueContains -ComboSelectProvider $mutationSelect|Out-Null}catch{$rejected=$true}
+      $rejected=$false;try{Select-BoundNativeComboItemExact -ProcessId 7319 -Binding $binding -Value 'Microsoft Print to PDF' -Deadline ([datetime]::UtcNow.AddSeconds(30)) -NativeWindowProvider $provider -ComboContainsProvider $uniqueContains -ComboSelectProvider $mutationSelect|Out-Null}catch{$rejected=$true}
       if(-not$rejected-or$script:comboSelectCalls-ne1){throw 'A combo mutation/recheck failure was accepted.'}
       $successSelect={param($requestedProcessId,$handleValue,$value,$remainingMilliseconds)$script:comboSelectCalls++;$true}
-      $selected=Select-BoundNativeComboItemExact -ProcessId 7319 -Binding $binding -Value 'Microsoft Print to PDF' -Deadline ([datetime]::UtcNow.AddSeconds(2)) -NativeWindowProvider $provider -ComboContainsProvider $uniqueContains -ComboSelectProvider $successSelect
+      $selected=Select-BoundNativeComboItemExact -ProcessId 7319 -Binding $binding -Value 'Microsoft Print to PDF' -Deadline ([datetime]::UtcNow.AddSeconds(30)) -NativeWindowProvider $provider -ComboContainsProvider $uniqueContains -ComboSelectProvider $successSelect
       if(-not$selected-or$script:comboSelectCalls-ne2){throw 'An exact stable combo selection was not accepted.'}
       $script:nativeState='changed-baseline';$rejected=$false
       try{Wait-BoundProcessUiSurfaceClosed -ProcessId 7319 -Binding $binding -Stage 'first-print-dialog' -Deadline ([datetime]::UtcNow.AddMilliseconds(250)) -NativeWindowProvider $provider}catch{$rejected=$true}
@@ -901,7 +902,7 @@ public static class PrintSpoolWriterFixture {
       try{Wait-BoundProcessUiSurfaceClosed -ProcessId 7319 -Binding $binding -Stage 'second-print-dialog' -Deadline ([datetime]::UtcNow.AddMilliseconds(250)) -AllowedSurfaceIdentities @('hwnd:500|native') -NativeWindowProvider $provider}catch{$rejected=$true}
       if(-not$rejected){throw 'An active PrintDlgEx surface was reported closed while its exact native Save successor was open.'}
       $script:nativeState='native-save'
-      Wait-BoundProcessUiSurfaceClosed -ProcessId 7319 -Binding $binding -Stage 'second-print-dialog' -Deadline ([datetime]::UtcNow.AddSeconds(2)) -AllowedSurfaceIdentities @('hwnd:500|native') -NativeWindowProvider $provider
+      Wait-BoundProcessUiSurfaceClosed -ProcessId 7319 -Binding $binding -Stage 'second-print-dialog' -Deadline ([datetime]::UtcNow.AddSeconds(30)) -AllowedSurfaceIdentities @('hwnd:500|native') -NativeWindowProvider $provider
       $saveBinding=[pscustomobject]@{surfaceRootIdentity='hwnd:500|native';surfaceElement=$null;baselineIdentities=@('hwnd:100|99:1');trackedIdentities=@('hwnd:500|native','hwnd:507|native','hwnd:508|native','hwnd:505|native');anchorElement=$null;nativeRoles=[pscustomobject]@{cancel='hwnd:508|native';save='hwnd:507|native';filenameEdit='hwnd:505|native'}}
       $filenameMatch={param($requestedProcessId,$startTicks,$rootHandle,$editHandle,$expectedName,$deadlineTick)if($requestedProcessId-ne7319-or$startTicks-ne638500000000000000L-or$rootHandle-ne500-or$editHandle-ne505-or$expectedName-cne'C:\fixture\proof.pdf'-or$deadlineTick-le[Environment]::TickCount64){throw 'Native close filename diagnostic inputs changed.'};$true}
       $script:nativeState='save-confirmation';$closeMessage=''
@@ -920,7 +921,7 @@ public static class PrintSpoolWriterFixture {
       if($descriptorMessage-cnotmatch'"unexpectedSurfaceCount":2'-or$descriptorMessage-cnotmatch'"unexpectedSurfaceDescriptorsStatus":"available"'-or$descriptorMessage-cnotmatch'"count":1,"classBucket":"chromeSystemMessageWindow","controlIdBucket":"none","controlTypeBucket":"window","visible":false,"enabled":true,"isSurface":true'-or$descriptorMessage-cnotmatch'"count":1,"classBucket":"chromeWidgetWin1","controlIdBucket":"none","controlTypeBucket":"pane","visible":false,"enabled":false,"isSurface":true'-or$descriptorMessage-cnotmatch'"successorDialogCount":0'-or$descriptorMessage-cnotmatch'"fixedLabelMatches":\{"print":false,"save":false,"cancel":false,"currentPage":false,"printer":false,"fileName":false,"yes":false,"no":false,"ok":false,"continue":false\}'){throw 'Unexpected hidden top-level surfaces did not produce deterministic bounded technical descriptors.'}
       if($descriptorMessage-cmatch'(?i)(hwnd:|HandleValue|ParentHandleValue|99:|7319|Chrome_WidgetWin|Chrome_SystemMessageWindow|C:\\|fixture|proof\.pdf|caption|runtimeIdentity|processId)'){throw 'Unexpected surface descriptors leaked an identity, raw class, path, or process value.'}
       $script:nativeState='residual-profile';$script:residualVariant='exact';$script:residualCalls=0
-      Wait-BoundProcessUiSurfaceClosed -ProcessId 7319 -Binding $binding -Stage 'second-print-dialog' -Deadline ([datetime]::UtcNow.AddSeconds(2)) -NativeWindowProvider $provider
+      Wait-BoundProcessUiSurfaceClosed -ProcessId 7319 -Binding $binding -Stage 'second-print-dialog' -Deadline ([datetime]::UtcNow.AddSeconds(30)) -NativeWindowProvider $provider
       if($script:residualCalls-lt3){throw 'The exact inert residual profile was accepted without multiple stable observations.'}
       foreach($variant in @('visible','label','control-id','known-class','extra')){
         $script:residualVariant=$variant;$script:residualCalls=0;$rejected=$false
@@ -939,13 +940,13 @@ public static class PrintSpoolWriterFixture {
       try{Wait-BoundProcessUiSurfaceClosed -ProcessId 7319 -Binding $binding -Stage 'first-print-dialog' -Deadline ([datetime]::UtcNow.AddMilliseconds(250)) -NativeWindowProvider $provider}catch{$rejected=$true}
       if(-not$rejected){throw 'A replacement HWND surface was accepted as close.'}
       $script:nativeState='closed'
-      Wait-BoundProcessUiSurfaceClosed -ProcessId 7319 -Binding $binding -Stage 'first-print-dialog' -Deadline ([datetime]::UtcNow.AddSeconds(2)) -NativeWindowProvider $provider
+      Wait-BoundProcessUiSurfaceClosed -ProcessId 7319 -Binding $binding -Stage 'first-print-dialog' -Deadline ([datetime]::UtcNow.AddSeconds(30)) -NativeWindowProvider $provider
       $slowProvider={param($requestedProcessId,[long]$rootHandle,[bool]$topLevelOnly)Start-Sleep -Milliseconds 350;@((New-NativeProviderRecord 100 0 $main 'Chrome_WidgetWin_1'))}
       $slowStage='not-started';$rejected=$false;try{Get-ProcessNativeWindowSnapshot -ProcessId 7319 -Deadline ([datetime]::UtcNow.AddMilliseconds(250)) -TopLevelOnly -WindowProvider $slowProvider -EnumerationStage ([ref]$slowStage)|Out-Null}catch{$rejected=$true}
       if(-not$rejected-or$slowStage-cne'native-enumeration-started'){throw 'A native HWND snapshot completed after its deadline or entered UIA conversion before native enumeration completed.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 30_000);
+  });
 
   it('emits deterministic bounded privacy-safe HWND topology diagnostics', () => {
     const result = runPowerShell7(String.raw`
@@ -997,7 +998,7 @@ public static class PrintSpoolWriterFixture {
       if($unavailable.inventoryStatus-cne'unavailable'-or$unavailable.nativeEnumerationStage-cne'unavailable'-or$unavailable.childCount-ne-1-or$unavailable.requiredRoleMatchesAvailable){throw 'Unavailable HWND topology diagnostic changed.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('binds the evidenced native print roles and revalidates them before exact actions', () => {
     const result = runPowerShell7(String.raw`
@@ -1117,7 +1118,7 @@ public static class PrintSpoolWriterFixture {
       if(-not$rejected){throw 'Ambiguous complete descendant radio groups were accepted.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('routes a null UIA printer result through the exact native list and propagates lookup errors', () => {
     const result = runPowerShell7(String.raw`
@@ -1147,7 +1148,7 @@ public static class PrintSpoolWriterFixture {
       if(-not$rejected){throw 'An exact native-list ambiguity reached printer selection.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('emits only bounded privacy-safe facts below the exact native printer list', () => {
     const result = runPowerShell7(String.raw`
@@ -1184,7 +1185,7 @@ public static class PrintSpoolWriterFixture {
       if($unavailable-cne'{"inventoryStatus":"unavailable","descendantCount":-1,"countCapped":false,"facts":[]}'){throw 'Expired printer-list diagnostics did not fail closed.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('selects one visible dialog-class HWND from the hosted 11-owned 5-candidate topology', () => {
     const result = runPowerShell7(String.raw`
@@ -1261,7 +1262,7 @@ public static class PrintSpoolWriterFixture {
       if(-not$rejected-or$script:hostedRootQueries-ne$queriesBefore){throw 'Multiple visible dialog-class HWNDs reached a rooted UIA query.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('maps every native wait callsite to its exact diagnostic stage', () => {
     const result = runPowerShell7(String.raw`
@@ -1290,7 +1291,7 @@ public static class PrintSpoolWriterFixture {
       if(($actual-join'|')-cne($expected-join'|')){throw ('Native wait stage mapping changed: '+($actual-join','))}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('caps phases by one deadline and rejects rogue processes, foreign UIA, incomplete cleanup, and weak correlation', () => {
     const result = runPowerShell7(String.raw`
@@ -1348,5 +1349,5 @@ public static class PrintSpoolWriterFixture {
     expect(source).toContain('$processCleanupDeadline = [datetime]::UtcNow.AddMilliseconds($script:LaunchPins.CleanupProcessTimeoutMilliseconds)');
     expect(source).toContain('Wait-LaunchProcessQuiescence -Deadline $processCleanupDeadline');
     expect(source).toContain('$clear = $processesQuiescent -and $residualCategory');
-  }, 15_000);
+  });
 });

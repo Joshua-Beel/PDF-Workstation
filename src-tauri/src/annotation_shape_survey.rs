@@ -638,7 +638,7 @@ mod tests {
             if message && piece.ends_with('.') { messages.push(piece.to_owned()); }
         }
         assert!(messages.len() >= 30, "{messages:?}");
-        let patch_time = ["A shape patch changed a key outside its allow-list. Nothing was changed.", "A shape patch changed the border style beyond its width. Nothing was changed.", "The shape is not an annotation dictionary.", "The move distance is invalid.", "The moved shape would leave the allowed coordinate range.", "The annotation has an invalid date.", "Only lines and polylines have line endings."];
+        let patch_time = [crate::annotation_shape_patch::OTHER_NOT_FIT, "A shape patch changed a key outside its allow-list. Nothing was changed.", "A shape patch changed the border style beyond its width. Nothing was changed.", "The shape is not an annotation dictionary.", "The move distance is invalid.", "The moved shape would leave the allowed coordinate range.", "The annotation has an invalid date.", "Only lines and polylines have line endings."];
         for message in messages {
             if patch_time.contains(&message.as_str()) { continue; }
             if message.contains("{}") {

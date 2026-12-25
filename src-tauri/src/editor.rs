@@ -290,8 +290,14 @@ impl EditSession {
         *self.page_numbers.get_or_init(|| crate::named_dests::page_number_destination_left(document, self.source_page_count))
     }
     fn overlay_state(&self) -> (u64, u64, u64) { (self.revision, self.outline.version(), self.labels.version()) }
-    /// Records that a full copy with the current bookmark and label edits was written.
-    pub fn mark_overlay_copied(&mut self) { self.overlay_copied = Some(self.overlay_state()); }
+    pub fn overlay_version(&self) -> u64 { self.outline.version() + self.labels.version() }
+    /// Records that a full copy with the current bookmark and label edits was written. A copy leaves out a bookmark whose page
+    /// is deleted, while Undo here would bring it back, so with such a bookmark nothing is recorded.
+    pub fn mark_overlay_copied(&mut self) {
+        let pages = self.plan.iter().map(|page| page.source).collect::<HashSet<_>>();
+        let complete = self.outline.pending().is_none_or(|entries| entries.iter().filter_map(|entry| entry.source_page).all(|page| pages.contains(&page)));
+        if complete { self.overlay_copied = Some(self.overlay_state()); }
+    }
     /// Bookmark or label edits that a crash would lose: no copy holds them. A later page edit counts as a change, because the
     /// copy may lack a bookmark whose page was deleted then.
     pub fn overlay_at_risk(&self) -> bool { self.overlay_pending() && self.overlay_copied != Some(self.overlay_state()) }

@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const approvedActionUses = [
   'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
@@ -28,7 +29,7 @@ function runPowerShell(source: string) {
   writeFileSync(path, source, 'utf8');
   return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', path], {
     encoding: 'utf8',
-    timeout: 45_000,
+    timeout: SPAWN_HANG_MS,
   });
 }
 
@@ -39,7 +40,7 @@ function runPowerShell7(source: string) {
   writeFileSync(path, source, 'utf8');
   return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], {
     encoding: 'utf8',
-    timeout: 45_000,
+    timeout: SPAWN_HANG_MS,
   });
 }
 
@@ -174,7 +175,7 @@ describe('manual signed OCR installer upgrade workflow', () => {
     mkdirSync(runnerTemp, { recursive: true });
     const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(block, 'utf16le').toString('base64')], {
       encoding: 'utf8',
-      timeout: 30_000,
+      timeout: SPAWN_HANG_MS,
       env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv },
     });
     expect(result.status, result.stderr || result.stdout).toBe(0);
@@ -268,7 +269,7 @@ describe('manual signed OCR installer upgrade workflow', () => {
     );
     const result = runPowerShell(check);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('rejects malformed signed receipts and validates the exact five OCR roles', () => {
     const check = functionHarness(
@@ -390,7 +391,7 @@ describe('manual signed OCR installer upgrade workflow', () => {
     );
     const result = runPowerShell7(check);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('binds direct installed-engine smoke to exact trusted assets, oracle, profile, and caps', () => {
     const check = functionHarness(
@@ -442,7 +443,7 @@ describe('manual signed OCR installer upgrade workflow', () => {
     );
     const result = runPowerShell7(check);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('isolates Explorer publisher UI behind a hard process deadline and accepts only one sanitized JSON object', () => {
     const helper = readFileSync('scripts/installed-publisher-ui.ps1', 'utf8');
@@ -591,7 +592,7 @@ describe('manual signed OCR installer upgrade workflow', () => {
     `;
     const result = runPowerShell7(check);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('enforces bounded process and installed-registry facts and writes one sanitized record', () => {
     const check = functionHarness(
@@ -638,5 +639,5 @@ describe('manual signed OCR installer upgrade workflow', () => {
     );
     const result = runPowerShell(check);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 });
