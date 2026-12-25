@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Docs (SM1; branch `sm1/ux-fixes`): added the Draw tool (source build only) and Replace strict text (present at tag `v0.3.1`) to README "What works" and `docs/features.md`, and corrected the H shortcut: it selects the Hand tool, it does not toggle it.
+
 - Menu keyboard use (SM1; branch `sm1/ux-fixes`). Opening the Menu focuses its first enabled item; Up/Down (wrapping), Home and End move; Escape or a click outside closes it and focus returns to the Menu button. Those keys no longer turn pages behind the menu. Checked by `src/menuKeys.test.tsx` and in a browser with a mocked bridge, not in the installed app.
 
 - Readability and small-window fixes (SM1, front-end audit; branch `sm1/ux-fixes`). Checked in a browser with a mocked bridge at 900x600, not in the installed app.

@@ -45,11 +45,13 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Saving: undo/redo, then **Save a Copy**; the original is never overwritten.
 - Create a PDF from one or up to 32 PNG/JPEG images (source build); installed-app and release behaviour unverified. [Guide](docs/tools/create-pdf.md)
 - Replace a strict full-page image in a new copy (source build); installed-app behaviour unverified.
+- Replace strict text in a new copy (in the 0.3.1 installer): one Helvetica run in a very narrow file profile, same length and width; installed-app behaviour unverified.
 - Export the current page as PNG or JPEG at 72, 150 or 300 DPI (source build). [Guide](docs/tools/export-page-image.md)
 - Raster redaction of rectangles on one page into a fully rasterized new copy (source build). [Guide](docs/tools/redaction.md)
 
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
 - Comments and highlights (current source work): sticky notes, area highlights and selected-text highlights. [Guide](docs/tools/comments.md)
+- Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
 - Fill forms (current source work): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
@@ -66,7 +68,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 | Actual size / fit width / fit page | Ctrl+1 / Ctrl+2 / Ctrl+0 |
 | Previous / next page; first / last page | Page Up / Page Down; Home / End |
 | Toggle page list / tools panel | F4 / Shift+F4 |
-| Toggle hand tool | H |
+| Select the hand tool | H |
 
 ## What's still missing
 
@@ -118,6 +120,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Docs: list the Draw tool and Replace strict text; H selects the Hand tool rather than toggling it (SM1).
 - Menu keyboard use: focus moves in, arrows work, Escape and outside click close it and return focus (SM1; source build).
 - Disabled items now look disabled, the Menu and right rail fit 900x600, dark-theme colours and 10 px text are fixed (SM1; source build).
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
