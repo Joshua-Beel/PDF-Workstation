@@ -193,6 +193,38 @@ pub(crate) fn style_refusal(document: &Document, annotation: &Dictionary, foreig
     Ok(None)
 }
 
+/// What an annotation's `/F` forbids (PDF 32000-1 table 165; SM7 N1 on 7e71faa). ReadOnly and Locked refuse a move and
+/// a restyle; LockedContents refuses only an edit that redraws what the annotation shows; an `/F` that is not a whole
+/// number refuses everything.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FlagLock { Unreadable, ReadOnly, Locked, Contents }
+
+/// The annotation's `/F`: 0 when absent, `None` when it is not a whole number.
+pub(crate) fn annotation_flags(document: &Document, annotation: &Dictionary) -> Option<i64> {
+    let Ok(value) = annotation.get(b"F") else { return Some(0) };
+    document.dereference(value).ok().and_then(|(_, value)| value.as_i64().ok())
+}
+
+pub(crate) fn flag_lock(document: &Document, annotation: &Dictionary, redraws: bool) -> Option<FlagLock> {
+    match annotation_flags(document, annotation) {
+        None => Some(FlagLock::Unreadable),
+        Some(flags) if flags & 64 != 0 => Some(FlagLock::ReadOnly),
+        Some(flags) if flags & 128 != 0 => Some(FlagLock::Locked),
+        Some(flags) if redraws && flags & 512 != 0 => Some(FlagLock::Contents),
+        Some(_) => None,
+    }
+}
+
+/// The fixed refusal of a move (`redraws` false) or a restyle (`redraws` true) of a shape its `/F` protects.
+pub(crate) fn shape_lock_refusal(document: &Document, annotation: &Dictionary, redraws: bool) -> Option<&'static str> {
+    flag_lock(document, annotation, redraws).map(|lock| match lock {
+        FlagLock::Unreadable => "This shape has unreadable flags (/F), so the app does not change it.",
+        FlagLock::ReadOnly => "This shape is marked read-only, so the app does not change it.",
+        FlagLock::Locked => "This shape is locked, so the app does not move or restyle it.",
+        FlagLock::Contents => "This shape has locked contents, so the app does not restyle it.",
+    })
+}
+
 fn date(now: &str) -> Result<Object, String> {
     if !valid_pdf_date(now) { return Err("The annotation has an invalid date.".into()); }
     Ok(Object::String(now.as_bytes().to_vec(), StringFormat::Literal))
@@ -233,6 +265,7 @@ fn points_array(points: &[(f32, f32)]) -> Object { reals(&points.iter().flat_map
 pub(crate) fn move_foreign_shape(document: &mut Document, id: ObjectId, dx: f32, dy: f32, now: &str) -> Result<(), String> {
     let before = annotation(document, id)?;
     let foreign = read_foreign_shape(document, &before)?;
+    if let Some(reason) = shape_lock_refusal(document, &before, false) { return Err(reason.into()); }
     if before.has(b"Path") { return Err("This shape uses /Path, which the app does not move.".into()); }
     if !(dx.is_finite() && dy.is_finite()) { return Err("The move distance is invalid.".into()); }
     let shape = &foreign.shape;
@@ -265,6 +298,7 @@ pub(crate) fn restyle_foreign_shape(document: &mut Document, id: ObjectId, style
     let before = annotation(document, id)?;
     let foreign = read_foreign_shape(document, &before)?;
     if style.stroke.is_none() && style.interior.is_none() && style.width.is_none() && style.endings.is_none() { return Err("Nothing to change.".into()); }
+    if let Some(reason) = shape_lock_refusal(document, &before, true) { return Err(reason.into()); }
     if let Some(reason) = style_refusal(document, &before, &foreign)? { return Err(format!("{reason} Its colours and width stay as they are.")); }
     let mut shape = foreign.shape.clone();
     if let Some(stroke) = &style.stroke { shape.stroke = stroke.clone(); }
@@ -274,6 +308,10 @@ pub(crate) fn restyle_foreign_shape(document: &mut Document, id: ObjectId, style
         if !matches!(shape.kind, ShapeKind::Line | ShapeKind::PolyLine) { return Err("Only lines and polylines have line endings.".into()); }
         shape.endings = endings;
     }
+    // SM7 INFO-1 on 0fa44e3: a restyle never leaves another app's line or polyline with no stroke to draw it.
+    if crate::annotation_shape_plan::open_stroke_missing(&shape) { return Err(crate::annotation_shape_plan::OPEN_SHAPE_NEEDS_STROKE.into()); }
+    // SM7 N2 on 7e71faa: nor a rectangle, oval or polygon with neither a line nor a fill.
+    if crate::annotation_shape_plan::closed_paint_missing(&shape) { return Err(crate::annotation_shape_plan::CLOSED_SHAPE_NEEDS_PAINT.into()); }
     let (form, content) = shape_appearance(&shape).map_err(|error| format!("{error} Nothing was changed."))?;
     // Every check that can fail runs before the new stream is added (code review and SM7 P3 on 52c2a78).
     let modified = date(now)?;

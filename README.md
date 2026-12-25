@@ -53,6 +53,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
 - Comments and highlights: sticky notes and area highlights (in 0.3.1; installed check: add, save a copy, reopen); selected-text highlights (source build). [Guide](docs/tools/comments.md)
 - Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
+- Shapes (source build): rectangle, oval, line and arrow; not tried in the running app. [Guide](docs/tools/comments.md)
 - Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
@@ -71,6 +72,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 | Previous / next page; first / last page | Page Up / Page Down; Home / End |
 | Toggle page list / tools panel | F4 / Shift+F4 |
 | Select the hand tool | H |
+| Draw / shape tools (source build) | D / S |
 
 ## What's still missing
 
@@ -122,6 +124,12 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Fixed: closing a tab during the first pen stroke no longer loses the stroke (SM3, P2-10 8c; source build).
+- Merged the SM1 unsaved-drawing, drag-reorder and usability work with the shape tools (SM3, P2-10 8c; source build).
+- Fixed: moving or restyling a shape in a reopened copy no longer stops Save or recovery after a page is deleted (SM3, P2-10 8c; source build).
+- Fixed: adding a shape no longer stops Save after deleting or extracting pages, also after reopening the copy (SM3, P2-10 8c; source build).
+- Shape review fixes: clicks inside a shape reach the page; locked and read-only annotations are not moved or restyled (SM3, P2-10 8c; source build).
+- Shape tools: draw rectangles, ovals, lines and arrows; move and restyle them and other apps' shapes; a drawing in progress blocks closing (SM3, P2-10 8c; source build, not tried in the app).
 - The signed-file check that runs on open stops, and refuses the file, after a fixed amount of work (SM3; source build).
 - Signed files are recognised in more forms, so page tools, comments, saving and form filling refuse them (SM3; source build).
 - Large-document OCR: screen readers hear "Pausing…" when Pause is clicked (SM4; source build).
@@ -164,7 +172,7 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Test only: the ignored-probe contract test now reads the Rust module tree, checking full test paths and forms the old scan missed (SM6).
 - The old project name is gone from script and test names, variables, paths and doc links; recovery files keep `.smacrec`, and nothing changed for installed copies (SM0).
 - Test only: the ignored-probe contract test no longer depends on terminal colour or wrapping, which failed CI on `b906c13` (SM0).
-- Shapes review follow-up: refuse patch object 0 and lines that draw nothing; AltGr dead keys stay in text fields; more restore tests; 18th ignored probe (SM3, P2-10 8b-p3; source build).
+- Shapes review follow-up: refuse patch object 0 and lines with no stroke; AltGr dead keys stay in text fields; more restore tests; 18th ignored probe (SM3, P2-10 8b-p3; source build).
 - Test only: load-flake fixes. The cleanup-ordering test hands its backlog to the worker in one piece; child-process and qpdf tests no longer count child start-up against tight clocks (SM5).
 - Recovery storage P3s: overflow guards use the shared storage-limit text; app tests pin that closing a tab drops its recovery block (SM5, review nits; source build).
 - OCR tests load-tolerant (SM4, test code only): the stderr-allowlist test's fake engine now reads stdin first, and the prompt-pause test times only the stop's own wait (no disk in it) with a latched render.

@@ -39,10 +39,11 @@ fn strokes(value: &Object) -> Option<Vec<Vec<(f32, f32)>>> {
     }).collect()
 }
 /// Structural equality where numbers compare by f32 bits whichever form they take.
-fn same(left: &Object, right: &Object) -> bool {
+pub(crate) fn same(left: &Object, right: &Object) -> bool {
     if let (Some(left), Some(right)) = (number(left), number(right)) { return left.to_bits() == right.to_bits(); }
     match (left, right) {
         (Object::Name(left), Object::Name(right)) => left == right,
+        (Object::Reference(left), Object::Reference(right)) => left == right,
         (Object::String(left, _), Object::String(right, _)) => left == right,
         (Object::Array(left), Object::Array(right)) => left.len() == right.len() && left.iter().zip(right).all(|(left, right)| same(left, right)),
         (Object::Dictionary(left), Object::Dictionary(right)) => left.len() == right.len() && left.iter().all(|(key, value)| right.get(key).is_ok_and(|other| same(value, other))),

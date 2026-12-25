@@ -1216,13 +1216,14 @@ impl PdfService {
                         let result = (|| {
                             let session = &sessions.get(&id).ok_or("Document is closed")?.0;
                             if session.revision != revision { return Err("Document changed. Refresh annotations.".into()); }
-                            let mut result = crate::comments::AnnotationList { document_id: id, revision, status: "supported", reason: None, annotations: Vec::new(), drawings: Vec::new(), view_only: Vec::new(), view_only_truncated: 0 };
+                            let mut result = crate::comments::AnnotationList { document_id: id, revision, status: "supported", reason: None, annotations: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), view_only: Vec::new(), view_only_truncated: 0 };
                             if let Some(survey) = session.view_only_annotations() {
                                 result.view_only_truncated = survey.truncated;
                                 let refused = session.comments_reason().map(|_| crate::annotation_shape_survey::DOCUMENT);
                                 for (index, spec) in session.plan.iter().enumerate() {
                                     let listed = survey.pages.get(spec.source).map_or(&[][..], Vec::as_slice);
-                                    let shapes = crate::annotation_shape_survey::page_shape_views(listed.iter().map(|annotation| annotation.shape.as_ref()), refused, |rects| documents.get(&id).ok_or("Document is closed")?.displayed_note_rects(spec, rects));
+                                    let moved = listed.iter().map(|annotation| annotation.shape.as_ref().map(|access| crate::annotation_shape_plan::moved_access(access, &spec.shape_patches))).collect::<Vec<_>>();
+                                    let shapes = crate::annotation_shape_survey::page_shape_views(moved.iter().map(Option::as_ref), refused, |rects| documents.get(&id).ok_or("Document is closed")?.displayed_note_rects(spec, rects));
                                     for (annotation, shape) in listed.iter().zip(shapes) {
                                         result.view_only.push(crate::comments::ViewOnlyInfo { page: index, annotation: annotation.clone(), shape });
                                     }
@@ -1249,6 +1250,10 @@ impl PdfService {
                                     let bounds = crate::comments::ink_bounds(&drawing.ink.strokes, drawing.ink.width);
                                     let rect = document.displayed_note_rects(spec, std::slice::from_ref(&bounds))?.pop().flatten();
                                     result.drawings.push(crate::comments::DrawingInfo { id: drawing.id.clone(), page: index, rect, color: drawing.ink.color, width: drawing.ink.width, opacity: drawing.ink.opacity });
+                                }
+                                if !spec.shapes.is_empty() {
+                                    let frame = crate::pdf_engine::planned_frame(&**document, spec).ok();
+                                    result.shapes.extend(spec.shapes.iter().map(|shape| crate::shape_input::displayed_shape(frame.as_ref(), index, shape)));
                                 }
                             }
                             Ok(result)
@@ -1322,7 +1327,9 @@ impl PdfService {
                                 CommentMutation::UpdateShape(shape_id, input) => {
                                     let page = session.shape_page(&shape_id)?;
                                     let frame = crate::pdf_engine::planned_frame(&**document, &session.plan[page])?;
-                                    session.proposed_shape_update(&shape_id, crate::shape_input::source_shape(&frame, &input)?)?
+                                    let current = session.plan[page].shapes.iter().find(|shape| shape.id == shape_id).map(|shape| &shape.shape);
+                                    let shape = match current.and_then(|current| crate::shape_input::restyled_in_place(&frame, current, &input)) { Some(restyled) => restyled?, None => crate::shape_input::source_shape(&frame, &input)? };
+                                    session.proposed_shape_update(&shape_id, shape)?
                                 }
                                 CommentMutation::DeleteShape(shape_id) => session.proposed_shape_delete(&shape_id)?,
                                 // Another app's shape (S2, S6, S11 to S13): the reference is untrusted and resolved
@@ -3252,6 +3259,47 @@ mod tests {
                 let rect = &square["shape"]["rect"];
                 let expected = [100.0 / 612.0, (792.0 - 560.0) / 792.0, 100.0 / 612.0, 60.0 / 792.0];
                 for (key, value) in ["x", "y", "width", "height"].into_iter().zip(expected) { assert!((rect[key].as_f64().unwrap() - value).abs() < 1e-5, "{key}: {rect}"); }
+            }
+            call(&service, |reply| Request::Close(info.id, reply)).unwrap();
+        }
+    }
+    /// P2-10 8c: the annotation list carries the app's own shapes with the values `update_shape` takes, and lists
+    /// another app's shape where its planned move puts it.
+    #[test]
+    fn the_annotation_list_carries_app_shapes_and_follows_a_planned_move() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")); let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll")); let folder = tempfile::tempdir().unwrap();
+        let (mut pdf, object, _) = crate::annotation_shape_patch::tests::foreign_shape(crate::annotation_shapes::ShapeKind::Square, |_| {});
+        let path = folder.path().join("shape-list.pdf"); pdf.save(&path).unwrap();
+        let info = call(&service, |reply| Request::Open(path.clone(), reply)).unwrap();
+        let input: crate::shape_input::ShapeInput = serde_json::from_value(serde_json::json!({ "kind": "line", "points": [[0.25, 0.5], [0.75, 0.25]], "stroke": [0, 0, 1], "width": 2, "opacity": 0.5, "endings": ["None", "OpenArrow"] })).unwrap();
+        let created = call(&service, |reply| Request::Comment(info.id, 0, CommentMutation::CreateShape(0, input), reply)).unwrap();
+        let moved = call(&service, |reply| Request::Comment(info.id, created.revision, CommentMutation::MoveOtherShape(0, object.into(), 0.1, 0.0), reply)).unwrap();
+        let list = serde_json::to_value(call(&service, |reply| Request::Annotations(info.id, moved.revision, reply)).unwrap()).unwrap();
+        let shape = &list["shapes"][0];
+        assert_eq!((shape["kind"].as_str(), shape["page"].as_u64(), shape["width"].as_f64(), shape["opacity"].as_f64()), (Some("line"), Some(0), Some(2.0), Some(0.5)));
+        assert_eq!(shape["endings"], serde_json::json!(["None", "OpenArrow"]));
+        for (point, expected) in [(0, [0.25, 0.5]), (1, [0.75, 0.25])] { for axis in 0..2 { assert!((shape["points"][point][axis].as_f64().unwrap() - expected[axis]).abs() < 1e-5, "{shape}"); } }
+        assert!(shape["rect"]["width"].as_f64().unwrap() > 0.49);
+        let square = list["viewOnly"].as_array().unwrap().iter().find(|entry| entry["subtype"] == "Square").unwrap();
+        assert!((square["shape"]["rect"]["x"].as_f64().unwrap() - (100.0 / 612.0 + 0.1)).abs() < 1e-5, "{square}");
+        call(&service, |reply| Request::Close(info.id, reply)).unwrap();
+    }
+    /// SM7 N1 on 7e71faa: the commands refuse to move or restyle another app's locked or read-only shape, and the
+    /// list offers neither.
+    #[test]
+    fn the_shape_commands_refuse_a_locked_or_read_only_shape() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")); let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll")); let folder = tempfile::tempdir().unwrap();
+        for flags in [64, 128] {
+            let (mut pdf, object, _) = crate::annotation_shape_patch::tests::foreign_shape(crate::annotation_shapes::ShapeKind::Square, |shape| shape.set("F", flags));
+            let path = folder.path().join(format!("shape-locked-{flags}.pdf")); pdf.save(&path).unwrap();
+            let info = call(&service, |reply| Request::Open(path.clone(), reply)).unwrap();
+            let list = serde_json::to_value(call(&service, |reply| Request::Annotations(info.id, 0, reply)).unwrap()).unwrap();
+            let shape = &list["viewOnly"][0]["shape"];
+            assert_eq!((shape["move"]["allowed"].as_bool(), shape["style"]["allowed"].as_bool()), (Some(false), Some(false)), "{shape}");
+            let style = serde_json::from_value(serde_json::json!({ "width": 5 })).unwrap();
+            for mutation in [CommentMutation::MoveOtherShape(0, object.into(), 0.1, 0.0), CommentMutation::RestyleOtherShape(0, object.into(), style)] {
+                let Err(error) = call(&service, |reply| Request::Comment(info.id, 0, mutation, reply)) else { panic!("{flags}: accepted") };
+                assert!(error.contains(if flags == 64 { "read-only" } else { "locked" }), "{error}");
             }
             call(&service, |reply| Request::Close(info.id, reply)).unwrap();
         }
@@ -6283,6 +6331,37 @@ mod tests {
         let mut fresh=EditSession::new(source,6);let before=fresh.plan.clone();assert!(restore_recovery_session(&mut fresh,&clash).is_err());assert_eq!(fresh.plan,before);
     }
 
+    /// SM7 M1 to M4 (P2-10 8c): after a saved copy is reopened, one of the app's shapes moved or restyled and a page
+    /// deleted, in either order, restores from the recovery journal and saves.
+    #[test]
+    fn a_changed_reopened_shape_with_a_deleted_page_restores_from_the_journal(){
+        use crate::annotation_shape_patch::ShapeStyle;
+        use crate::annotation_shape_plan::PatchChange;
+        use crate::recovery_journal::{decode_recovery,encode_recovery};
+        let mut document=lopdf::Document::with_version("1.7");let root=document.new_object_id();
+        let kids:Vec<lopdf::Object>=(0..3).map(|_|lopdf::Object::Reference(document.add_object(lopdf::dictionary!{"Type"=>"Page","Parent"=>root,"MediaBox"=>vec![0.into(),0.into(),612.into(),792.into()]}))).collect();
+        document.objects.insert(root,lopdf::Object::Dictionary(lopdf::dictionary!{"Type"=>"Pages","Count"=>3,"Kids"=>kids}));
+        let catalog=document.add_object(lopdf::dictionary!{"Type"=>"Catalog","Pages"=>root});document.trailer.set("Root",catalog);
+        let mut blank=Vec::new();document.save_to(&mut blank).unwrap();
+        let mut first=EditSession::new(blank,3);let next=first.proposed_shape(0,crate::annotation_shapes::tests::square()).unwrap();first.commit_comments(next);
+        let source=first.export(None).unwrap();let identity=recovery_source_identity(&source).unwrap();
+        let saved=lopdf::Document::load_mem(&source).unwrap();
+        let object=crate::comments::page_annots(&saved,saved.get_pages()[&1]).unwrap().unwrap().1[0].as_reference().unwrap();
+        let restyle=||PatchChange::Style(ShapeStyle{stroke:Some(vec![0.0,1.0,0.0]),..ShapeStyle::default()});
+        for (change,delete_first) in [(PatchChange::Move(5.0,-10.0),false),(PatchChange::Move(5.0,-10.0),true),(restyle(),false),(restyle(),true)]{
+            let mut session=EditSession::new(source.clone(),3);
+            if delete_first{session.apply(PageEdit::Delete{pages:vec![1]}).unwrap();}
+            let next=session.proposed_shape_patch(0,object,change.clone()).unwrap();session.commit_comments(next);
+            if !delete_first{session.apply(PageEdit::Delete{pages:vec![1]}).unwrap();}
+            let record=recovery_record(&session,identity,1,0,3).unwrap();
+            let decoded=decode_recovery(&encode_recovery(&record).unwrap(),identity,None,0).unwrap();
+            let mut fresh=EditSession::new(source.clone(),3);
+            restore_recovery_session(&mut fresh,&decoded).unwrap_or_else(|error|panic!("{change:?}, delete first {delete_first}: {error}"));
+            fresh.export(None).unwrap_or_else(|error|panic!("{change:?}, delete first {delete_first}: {error}"));
+            assert_eq!(fresh.plan,session.plan);
+        }
+    }
+
     /// S3 (P2-10 8b): app shapes and patches to another app's shape map one for one into the journal, floats bit
     /// for bit; restore maps them back, runs `validate_plan` and the writer's own checks on the source (S8), and a
     /// restored session journals the same record. A patch whose fingerprint no longer matches its target refuses the
@@ -6319,7 +6398,6 @@ mod tests {
         // A patch naming an object that is not on the page is refused the same way.
         let mut missing=decoded.clone();missing.edit_state.pages[0].patches[0].number=object.0+100;
         let mut fresh=EditSession::new(source.clone(),1);assert!(restore_recovery_session(&mut fresh,&missing).is_err());assert_eq!(fresh.plan,before);
-        // An Ink patch has no shape form: restore refuses it whole even past `restorable_here`.
         // SM5 journal review P3 (b): a record that decodes but fails validate_plan (an app shape with opacity 0, which
         // the journal's bounds allow), and a patch whose subtype disagrees with the object, each refuse the restore.
         let reencoded=|record:&RecoveryRecord|decode_recovery(&encode_recovery(record).unwrap(),identity,None,0).unwrap();
@@ -6327,6 +6405,7 @@ mod tests {
         let mut fresh=EditSession::new(source.clone(),1);assert!(restore_recovery_session(&mut fresh,&faded).unwrap_err().contains("opacity"));assert_eq!(fresh.plan,before);
         let mut circle=decoded.clone();circle.edit_state.pages[0].patches[0].subtype=RecoveryPatchSubtype::Circle;let circle=reencoded(&circle);
         let mut fresh=EditSession::new(source.clone(),1);assert!(restore_recovery_session(&mut fresh,&circle).unwrap_err().contains("no longer matches"));assert_eq!(fresh.plan,before);
+        // An Ink patch has no shape form: restore refuses it whole even past `restorable_here`.
         let mut ink=decoded.clone();ink.edit_state.pages[0].patches[0].subtype=RecoveryPatchSubtype::Ink;assert!(!crate::recovery_store::restorable_here(&ink));
         let mut fresh=EditSession::new(source,1);assert_eq!(restore_recovery_session(&mut fresh,&ink).unwrap_err(),crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);assert_eq!(fresh.plan,before);
     }

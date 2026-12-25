@@ -160,7 +160,9 @@ pub(crate) fn new_annotation(document: &mut Document, page_id: ObjectId, note: &
 /// check (in that page's `/Annots`, addressable under S2, same subtype and `/Rect` as when the patch was made). No
 /// other code here replaces a foreign dictionary, and Ink and FreeText patches are not covered. A refused patch fails
 /// the whole write; the caller discards the document. Old appearance objects are never removed here (S10).
-pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
+/// Returns the patched objects that were not the app's own shapes in the document as loaded (SM7 M2): page removal
+/// never counts one of them as the app's, whatever the patch leaves it looking like.
+pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<HashSet<ObjectId>, String> {
     let owned = read_owned(document)?; validate_plan(plan)?;
     let page_ids = document.get_pages().into_values().collect::<Vec<ObjectId>>();
     let mut planned: std::collections::HashMap<usize, &PageSpec> = std::collections::HashMap::new();
@@ -175,12 +177,22 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
         drawings.insert(spec.source, spec.drawings.iter().map(|drawing| prepare_ink(&drawing.id, &drawing.ink, Some(&drawing.created), Some(&drawing.modified)).map(|prepared| (drawing.id.clone(), prepared))).collect::<Result<_, _>>()?);
         shapes.insert(spec.source, spec.shapes.iter().map(|shape| crate::annotation_shapes::prepare_shape(&shape.id, &shape.shape, Some(&shape.created), Some(&shape.modified))).collect::<Result<_, _>>()?);
     }
+    let mut others = HashSet::new();
     // S8, S13: patches replay in plan order (ascending object id per page), each checked against the document as it
     // was read, before any page's `/Annots` changes.
     if plan.iter().any(|spec| !spec.shape_patches.is_empty()) {
         let targets = crate::annotation_shape_plan::PatchTargets::of(document, &owned);
+        // SM7 M1: the app's own shapes are recognised before any patch changes one; M4 then writes it in that form again.
+        let own = crate::annotation_shape_owned::exact_app_shapes(document)?.shapes;
         for spec in plan {
-            for patch in &spec.shape_patches { crate::annotation_shape_plan::replay(document, page_ids[spec.source], patch, &targets)?; }
+            for patch in &spec.shape_patches {
+                let page_id = page_ids[spec.source];
+                crate::annotation_shape_plan::replay(document, page_id, patch, &targets)?;
+                match own.get(&patch.object) {
+                    Some(shape) => crate::annotation_shape_owned::rewrite(document, page_id, shape, patch)?,
+                    None => { others.insert(patch.object); }
+                }
+            }
         }
     }
     let version = effective_version(document)?.max((1, 4)); document.version = format!("{}.{}", version.0, version.1);
@@ -213,5 +225,5 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
         let page = document.get_dictionary_mut(page_id).map_err(|error| error.to_string())?;
         if output.is_empty() { page.remove(b"Annots"); } else { page.set("Annots", output); }
     }
-    Ok(())
+    Ok(others)
 }

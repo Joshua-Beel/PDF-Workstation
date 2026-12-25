@@ -39,6 +39,7 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
   const queueRef = useRef<Group[]>([]);
   const sending = useRef<Group | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [stroking, setStroking] = useState(false);
   const pendingRef = useRef<Group | null>(null);
   const latest = useRef({ doc, mutate, report, lost: lost ?? report, style, setActive, openDocuments });
   latest.current = { doc, mutate, report, lost: lost ?? report, style, setActive, openDocuments };
@@ -144,9 +145,9 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
   }, [held, failed, onlyRefused, flush, undoStroke]);
 
   const available = active && !!doc && supported;
-  const view = useMemo<PenView | undefined>(() => !doc || (!supported && !pending && !queue.length) ? undefined : { active: available && !busy, style, pending: pending ?? queue.at(-1) ?? null, queued: pending ? queue : queue.slice(0, -1), drawings, selectable: selecting && !busy, onStroke, onSelect: select, onMove: move }, [doc, supported, available, busy, style, pending, queue, drawings, selecting, onStroke, select, move]);
+  const view = useMemo<PenView | undefined>(() => !doc || (!supported && !pending && !queue.length) ? undefined : { active: available && !busy, style, pending: pending ?? queue.at(-1) ?? null, queued: pending ? queue : queue.slice(0, -1), drawings, selectable: selecting && !busy, onStroke, onSelect: select, onMove: move, onStroking: setStroking }, [doc, supported, available, busy, style, pending, queue, drawings, selecting, onStroke, select, move]);
   return {
-    active, available, busy, style, setStyle, view, flush, undoStroke, failed, holds, discard,
+    active, available, busy, style, setStyle, view, flush, undoStroke, stroking, failed, holds, discard,
     pending: unsaved ? { page: unsaved.page, strokes: unsaved.strokes.length, points: pointCount(unsaved.strokes) } : null,
     reason: !active || !doc || !annotations || supported ? null :`Drawing is unavailable. ${annotations.reason || 'This PDF has annotations or structure this build does not change.'}`,
     selected, select, closeEditor: () => setSelectedId(null),
