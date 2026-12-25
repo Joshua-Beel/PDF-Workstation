@@ -281,7 +281,7 @@ fn refused_documents_refuse_the_delete_of_a_saved_shape() {
     let shape = app(shape(ShapeKind::Square, false));
     let base = Document::load_mem(&saved(vec![shape.clone()])).unwrap();
     for key in ["AcroForm", "StructTreeRoot", "PageLabels", "Threads", "Perms"] {
-        let mut document = base.clone(); document.catalog_mut().unwrap().set(key, dictionary! {});
+        let mut document = base.clone(); document.catalog_mut().unwrap().set(key, dictionary! { "Fields" => vec![Object::Null] });
         let mut session = EditSession::new(bytes(&mut document), 6);
         assert!(session.plan[0].shapes.is_empty(), "{key}");
         // Even a plan that names the shape is refused with the document's reason.

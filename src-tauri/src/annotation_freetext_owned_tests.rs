@@ -203,7 +203,7 @@ fn refused_documents_refuse_the_delete_of_a_saved_text_box() {
     let text_box = app(plain("Text"));
     let base = Document::load_mem(&saved(vec![text_box.clone()])).unwrap();
     for key in ["AcroForm", "StructTreeRoot", "PageLabels", "Threads", "Perms"] {
-        let mut document = base.clone(); document.catalog_mut().unwrap().set(key, dictionary! {});
+        let mut document = base.clone(); document.catalog_mut().unwrap().set(key, dictionary! { "Fields" => vec![Object::Null] });
         let mut session = EditSession::new(bytes(&mut document), 6);
         assert!(session.plan[0].text_boxes.is_empty(), "{key}");
         session.plan[0].text_boxes.push(text_box.clone()); let (plan, revision) = (session.plan.clone(), session.revision);
@@ -211,6 +211,34 @@ fn refused_documents_refuse_the_delete_of_a_saved_text_box() {
         assert!(error.contains("cannot be commented on") || error.contains("not supported"), "{key}: {error}");
         assert_eq!((&session.plan, session.revision), (&plan, revision), "{key}");
     }
+}
+
+/// Forms F0: on a file with an empty form shell a saved text box and a saved shape are deleted, given back by Undo and
+/// gone from the next copy, and the form is saved as it was.
+#[test]
+fn a_saved_text_box_and_shape_are_deleted_on_an_empty_form_shell() {
+    let shell = dictionary! { "Fields" => Vec::<Object>::new(), "DA" => string("/Helv 0 Tf 0 g"), "NeedAppearances" => true };
+    let mut document = Document::load_mem(&sample()).unwrap();
+    document.catalog_mut().unwrap().set("AcroForm", shell.clone());
+    let form = |bytes: &[u8]| Document::load_mem(bytes).unwrap().catalog().unwrap().get(b"AcroForm").unwrap().clone();
+    let (text_box, shape) = (app(styled()), AppShape { id: new_id().unwrap(), shape: crate::annotation_shapes::tests::square(), created: CREATED.into(), modified: CREATED.into() });
+    let mut session = EditSession::new(bytes(&mut document), 6);
+    let mut next = session.plan.clone(); next[0].text_boxes = vec![text_box.clone()]; next[0].shapes = vec![shape.clone()]; session.commit_comments(next);
+    let mut session = EditSession::new(session.export(None).unwrap(), 6);
+    assert_eq!((session.plan[0].text_boxes.len(), session.plan[0].shapes.len(), session.dirty()), (1, 1, false));
+    let opened = session.plan.clone();
+    delete(&mut session, &text_box.id);
+    let next = session.proposed_shape_delete(&shape.id).unwrap(); session.commit_comments(next);
+    let saved = session.export(None).unwrap();
+    assert!(!holds(&saved, &text_box.id) && !holds(&saved, &shape.id));
+    assert_eq!(form(&saved), Object::Dictionary(shell.clone()));
+    let reopened = EditSession::new(saved, 6);
+    assert_eq!((reopened.comments_reason(), reopened.plan[0].text_boxes.len(), reopened.plan[0].shapes.len()), (None, 0, 0));
+    for _ in 0..2 { session.apply(PageEdit::Undo).unwrap(); }
+    assert_eq!((session.plan.clone(), session.dirty()), (opened, false));
+    let back = session.export(None).unwrap();
+    assert!(holds(&back, &text_box.id) && holds(&back, &shape.id));
+    assert_eq!(form(&back), Object::Dictionary(shell));
 }
 
 /// Test 10: text boxes share the 1,000 objects and the 1 MiB of text, counted before any text is laid out.

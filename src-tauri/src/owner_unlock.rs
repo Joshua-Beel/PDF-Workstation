@@ -174,11 +174,11 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
         }
     };
     if decrypts_plain_parts(&document) { return Err(PARTLY_PLAIN.into()); }
-    crate::faithful_load::check_decrypted(&mut document, source)?;
+    let undecrypted = crate::faithful_load::check_decrypted(&mut document, source)?;
     document.trailer.remove(b"Encrypt");
     let numbers = crate::object_numbers::reserve(&mut document);
     crate::pdf_load::prune_unreachable(&mut document);
-    let attachments = crate::attachments::protection_for_copy(&document, source);
+    let attachments = crate::attachments::protection_for_copy(&document, source, &undecrypted);
     document.encryption_state = None;
     let page_count = document.get_pages().len();
     if page_count == 0 { return Err(UNREADABLE.into()); }

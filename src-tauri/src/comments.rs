@@ -156,6 +156,8 @@ pub(crate) fn app_number(document: &Document, entry: &Object) -> Option<u64> {
 /// The document-level refusal when the app's own drawings, shapes and text boxes pass its limits (SM7 D6 O5, R10).
 pub(crate) const OWNED_LIMIT: &str = "The PDF has more of the app's own drawings, shapes and text boxes than this build edits (1,000 annotations, 2,097,152 points or 1 MiB of text). Commenting is unavailable.";
 
+const STRUCTURE_REFUSAL: &str = "Commenting on forms, tagged PDFs, page labels, or article threads is not supported in this build.";
+
 /// Reads every page's annotations. The app's own notes and highlights (the strict format of `app_note`,
 /// referenced once from one page's `/Annots`, with an appearance no other annotation shares, a unique
 /// `/NM`, and no other object referring to either) are editable, and so are the app's own saved drawings,
@@ -169,7 +171,9 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     let catalog = document.catalog().map_err(|error| error.to_string())?;
     effective_version(document)?;
     if crate::signed_guard::is_signed(document) { return Err("Signed or certified PDFs cannot be commented on in this build.".into()); }
-    if [b"AcroForm".as_slice(), b"StructTreeRoot", b"PageLabels", b"Threads"].iter().any(|key| catalog.has(key)) { return Err("Commenting on forms, tagged PDFs, page labels, or article threads is not supported in this build.".into()); }
+    // Forms and the other structures are separate conditions, and a file must pass both (SM7 forms ruling, T-1).
+    if catalog.has(b"AcroForm") && !crate::form_shell::is_empty_shell(document) { return Err(STRUCTURE_REFUSAL.into()); }
+    if [b"StructTreeRoot".as_slice(), b"PageLabels", b"Threads"].iter().any(|key| catalog.has(key)) { return Err(STRUCTURE_REFUSAL.into()); }
     let pages = document.get_pages().into_values().collect::<Vec<_>>();
     // (page index, annotation id, note, appearance id, indirect /Annots array it came from, popup)
     let mut candidates: Vec<(usize, ObjectId, Note, ObjectId, Option<ObjectId>, Option<ObjectId>)> = Vec::new();
@@ -817,7 +821,7 @@ mod tests {
 
 #[cfg(test)]
 #[path = "annotation_lockdown_tests.rs"]
-mod lockdown_tests;
+pub(crate) mod lockdown_tests;
 
 #[cfg(test)]
 #[path = "annotation_drawing_tests.rs"]

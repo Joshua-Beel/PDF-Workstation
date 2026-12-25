@@ -51,6 +51,12 @@ impl From<TextError> for String {
     fn from(error: TextError) -> Self { match error { TextError::Page(message) | TextError::Text(message) | TextError::Bounds(message) => message } }
 }
 
+/// A page's visible text for comparing. `text` is what [`EngineDocument::visible_text`] gives, with each hyphen that
+/// PDFium took out at a line end put back as a hyphen and a line break. `reliable` is false when the page has a
+/// character whose meaning PDFium does not know: it can look like an ordinary letter, or be left out of `text`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ComparableText { pub(crate) text: String, pub(crate) reliable: bool }
+
 /// Render flags for [`EngineDocument::render_bgra_into`]. Both clear to white first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RenderMode {
@@ -117,6 +123,8 @@ pub(crate) trait EngineDocument {
     fn render_viewer_png(&self, spec: &PageSpec, width: i32) -> Result<RenderedPng, String>;
     /// Text inside the page's bounding box.
     fn visible_text(&self, target: PageTarget<'_>) -> Result<String, TextError>;
+    /// The same text for the comparison, with what PDFium knows about each character.
+    fn comparable_text(&self, target: PageTarget<'_>) -> Result<ComparableText, TextError>;
     fn text_geometry(&self, target: PageTarget<'_>, id: u64, index: u16, revision: u64) -> Result<crate::text_geometry::PageTextGeometry, String>;
     /// Visits up to `limit` outline entries in document order until `visit` breaks or fails.
     fn bookmarks(&self, limit: usize, visit: &mut dyn FnMut(EngineBookmark) -> Result<ControlFlow<()>, String>) -> Result<(), String>;
@@ -146,8 +154,9 @@ pub(crate) trait EngineDocument {
 }
 
 /// PDFium in this process.
-/// `raw` is a second binding to the same loaded library, kept only to read the raw permission bits that
-/// pdfium-render does not expose (it reports bit 10, not bit 5, for revision 3 and later). It must be taken
+/// `raw` is a second binding to the same loaded library, kept only for what pdfium-render does not expose: the raw
+/// permission bits (it reports bit 10, not bit 5, for revision 3 and later) and characters without a known meaning
+/// (`FPDFText_HasUnicodeMapError`). It must be taken
 /// before `Pdfium::new`, which refuses any later binding.
 pub(crate) struct InProcessEngine { pdfium: Pdfium, raw: Box<dyn PdfiumLibraryBindings> }
 impl InProcessEngine {
@@ -157,10 +166,10 @@ impl InProcessEngine {
         let pdfium = Pdfium::bind_to_library(library).map(Pdfium::new).map_err(start)?;
         Ok(Self { pdfium, raw })
     }
-    fn document<'a>(&self, inner: PdfDocument<'a>) -> InProcessDocument<'a> {
+    fn document<'a>(&'a self, inner: PdfDocument<'a>) -> InProcessDocument<'a> {
         let handle = self.raw.get_handle_from_document(&inner);
         let bits = unsafe { self.raw.FPDF_GetDocPermissions(handle) } as u64;
-        InProcessDocument { inner, text_extraction_allowed: extraction_bits_allow(bits), _source: None }
+        InProcessDocument { inner, raw: &*self.raw, text_extraction_allowed: extraction_bits_allow(bits), _source: None }
     }
 }
 
@@ -193,9 +202,37 @@ impl PdfEngine for InProcessEngine {
     }
 }
 
+/// PDFium writes U+0002 where it takes out a hyphen at a line end, but a glyph can also come out as U+0002. Only
+/// `FPDFText_IsHyphen` tells them apart. One that is not a hyphen, anywhere on the page, leaves them all as they
+/// are, and the comparison then treats the page as not reliable.
+fn comparable_text(raw: &dyn PdfiumLibraryBindings, page: &PdfPage<'_>, visible: PdfRect) -> Result<ComparableText, TextError> {
+    // SAFETY: the page is open for the whole call, the text page is closed once at the end, and the buffer is as long
+    // as PDFium is told.
+    unsafe {
+        let text_page = raw.FPDFText_LoadPage(raw.get_handle_from_page(page));
+        if text_page.is_null() { return Err(TextError::Text("The page's text could not be loaded.".into())); }
+        let (mut reliable, mut hyphens) = (true, true);
+        for index in 0..raw.FPDFText_CountChars(text_page) {
+            let value = raw.FPDFText_GetUnicode(text_page, index);
+            // PDFium's own line breaks are generated characters; the same codes from the file have no meaning.
+            let odd = value == 0 || matches!(value, 1 | 3..=8 | 10..=31 | 127..=159) && raw.FPDFText_IsGenerated(text_page, index) != 1;
+            if odd || raw.FPDFText_HasUnicodeMapError(text_page, index) != 0 { reliable = false; }
+            if value == 2 && raw.FPDFText_IsHyphen(text_page, index) != 1 { hyphens = false; reliable = false; }
+        }
+        let (left, top, right, bottom) = (visible.left().value.into(), visible.top().value.into(), visible.right().value.into(), visible.bottom().value.into());
+        let length = raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, std::ptr::null_mut(), 0).max(0);
+        let mut buffer = vec![0_u16; length as usize];
+        let written = if length == 0 { 0 } else { raw.FPDFText_GetBoundedText(text_page, left, top, right, bottom, buffer.as_mut_ptr(), length) };
+        raw.FPDFText_ClosePage(text_page);
+        if written != length { return Err(TextError::Text("The page's text could not be read.".into())); }
+        let text = String::from_utf16_lossy(&buffer);
+        Ok(ComparableText { text: if hyphens { text.replace('\u{2}', "-\r\n") } else { text }, reliable })
+    }
+}
+
 /// A document loaded in this process. Its PDFium handle is private to this module: the worker can
 /// reach it only through [`EngineDocument`]. Field order matters: `inner` must drop before `_source`.
-pub(crate) struct InProcessDocument<'a> { inner: PdfDocument<'a>, text_extraction_allowed: bool, _source: Option<crate::editor::SourceBytes> }
+pub(crate) struct InProcessDocument<'a> { inner: PdfDocument<'a>, raw: &'a dyn PdfiumLibraryBindings, text_extraction_allowed: bool, _source: Option<crate::editor::SourceBytes> }
 
 impl InProcessDocument<'_> {
     /// Whether pdfium-render bound a form-fill environment (`FPDFDOC_InitFormFillEnvironment`) for this document.
@@ -263,6 +300,12 @@ impl EngineDocument for InProcessDocument<'_> {
             let text = page.text().map_err(|e| TextError::Text(e.to_string()))?;
             let visible = page.boundaries().bounding().map_err(|e| TextError::Bounds(e.to_string()))?.bounds;
             Ok(text.inside_rect(visible))
+        }).map_err(TextError::Page)?
+    }
+    fn comparable_text(&self, target: PageTarget<'_>) -> Result<ComparableText, TextError> {
+        self.with_target(target, |page| {
+            let visible = page.boundaries().bounding().map_err(|e| TextError::Bounds(e.to_string()))?.bounds;
+            comparable_text(self.raw, page, visible)
         }).map_err(TextError::Page)?
     }
     fn text_geometry(&self, target: PageTarget<'_>, id: u64, index: u16, revision: u64) -> Result<crate::text_geometry::PageTextGeometry, String> {

@@ -32,6 +32,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Page text (source build): view and copy the current page's embedded text.
 - On-page text selection (in 0.3.1): select supported embedded text directly on the page.
 - Search (in 0.3.1): Ctrl+F across embedded text, with case matching, one excerpt per matching page (up to 500 pages) and on-page highlights where text geometry is supported.
+- Compare files (source build, tried once with synthetic files): list the text differences between two open PDFs. Pictures, drawings, comments and form entries are not compared. [Guide](docs/tools/compare.md)
 
 **[OCR](docs/features.md#ocr)** (in the 0.3.1 installer; installed use checked only on the packaged sample, including on the published installer, run 40672496983)
 - Current-page OCR: recognize one page into a copyable dialog with a local English engine; accuracy and real-document use unverified.
@@ -54,7 +55,8 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
 - Comments and highlights: sticky notes and area highlights (in 0.3.1; installed check: add, save a copy, reopen); selected-text highlights (source build). [Guide](docs/tools/comments.md)
 - Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
-- Shapes (source build): rectangle, oval, line and arrow; not tried in the running app. [Guide](docs/tools/comments.md)
+- Shapes (source build): rectangle, oval, line and arrow; tried once in the running app. [Guide](docs/tools/comments.md)
+- Text boxes (source build): click or drag, then type (**X**); Western European characters only. [Guide](docs/tools/comments.md)
 - Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
@@ -125,9 +127,19 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Shapes and text boxes the app saved can be deleted after reopening, from the list or the page, also in PDFs with an empty form; the list says when a reply prevents it (SM3; source build).
 - The app's own text boxes can be edited and deleted after a saved copy is reopened, under the same rule as shapes; no text box button on this branch (SM3; source build).
 - The app's own shapes can be moved, restyled and deleted after a saved copy is reopened, while they are still exactly as the app wrote them (SM3; source build).
+- Fixed: F5 and Ctrl+R no longer reload the app and lose unsaved work; with Comment on, only the edge of a text box takes clicks (SM3; source build).
 - Text boxes and the unreachable page-marks groundwork are joined: one crash-recovery record holds and restores both (SM3; source build).
+- Text boxes: the tool itself (X): click or drag, type, edit, colour, size, move and delete; typed text counts as unsaved (SM3, P2-8; source build).
+- PDFs that carry an empty form with no fields can now be commented on; real forms are still refused (SM3; source build).
+- The commenting check for forms stands apart from the one for tagged PDFs; no change for users (SM3).
+- The document view keeps its scroll position, zoom and focus after a change, undo and redo (SM1; source build).
+- Compare files: a changed minus sign or number range near a line-end hyphen is now always reported, and pages with unexplained characters are named as not read reliably (SM2; source build).
+- **Compare files** in All tools lists the text differences between two open PDFs, links each to its pages and names the pages that were not compared (SM2; source build, not tried in the running app).
+- Groundwork for comparing the text of two open PDFs: reads both files page by page, finds the differences and writes nothing; no button yet (SM2; source build).
+- After an owner unlock, a copy is now also refused when a damaged attachment, or one of its details, could not be decrypted (SM1; source build).
 - Merged the crash-recovery, Attachments, view-only, page-marks and arrow work with the text box back end (SM3; source build).
 - Text boxes, back end only: new ones and edits of other apps' are saved and crash-recoverable, and your own no longer block deleting or extracting pages; no controls yet (SM3; source build).
 - CI runs every native test file, not only the app's own tests and the recovery store; two stale searchable-PDF tests are fixed (SM4).

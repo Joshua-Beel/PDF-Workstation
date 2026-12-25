@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Merge of `sm0/integration-h` into `sm3/delete-after-reopen`, with the interface for saved text boxes (SM3; source build).
+  - **Text boxes:** a saved text box that is still the app's opens in the same window as a new one, with text size and **Delete text box**. The list no longer says that other annotations come "from another app or an earlier session".
+  - **Cannot be deleted:** when a reply or another part of the file refers to a text box, the Comments list and the window say so, as for shapes (draft wording).
+  - **Empty forms:** a shape and a text box saved in a PDF with an empty form can be deleted and given back by Undo, and the form is saved as it was. Tests that used an empty form as a refused one now use a form with a field.
+  - **Tried in the running app** (debug build, synthetic files, one PDF with an empty form): add a text box and a rectangle, save, reopen, delete each, undo and redo, end the app without saving, reopen and keep the recovered deletions, save, and undo them. The saved copy held neither object. In a file with replies to both, neither could be deleted and both reasons were shown.
+  - **Results:** 427 targeted native tests (one asserted the old behaviour and was changed and rerun), `--test recovery_store` 34, the journal tests 32, all 33 ignored probes each run alone, 117 interface tests, and `npx tsc --noEmit` clean. The full suites were not run.
+
 - The app's own text boxes stay editable and can be deleted after a saved copy is reopened (SM3; source build). Back end only: SM7's condition W12, with the rules of the entry below. The text box tool is on `sm3/freetext-ui`, and the running app was not exercised.
   - **Whose box it is:** a saved text box is the app's only when it is exactly what the app writes for the values read back from it. Anything else, a box that another program moved included, stays another app's and is never deleted. `text_box_annotation`, `freetext_appearance` and the `/DA` form are now part of the same contract as the shapes' generators.
   - **Limits:** drawings, shapes and text boxes share 1,000 annotations, 2,097,152 points and 1 MiB of text, counted before any text is laid out. Past them the document cannot be commented on.
@@ -21,12 +28,75 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **Tests:** each kind, plain and styled, through save, reopen, delete and save; one deviation at a time for every key and value; forgeries; sixteen kinds of sharing or reference; order of other entries; Undo before and after Save a Copy; each limit and one over; refused documents; recovery with released and current records.
   - **Results:** 403 targeted native tests, `--test recovery_store` 34, three service probes each run alone, 44 interface tests, and `npx tsc --noEmit` clean. The full suites were not run.
 
+- **Review fixes for the text box tool (SM3; source build)**, on top of the merge of `sm3/text-and-marks`.
+  - **Reload:** F5, Ctrl+R and Ctrl+Shift+R are stopped before the app starts and everywhere in it (`src/reloadKeys.ts`). They reloaded the page and dropped typed text and drawings without a question. The page's right-click menu has the same Refresh entry, so it now opens only on a text field or on selected text.
+  - **Comment on:** only the outline of a text box takes a press, as for shapes, so notes and highlights on it can be reached and a new note can be placed there. With the text box tool the whole box still does.
+  - **Ctrl+W** in the field of a refused text asks to discard it; before, it did nothing.
+  - **Typed text first:** redaction, printing and page image export now wait for the typed box too, and only the PDF that holds it is concerned; closing the window still checks all.
+  - **Small:** the app's own boxes are named with their first words for screen readers, a blank box is dropped also when another PDF is shown, and the Comments guide says that cut-off text stays in the PDF and that text being typed is not covered by crash recovery.
+  - **Checks:** 324 tests in 50 related interface files, `tsc`, and 14 mutations of the guards, each caught, among them those the review found untested. The native code is identical to `sm3/text-and-marks`. In a debug build with synthetic files, F5 sent to the window reloaded a page of the app without this guard and did nothing with it, with the typed text kept; Ctrl+R was sent only through the debugging interface. A note on a text box, edge click and drag, and Ctrl+W after a refusal were tried there as well. No release build was tried.
+  - **Not done:** keyboard focus after adding a box is unchanged.
+
 - Merge of `sm3/fill-sign-a2-recovery` into `sm0/integration-g` on `sm3/text-and-marks` (SM3; source build). Text boxes and page marks are kept together from here on. Still no button or command reaches the marks, and the running app was not exercised.
   - **Recovery versions:** a record with marks is version 6, whatever else it holds; with text boxes or text box changes but no marks it is version 5. Records without either keep their version and bytes. This build reads all of them, and any other version number on the same content is refused.
   - **Restore:** marks, text boxes, changed text boxes, shapes and changed shapes come back together after one check through the writer, or not at all.
   - **Placing a mark:** unused objects are still removed before the object numbers are checked, now in the document that is also used for the preview.
   - **Tests:** one record with all kinds is restored to the same plan and the same saved copy; a record cut at any byte is refused and kept; one part that no longer fits refuses the whole record; the fixed bytes of a version 5 record are read, restored and can take a mark. One new service probe, run alone, reopens the PDF after each edit and compares the page. `scripts/run-ignored-probes.ps1` and its contract test now hold 33.
   - **Results:** 700 targeted native tests, `--test recovery_store` 34, the journal tests 32, all 33 ignored probes each run alone, 36 interface tests, and `npx tsc --noEmit` clean. The full suites were not run.
+
+- **Text box tool (SM3, P2-8; source build):** the interface for the text box commands.
+  - **Tool:** **Add text box (X)** sits after Draw shapes on the quick toolbar. A click places a 200 x 60 pt box and a drag its own size, kept on the page; **Place on page** does it from the keyboard. Text is typed on the page at the writer's size, line height and padding. Defaults: Helvetica 12, black, no fill, no border.
+  - **Typed text is held until it is in the document:** Escape, **Add text box**, leaving the tool, or any click or app shortcut outside the box and its bar adds the box and does nothing else. Saving, OCR (page, searchable, large document), changing the tab, dropping a file, installing an update and closing also refuse on their own while text is held. The tab shows `*`. A box refused by the native side stays on screen with the reason, and closing then offers to discard it. A blank box is dropped.
+  - **Editing:** a window changes text, text colour and fill, moves the box, and for the app's own boxes of this session changes the text size and deletes. Other apps' boxes get only what the list allows, with the fixed reasons; no size or alignment. Closing with unapplied changes asks first.
+  - **Cut text (SM7 W20):** a banner after adding, a line in the Comments list for the app's own boxes, and a warning in the window, which stays open when an applied change is cut. A box of another app that would be cut says so before it is changed.
+  - **Checks:** 218 tests in 30 related interface files, `tsc`, and 13 mutations of the guards, each caught. Tried in a debug build with synthetic files: click, drag, keyboard placing, a page turned 90 degrees, cut and refused text, tab and window close, tab and page buttons, edit, recolour, arrow and drag moves, delete, undo, save, reopen, and editing a reopened box. OCR is not in that build, so its guard is covered by tests only. Three small changes came after that trial and were not seen in the app: no scroll bar in the typed box, one doubled "Size" label removed, and one shorter sentence in the Comments list. The installed app and the full suites were not exercised.
+  - **Seen, not changed:** adding a text box or a shape on the last page can move the view up a little, so the page number shows the page before.
+
+- Comments on PDFs with an empty form (SM3; branch `sm3/forms-f0`; `form_shell.rs`). Covered by automated tests, not tried in the running app.
+  - Many programs write a form dictionary into files that have no fields, and the app refused comments on all of them. Such a file now opens for comments when the form has only known, empty entries, nothing anywhere in the file is a field or a widget, and every page annotation can be read. Anything else with a form is refused as before.
+  - Signed, tagged, page-label and article-thread files are still refused, and so are moving, deleting, extracting, splitting and combining pages of a file with an empty form.
+  - The form dictionary is saved unchanged. **Fill forms** reports no fields for such a file instead of naming an unsupported feature; once it holds comments, the dialog asks for a fresh copy, as for any other file.
+  - A recovery record from 0.3.x for such a file never drops a saved note: the restore is refused and the record kept.
+
+- The check that keeps comments off forms stands apart from the one for tagged PDFs, page labels and article threads (SM3; branch `sm3/forms-f0`). Nothing changes for users: a file must still pass both, and the message is the same.
+
+- The document view keeps its place after a change (SM1; branch `sm1/keep-scroll`; source build; interface only).
+  - **Cause:** every change built the view anew and scrolled it to the top of a page. This showed most on the last page.
+  - **Place and zoom:** adding a shape or note, undo, redo and saving a copy now leave the scroll position and zoom alone. If another page changes size, the place on the page is kept.
+  - **Shorter layouts:** near the end of a document, a smaller scale could jump back several pages, for example when the Comments panel opened. The scroll position is now read before the browser caps it.
+  - **Focus:** it returns to the control that started the change, or to the document when that control can no longer take it.
+  - **Page deletions, insertions and restores** still go to a page: the same page number, or the last page. Closing Organize pages returns to the page last read. A change to another tab leaves the shown one alone.
+  - **Checks:** 1,126 interface and script tests passed and 1 was skipped. In a debug build with the sample PDF: a shape and a note on the last page, a shape mid-document, undo and redo (also zoomed in), and deleting and moving a page with undo. Saving, crash-recovery restores, pages of mixed sizes and a late change to another tab were not tried in the running app; restores have no new test.
+
+- Compare files: fixes from the code and security reviews of `924a2e5` (SM2; branch `sm2/compare-text`; source build). Each case below first failed in a new test, except where noted.
+  - Only the hyphen at the end of a line is ignored, at the place where it stood. A minus sign, a range or an inner hyphen in the same word always counts: `-5/bbl-` + `day` against `5/bblday` was reported as no difference.
+  - PDFium leaves U+0002 where it takes out a line-end hyphen. The comparison now asks PDFium about each one (`FPDFText_IsHyphen`). If one on a page is something else, the page is "not read reliably". This replaces the note for SM7 in the entry on the back end below.
+  - Characters that PDFium cannot explain (`FPDFText_HasUnicodeMapError`), characters without a value, and control characters other than a tab make the page "not read reliably". Some were taken as spaces, or left out, or looked like ordinary letters.
+  - The last check of both files has 5 seconds of its own, so a comparison that uses all its time shows its result instead of "The PDF engine is busy". Tests also cover an edit after the last page was read (both added with the fix, so they were not seen to fail first).
+  - Tried once in the running app (debug source build, four synthetic four-page files): a changed minus sign, a page with an unexplained glyph, a file that differs only by a line-end hyphen, a jump to a page in the other file, and Escape. The files did not change. Real PDFs and a screen reader were not tried.
+  - New engine call `comparable_text`, also in the helper process protocol, used only by the comparison. Page text, Find and selection are unchanged.
+  - Panel: focus moves to it when it opens, Escape closes it, progress goes in steps of ten percent, and the limit message no longer says that reading stopped when one page was left out. The guide names words split over a page break and text outside the visible page.
+
+- Compare files panel (SM2, slice C1; branch `sm2/compare-text`; source build, not tried in the running app).
+  - All tools > Compare files opens a panel beside the document. Choose an old and a new file from the open PDFs, compare, and cancel if needed; the viewer stays usable while it runs. Each difference is labelled Added, Removed or Changed, shows a few words around it, and has a button for its page in each file.
+  - The result line always says how many pages were compared, which kinds of page were not, and that pictures, drawings, comments and form entries were not compared. It never says that files are identical. The pages of each file are listed by what happened to them, limits are named, and unsaved edits are mentioned.
+  - The result is discarded when either file is edited or closed, or another file is chosen. Closing the panel cancels a running comparison. Text from the files is shown as plain text only. Marking areas to redact closes the panel.
+  - New guide: `docs/tools/compare.md`.
+  - Tests: the wording for each page state and limit, the panel (start, page buttons, progress, cancel, late answers, discarded results, errors), and opening it from All tools with two PDFs.
+
+- Text comparison of two open PDFs, back end only (SM2, slice C1; branch `sm2/compare-text`; source build). Nothing in the app reaches it yet. It only reads: no file is written, stored or logged.
+  - `src-tauri/src/compare.rs` asks the PDF worker for one page at a time, Old and New in turn, so the viewer gets its turn between pages. Both files' text permission is checked before the first page is read, and their revisions with every page and again at the end; an edit or a closed tab discards the result.
+  - The words of each file form one stream, so text that moves to another page is not a difference. Case, punctuation, digits, signs and currency marks count, and so does "1 000" against "1000". The amount of space, ligatures, soft hyphens inside words and hyphens at line ends do not count.
+  - For SM7 to weigh: PDFium leaves U+0002 where it takes out a hyphen at a line end, and an unexplained glyph can also come out as U+0002. Between two letters it is read as the hyphen; anywhere else it makes the page "not read reliably".
+  - Each page ends in one list: compared, no text, not read reliably (it has U+FFFD, private-use or control characters), could not be read, or over the limit. A difference that such a page may have caused is marked.
+  - Limits for each file: 2,000 pages, 1,000,000 words and 8,000,000 characters; 90 seconds for reading and 120 in total. Up to 1,000 differences are returned and all are counted. Control, invisible and direction characters come back as their code, such as `[U+202E]`.
+  - `src-tauri/src/compare_diff.rs` is our own diff, with no new dependency: words that occur once anchor it, and a bounded Myers search does the rest. A part that is too costly becomes one larger difference and the result says so.
+  - Tests: every SM7 condition (C1-1 to C1-8), through PDFium with synthetic files; random pairs checked against a simple reference; a million equal, different, repeated and random words; cancel within two seconds while reading and while comparing.
+
+- Attachments in a protected PDF: stricter proof that one was decrypted (SM1; source build). The tests failed before the change.
+  - **Data:** the size a PDF gives no longer counts as proof when decryption left the attachment's bytes unchanged. The Attachments panel then marks it unavailable, and a copy after an owner unlock is refused with its name.
+  - **Details:** the same refusal applies when one of the attachment's own details, such as a date, could not be decrypted.
+  - Healthy attachments unlock and copy as before.
 
 - Merge of `sm0/integration-f` into `sm3/freetext-wiring` (SM3; source build). Both sides are kept.
   - Page plans hold text boxes, text box changes and page marks together. The shared "has overlays" test counts all three, so form filling, image replacement and text replacement refuse a plan with a text box through that one test.
@@ -93,10 +163,6 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - Tests: `faithful_load_tests.rs` compares PDFium's pages before and after save, split, combine, insert, replace, page edits, comments, bookmarks, page labels and unlock. Every repository fixture stays editable. One new service probe, run alone, covers the stored edits; `scripts/run-ignored-probes.ps1` and its contract test now hold 28.
   - Timing (release build, reading the file into memory not counted): the check adds under 1 ms to a 10 ms load of the 1,500-page fixture, and about 60 ms to a 600 ms load of a generated PDF with 300,000 objects.
   - Read-only check over a private set of real PDFs: one file became view-only, because an object it uses did not load.
-
-- The page-marks groundwork meets the other branches (SM3; merge of `sm0/integration-c` into `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
-  - Marks are numbered and saved by the shared rule in `object_numbers.rs`, so a broken reference in the source never ends up pointing at a mark.
-  - A mark that would not fit in the object numbers left is refused when it is placed, not when the copy is saved.
 
 - The descriptions of the page-marks groundwork are corrected (SM3; branch `sm3/fill-sign-a2-recovery`; text only).
   - `docs/gaps.md` says that unsaved marks are kept in crash recovery in the source build, where nothing can place one yet.

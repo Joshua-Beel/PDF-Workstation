@@ -55,12 +55,13 @@ pub(crate) fn check_with_reason(document: &Document, source: &[u8], live: HashSe
 /// The same check for a document lopdf decrypted, before it is saved without encryption. lopdf ignores a failed
 /// decryption (the ciphertext stays in place) and never decrypts strings inside a stream's dictionary; the first is
 /// refused, the second is completed here with the same key and filter. A stream that is only an attachment may stay
-/// undecrypted: `attachments::protection_for_copy` names it and stops every copy.
-pub(crate) fn check_decrypted(document: &mut Document, source: &[u8]) -> Result<(), String> {
+/// undecrypted, in its data or in a string: its id is returned, and `attachments::protection_for_copy` names it and
+/// stops every copy.
+pub(crate) fn check_decrypted(document: &mut Document, source: &[u8]) -> Result<HashSet<ObjectId>, String> {
     check_decrypted_with_reason(document, source).map_err(|_| UNLOCK_INCOMPLETE.to_string())
 }
 
-fn check_decrypted_with_reason(document: &mut Document, source: &[u8]) -> Checked<()> {
+fn check_decrypted_with_reason(document: &mut Document, source: &[u8]) -> Checked<HashSet<ObjectId>> {
     let buf = after_header(source);
     let state = document.encryption_state.clone().ok_or("the document was not decrypted")?;
     let mut live = sorted(crate::pdf_load::reachable(document));
@@ -73,28 +74,63 @@ fn check_decrypted_with_reason(document: &mut Document, source: &[u8]) -> Checke
         if document.objects.get(&id) != Some(&parsed) { return Err("an object differs from its decrypted source"); }
     }
     let attached = crate::attachments::only_attached(document);
-    let mut dictionaries = Vec::new();
+    let (mut dictionaries, mut undecrypted) = (Vec::new(), HashSet::new());
     for item in &direct {
         let (Some(data), Some(Object::Stream(stream))) = (item.data, document.objects.get(&item.id)) else { continue };
         if stream.dict.has_type(b"XRef") { continue; }
         let attached = attached.contains(&item.id);
-        // A failed decryption leaves exactly the source bytes; an identity filter does too, and then decrypting succeeds.
-        // Short decrypted data can match the start of the encrypted bytes by chance, but not all of them.
-        let untouched = |rest: &[u8]| rest.strip_prefix(stream.content.as_slice()).is_some_and(|after| after[skip_ws(after, 0).min(after.len())..].starts_with(b"endstream"));
-        if !attached && !stream.content.is_empty() && buf.get(data..).is_some_and(untouched) {
-            decrypt_object(&state, item.id, &mut Object::Stream(stream.clone())).map_err(|_| "a stream could not be decrypted")?;
+        if still_encrypted(buf, data, item.id, stream, &state) {
+            if !attached { return Err("a stream could not be decrypted"); }
+            undecrypted.insert(item.id);
         }
         if stream.dict.iter().any(|(_, value)| has_string(value)) {
             let mut dictionary = Object::Dictionary(stream.dict.clone());
             if decrypt_object(&state, item.id, &mut dictionary).is_err() {
-                if attached { continue; }
-                return Err("a string in a stream dictionary could not be decrypted");
+                if !attached { return Err("a string in a stream dictionary could not be decrypted"); }
+                dictionary = Object::Dictionary(stream.dict.clone());
+                if !decrypt_each_string(&state, item.id, &mut dictionary) { undecrypted.insert(item.id); }
             }
             if let Object::Dictionary(dictionary) = dictionary { dictionaries.push((item.id, dictionary)); }
         }
     }
     for (id, dictionary) in dictionaries { if let Some(Object::Stream(stream)) = document.objects.get_mut(&id) { stream.dict = dictionary; } }
-    stream_members(document, &live).map(|_| ())
+    stream_members(document, &live).map(|_| undecrypted)
+}
+
+/// Decrypts every string in `value` on its own and keeps those that fail. Returns whether each of those is plain ASCII
+/// text: some writers never encrypt the strings of a stream's dictionary. Anything else may still be encrypted.
+fn decrypt_each_string(state: &EncryptionState, id: ObjectId, value: &mut Object) -> bool {
+    match value {
+        Object::String(text, _) => {
+            let plain = text.iter().all(|byte| matches!(byte, b' '..=b'~' | b'\t' | b'\n' | b'\r'));
+            decrypt_object(state, id, value).is_ok() || plain
+        }
+        Object::Array(values) => values.iter_mut().fold(true, |sound, value| decrypt_each_string(state, id, value) && sound),
+        Object::Dictionary(dict) => dict.iter_mut().fold(true, |sound, (_, value)| decrypt_each_string(state, id, value) && sound),
+        _ => true,
+    }
+}
+
+/// Whether decrypting `stream`, stored at `data`, failed. A failure leaves exactly the source bytes; an identity filter
+/// does too, and then decrypting succeeds. Short decrypted data can match the start of the encrypted bytes by chance,
+/// but not all of them.
+fn still_encrypted(buf: &[u8], data: usize, id: ObjectId, stream: &Stream, state: &EncryptionState) -> bool {
+    let untouched = |rest: &[u8]| rest.strip_prefix(stream.content.as_slice()).is_some_and(|after| after[skip_ws(after, 0).min(after.len())..].starts_with(b"endstream"));
+    !stream.content.is_empty() && buf.get(data..).is_some_and(untouched) && decrypt_object(state, id, &mut Object::Stream(stream.clone())).is_err()
+}
+
+/// Those of the streams `ids` that lopdf could not decrypt, or whose stored bytes cannot be found to tell.
+pub(crate) fn undecrypted_streams(document: &Document, source: &[u8], ids: impl Iterator<Item = ObjectId>) -> HashSet<ObjectId> {
+    let Some(state) = &document.encryption_state else { return HashSet::new() };
+    let (buf, covered) = (after_header(source), AtomicUsize::new(0));
+    ids.filter(|id| {
+        let (Some(object @ Object::Stream(stream)), Some(XrefEntry::Normal { offset, .. })) = (document.objects.get(id), document.reference_table.get(id.0)) else { return true };
+        let entry = Entry { id: *id, offset: *offset as usize, object: Some(Ok(object)) };
+        match direct_object(buf, &[], true, &entry, &covered) {
+            Ok(Some(Direct { data: Some(data), .. })) => still_encrypted(buf, data, *id, stream, state),
+            _ => true,
+        }
+    }).collect()
 }
 
 /// Whether the source holds at `id` the very security dictionary `state` was made from.

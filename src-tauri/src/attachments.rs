@@ -401,7 +401,7 @@ pub(crate) struct Protection {
 
 /// Whether `stream` was decrypted, or will prove it when it is decoded. lopdf reports nothing when it cannot decrypt a
 /// stream and leaves the encrypted bytes in place. A zlib checksum catches that. Any other stream must have exactly
-/// the size the PDF gives and use a cipher lopdf applied.
+/// the size the PDF gives and use a cipher lopdf applied; `protection` also checks that its bytes were changed.
 fn proves_decryption(document: &Document, stream: &Stream, ciphered: bool) -> bool {
     match filters(document, stream) {
         // `take` refuses it for its filter.
@@ -419,17 +419,21 @@ pub(crate) fn protection(document: &Document, source: &[u8]) -> Protection {
     if embedded_filter_differs(source, state.default_stream_filter()) { return refused(ENCRYPTED_FILTER); }
     // Before version 4 every stream is RC4. After it, lopdf also uses RC4 for a filter it does not know, `/Identity` included.
     let ciphered = state.version() < 4 || state.crypt_filters().get(state.default_stream_filter()).is_some_and(|filter| matches!(filter.method(), b"V2" | b"AESV2" | b"AESV3"));
-    let decrypted = streams(document).into_iter()
-        .filter(|id| document.objects.get(id).and_then(|object| object.as_stream().ok()).is_some_and(|stream| proves_decryption(document, stream, ciphered))).collect();
+    let stream = |id: &ObjectId| document.objects.get(id).and_then(|object| object.as_stream().ok());
+    let mut decrypted: HashSet<ObjectId> = streams(document).into_iter().filter(|id| stream(id).is_some_and(|stream| proves_decryption(document, stream, ciphered))).collect();
+    // The size can be the encrypted one, so it proves nothing about bytes that never changed.
+    let by_size = decrypted.iter().copied().filter(|id| stream(id).is_some_and(|stream| filters(document, stream).is_ok_and(|filters| filters.is_empty())));
+    for id in crate::faithful_load::undecrypted_streams(document, source, by_size) { decrypted.remove(&id); }
     Protection { decrypted: Some(decrypted), ..Protection::default() }
 }
 
 /// `protection`, and whether a copy without encryption may be made. `document` must hold only what the copy keeps.
-pub(crate) fn protection_for_copy(document: &Document, source: &[u8]) -> Protection {
+/// `undecrypted` are the attachments known to hold something that was not decrypted.
+pub(crate) fn protection_for_copy(document: &Document, source: &[u8], undecrypted: &HashSet<ObjectId>) -> Protection {
     let protection = protection(document, source);
     let streams = streams(document);
     if streams.len() > MAX_COPY_STREAMS { return Protection { copy_refused: Some(TOO_MANY_TO_COPY.into()), ..protection }; }
-    let mut unproven: HashSet<ObjectId> = streams.into_iter().filter(|id| {
+    let mut unproven: HashSet<ObjectId> = streams.into_iter().filter(|id| undecrypted.contains(id) || {
         let stream = document.objects.get(id).and_then(|object| object.as_stream().ok()).filter(|_| protection.decrypted.as_ref().is_some_and(|decrypted| decrypted.contains(id)));
         stream.is_none_or(|stream| filters(document, stream).map_or(true, |filters| !filters.is_empty()
             && decode(stream.content.clone(), &filters, PROOF_BYTES, &mut io::sink()).is_err_and(|error| error != decode_message(over_limit(), PROOF_BYTES))))

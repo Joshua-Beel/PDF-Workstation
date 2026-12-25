@@ -169,6 +169,8 @@ enum Request {
     AdmittedRender(u64, u16, i32, u64),
     Text(u64, u16, u64, Reply<String>),
     TextGeometry(u64, u16, u64, Reply<crate::text_geometry::PageTextGeometry>),
+    CompareSource(CombineSource, Reply<crate::compare::Source>),
+    ComparePage(CombineSource, u16, Reply<crate::compare::PageRead>),
     Bookmarks(u64, u64, Reply<BookmarkList>),
     BookmarkEdit(u64, u64, Option<(u64, crate::outline_edit::BookmarkOp)>, Reply<BookmarkEditResult>),
     PageLabels(u64, u64, Reply<crate::page_labels::DocumentPageLabels>),
@@ -1160,6 +1162,25 @@ impl PdfService {
                         })();
                         let _ = reply.send(result);
                     }
+                    Request::CompareSource(source, reply) => {
+                        if reply.is_closed() { continue; }
+                        let result = comparison_session(&sessions, documents.get(&source.id).map(|document| &**document), source).map(|session| crate::compare::Source { pages: session.plan.len(), unsaved: session.dirty() });
+                        let _ = reply.send(result);
+                    }
+                    Request::ComparePage(source, page, reply) => {
+                        if reply.is_closed() { continue; }
+                        let result = (|| {
+                            let document = documents.get(&source.id).map(|document| &**document);
+                            let session = comparison_session(&sessions, document, source)?;
+                            let spec = session.plan.get(usize::from(page)).ok_or("Page is out of range")?;
+                            Ok(match document.ok_or("Document is closed")?.comparable_text(PageTarget::Planned(spec)) {
+                                Ok(page) if page.text.len() > MAX_READ_TEXT_BYTES => crate::compare::PageRead::TooLong,
+                                Ok(page) => crate::compare::PageRead::Text(page),
+                                Err(_) => crate::compare::PageRead::Unreadable,
+                            })
+                        })();
+                        let _ = reply.send(result);
+                    }
                     Request::Text(id, page, revision, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
@@ -1836,6 +1857,12 @@ impl PdfService {
     pub async fn export_page_image(&self, id: u64, revision: u64, page: u16, dpi: u16, format: PageImageFormat, path: PathBuf) -> Result<PageImageReceipt, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::ExportPageImage(id, revision, page, dpi, format, path, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
+    pub(crate) async fn compare_source(&self, source: CombineSource) -> Result<crate::compare::Source, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::CompareSource(source, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub(crate) async fn compare_page(&self, source: CombineSource, page: u16) -> Result<crate::compare::PageRead, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::ComparePage(source, page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
     pub(crate) async fn redaction_plan(&self, id: u64, revision: u64, marks: Vec<crate::redaction_job::PageMarks>, destination: Option<PathBuf>) -> Result<crate::redaction_job::RedactionPlan, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::PlanRedaction(id, revision, marks, destination, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
@@ -2152,6 +2179,14 @@ fn replacement_sessions(sessions: &HashMap<u64, (EditSession, DocumentInfo)>, ta
 pub(crate) fn text_extraction_permission(session: &EditSession, document: &impl EngineDocument) -> Result<(), String> {
     session.text_extraction_permission()?;
     if document.text_extraction_allowed() { Ok(()) } else { Err("This PDF does not allow text and graphics extraction.".into()) }
+}
+
+/// The session of a document that is being compared: still open, unchanged since the start, and open to text extraction.
+fn comparison_session<'a>(sessions: &'a HashMap<u64, (EditSession, DocumentInfo)>, document: Option<&impl EngineDocument>, source: CombineSource) -> Result<&'a EditSession, String> {
+    let (session, _) = sessions.get(&source.id).ok_or("Document is closed")?;
+    if session.revision != source.revision { return Err("Document changed. Compare again.".into()); }
+    text_extraction_permission(session, document.ok_or("Document is closed")?)?;
+    Ok(session)
 }
 
 /// The session for the attachment requests, once the document may be extracted from.
@@ -2636,6 +2671,9 @@ mod structural_refs_tests;
 #[cfg(test)]
 #[path = "object_numbers_service_tests.rs"]
 mod object_numbers_service_tests;
+#[cfg(test)]
+#[path = "form_shell_service_tests.rs"]
+mod form_shell_service_tests;
 #[cfg(test)]
 #[path = "recovery_tab_tests.rs"]
 mod recovery_tab_tests;
@@ -3549,6 +3587,7 @@ mod tests {
             match feature {
                 "Foreign" => { let page = pdf.get_pages()[&1]; let annotation = pdf.add_object(lopdf::dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => vec![40.into(), 60.into(), 70.into(), 90.into()] }); pdf.get_dictionary_mut(page).unwrap().set("Annots", vec![lopdf::Object::Reference(annotation)]); },
                 "Altered" => { let mut source = Vec::new(); pdf.save_to(&mut source).unwrap(); let mut session = EditSession::new(source, 6); let plan = session.proposed_comment(Some((0, CropBox { left: 40.0, bottom: 60.0, right: 70.0, top: 90.0 })), None, Some("Existing owned note")).unwrap(); session.commit_comments(plan); pdf = lopdf::Document::load_mem(&session.export(None).unwrap()).unwrap(); let page = pdf.get_pages()[&1]; let annotation = pdf.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap()[0].as_reference().unwrap(); pdf.get_dictionary_mut(annotation).unwrap().set("Popup", lopdf::Object::Null); },
+                "AcroForm" => { pdf.catalog_mut().unwrap().set("AcroForm", lopdf::dictionary! { "XFA" => lopdf::Object::string_literal("x") }); },
                 feature => { pdf.catalog_mut().unwrap().set(feature, lopdf::dictionary! {}); },
             }
             let path = folder.path().join(format!("protected-notes-{feature}.pdf")); pdf.save(&path).unwrap(); let source = std::fs::read(&path).unwrap(); let info = call(&service, |reply| Request::Open(path.clone(), reply)).unwrap();
@@ -7030,7 +7069,7 @@ mod tests {
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,None);
         let changes:[(&str,fn(&mut lopdf::Document));5]=[
             ("signed",|document|document.catalog_mut().unwrap().set("Perms",lopdf::dictionary!{"DocMDP"=>lopdf::Object::Reference((9999,0))})),
-            ("form",|document|document.catalog_mut().unwrap().set("AcroForm",lopdf::dictionary!{"Fields"=>Vec::<lopdf::Object>::new()})),
+            ("form",|document|document.catalog_mut().unwrap().set("AcroForm",lopdf::dictionary!{"Fields"=>vec![lopdf::Object::Null]})),
             ("tagged",|document|document.catalog_mut().unwrap().set("StructTreeRoot",lopdf::dictionary!{"Type"=>"StructTreeRoot"})),
             ("labels",|document|document.catalog_mut().unwrap().set("PageLabels",lopdf::dictionary!{"Nums"=>vec![lopdf::Object::Integer(0),lopdf::Object::Dictionary(lopdf::dictionary!{"S"=>"D"})]})),
             ("threads",|document|document.catalog_mut().unwrap().set("Threads",Vec::<lopdf::Object>::new())),

@@ -8,7 +8,7 @@ use crate::service::DocumentInfo;
 
 const NO_FAULT: &dyn Fn(Stage) -> Result<(), String> = &|_| Ok(());
 
-fn service() -> PdfService { PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll")) }
+pub(crate) fn service() -> PdfService { PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll")) }
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> RasterRedactionRect { RasterRedactionRect { x, y, width, height } }
 
@@ -54,7 +54,7 @@ pub(crate) fn page_images(bytes: &[u8]) -> Vec<(u32, u32, Vec<u8>)> {
 }
 
 /// A PDF of pages given as (page dictionary entries, content), sharing Helvetica as /F1.
-fn pdf(catalog: &str, pages: &[(String, String)], extras: &[String]) -> Vec<u8> {
+pub(crate) fn pdf(catalog: &str, pages: &[(String, String)], extras: &[String]) -> Vec<u8> {
     let kids = (0..pages.len()).map(|page| format!("{} 0 R", 4 + 2 * page)).collect::<Vec<_>>().join(" ");
     let mut objects = vec![
         format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
@@ -87,7 +87,7 @@ fn coloured(count: usize) -> Vec<u8> {
     pdf("", &(0..count).map(|page| ("/MediaBox [0 0 100 80]".to_owned(), format!("{} rg 0 0 100 80 re f", COLOURS[page % 5].0))).collect::<Vec<_>>(), &[])
 }
 
-fn open_bytes(service: &PdfService, folder: &Path, name: &str, bytes: &[u8]) -> DocumentInfo {
+pub(crate) fn open_bytes(service: &PdfService, folder: &Path, name: &str, bytes: &[u8]) -> DocumentInfo {
     let path = folder.join(name);
     std::fs::write(&path, bytes).unwrap();
     tauri::async_runtime::block_on(service.open(path)).unwrap()

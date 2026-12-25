@@ -78,12 +78,29 @@ fn other_apps_text_boxes_get_one_net_patch_that_vanishes_when_changed_back() {
     assert_eq!(session.other_text_box(0, object).unwrap(), original);
 }
 
+/// SM7 M1 (forms F0): an empty form shell allows text boxes, new and patched, and is saved unchanged.
+#[test]
+fn text_boxes_are_allowed_on_an_empty_form_shell_which_is_saved_unchanged() {
+    let shell = dictionary! { "Fields" => Vec::<Object>::new(), "DA" => Object::string_literal("/Helv 0 Tf 0 g") };
+    let (bytes, object) = changed(|_| (), |document| document.catalog_mut().unwrap().set("AcroForm", shell.clone()));
+    let mut session = EditSession::new(bytes, 1);
+    assert_eq!(session.comments_reason(), None);
+    let next = session.proposed_text_box(0, plain("On a shell")).unwrap(); session.commit_comments(next);
+    commit(&mut session, 0, object, text("Edited"));
+    assert_eq!(saved_box(&session, object).text, "Edited");
+    let saved = session.export(None).unwrap();
+    assert_eq!(lopdf::Document::load_mem(&saved).unwrap().catalog().unwrap().get(b"AcroForm").unwrap(), &Object::Dictionary(shell));
+    let reopened = EditSession::new(saved, 1);
+    assert_eq!(reopened.comments_reason(), None);
+    assert!(reopened.proposed_text_box(0, plain("Again")).is_ok());
+}
+
 /// Required test 1: each refusal, through each command, leaves the plan as it was.
 #[test]
 fn every_text_box_edit_refuses_on_each_document_level_refusal() {
     let changes: [(&str, fn(&mut lopdf::Document)); 6] = [
         ("signed", |document| document.catalog_mut().unwrap().set("Perms", dictionary! { "DocMDP" => Object::Reference((9999, 0)) })),
-        ("form", |document| document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => Vec::<Object>::new() })),
+        ("form", |document| document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => vec![Object::Null] })),
         ("tagged", |document| document.catalog_mut().unwrap().set("StructTreeRoot", dictionary! { "Type" => "StructTreeRoot" })),
         ("labels", |document| document.catalog_mut().unwrap().set("PageLabels", dictionary! { "Nums" => vec![Object::Integer(0), Object::Dictionary(dictionary! { "S" => "D" })] })),
         ("threads", |document| document.catalog_mut().unwrap().set("Threads", Vec::<Object>::new())),
