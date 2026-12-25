@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Review fixes for the trial fixes, after joining `sm0/integration-i` (SM3; branch `sm3/trial-2-fixes`; source build).
+  - A view-only reason shows with its own PDF only; it stayed in the message bar over the next one.
+  - A security method that cannot be read is named as such, not as a damaged structure. A failed owner unlock says the unlock failed, not that the file cannot be edited.
+  - Restore says nothing is "available to restore": data set aside earlier still exists.
+  - A test now covers the text-access change on its way through the viewer.
+  - Automated tests only, not tried again in the running app.
+
 - Fixes from a second trial of the running app (SM3; branch `sm3/trial-2-fixes`; source build).
   - After an owner-password unlock, on-page text and search highlights are asked for again. They stayed "unavailable" until the page was drawn anew. The permission check itself is unchanged: the backend answers for the document the tab holds.
   - "Restore manual recovery point" now says when the chosen PDF has nothing to restore. It did nothing.

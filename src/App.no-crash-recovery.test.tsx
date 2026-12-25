@@ -173,3 +173,11 @@ it('tells the viewer to ask for text again after an owner unlock', async () => {
   act(() => ui.root.findByType(DocumentProperties).props.onUnlocked());
   expect(access()).toBe(before + 1);
 });
+
+it('shows a viewing-only reason with its own PDF, not over the next one', async () => {
+  const reason = 'This PDF cannot be edited or saved safely.';
+  await mount(opened(clean(first), { view_only: reason }), opened(clean(second)));
+  expect(text(ui.root)).not.toContain(reason);
+  await act(async () => tab('a.pdf').props.onClick());
+  expect(text(ui.root)).toContain(reason);
+});

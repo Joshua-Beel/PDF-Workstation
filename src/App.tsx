@@ -372,6 +372,12 @@ export default function App() {
     return () => { disposed = true; };
   }, [doc?.id, doc?.revision, doc?.pages.length, pageLabelsRequest, labelsEpoch]);
   const pageLabels = pageLabelsLoad.request === pageLabelsRequest ? pageLabelsLoad.labels : null;
+  // A viewing-only reason is about one PDF: it shows while that PDF is the chosen one.
+  const viewOnlyReasons = useRef(new Map<number, string>());
+  useEffect(() => {
+    const reason = active === null ? undefined : viewOnlyReasons.current.get(active);
+    setNotice(current => reason ?? ([...viewOnlyReasons.current.values()].includes(current) ? '' : current));
+  }, [active]);
   const activate = (id: number) => {
     if (busy || recoveryOffer || redactionDraft || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
     const document = documents.find(item => item.id === id);
@@ -399,11 +405,12 @@ export default function App() {
       const offer = result.recovery;
       const coherentOffer = !offer || result.document.revision === 0 && !result.document.dirty && Number.isSafeInteger(offer.revision) && offer.revision > 0 && Number.isSafeInteger(offer.currentPage) && offer.currentPage >= 0 && offer.currentPage < result.document.pages.length;
       if (!coherentOffer) { void closeDocument(result.document.id).catch(() => {}); setError('Recovery offered invalid state for this PDF.'); return; }
+      // Recorded before the tab is chosen: choosing it is what shows the reason.
+      if (result.view_only) viewOnlyReasons.current.set(result.document.id, result.view_only);
       opened(result.document, organize);
       const blocked = result.blocked;
       if (blocked) setRecoveryBlockedDocs(current => ({ ...current, [result.document.id]: blocked }));
       const { notice } = result;
-      if (result.view_only) setNotice(result.view_only);
       if (notice) setUnprotectedDocs(current => ({ ...current, [result.document.id]: { notice, revision: result.document.revision, until: 'journaled', edits: false } }));
       if (offer) { setRecoveryChoiceError(''); setRecoveryOffer({ document: result.document, offer }); }
     }

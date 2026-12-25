@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Trial fixes, review follow-up: view-only reason stays with its PDF; unlock and restore messages corrected (SM3; source build).
 - Trial fixes: text works right after an owner unlock, Restore says when nothing is stored, unreadable and view-only files are explained plainly (SM3; source build).
 - Script tests no longer fail on short hang limits on a busy PC; limits that a test proves are unchanged (SM1; tests only).
 - The 50-file limit never drops a starred file, and a history clear that cannot be saved says so (SM1; source build).

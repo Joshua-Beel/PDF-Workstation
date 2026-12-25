@@ -247,7 +247,10 @@ impl EditSession {
         } else if parsed.as_ref().is_err_and(|error| crate::faithful_load::is_view_only(error)) {
             crate::xref_resolve::refused_source_permission(&source)
         } else {
-            parsed.as_ref().map_err(|_| "The permission to copy text could not be checked, because this PDF's structure could not be read.".into()).and_then(|document| source_text_extraction_permission(document))
+            parsed.as_ref().map_err(|error| {
+                let unread = if error == crate::pdf_load::UNREADABLE_SECURITY { "security settings" } else { "structure" };
+                format!("The permission to copy text could not be checked, because this PDF's {unread} could not be read.")
+            }).and_then(|document| source_text_extraction_permission(document))
         };
         let load_error = parsed.as_ref().err().cloned();
         let imported = parsed.as_ref().map_err(Clone::clone).and_then(crate::comments::read_owned);

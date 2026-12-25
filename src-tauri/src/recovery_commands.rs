@@ -67,7 +67,7 @@ pub(crate) async fn checkpoint_recovery(app: tauri::AppHandle, service: State<'_
     Ok(RecoveryCheckpointReceipt { document_id: id, revision, current_page })
 }
 
-const NO_STORED_EDITS: &str = "No unsaved edits are stored for this PDF. Edits are not restored to a file that changed after they were made.";
+const NO_STORED_EDITS: &str = "No unsaved edits are available to restore for this PDF. Edits are not restored to a file that changed after they were made.";
 
 /// A chosen PDF with nothing to restore is said, unlike a cancelled file dialog.
 fn restore_outcome<T>(found: Option<T>) -> Result<Option<T>, String> {
@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn a_restore_that_finds_nothing_says_so() {
         assert_eq!(restore_outcome(Some(1)), Ok(Some(1)));
-        assert_eq!(restore_outcome(None::<u8>), Err("No unsaved edits are stored for this PDF. Edits are not restored to a file that changed after they were made.".into()));
+        assert_eq!(restore_outcome(None::<u8>), Err("No unsaved edits are available to restore for this PDF. Edits are not restored to a file that changed after they were made.".into()));
     }
 
     #[test]
