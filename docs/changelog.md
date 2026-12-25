@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Test only: vitest leftovers under `target/` (charter Open 9, SM5).
+  - `scripts/vitest-run-root.ts` (vitest `globalSetup`) makes `target/vitest-<random>/`; test files create their folders inside it. It is removed only when every test module passed with no unhandled error; otherwise it is kept and its path printed. Only that folder is removed; a junction inside it is removed, not followed.
+  - All `scripts/*.test.ts` files, run as two groups (20 files, 177 tests; 27 files, 246 tests), passed. The vitest runs left nothing in `target/`. The Rust OCR tests still write `target/ocr-process-tests`.
+  - A temporary failing test kept its folder and file. `npx tsc --noEmit` passes (it does not cover `scripts/`). The `src/` tests and the full suite were not run.
+  - Open 10: no SM5-owned test file has a PowerShell-spawning test without an explicit timeout, so none changed.
+
 - Test only: the 16 failures of the loaded `--bins` run (charter Open 25), judged from the source; that run was stopped before it printed any failure message. None was judged a product bug.
   - CPU-bound budgets (annotations, the 1500-page export, forms hardening, pdf_load) now measure processor time through `cpu_timed` (`test_cpu.rs`): the work runs on a one-thread rayon pool, so lopdf's parallel parsing is counted and other tests are not. The limits are unchanged.
   - `ocr_process`: fake-engine tests that are not about the deadline use 600 s instead of the 30 s production timeout.

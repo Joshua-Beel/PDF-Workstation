@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { testRunRoot } from './vitest-run-root';
 
 function runPowerShell(source: string) {
   return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')], {
@@ -115,7 +116,7 @@ describe('signed OCR installer infrastructure', () => {
       Set-Location -LiteralPath '${process.cwd().replaceAll("'", "''")}'
       . ./scripts/ocr/installer-package.ps1
       . ./scripts/ocr/windows-signing.ps1
-      $evidence = Join-Path (Resolve-Path target) ('signed-ocr-helper-' + [Guid]::NewGuid().ToString('N'))
+      $evidence = Join-Path (Resolve-Path '${testRunRoot()}') ('signed-ocr-helper-' + [Guid]::NewGuid().ToString('N'))
       [IO.Directory]::CreateDirectory($evidence) | Out-Null
       $source = Join-Path $evidence 'source'
       $output = Join-Path $evidence 'output'
@@ -243,7 +244,7 @@ describe('signed OCR installer infrastructure', () => {
       Set-Location -LiteralPath '${process.cwd().replaceAll("'", "''")}'
       . ./scripts/ocr/installer-package.ps1
       . ./scripts/ocr/windows-signing.ps1
-      $evidence = Join-Path (Resolve-Path target) ('signed-pe-helper-' + [Guid]::NewGuid().ToString('N'))
+      $evidence = Join-Path (Resolve-Path '${testRunRoot()}') ('signed-pe-helper-' + [Guid]::NewGuid().ToString('N'))
       [IO.Directory]::CreateDirectory($evidence) | Out-Null
       function Set-U16([byte[]]$bytes,[int]$offset,[uint16]$value) { [BitConverter]::GetBytes($value).CopyTo($bytes,$offset) }
       function Set-U32([byte[]]$bytes,[int]$offset,[uint32]$value) { [BitConverter]::GetBytes($value).CopyTo($bytes,$offset) }
@@ -315,7 +316,7 @@ describe('signed OCR installer infrastructure', () => {
       if($errors.Count){throw 'build-installer.ps1 did not parse.'}
       foreach($name in @('Get-InstallerExtractArguments','Assert-ReleaseOcrBundle','Copy-ReleaseOcrAssets')){$node=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true);if(-not $node){throw ('Missing '+$name)};Invoke-Expression $node.Extent.Text}
       function Reject([scriptblock]$Action,[string]$Expected,[string]$Kind){$message=$null;try{& $Action}catch{$message=$_.Exception.Message};if($null -eq $message){throw ($Kind+' accepted')};if(-not $message.Contains($Expected)){throw ($Kind+' failed for the wrong reason: '+$message)}}
-      $root=Join-Path (Resolve-Path target) ('release-ocr-staging-'+[Guid]::NewGuid().ToString('N'))
+      $root=Join-Path (Resolve-Path '${testRunRoot()}') ('release-ocr-staging-'+[Guid]::NewGuid().ToString('N'))
       try {
         $plain=Get-InstallerExtractArguments -Installer 'setup.exe' -Destination 'out' -ArchivePaths @('pdf-workstation.exe','resources/welcome.pdf')
         if(($plain -join '|') -cne 'x|setup.exe|-oout|-y'){throw 'plain extraction arguments changed'}
@@ -370,7 +371,7 @@ describe('signed OCR installer infrastructure', () => {
       $ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./scripts/build-installer.ps1),[ref]$tokens,[ref]$errors)
       if($errors.Count){throw 'build-installer.ps1 did not parse.'}
       $node=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Restore-TauriRewrittenManifest'},$true);if(-not $node){throw 'Missing restore function'};Invoke-Expression $node.Extent.Text
-      $root=Join-Path (Resolve-Path target) ('tauri-manifest-restore-'+[Guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($root)|Out-Null
+      $root=Join-Path (Resolve-Path '${testRunRoot()}') ('tauri-manifest-restore-'+[Guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($root)|Out-Null
       try {
         $path=Join-Path $root 'Cargo.toml'
         $crlf=[string][char]13+[char]10;$lf=[string][char]10

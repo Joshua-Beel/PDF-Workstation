@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { testRunRoot } from './vitest-run-root';
 
 function runPowerShell(source: string) {
-  const root = `target/ocr-export-test-script-${randomUUID()}`;
+  const root = `${testRunRoot()}/ocr-export-test-script-${randomUUID()}`;
   mkdirSync(root, { recursive: true });
   const path = `${root}/run.ps1`;
   writeFileSync(path, source, 'utf8');
@@ -94,7 +95,7 @@ describe('manual signed OCR artifact workflow', () => {
       if($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[a-f0-9]{40}$'){throw 'Could not resolve test HEAD.'}
       $publisher='Verified Test Publisher'
       $signatureProvider={param($path)[pscustomobject]@{Status='Valid';Publisher=$publisher;HasTimestamp=$true}}.GetNewClosure()
-      $target=(Resolve-Path target).Path
+      $target=(Resolve-Path '${testRunRoot()}').Path
       $secretSentinel='AZURE_ACCOUNT_SENTINEL_MUST_NOT_EXPORT'
 
       function Write-Bytes {

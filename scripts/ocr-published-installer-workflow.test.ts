@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
+import { testRunRoot } from './vitest-run-root';
 
 const readText = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
 const workflowPath = '.github/workflows/ocr-published-installer-verification.yml';
@@ -13,7 +14,7 @@ const approvedActionUses = [
 ];
 
 function runPwsh(source: string, env: NodeJS.ProcessEnv = process.env) {
-  const root = resolve(`target/ocr-published-test-${randomUUID()}`);
+  const root = resolve(`${testRunRoot()}/ocr-published-test-${randomUUID()}`);
   mkdirSync(root, { recursive: true });
   const path = `${root}/run.ps1`;
   writeFileSync(path, source, 'utf8');
@@ -114,7 +115,7 @@ describe('manual published installer OCR verification workflow', () => {
 
   it('executes the exact path initialization block under PowerShell 7', () => {
     const block = workflowRunBlock(readText(workflowPath), 'Initialize fresh runner paths');
-    const root = resolve(`target/ocr-published-init-${randomUUID()}`);
+    const root = resolve(`${testRunRoot()}/ocr-published-init-${randomUUID()}`);
     const runnerTemp = resolve(root, 'runner-temp');
     const githubEnv = resolve(root, 'github-env');
     mkdirSync(runnerTemp, { recursive: true });
@@ -137,7 +138,7 @@ describe('manual published installer OCR verification workflow', () => {
 
   it('downloads only an exact published stable release asset and rejects metadata drift', () => {
     const block = workflowRunBlock(readText(workflowPath), 'Download the exact published release installer');
-    const root = resolve(`target/ocr-published-download-${randomUUID()}`);
+    const root = resolve(`${testRunRoot()}/ocr-published-download-${randomUUID()}`);
     mkdirSync(root, { recursive: true });
     const payload = resolve(root, 'payload.bin');
     writeFileSync(payload, 'published-installer-fixture');
@@ -229,7 +230,7 @@ describe('manual published installer OCR verification workflow', () => {
   }, 60_000);
 
   it('derives receipts from the tagged source, OCR pins and engine identity, then passes the shared inventory check', () => {
-    const root = resolve(`target/ocr-published-receipts-${randomUUID()}`).replaceAll("'", "''");
+    const root = resolve(`${testRunRoot()}/ocr-published-receipts-${randomUUID()}`).replaceAll("'", "''");
     const result = runPwsh(verifierHarness(
       ['Assert-ExactProperties','Assert-ReceiptValue','Get-UniqueResource','Assert-ReceiptFileObject','Assert-ExtractedInstallerInventory','Assert-ExtractedSignedArtifact','Get-PublishedReceiptSets'],
       String.raw`
@@ -298,7 +299,7 @@ describe('manual published installer OCR verification workflow', () => {
   }, 60_000);
 
   it('writes one sanitized published record without recognized text and with explicit non-claims', () => {
-    const root = resolve(`target/ocr-published-record-${randomUUID()}`).replaceAll("'", "''");
+    const root = resolve(`${testRunRoot()}/ocr-published-record-${randomUUID()}`).replaceAll("'", "''");
     const result = runPwsh(verifierHarness(['Assert-ExactProperties','Assert-HostedPublisherEvidence','Write-SanitizedPublishedRecord'], String.raw`
       $root = '${root}'
       $engineSha = ('B' * 64)

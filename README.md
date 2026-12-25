@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Test only: each vitest run writes under its own `target/vitest-*` folder, removed when all tests pass and kept when any fails (SM5).
 - Test only: the 16 load failures were test deadlines; CPU budgets now count processor time and child-process tests have longer backstops (SM5).
 - Internal: the worker's new-render bookkeeping is now one function, shared with the test helper; no behaviour change (SM5).
 - Test only: an idle-machine probe and a fixed 2 to 10 s band catch a wrong child reap timeout without a load-dependent assertion (SM5).
