@@ -759,6 +759,7 @@ impl FormDocument {
         }
         if changed.is_empty() { return Err("Change at least one form value before saving a new copy.".into()); }
         if self.fields.iter().map(|field| field.dto.name.len() + field.dto.value.len()+field.dto.radio.as_ref().map(|radio|radio.options.iter().map(|option|option.label.len()).sum::<usize>()).unwrap_or(0)+field.dto.choice.as_ref().map(|choice|choice.options.iter().map(|option|option.label.len()+option.export.len()).sum::<usize>()).unwrap_or(0)).sum::<usize>() > MAX_TEXT { return Err("The form names, options and values exceed 1 MiB.".into()); }
+        let numbers = crate::object_numbers::reserve(&mut self.document);
         for field in &self.fields {
             if !changed.contains(field.dto.field_id.as_str()) { continue; }
             if let Some(radio)=&field.dto.radio {
@@ -787,7 +788,7 @@ impl FormDocument {
             widget.set("V", pdf_text(&field.dto.value));
         }
         let live = reachable(&self.document); self.document.objects.retain(|id, _| live.contains(id));
-        let mut bytes = Vec::new(); self.document.save_to(&mut bytes).map_err(|_| "Could not serialize the filled form.")?; if bytes.len() > MAX_OUTPUT { return Err("The filled form output exceeds 256 MiB.".into()); } Ok((bytes, self.fields.into_iter().map(|field| field.dto).collect()))
+        let bytes = crate::object_numbers::save(&mut self.document, &numbers)?; if bytes.len() > MAX_OUTPUT { return Err("The filled form output exceeds 256 MiB.".into()); } Ok((bytes, self.fields.into_iter().map(|field| field.dto).collect()))
     }
 }
 

@@ -261,10 +261,11 @@ impl EditSession {
     pub fn comments_reason(&self) -> Option<&str> { self.comments_reason.as_deref() }
     pub fn view_only_annotations(&self) -> Option<&crate::annotations::Survey> { self.view_only.as_ref() }
     pub fn text_extraction_permission(&self) -> Result<(), String> { self.text_extraction_permission.clone() }
-    pub fn page_image_export_guard(&self) -> Result<(), String> {
-        let document = self.load_source()?;
-        check_supported(&document, false, false)
-    }
+    /// For output built from page pixels (page images, OCR, redaction). It copies no source object, so the object-number
+    /// ceiling does not apply.
+    pub fn page_image_export_guard(&self) -> Result<(), String> { check_supported(&self.load_checked()?, false, false) }
+    /// For image and text replacement, which write a copy of the source.
+    pub fn source_copy_guard(&self) -> Result<(), String> { check_supported(&self.load_source()?, false, false) }
     pub fn proposed_comment(&self, page: Option<(usize, CropBox)>, note_id: Option<&str>, contents: Option<&str>) -> Result<Vec<PageSpec>, String> {
         if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
         let document = self.load_source()?; crate::comments::read(&document)?;
@@ -516,9 +517,9 @@ impl EditSession {
     }
     pub fn note_source(&self, plan: &[PageSpec]) -> Result<Option<Vec<u8>>, String> {
         if !self.notes_changed(plan) { return Ok(None); }
-        let mut document = self.load_source()?; crate::comments::write(&mut document, plan)?;
+        let (mut document, numbers) = self.load_numbered()?; crate::comments::write(&mut document, plan)?;
         crate::pdf_load::prune_unreachable(&mut document);
-        let mut bytes = Vec::new(); document.save_to(&mut bytes).map_err(|error| error.to_string())?; Ok(Some(bytes))
+        crate::object_numbers::save(&mut document, &numbers).map(Some)
     }
     pub fn commit_comments(&mut self, next: Vec<PageSpec>) {
         if next == self.plan { return; }
@@ -537,7 +538,9 @@ impl EditSession {
             self.history_bytes -= snapshot_bytes(&snapshot);
         }
     }
-    fn load_source(&self) -> Result<Document, String> {
+    fn load_source(&self) -> Result<Document, String> { self.load_numbered().map(|(document, _)| document) }
+    /// The source as loaded, for work that copies none of its objects. Anything that edits or saves uses `load_numbered`.
+    fn load_checked(&self) -> Result<Document, String> {
         let document = crate::pdf_load::load(&self.source).map_err(|e| e.to_string())?;
         if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be edited in this build.".into()); }
         let pages = document.get_pages();
@@ -548,6 +551,17 @@ impl EditSession {
             return Err("The PDF repeats a page object in its page tree. Editing and export are blocked to avoid changing other pages.".into());
         }
         Ok(document)
+    }
+    /// The source, numbered so that nothing added to it takes a number the source uses or refers to (`object_numbers`).
+    fn load_numbered(&self) -> Result<(Document, crate::object_numbers::ObjectNumbers), String> {
+        let mut document = self.load_checked()?;
+        // An unused object above the ceiling is pruned from every copy; a used one would refuse the save, so it refuses the edit.
+        let above = |id: &ObjectId| id.0 > crate::object_numbers::CEILING;
+        if document.objects.keys().next_back().is_some_and(above) && crate::pdf_load::reachable(&document).iter().any(|id| above(id) && document.objects.contains_key(id)) {
+            return Err(crate::object_numbers::TOO_HIGH.into());
+        }
+        let numbers = crate::object_numbers::reserve(&mut document);
+        Ok((document, numbers))
     }
 
     pub fn apply(&mut self, edit: PageEdit) -> Result<(), String> {
@@ -657,10 +671,9 @@ impl EditSession {
             }
             None => self.plan.clone(),
         };
-        let mut document = self.build(&self.plan, &plan, self.load_source()?)?;
-        let mut bytes = Vec::new();
-        document.save_to(&mut bytes).map_err(|e| e.to_string())?;
-        Ok(bytes)
+        let (document, numbers) = self.load_numbered()?;
+        let mut document = self.build(&self.plan, &plan, document)?;
+        crate::object_numbers::save(&mut document, &numbers)
     }
 
     /// The output document for `plan`, before serialization. Structural page edits also run it when they are

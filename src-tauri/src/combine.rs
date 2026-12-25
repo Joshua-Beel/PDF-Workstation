@@ -235,6 +235,7 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     output.max_id = second.max_id;
     output.objects.extend(first.objects); output.objects.extend(second.objects);
     if output.objects.len() != objects { return Err("The combined object graphs overlap. No output was written.".into()); }
+    let numbers = crate::object_numbers::reserve(&mut output);
     let root = output.new_object_id();
     for id in &pages { output.get_dictionary_mut(*id).map_err(|error| error.to_string())?.set("Parent", root); }
     output.objects.insert(root, dictionary! { "Type" => "Pages", "Count" => count as i64, "Kids" => pages.into_iter().map(Object::Reference).collect::<Vec<_>>() }.into());
@@ -248,7 +249,7 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     removed.extend(output.objects.iter().filter(|(id, object)| **id != root && object.as_dict().ok().and_then(|dict| dict.get(b"Type").ok()).and_then(|value| value.as_name().ok()) == Some(b"Pages".as_slice())).map(|(id, _)| *id));
     crate::editor::remove_page_references(&mut output, removed);
     crate::pdf_load::prune_unreachable(&mut output);
-    let mut bytes = Vec::new(); output.save_to(&mut bytes).map_err(|error| error.to_string())?;
+    let bytes = crate::object_numbers::save(&mut output, &numbers)?;
     output_size(bytes.len())?;
     Ok(bytes)
 }
