@@ -153,8 +153,8 @@ pub(crate) fn app_number(document: &Document, entry: &Object) -> Option<u64> {
     number(std::str::from_utf8(bytes).ok()?).ok()
 }
 
-/// The document-level refusal when the app's own drawings, shapes and text boxes pass its limits (SM7 D6 O5, R10).
-pub(crate) const OWNED_LIMIT: &str = "The PDF has more of the app's own drawings, shapes and text boxes than this build edits (1,000 annotations, 2,097,152 points or 1 MiB of text). Commenting is unavailable.";
+/// The document-level refusal when the app's own comments, drawings, shapes and text boxes pass its limits (SM7 D6 O5, R10).
+pub(crate) const OWNED_LIMIT: &str = "The PDF has more of the app's own comments, drawings, shapes and text boxes than this build edits (1,000 annotations, 2,097,152 points or 1 MiB of text). Commenting is unavailable.";
 
 const STRUCTURE_REFUSAL: &str = "Commenting on forms, tagged PDFs, page labels, or article threads is not supported in this build.";
 

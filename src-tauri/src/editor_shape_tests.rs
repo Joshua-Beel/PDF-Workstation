@@ -296,6 +296,19 @@ fn a_shape_another_program_changed_is_not_rewritten_as_the_apps() {
     assert!(session.apply(PageEdit::Delete { pages: vec![1] }).unwrap_err().contains("made by other apps"));
 }
 
+/// SM7 D1, D2 on e943b8d: a shape in the app's own form that the catalog refers to is handled as another app's. No other
+/// app made it, so no message may say so.
+#[test]
+fn refusals_for_a_held_shape_do_not_blame_another_app() {
+    let (saved, ids) = reopened();
+    let mut document = lopdf::Document::load_mem(&saved).unwrap(); document.catalog_mut().unwrap().set("Custom", Object::Reference(ids[2]));
+    let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
+    let mut session = EditSession::new(bytes, 3); assert_eq!(session.plan[0].shapes.len(), 5);
+    let wide = PatchChange::Style(ShapeStyle { width: Some(30.0), ..ShapeStyle::default() });
+    assert_eq!(session.proposed_shape_patch(0, ids[2], wide).unwrap_err(), "This shape keeps its rectangle, and this line or arrowhead would not fit inside it. Nothing was changed.");
+    assert_eq!(session.apply(PageEdit::Delete { pages: vec![1] }).unwrap_err(), "Deleting/extracting pages is not supported yet for PDFs with links, annotations made by other apps, or annotations that something else in the PDF refers to or shares.");
+}
+
 /// Anything still refused is refused at the edit: here the 1,000 shape cap, which saved shapes count toward (R10).
 #[test]
 fn past_the_shape_cap_the_edit_is_refused_and_not_the_save() {
@@ -363,7 +376,7 @@ fn a_reopened_arrow_grows_its_rectangle_with_the_line() {
     // Another app's arrow keeps its rectangle, and the refusal says so.
     let (bytes, object) = source(ShapeKind::Line, |_| ());
     let refused = EditSession::new(bytes, 1).proposed_shape_patch(0, object, style([0.0, 1.0, 0.0], 30.0)).unwrap_err();
-    assert_eq!(refused, "A shape from another app keeps its rectangle, and this line or arrowhead would not fit inside it. Nothing was changed.");
+    assert_eq!(refused, "This shape keeps its rectangle, and this line or arrowhead would not fit inside it. Nothing was changed.");
 }
 
 /// M2 with R5: a saved shape is never a patch target, and a patched shape of another app that ends up in the app's own

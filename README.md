@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Three refusals about saved shapes and comments no longer blame other apps wrongly or leave comments out of a count (SM3; source build).
 - A tab with unsaved bookmark or page-label edits is marked as without crash recovery until a full copy is saved (SM3; source build).
 - Shapes and text boxes the app saved can be deleted after reopening, from the list or the page, also in PDFs with an empty form; the list says when a reply prevents it (SM3; source build).
 - The app's own text boxes can be edited and deleted after a saved copy is reopened, under the same rule as shapes; no text box button on this branch (SM3; source build).

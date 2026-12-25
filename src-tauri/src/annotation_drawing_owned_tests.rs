@@ -193,7 +193,8 @@ fn candidates_over_the_caps_refuse_commenting() {
     assert!(read_owned(&document).is_ok());
     clone_onto(&mut document, id, 1);
     assert_eq!(read_owned(&document).err().unwrap(), OWNED_LIMIT);
-    // Owned notes and drawings together are limited to 1,000 too.
+    // Owned notes and drawings together are limited to 1,000 too, and the message counts the comments (SM7 D3 on e943b8d).
+    assert!(OWNED_LIMIT.starts_with("The PDF has more of the app's own comments, drawings, shapes and text boxes than"), "{OWNED_LIMIT}");
     let mut session = EditSession::new(sample(), 6);
     let mut next = session.plan.clone(); next[0].drawings = (0..MAX_NOTES).map(|_| drawing(1, 1)).collect(); session.commit_comments(next);
     let mut document = Document::load_mem(&session.export(None).unwrap()).unwrap();

@@ -1124,7 +1124,7 @@ fn check_written(document: &Document, structural: bool, removal: bool, written: 
             Err(reason) => return Err(format!("Deleting/extracting pages is not supported yet for this document's annotations: {reason}")),
             // Another app's shape or text box that a patch left looking like the app's still counts as another app's (SM7 M2).
             Ok(owned) if owned.foreign > 0 || written.others.iter().any(|id| owned.app.contains_key(id)) => {
-                return Err("Deleting/extracting pages is not supported yet for PDFs with links or annotations made by other apps.".into());
+                return Err("Deleting/extracting pages is not supported yet for PDFs with links, annotations made by other apps, or annotations that something else in the PDF refers to or shares.".into());
             }
             Ok(_) => {}
         }

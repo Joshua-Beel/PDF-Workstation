@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Three refusal texts are true in the narrow cases SM7 found (D1 to D3 of the delete-after-reopen review; SM3; source build; draft wording).
+  - **Deleting or extracting pages:** also names annotations that something else in the PDF refers to or shares, not only links and other apps' annotations.
+  - **A line too wide for a shape that keeps its rectangle:** says "This shape", because it can be the app's own.
+  - **Too many saved items to edit:** counts comments too, as the limit does. The guide says the same.
+  - **Tests:** a saved shape that the catalog refers to, for the first two; the wording of the third. 87 targeted native tests and `--test recovery_store` pass; the full suites were not run. No rule changed.
+
 - A tab with unsaved bookmark or page-label edits shows that crash recovery does not hold them (SM3; source build).
   - **Only such edits:** the tab has the existing "No crash recovery" mark. **Page edits as well:** the mark says "No crash recovery for bookmark and page-label edits" (draft wording), because the page edits are covered. It follows page edits, Undo and Redo.
   - **After Save a Copy** of the whole document the mark goes. The tab still counts as unsaved, as after any copy. The next bookmark, label or page edit brings the mark back, because that copy may lack it. Saving selected pages does not clear it.
