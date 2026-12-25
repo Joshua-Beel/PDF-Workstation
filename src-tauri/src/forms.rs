@@ -667,6 +667,7 @@ impl FormDocument {
             match value { Object::Dictionary(dict) => { if [b"A".as_slice(), b"AA", b"OpenAction", b"JS", b"JavaScript", b"ByteRange", b"XFA", b"CO"].iter().any(|key| dict.has(key)) || dict.get(b"Type").and_then(Object::as_name).ok() == Some(b"Sig") || dict.get(b"FT").and_then(Object::as_name).ok() == Some(b"Sig") { return Err("Forms with signatures, actions, calculations, or XFA are not supported.".into()); } for (_, child) in dict { safe(child, nodes, depth + 1)?; } }, Object::Array(values) => for child in values { safe(child, nodes, depth + 1)?; }, Object::Stream(stream) => safe(&Object::Dictionary(stream.dict.clone()), nodes, depth + 1)?, _ => {} } Ok(())
         }
         for value in document.objects.values() { safe(value, &mut nodes, 0)?; }
+        if crate::signed_guard::is_signed(&document) { return Err("Signed or certified PDFs cannot be filled in this build.".into()); }
         let mut pages = Vec::new(); let mut seen = HashSet::new();
         fn page_tree(doc: &Document, id: ObjectId, parent: Option<ObjectId>, pages: &mut Vec<ObjectId>, seen: &mut HashSet<ObjectId>, depth: usize) -> Result<(), String> {
             if depth > 32 || seen.len() >= 8192 || !seen.insert(id) { return Err("The page tree is cyclic, repeated, or too large for form filling.".into()); }

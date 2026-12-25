@@ -2,6 +2,17 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The signed-file check does a limited amount of work (SM3; branch `sm3/fill-sign-a1`; source build). It runs when a file is opened, so a file built to make it slow must not be able to.
+  - A list of child fields that several fields share is read once, and the references followed and links looked at are counted. A file that passes the fixed limit is treated as signed and not edited.
+  - A field with a value whose type cannot be read now counts as signed too.
+  - Tests: the work for a file with a widely shared list is counted and compared with the length of the file; an ordinary form with 5,000 fields and an empty signature field stays editable; opening a file runs the check once; form filling's refusals are checked by their text, next to an unsigned file that is accepted.
+
+- Signed files are recognised in more forms (SM3; branch `sm3/fill-sign-a1`; source build). Builds up to and including 0.3.1 can miss some signed files. The original file is never changed, but the signature in a copy saved from such a file would no longer be valid. Editing a signed PDF breaks its signature, so the app refuses to; the three checks for that are now one shared check, `src-tauri/src/signed_guard.rs`.
+  - `editor.rs` (page tools, crop, labels, bookmarks, save, split, combine, page images, OCR), `comments.rs` and `forms.rs` all ask it. Their messages are unchanged.
+  - It reads every dictionary, also those written directly inside other dictionaries, arrays and stream dictionaries, and follows references to names and values. It looks for `/ByteRange`, `/Type /Sig` and `/DocTimeStamp`, a catalog `/Perms`, permission entries and transforms (`DocMDP`, `UR`, `UR3`, `FieldMDP`), the append-only bit of `/SigFlags`, and any signature field with a value, where the type or the value may come from a parent field.
+  - A signature field nobody has signed is still accepted by the page tools, as is the `/SigFlags` bit that only says such a field exists. A signature value or flag that cannot be read counts as signed. Form filling still refuses every signature field, as before.
+  - Tests: `signed_guard_tests.rs` tries each form for rotate, crop, save, page images, comments and form filling, and checks that nothing changed.
+
 - Large-document OCR: "Pausing…" is announced in the panel's status region (review P3; SM4; source build). `LargeOcrPanel.test.tsx`: 14 passed; `tsc --noEmit` clean. Not tried with a screen reader.
 
 - The OCR reap tests fail when the engine process is not killed (review P3; SM4; test code only, `ocr_process.rs`).

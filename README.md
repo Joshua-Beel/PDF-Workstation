@@ -122,6 +122,8 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The signed-file check that runs on open stops, and refuses the file, after a fixed amount of work (SM3; source build).
+- Signed files are recognised in more forms, so page tools, comments, saving and form filling refuse them (SM3; source build).
 - Large-document OCR: screen readers hear "Pausing…" when Pause is clicked (SM4; source build).
 - OCR tests (SM4, test code only): the cancel, unwind and host-exit tests now fail if the engine is not killed.
 - OCR docs: 0.3.1's searchable copy refuses real scans for two reasons; both are now named (review P2-1; SM4; docs only).

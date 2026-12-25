@@ -10,6 +10,7 @@ mod pdf_load;
 mod xref_resolve;
 mod owner_unlock;
 mod editor;
+mod signed_guard;
 mod printing;
 mod print_commands;
 mod document_properties;

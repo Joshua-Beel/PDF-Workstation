@@ -824,7 +824,7 @@ fn inherited(document: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option
 fn check_supported(document: &Document, structural: bool, removal: bool) -> Result<(), String> {
     if document.is_encrypted() { return Err("Encrypted PDFs cannot be edited in this build.".into()); }
     let catalog = document.catalog().map_err(|e| e.to_string())?;
-    if catalog.has(b"Perms") || document.objects.values().any(|object| object.as_dict().is_ok_and(|dict| dict.has(b"ByteRange") || dict.get(b"Type").is_ok_and(|value| value.as_name().is_ok_and(|name| name == b"Sig")))) {
+    if crate::signed_guard::is_signed(document) {
         return Err("Signed or certified PDFs cannot be edited in this build; signatures must remain intact.".into());
     }
     if structural && [b"AcroForm".as_slice(), b"StructTreeRoot", b"Threads"].iter().any(|key| catalog.has(key)) {
