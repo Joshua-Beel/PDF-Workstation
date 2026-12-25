@@ -221,7 +221,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
     const run = (cargo: string, only: string) => {
       const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-ignored-probes.ps1', '-CargoPath', cargo, '-Only', only], { encoding: 'utf8', timeout: 25_000 });
       expect(result.error).toBeUndefined();
-      return { status: result.status, text: `${result.stdout}\n${result.stderr}`.replace(/\s*\|\s*/g, ' ') };
+      return { status: result.status, text: `${result.stdout}\n${result.stderr}`.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s*\|\s*/g, ' ').replace(/\s+/g, ' ') };
     };
     try {
       const pass = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 848 filtered out; finished in 0.01s';

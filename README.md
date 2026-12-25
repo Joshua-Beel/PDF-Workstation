@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Test only: the ignored-probe contract test no longer depends on terminal colour or wrapping, which failed CI on `b906c13` (SM0).
 - Shapes review follow-up: refuse patch object 0 and lines that draw nothing; AltGr dead keys stay in text fields; more restore tests; 18th ignored probe (SM3, P2-10 8b-p3; source build).
 - Test only: load-flake fixes. The cleanup-ordering test hands its backlog to the worker in one piece; child-process and qpdf tests no longer count child start-up against tight clocks (SM5).
 - Recovery storage P3s: overflow guards use the shared storage-limit text; app tests pin that closing a tab drops its recovery block (SM5, review nits; source build).
@@ -132,4 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Recovery storage: the notice now says "Until enough of that data is removed", and Show quarantine folder also appears beside the generic storage-limit message (Joshua 2026-12-07; SM5, source build).
 - Pen review fixes: Ctrl+Z and toolbar Undo take back a held stroke; D/H stay out of text fields; D ignored in Organize; scroll-safe strokes (SM3, P2-7b UI).
 - Pen frontend, part 2: Draw tool (D); strokes drawn without leaving it become one drawing; red, 1 pt, 100%, palette and custom colour; move, restyle, delete (SM3, P2-7b UI).
-- Pen frontend, part 1: bridge types and calls for the four drawing commands, and the drawing list now reports each drawing's colour, width and opacity (SM3, P2-7b UI).
