@@ -16,7 +16,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 
 ## What works
 
-"Source build" means the feature is in the code but not yet in a published release. Full descriptions and limits: [docs/features.md](docs/features.md).
+"In 0.3.1" means an installed check exercised the feature on the published 0.3.1 release or its signed rehearsal build; "source build" means no published release has it, or no installed check covered it. Full descriptions and limits: [docs/features.md](docs/features.md).
 
 **[Reading and navigation](docs/features.md#reading-and-navigation)**
 - Reading: tabs, scrolling, pan, jump to page, zoom 10–400%, fit width or page; the source build restores each tab's last page for the session.
@@ -24,13 +24,13 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Pages sidebar (source build): renders only nearby rows, with keyboard navigation.
 - Page labels (source build): PDF page labels beside physical page numbers. [Guide](docs/tools/page-labels.md)
 - Bookmarks (source build): up to 1,000 nested bookmarks with destination zoom; add, rename, delete, move, indent and outdent save into a new copy (not in recovery points; no installed-app check); scroll and zoom feel in the running app unverified.
-- Passwords (source build): open, retry or cancel; passwords aren't saved and encrypted PDFs stay read-only until Document properties > Security > "Unlock with owner password..." accepts the owner password (source build only; that action is not installed-app verified). Open, retry and cancel were verified in the signed installed app on controlled fixtures.
+- Passwords (in 0.3.1): open, retry or cancel; passwords aren't saved and encrypted PDFs stay read-only until Document properties > Security > "Unlock with owner password..." accepts the owner password (source build only; that action is not installed-app verified). Open, retry and cancel were verified in the signed installed app on controlled fixtures.
 - Document properties (source build): Ctrl+D shows metadata, sizes, permissions and signature count; signatures aren't validated.
 
 **[Text and search](docs/features.md#text-and-search)**
 - Page text (source build): view and copy the current page's embedded text.
-- On-page text selection (source build): select supported embedded text directly on the page.
-- Search (source build): Ctrl+F across embedded text, with case matching, one excerpt per matching page (up to 500 pages) and on-page highlights where text geometry is supported.
+- On-page text selection (in 0.3.1): select supported embedded text directly on the page.
+- Search (in 0.3.1): Ctrl+F across embedded text, with case matching, one excerpt per matching page (up to 500 pages) and on-page highlights where text geometry is supported.
 
 **[OCR](docs/features.md#ocr)** (in the 0.3.1 installer; installed use checked only on the packaged sample, including on the published installer, run 40672496983)
 - Current-page OCR: recognize one page into a copyable dialog with a local English engine; accuracy and real-document use unverified.
@@ -40,12 +40,12 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Ctrl+P prints all pages, the current page, or ranges, with current edits. Verified in the signed installed app with Microsoft Print to PDF; physical paper and other drivers unverified.
 
 **[Pages and documents](docs/features.md#pages-and-documents)**
-- Organize pages: rotate, move, delete, extract; the source build adds Move to page, Split, Crop, Reset crop, Insert and Replace pages. [Guide](docs/tools/organize-pages.md)
-- Combine two PDFs into a new copy (source build).
+- Organize pages: rotate, move, delete, extract; 0.3.1 adds Split, Crop, Reset crop, Insert and Replace pages; Move to page is source build. [Guide](docs/tools/organize-pages.md)
+- Combine two PDFs into a new copy (in 0.3.1).
 - Saving: undo/redo, then **Save a Copy**; the original is never overwritten.
-- Create a PDF from one or up to 32 PNG/JPEG images (source build); installed-app and release behaviour unverified. [Guide](docs/tools/create-pdf.md)
+- Create a PDF from one PNG/JPEG image (in 0.3.1) or up to 32 (source build; installed-app behaviour unverified). [Guide](docs/tools/create-pdf.md)
 - Replace a strict full-page image in a new copy (source build); installed-app behaviour unverified.
-- Export the current page as PNG or JPEG at 72, 150 or 300 DPI (source build). [Guide](docs/tools/export-page-image.md)
+- Export the current page as PNG or JPEG at 72, 150 or 300 DPI (in 0.3.1; the installed check covered PNG at 150 DPI). [Guide](docs/tools/export-page-image.md)
 - Raster redaction of rectangles on one page into a fully rasterized new copy (source build). [Guide](docs/tools/redaction.md)
 
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
@@ -53,14 +53,14 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Fill forms (current source work): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
-- Light and dark themes, All tools panel; the source build remembers preferences and up to 50 recent files. Recovery of unsaved edits after a restart remains unverified.
+- Light and dark themes, All tools panel; 0.3.1 remembers preferences and recent files (up to 50). Recovery of unsaved edits after a restart remains unverified.
 
 ### Handy shortcuts
 
 | Action | Shortcut |
 | --- | --- |
 | Open / save a copy / find | Ctrl+O / Ctrl+S / Ctrl+F |
-| Print / document properties (source build) | Ctrl+P / Ctrl+D |
+| Print (in 0.3.1) / document properties (source build) | Ctrl+P / Ctrl+D |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y |
 | Close a tab / switch tabs | Ctrl+W / Ctrl+Tab |
 | Actual size / fit width / fit page | Ctrl+1 / Ctrl+2 / Ctrl+0 |
@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Docs: features that an installed check exercised on 0.3.1 or its signed rehearsal build are now marked "in 0.3.1" instead of "source build" (SM6).
 - Test only: every ignored Rust test must now be classified, the bare-`tar` check reads every script and call form, and new test scratch stays off C: (SM6).
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
 - PDFium setup and draft reconstruction now run Windows' own `tar.exe` by full path, so a Git `tar` first on PATH no longer breaks extraction (SM6).

@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Docs: "(source build)" labels re-checked against the 0.3.1 evidence (SM6 Open 40; branch `sm6/followups-1225`). No code changes; nothing was run.
+  - Relabelled "in 0.3.1" in README and `docs/features.md`: passwords, on-page text selection, search (signed reading-tools check); Split, Crop, Reset crop, Insert, Replace, Combine, one-image PDF creation and page export (expanded page tools checks, export as PNG at 150 DPI only); preferences and recent files (persistence check); printing (print-dialog check). The checks are listed in `docs/releases.md` § 0.3.1 (published).
+  - Kept "source build" where no installed check was found: restoring a tab's last page, drop to open, Pages sidebar, page labels, bookmarks, document properties, page text, Move to page, multi-image PDF, strict image replacement, raster redaction and the 32 MiB undo limit.
+  - The README now defines both labels.
+
 - Test-only follow-ups from the `sm6/followups-1224` reviews (SM6; branch `sm6/followups-1225`). No app behaviour changes.
   - `scripts/ci-workflow.test.ts`: every ignored test under `src-tauri/src` must now be in `run-ignored-probes.ps1` or in the test's `notProbes` list, so a new one with a bare, reworded or assembled reason fails until it is classified. The number of ignore attributes must equal the number of tests the module walk reaches.
   - `scripts/pdfium-provenance.test.ts`: the bare-`tar` check parses every `.ps1`/`.psm1` under `scripts` (now including `scripts/ocr`) with the PowerShell parser, and is itself tested on eleven bad and six allowed forms.
