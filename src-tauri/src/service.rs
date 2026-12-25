@@ -166,6 +166,9 @@ enum Request {
     PageLabels(u64, u64, Reply<crate::page_labels::DocumentPageLabels>),
     PageLabelEdit(u64, u64, Option<(u64, crate::page_label_edit::LabelOp)>, Reply<PageLabelEditResult>),
     Properties(u64, u64, Reply<crate::document_properties::DocumentProperties>),
+    Attachments(u64, u64, Reply<crate::attachments::AttachmentList>),
+    /// Hands one still-encoded attachment out of the worker, with the paths of every open PDF.
+    TakeAttachment(u64, u64, String, Reply<(crate::attachments::Attachment, Vec<PathBuf>)>),
     FormFields(u64, u64, Reply<crate::forms::FormFields>),
     CheckFormCopy(u64, u64, Vec<crate::forms::FieldValue>, Reply<()>),
     FillFormCopy(u64, u64, Vec<crate::forms::FieldValue>, PathBuf, Reply<ReplyLease<SavedCopy>>),
@@ -985,6 +988,22 @@ impl PdfService {
                         })();
                         let _ = reply.send(result);
                     }
+                    Request::Attachments(id, revision, reply) => {
+                        if reply.is_closed() { continue; }
+                        let _ = reply.send(attachment_source(&sessions, documents.get(&id).map(|document| &**document), id, revision).and_then(|(session, source)| {
+                            let mut list = crate::attachments::list(&source, &session.source)?;
+                            // Annotation rows follow their page. A row whose page left the plan would go with it (such deletes are refused today).
+                            list.items.retain_mut(|item| match item.page { None => true, Some(page) => { item.page = session.plan.iter().position(|spec| spec.source == page); item.page.is_some() } });
+                            Ok(list)
+                        }));
+                    }
+                    Request::TakeAttachment(id, revision, attachment, reply) => {
+                        if reply.is_closed() { continue; }
+                        let _ = reply.send(attachment_source(&sessions, documents.get(&id).map(|document| &**document), id, revision).and_then(|(session, source)| {
+                            let attachment = crate::attachments::take(source, &session.source, &attachment)?;
+                            Ok((attachment, sessions.values().map(|(_, info)| PathBuf::from(&info.path)).collect()))
+                        }));
+                    }
                     Request::PageLabels(id, revision, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
@@ -1762,6 +1781,21 @@ impl PdfService {
     pub async fn page_labels(&self, id: u64, revision: u64) -> Result<crate::page_labels::DocumentPageLabels, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::PageLabels(id, revision, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
+    pub async fn attachments(&self, id: u64, revision: u64) -> Result<crate::attachments::AttachmentList, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::Attachments(id, revision, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
+    }
+    async fn take_attachment(&self, id: u64, revision: u64, attachment: String) -> Result<(crate::attachments::Attachment, Vec<PathBuf>), String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::TakeAttachment(id, revision, attachment, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
+    }
+    /// Saves one attachment where `pick` (the save dialog) says. Everything is checked before the dialog, so a refusal
+    /// never follows a file choice, and again after it.
+    pub async fn save_attachment_via<F, Fut>(&self, id: u64, revision: u64, attachment: String, pick: F) -> Result<Option<crate::attachments::AttachmentReceipt>, String> where F: FnOnce(String) -> Fut, Fut: std::future::Future<Output = Result<Option<PathBuf>, String>> {
+        let suggested = self.take_attachment(id, revision, attachment.clone()).await?.0.name;
+        let Some(path) = pick(suggested).await? else { return Ok(None) };
+        let target = tauri::async_runtime::spawn_blocking(move || crate::attachments::Target::examine(path)).await.map_err(|e| e.to_string())??;
+        let (attachment, open) = self.take_attachment(id, revision, attachment).await?;
+        tauri::async_runtime::spawn_blocking(move || crate::attachments::save(attachment, target, &open)).await.map_err(|e| e.to_string())?.map(Some)
+    }
     pub async fn properties(&self, id: u64, revision: u64) -> Result<crate::document_properties::DocumentProperties, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::Properties(id, revision, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
     }
@@ -1944,6 +1978,14 @@ fn replacement_sessions(sessions: &HashMap<u64, (EditSession, DocumentInfo)>, ta
 pub(crate) fn text_extraction_permission(session: &EditSession, document: &impl EngineDocument) -> Result<(), String> {
     session.text_extraction_permission()?;
     if document.text_extraction_allowed() { Ok(()) } else { Err("This PDF does not allow text and graphics extraction.".into()) }
+}
+
+/// The session and a fresh parse of its source for the attachment requests, once the document may be extracted from.
+fn attachment_source<'a>(sessions: &'a HashMap<u64, (EditSession, DocumentInfo)>, document: Option<&impl EngineDocument>, id: u64, revision: u64) -> Result<(&'a EditSession, lopdf::Document), String> {
+    let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
+    if session.revision != revision { return Err("Document changed. Reopen the Attachments panel.".into()); }
+    text_extraction_permission(session, document.ok_or("Document is closed")?)?;
+    Ok((session, crate::pdf_load::load(&session.source).map_err(|error| error.to_string())?))
 }
 
 fn checked_read_text_bytes(current: usize, additional: usize, message: &str) -> Result<usize, String> {
@@ -2404,6 +2446,9 @@ fn current_info(session: &EditSession, original: &DocumentInfo, document: &Engin
 #[cfg(test)]
 #[path = "recovery_restart_tests.rs"]
 mod recovery_restart_tests;
+#[cfg(test)]
+#[path = "attachments_service_tests.rs"]
+mod attachments_service_tests;
 #[cfg(test)]
 #[path = "outline_edit_tests.rs"]
 mod outline_edit_tests;

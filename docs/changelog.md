@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Attachments panel: list the files stored in a PDF and save them one at a time (SM1; branch `sm1/attachments-save`; source build, not checked in the running app). [Guide](tools/attachments.md)
+  - Pages > Attachments lists document attachments (`/Names /EmbeddedFiles`), catalog associated files (`/AF`) and file-attachment annotations, with name, real extension, size, description, modified date and page. The only action is "Save attachment as…"; nothing is opened, run, previewed or decoded before that.
+  - New `src-tauri/src/attachments.rs`. The walk stops at 32 levels, 4,096 nodes, 8,192 entries and 1,000 rows, survives cycles, and says when the list was cut. External file specifications and URLs are listed as not stored in the PDF and never resolved.
+  - Suggested names keep only the last path component; control, bidi and invisible characters, stream separators, trailing dots and spaces, and device names are removed or neutralised, and shortening never cuts the extension. Program and script types show a warning.
+  - Decoding is strict (Flate, ASCIIHex, ASCII85; no predictor) and capped at 32 MiB of real output at every filter layer. lopdf's own decoder is not used because it returns partial data for damaged streams. `flate2`, already in the dependency tree, is now a direct dependency.
+  - The file is written to a temporary file beside the target, given the Mark of the Web (`ZoneId=3`, no source URL), synced and renamed. A new name never replaces a file that appeared meanwhile; an existing file is replaced only if the dialog saw that same file; every open PDF is refused by file identity and by path. If the drive cannot hold the mark the file is still saved and the panel says so.
+  - Listing and saving need the text-extraction permission. A PDF opened with a password is refused with a reason, because the password is not kept.
+  - `scripts/create-fixtures.mjs` now also writes `test-corpus/attachments.pdf` and `attachments-hostile.pdf`.
+
 - Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
   - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.
   - The text is the copyright line of each of the 14 AFM files, Adobe's paragraph unchanged, and a line saying only extracted advance widths are included. It was copied from Apache PDFBox's copy of the AFM set and `MustRead.html`; the paragraph matches PDFBox's `LICENSE.txt` and SPDX `APAFML`.

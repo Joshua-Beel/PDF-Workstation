@@ -13,6 +13,7 @@ import ConfirmDialog from './ConfirmDialog';
 import Updates from './Updates';
 import SearchPanel, { type ActiveSearch } from './SearchPanel';
 import BookmarksPanel from './BookmarksPanel';
+import AttachmentsPanel from './AttachmentsPanel';
 import PageLabelsPanel from './PageLabelsPanel';
 import type { BookmarkDestination } from './bookmarkDestination';
 import PageText from './PageText';
@@ -85,6 +86,7 @@ export default function App() {
   const [activeSearch, setActiveSearch] = useState<ActiveSearch | null>(null);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   const [labelsEpoch, setLabelsEpoch] = useState(0);
   const [labelsPending, setLabelsPending] = useState<Record<number, boolean>>({});
   const [pageTextOpen, setPageTextOpen] = useState(false);
@@ -99,7 +101,7 @@ export default function App() {
   const [passwordRequest, setPasswordRequest] = useState<{ challenge: Extract<OpenResult, { status: 'password_required' }>; organize: boolean } | null>(null);
   const passwordBlocking = useRef(false);
   useEffect(() => { if (searchOpen) setBookmarksOpen(false); }, [searchOpen]);
-  useEffect(() => { if (searchOpen || bookmarksOpen || !nav) setLabelsOpen(false); }, [searchOpen, bookmarksOpen, nav]);
+  useEffect(() => { if (searchOpen || bookmarksOpen || !nav) { setLabelsOpen(false); setAttachmentsOpen(false); } }, [searchOpen, bookmarksOpen, nav]);
   const [menu, setMenu] = useState(false);
   const [updatesOpen, setUpdatesOpen] = useState(false);
   const [dark, setDark] = useState(preferences.dark);
@@ -866,7 +868,8 @@ export default function App() {
         {!organizing && bookmarksOpen && <BookmarksPanel key={`${doc.id}-${doc.revision}`} document={doc} page={clampPage(page, doc.pages.length)} go={go} close={() => setBookmarksOpen(false)} onDocument={info => setDocuments(list => list.map(document => document.id === info.id ? info : document))} />}
         {!organizing && searchOpen && !bookmarksOpen && <SearchPanel key={`${doc.id}-${doc.revision}`} document={doc} go={go} close={closeSearch} onHighlights={receiveSearch} />}
         {!organizing && nav && !searchOpen && !bookmarksOpen && labelsOpen && <PageLabelsPanel key={`${doc.id}-${doc.revision}`} document={doc} page={clampPage(page, doc.pages.length)} close={() => setLabelsOpen(false)} onDocument={info => setDocuments(list => list.map(document => document.id === info.id ? info : document))} onChanged={() => setLabelsEpoch(value => value + 1)} onPending={pending => setLabelsPending(current => current[doc.id] === pending ? current : { ...current, [doc.id]: pending })} />}
-        {!organizing && nav && !searchOpen && !bookmarksOpen && !labelsOpen && <aside className={s.pagesPanel} aria-label="Pages"><div className={s.panelHeading}><h2>Pages</h2><IconButton icon={X} label="Close pages" onClick={() => setNav(false)} /></div><button onClick={() => setBookmarksOpen(true)}>Bookmarks</button><button onClick={() => setLabelsOpen(true)}>Page labels</button><PageList key={`${doc.id}:${doc.revision}:${doc.pages.length}`} document={doc} page={page} pageLabels={pageLabels} go={go} /></aside>}
+        {!organizing && nav && !searchOpen && !bookmarksOpen && !labelsOpen && attachmentsOpen && <AttachmentsPanel key={doc.id} document={doc} blocked={busy} close={() => setAttachmentsOpen(false)} onBusy={setBusy} />}
+        {!organizing && nav && !searchOpen && !bookmarksOpen && !labelsOpen && !attachmentsOpen && <aside className={s.pagesPanel} aria-label="Pages"><div className={s.panelHeading}><h2>Pages</h2><IconButton icon={X} label="Close pages" onClick={() => setNav(false)} /></div><button onClick={() => setBookmarksOpen(true)}>Bookmarks</button><button onClick={() => setLabelsOpen(true)}>Page labels</button><button onClick={() => setAttachmentsOpen(true)}>Attachments</button><PageList key={`${doc.id}:${doc.revision}:${doc.pages.length}`} document={doc} page={page} pageLabels={pageLabels} go={go} /></aside>}
         <aside className={s.rightRail} aria-label="Panels and page controls"><div><IconButton icon={MessageSquare} label="Comments" active={commentsOpen} disabled={busy} onClick={() => { closeSearch(); setBookmarksOpen(false); setOrganizing(false); setCommentsOpen(value => !value); }} /><IconButton icon={Bookmark} label="Bookmarks" active={bookmarksOpen} onClick={() => { closeSearch(); setCommentsOpen(false); setOrganizing(false); setBookmarksOpen(v => !v); }} /><IconButton icon={Files} label="Pages" active={nav && !bookmarksOpen && !searchOpen} onClick={() => { closeSearch(); setCommentsOpen(false); setBookmarksOpen(false); setNav(v => !v); }} /></div><div className={s.pageControls}><IconButton icon={ChevronLeft} label="Previous page" disabled={page === 0} onClick={() => go(page - 1)} /><input aria-label="Page number" key={`${doc.id}-${page}`} type="number" min={1} max={doc.pages.length} defaultValue={page + 1} onKeyDown={e => { if (e.key === 'Enter') go(Number(e.currentTarget.value) - 1); }} onBlur={e => go(Number(e.currentTarget.value) - 1)} /><span className={s.pageCount}>/ {doc.pages.length}</span><IconButton icon={ChevronRight} label="Next page" disabled={page === doc.pages.length - 1} onClick={() => go(page + 1)} /><span className={s.horizontalDivider} /><IconButton icon={RotateCw} label="Rotate view" disabled /><IconButton icon={Maximize} label="Fit width" active={fit === 'width'} onClick={() => setFit('width')} /><IconButton icon={Minimize2} label="Fit page" active={fit === 'page'} onClick={selectPageFit} /><IconButton icon={ZoomIn} label="Zoom in" onClick={() => changeZoom(zoom + 25)} /><IconButton icon={ZoomOut} label="Zoom out" onClick={() => changeZoom(zoom - 25)} /></div></aside>
       </> : null}
     </main>

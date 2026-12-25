@@ -2926,6 +2926,7 @@ name = "pdf-workstation"
 version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
+ "flate2",
  "image",
  "lopdf",
  "md-5",

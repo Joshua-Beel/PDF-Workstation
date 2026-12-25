@@ -3,8 +3,8 @@
   "target": "x86_64-pc-windows-msvc",
   "coverage": "Conservative resolved Cargo Windows graph, including build/auxiliary packages, plus non-development npm lock entries. Runtime-candidate is not proof of linked code. PDFium notices are packaged separately. Five exact MPL-2.0 crate source archives are packaged with verified locations and hashes. PDF Workstation itself is MIT-licensed; this collection records third-party notices and is not a legal licensing review. The ocr-engine records cover the Tesseract engine, Leptonica and the English model packaged under resources/ocr/ by an installer built with an OCR setup root; their license texts are checked against scripts/ocr/pins.json. The vendored-data record covers data taken from outside any package and compiled into the application; its notice text is checked against a hash pinned in scripts/dependency-notices.mjs.",
   "inputHashes": {
-    "src-tauri/Cargo.lock": "0ebfb6165cbfaea67d382611741b2705570a1e0cc8758621b1620f46ec68ee28",
-    "src-tauri/Cargo.toml": "847645897d757a63291f37d25bba132ffa674c88d9f790ba0a4354b573d2db9c",
+    "src-tauri/Cargo.lock": "c5f4ede970bc7055a0643412aac069aea85df37df3acf24f3f993bf210006c02",
+    "src-tauri/Cargo.toml": "19cd7cbbb2357c8ed24acb52b26588abee0721532931d343d4fdc60c29719aa9",
     "package-lock.json": "a0da5cf71a8785ee6abdbd1efbd3c4cc5fc58f936adbd2e3f12925e7bfb3c8cd",
     "package.json": "587d232633ae2b0ec2fde6e4ef15ffbf6504c8a1e96d56fb9dc90aa4e542dffb",
     "scripts/notice-supplements/manifest.json": "f0700cbb9d20d43f42d709852e7961194d22937a41bf1fad5063e27f5fae2121",

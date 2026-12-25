@@ -69,6 +69,11 @@ export type DocumentPropertiesInfo = {
   reported_signature_count: number | null; signature_validation: 'not_performed';
 };
 export const documentProperties = (id: number, revision: number) => invoke<DocumentPropertiesInfo>('document_properties', { id, revision });
+export type AttachmentInfo = { id: string; name: string; extension: string | null; risky: boolean; size: number | null; sizeStated: boolean; description: string | null; modified: string | null; page: number | null; annotation: boolean; unavailable: string | null };
+export type AttachmentList = { items: AttachmentInfo[]; truncated: boolean };
+export type AttachmentReceipt = { fileName: string; bytes: number; marked: boolean; statedBytes: number | null };
+export const documentAttachments = (id: number, revision: number) => invoke<AttachmentList>('document_attachments', { id, revision });
+export const saveAttachment = (id: number, revision: number, attachment: string) => invoke<AttachmentReceipt | null>('save_attachment', { id, revision, attachment });
 export const documentPageLabels = (id: number, revision: number) => invoke<DocumentPageLabels>('document_page_labels', { id, revision });
 export type PageLabelStyle = 'decimal' | 'roman_upper' | 'roman_lower' | 'alpha_upper' | 'alpha_lower';
 export type PageLabelRange = { start_page: number; end_page: number; style: PageLabelStyle | null; prefix: string; first: number; first_label: string; last_label: string };
