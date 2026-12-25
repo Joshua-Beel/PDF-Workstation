@@ -43,7 +43,6 @@ function comboDraft(field: FormChoiceField, values: Record<string, DraftValue>):
 }
 
 // The readable name (cleaned by the native side) leads; the internal name stays as secondary text.
-const title = (field: FormField) => field.label || field.name;
 const spoken = (field: FormField) => field.label ? `${field.label} (${field.name})` : field.name;
 const shown = (field: FormField) => field.label ? <bdi>{field.label}</bdi> : field.name;
 const internal = (field: FormField) => field.label ? <> · <bdi>{field.name}</bdi></> : null;
@@ -84,7 +83,7 @@ export function validateFormPatches(fields: FormField[], values: Record<string, 
     } else if (field.kind === 'choice' && field.editable) {
       if (!isCombo(value)) return 'This form changed. Reload it and try again.';
     } else if (field.kind === 'radio' || field.kind === 'choice') {
-      if (value === null && field.kind === 'radio' && field.selectedOptionId !== null) return `${title(field)} keeps one option selected: the form author does not allow this radio group to be cleared.`;
+      if (value === null && field.kind === 'radio' && field.selectedOptionId !== null) return `${spoken(field)} keeps one option selected: the form author does not allow this radio group to be cleared.`;
       if (value !== null && (typeof value !== 'string' || !field.options.some(option => option.optionId === value))) return 'This form changed. Reload it and try again.';
     } else if (typeof value !== (field.kind === 'text' ? 'string' : 'boolean')) return 'This form changed. Reload it and try again.';
   }
@@ -96,9 +95,9 @@ export function validateFormPatches(fields: FormField[], values: Record<string, 
     const field = fields.find((item): item is FormTextField | FormChoiceField => item.fieldId === patch.fieldId && (patch.kind === 'text' ? item.kind === 'text' : item.kind === 'choice'));
     if (!field) return 'This form changed. Reload it and try again.';
     const value = patch.kind === 'text' ? patch.value : patch.text;
-    if (!/^[\x20-\x7E\xA1-\xAC\xAE-\xFF]*$/.test(value)) return `${title(field)} accepts printable ASCII and Latin-1 characters only.`;
-    if (new TextEncoder().encode(value).byteLength > byteLimit) return `${title(field)} exceeds the ${byteLimit.toLocaleString()}-byte value limit.`;
-    if (field.kind === 'text' && field.maxLength !== null && value.length > field.maxLength) return `${title(field)} exceeds its ${field.maxLength.toLocaleString()}-character limit.`;
+    if (!/^[\x20-\x7E\xA1-\xAC\xAE-\xFF]*$/.test(value)) return `${spoken(field)} accepts printable ASCII and Latin-1 characters only.`;
+    if (new TextEncoder().encode(value).byteLength > byteLimit) return `${spoken(field)} exceeds the ${byteLimit.toLocaleString()}-byte value limit.`;
+    if (field.kind === 'text' && field.maxLength !== null && value.length > field.maxLength) return `${spoken(field)} exceeds its ${field.maxLength.toLocaleString()}-character limit.`;
   }
   return null;
 }

@@ -22,7 +22,7 @@ export const features: Feature[] = [
   { name: 'Export page as image', tool: 'Export a PDF', docs: ['Export page as image'] },
   { name: 'Comment', tool: 'Comment', docs: ['Comments and highlights'] },
   { name: 'Draw', docs: ['Draw'] },
-  { name: 'Fill forms', tool: 'Fill forms', docs: ['Fill forms'] },
+  { name: 'Fill forms (supported fields only)', tool: 'Fill forms', docs: ['Fill forms'] },
   { name: 'raster redaction', tool: 'Redact a PDF', docs: ['Raster redaction'] },
   { name: 'strict text and image replacement', docs: ['Replace strict text in a new copy', 'Replace a strict full-page image in a new copy'] },
   { name: 'OCR', tool: 'Scan & OCR', ocr: true, docs: ['Current-page OCR', 'Searchable OCR copy', 'Searchable OCR copy of a large document'] },

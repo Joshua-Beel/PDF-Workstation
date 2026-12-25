@@ -145,7 +145,7 @@ export default function App() {
   const [recoveryLocked, setRecoveryLocked] = useState<Set<number>>(() => new Set());
   const [recoveryBlockedDocs, setRecoveryBlockedDocs] = useState<Record<number, RecoveryBlocked>>({});
   const menuButton = useRef<HTMLButtonElement | null>(null);
-  const menuKeys = useMenuKeys(menu, menuButton);
+  const menuKeys = useMenuKeys(menu, menuButton, () => setMenu(false));
   const lastWorkspaceFocus = useRef<HTMLElement | null>(null);
   const modalReturnFocus = useRef<HTMLElement | null>(null);
   const modalWasOpen = useRef(false);
@@ -748,6 +748,8 @@ export default function App() {
       if (recoveryOffer || updatesOpen || pageTextOpen || pageOcrTarget || searchableOcrTarget || newCopyModalOpen || printOpen || propertiesOpen || noticesOpen || passwordRequest || pendingClose !== null || createOpen || pageImageTarget || combineOpen || insertOpen || replaceOpen || commentEditor) return;
       if ((event.target as HTMLElement | null)?.closest?.('dialog')) return;
       if (event.key === 'Escape' && menu) { event.preventDefault(); setMenu(false); menuButton.current?.focus(); return; }
+      // Behind the open Menu, page keys and zoom do nothing; another Ctrl shortcut closes it and runs.
+      if (menu) { if (!event.ctrlKey) return; if (['+', '=', '-', '_', '0', '1', '2'].includes(event.key)) { event.preventDefault(); return; } setMenu(false); }
       if (redactionDraft && event.ctrlKey) { event.preventDefault(); return; }
       if (event.ctrlKey && event.key.toLowerCase() === 'o') { event.preventDefault(); void open(); }
       if (event.ctrlKey && event.key.toLowerCase() === 'f' && doc) { event.preventDefault(); setView('document'); setOrganizing(false); setSearchOpen(true); return; }

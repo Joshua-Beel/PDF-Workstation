@@ -44,3 +44,17 @@ it('has no 10px text and no theme-blind reds left in the shared stylesheets', as
     expect(sheet, name).not.toMatch(/[{;]color:#a33\b/);
   }
 });
+
+it('never puts fixed white text on the theme blue, which is light in the dark theme', async () => {
+  const { readdirSync } = await import(/* @vite-ignore */ fsModule);
+  const sheets = (readdirSync(new URL('.', import.meta.url)) as string[]).filter(name => name.endsWith('.module.css'));
+  expect(sheets.length).toBeGreaterThan(10);
+  for (const name of sheets) {
+    const rules = (await css(`./${name}`)).match(/[^{}]+\{[^{}]*\}/g) ?? [];
+    for (const rule of rules) {
+      if (!/background:var\(--blue\)/.test(rule) || !/[{;]color:#fff\b/.test(rule)) continue;
+      expect(rule, name).toMatch(/^\s*\.openButton\{/);
+    }
+  }
+  expect(await css('./Workspace.module.css')).toContain('.dark .openButton{color:#16243a}');
+});

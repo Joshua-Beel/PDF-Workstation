@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Review fixes (SM1; branch `sm1/ux-fixes`).
+  - Dark theme: filled buttons on the theme blue (Comments "Add…", "Create redacted copy", the comment and drawing dialogs) use the shared on-blue colour; a test refuses fixed white on that blue.
+  - Menu: Tab past either end closes it; page keys and zoom do nothing behind it; a held Enter cannot run its first item. An App-level test fails if the wiring is removed.
+  - Form names made only of blank-looking characters count as no name; validation messages give the readable and internal name.
+  - "Working now" says form filling covers supported fields only. Unit tested; the installed app was not exercised.
+
 - Readable form field names (SM1; branch `sm1/ux-fixes`). Fill existing fields now leads with a field's `/TU` name and keeps the internal name as secondary text.
   - `/TU` is untrusted: the native side removes control, bidi and invisible format characters, collapses whitespace and cuts it to 200 characters. A missing, empty, non-string, over-4-KiB or unreadable value, or one equal to the internal name, gives no label and never refuses the form.
   - When there is no label, the dialog and its accessible names are unchanged, so the installed verify scripts (whose reportlab fixtures repeat the name in `/TU`) still match.

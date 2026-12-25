@@ -28,7 +28,7 @@ it('names only real All tools entries', () => {
   expect(toolWorks('Scan & OCR', false)).toBe(false);
   expect(toolWorks('Scan & OCR', true)).toBe(true);
   expect(toolWorks('Edit a PDF', true)).toBe(false);
-  expect(workingTools(true)).toMatch(/Fill forms, raster redaction and OCR$/);
+  expect(workingTools(true)).toMatch(/Fill forms \(supported fields only\), raster redaction and OCR$/);
   expect(workingSummary(true)).not.toContain('not available');
 });
 

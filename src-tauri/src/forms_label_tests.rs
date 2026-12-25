@@ -33,6 +33,14 @@ fn control_bidi_and_invisible_characters_are_stripped_and_the_length_is_capped()
 }
 
 #[test]
+fn blank_looking_characters_count_as_empty_names() {
+    for blank in ["\u{3164}", "\u{2800}", "\u{115f}\u{1160}\u{ffa0}\u{34f}", "\u{200d}\u{200c} \u{fe0f}"] {
+        assert_eq!(label(Some(lopdf::text_string(blank))), None, "{blank:?}");
+    }
+    assert_eq!(label(Some(lopdf::text_string("Fi\u{3164}rst\u{2800} \u{200d}x"))), Some("First \u{200d}x".into()));
+}
+
+#[test]
 fn a_missing_empty_oversized_wrong_type_or_repeated_tooltip_gives_no_label() {
     for tooltip in [None, Some(Object::string_literal("")), Some(lopdf::text_string("\u{202e}\u{200e} ")), Some(Object::string_literal("x".repeat(MAX_LABEL_SOURCE + 1))), Some(Object::Integer(7)), Some(Object::string_literal("Name"))] {
         assert_eq!(label(tooltip), None);

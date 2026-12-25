@@ -20,7 +20,7 @@ it('focuses the first item on open, moves with the arrows and returns focus to t
   const first = element(), second = element(), button = element();
   const popover = { querySelectorAll: () => [first, second], contains: (node: unknown) => node === first || node === second };
   const buttonRef = { current: button as unknown as HTMLButtonElement };
-  function Probe({ open }: { open: boolean }) { const keys = useMenuKeys(open, buttonRef); return open ? <div {...keys} /> : null; }
+  function Probe({ open }: { open: boolean }) { const keys = useMenuKeys(open, buttonRef, () => {}); return open ? <div {...keys} /> : null; }
   let ui!: ReturnType<typeof create>;
   act(() => { ui = create(<Probe open />, { createNodeMock: () => popover }); });
   expect(dom.activeElement).toBe(first);

@@ -343,12 +343,14 @@ fn text(value: &Object) -> Result<String, String> { lopdf::decode_text_string(va
 // oversized or unreadable /TU, or one that repeats the name, only means no label: it never refuses the form.
 const MAX_LABEL_SOURCE: usize = 4096;
 const MAX_LABEL_CHARS: usize = 200;
-fn hidden_character(character: char) -> bool { character.is_control() || matches!(character, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}') }
+fn hidden_character(character: char) -> bool { character.is_control() || matches!(character, '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}') }
+// Joiners and variation selectors stay inside real text, but are nothing to see on their own.
+fn blank_alone(character: char) -> bool { matches!(character, ' ' | '\u{180b}'..='\u{180d}' | '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}') }
 fn clean_label(text: &str) -> Option<String> {
     let visible: String = text.chars().map(|character| if character.is_whitespace() { ' ' } else { character }).filter(|character| !hidden_character(*character)).collect();
     let joined = visible.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
     let label = joined.chars().take(MAX_LABEL_CHARS).collect::<String>().trim_end().to_owned();
-    (!label.is_empty()).then_some(label)
+    (!label.chars().all(blank_alone)).then_some(label)
 }
 fn field_label(doc: &Document, field: &Dictionary, name: &str) -> Option<String> {
     let value = object(doc, field.get(b"TU").ok()?).ok()?;

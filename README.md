@@ -121,6 +121,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Review fixes: dark-theme buttons, Menu Tab and shortcuts, blank form names, form-filling wording (SM1; source build).
 - Fill existing fields shows a field's readable name (/TU), cleaned as untrusted text (SM1; source build).
 - The close warning no longer says that only page and bookmark edits are lost (SM1; source build).
 - Ctrl+plus and Ctrl+minus zoom like the zoom buttons; Ctrl+0 still fits the page (SM1; source build).
