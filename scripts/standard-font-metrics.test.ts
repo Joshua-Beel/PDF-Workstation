@@ -4,8 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { fonts, readAfm, sha256, source, tablesPath, tablesSha256, winAnsiNames } from './standard-font-metrics.mjs';
 
 const generated = readFileSync(tablesPath, 'utf8').replace(/\r\n/g, '\n');
-const tables = [...generated.matchAll(/^\/\/\/ (\S+)\.afm: (.+)\n(?:\/\/\/ .+\n)*?\/\/\/ AFM file SHA-256 ([0-9a-f]{64})\.\npub\(super\) static \w+: FontMetrics = FontMetrics \{\n {4}ascender: \d+,\n {4}widths: \[([^\]]+)\]/gm)]
-  .map(([, name, copyright, hash, widths]) => ({ name, copyright, hash, widths: widths.split(',').map(value => value.trim()).filter(Boolean).map(Number) }));
+const tables = [...generated.matchAll(/^\/\/\/ (\S+)\.afm: (.+)\n(?:\/\/\/ .+\n)*?\/\/\/ AFM file SHA-256 ([0-9a-f]{64})\.\npub\(super\) static \w+: FontMetrics = FontMetrics \{\n {4}ascender: (\d+),\n {4}widths: \[([^\]]+)\],\n {4}boxes: \[([\s\S]*?)\n {4}\],?\n/gm)]
+  .map(([, name, copyright, hash, ascender, widths, boxes]) => ({
+    name, copyright, hash, ascender: Number(ascender), widths: widths.split(',').map(value => value.trim()).filter(Boolean).map(Number),
+    boxes: [...boxes.matchAll(/\[([^\]]+)\]/g)].map(([, box]) => box.split(',').map(Number)),
+  }));
 
 /** The widths pdf.js gives one line per string, set at 1000 units in a standard font with no /Widths in the file. */
 async function pdfjsWidths(font: string, strings: string[]): Promise<number[]> {
@@ -52,6 +55,24 @@ describe('the standard font metrics compiled into the app', () => {
     expect(codes).toHaveLength(218);
     const widths = await pdfjsWidths(name, codes.map(code => code.toString(16).padStart(2, '0')));
     expect(widths).toEqual(codes.map(code => table.widths[code]));
+  });
+
+  it.each(fonts.map(font => font.name))('%s has a sound glyph box at every WinAnsi code that draws', name => {
+    const { boxes, widths, ascender } = tables.find(candidate => candidate.name === name)!;
+    expect(boxes).toHaveLength(256);
+    // Adobe gives no box to the space, the euro sign and the no-break space; unassigned codes have no width either.
+    expect(boxes.flatMap((box, code) => widths[code] > 0 && box.every(value => value === 0) ? [code] : [])).toEqual([0x20, 0x80, 0xa0]);
+    for (const [code, [left, bottom, right, top]] of boxes.entries()) {
+      if (widths[code] === 0) expect([left, bottom, right, top]).toEqual([0, 0, 0, 0]);
+      else if (![0x20, 0x80, 0xa0].includes(code)) {
+        expect(left < right && bottom < top, `code ${code}`).toBe(true);
+        expect(left > -250 && right < widths[code] + 300 && bottom > -300 && top < 1000, `code ${code}`).toBe(true);
+      }
+    }
+    // The ascender is about the height of d; capitals stand on the baseline, and an accent only adds height.
+    expect(Math.abs(boxes[0x64][3] - ascender)).toBeLessThanOrEqual(20);
+    expect(boxes[0x48][1]).toBe(0);
+    for (const [plain, accented] of [[0x45, 0xc9], [0x65, 0xe9], [0x6f, 0xf6]]) expect(boxes[accented][3]).toBeGreaterThan(boxes[plain][3]);
   });
 
   it('gives Helvetica the widths the form fields already use', () => {

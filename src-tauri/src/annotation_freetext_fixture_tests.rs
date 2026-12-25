@@ -125,7 +125,8 @@ fn predicted_ink(document: &Document, id: ObjectId, font: StandardFont, size: f3
 /// Render evidence with the compiled-in metrics, in PDFium with the viewer flags. Each case is rendered alone, and
 /// its text is told from its fill by comparing with the same box emptied:
 /// - no ink lies outside `/Rect`;
-/// - the text's ink lies where Adobe's metrics put it, to 1 point on every side, for each alignment and rotation;
+/// - the text's ink lies where Adobe's metrics put it, to 1 point on every side, for each alignment and rotation (1.5 for the
+///   24 point italic, whose f in PDFium's substitute font passes the AFM box by 1.27);
 /// - removing the clip shows ink more than 1 point outside `/Rect` exactly when the generator reported overflow
 ///   (PDFium draws its own substitute fonts, whose letters pass Adobe's boxes by a hair).
 ///
@@ -188,8 +189,7 @@ fn freetext_with_real_metrics_renders_where_predicted_in_pdfium() {
         document.objects.insert(stream, Object::Stream(Stream::new(dict, content.replace("re\nW\nn\n", "re\nn\n").into_bytes())));
         document
     };
-    // PDFium draws a substitute font, whose 24 point italic f passes the AFM box by 1.27 points.
-    let near = |actual: CropBox, expected: CropBox| [actual.left - expected.left, actual.bottom - expected.bottom, actual.right - expected.right, actual.top - expected.top].iter().all(|difference| difference.abs() <= 1.5);
+    let near = |actual: CropBox, expected: CropBox, by: f32| [actual.left - expected.left, actual.bottom - expected.bottom, actual.right - expected.right, actual.top - expected.top].iter().all(|difference| difference.abs() <= by);
 
     let (source, ids) = freetext_fixture();
     if let Some(folder) = std::env::var_os("SM3_RENDER_DIR") {
@@ -214,7 +214,7 @@ fn freetext_with_real_metrics_renders_where_predicted_in_pdfium() {
         println!("freetext-render {label}: ink {ink:?}, predicted {predicted:?}, cut by the clip {cut_pixels} pixels {cut:?}");
         assert_eq!(cut.is_some_and(|cut| !within(cut, 1.0)), case.overflow, "{label}: the clip cuts ink exactly when overflow is reported ({cut:?})");
         if case.overflow { assert!(predicted.bottom < bottom, "{label}: the text runs below the box"); }
-        else { assert!(near(ink, predicted), "{label}: the ink {ink:?} is where the metrics put it {predicted:?}"); }
+        else { assert!(near(ink, predicted, if label == "italic, leaning" { 1.5 } else { 1.0 }), "{label}: the ink {ink:?} is where the metrics put it {predicted:?}"); }
     }
 
     for font in StandardFont::ALL.into_iter().filter(|font| font.is_latin()) {
@@ -228,7 +228,7 @@ fn freetext_with_real_metrics_renders_where_predicted_in_pdfium() {
         let ink = changed(&render(&document), &empty).0.unwrap();
         let predicted = predicted_ink(&document, id, font, 12.0);
         println!("freetext-render {}: right edge {:.1}, predicted {:.1}", font.name(), ink.right, predicted.right);
-        assert!(near(ink, predicted), "{}: {ink:?} against {predicted:?}", font.name());
+        assert!(near(ink, predicted, 1.0), "{}: {ink:?} against {predicted:?}", font.name());
     }
     println!("freetext-render-ok");
 }
