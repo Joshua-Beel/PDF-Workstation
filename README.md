@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Groundwork for typing text, ticks and a signature onto a page: model and writer only, not reachable in the app yet (SM3; source build).
 - The signed-file check that runs on open does a limited amount of work, whatever the file holds (SM3; source build).
 - Signed files are recognised in more forms, so page tools, comments, saving and form filling refuse them (SM3; source build).
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).

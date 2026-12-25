@@ -9,6 +9,15 @@ mod xref_resolve;
 mod owner_unlock;
 mod editor;
 mod signed_guard;
+// Fill & Sign's model and writer. No command or toolbar button reaches them yet.
+#[allow(dead_code)]
+mod fill_items;
+#[allow(dead_code)]
+mod fill_content;
+#[allow(dead_code)]
+mod fill_write;
+#[cfg(test)]
+mod fill_tests;
 mod printing;
 mod print_commands;
 mod document_properties;

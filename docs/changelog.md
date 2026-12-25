@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Groundwork for typed text, marks and a signature picture on a page (SM3; branch `sm3/fill-sign-a1`; source build). Nothing in the app reaches it yet: there is no button and no command, and unsaved marks cannot be recovered after a crash, so a recovery record that would leave them out is refused.
+  - `fill_items.rs` is the model: one line of Latin text, tick, cross, dot, line, box, and a signature that is drawn, typed or a picture, each with fixed limits. Marks are part of the page plan, so undo, crop, rotation and page moves cover them. A picture is held once however many undo steps use it.
+  - `fill_write.rs` writes them into the page content of the saved copy, in one Form XObject for each page. Only new objects are written: shared content, resources and picture lists of the source are not changed, and forms, tags, page labels and annotations stay as they were.
+  - `fill_content.rs` reads the page's existing content strictly before that, and refuses the page if any of it is damaged, unbalanced, too large, or uses a compression method it does not read.
+  - Signed, encrypted and XFA files, and files that say they follow PDF/A, are refused when the mark is placed. Marks hidden by a later crop, or under a form field or annotation, are reported for a warning before saving.
+  - Every command that works on the page plan either carries the marks into its result or refuses. Fill forms says to fill the form first. A new field in the plan now fails to compile until the shared "has overlays" test handles it.
+  - Tests: `fill_tests.rs`, including PDFium renders of four page rotations by four turns, with and without a crop, on a page with a `/UserUnit` and a media box away from zero. The saved files have not been opened in Acrobat.
+
 - The signed-file check does a limited amount of work (SM3; branch `sm3/fill-sign-a1`; source build). It runs when a file is opened, so a file built to make it slow must not be able to.
   - A list of child fields that several fields share is read once, and the references followed and links looked at are counted. A file that passes the fixed limit is treated as signed and not edited.
   - A field with a value whose type cannot be read now counts as signed too.
