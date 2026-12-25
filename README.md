@@ -120,6 +120,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- In-app feature texts now come from one list checked against docs/features.md: Comment and OCR are described correctly (SM1; source build).
 - Docs: list the Draw tool and Replace strict text; H selects the Hand tool rather than toggling it (SM1).
 - Menu keyboard use: focus moves in, arrows work, Escape and outside click close it and return focus (SM1; source build).
 - Disabled items now look disabled, the Menu and right rail fit 900x600, dark-theme colours and 10 px text are fixed (SM1; source build).
