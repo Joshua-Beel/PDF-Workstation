@@ -371,6 +371,23 @@ fn t13_the_helper_inherits_only_its_pipes() {
     unsafe { CloseHandle(event) }.unwrap();
 }
 
+/// The comparison gets PDFium's text and PDFium's doubt about it through the helper too.
+#[test]
+fn comparable_text_and_its_doubt_come_through_the_helper() {
+    use crate::compare::tests::{mapped_text, text_pdf, unnamed_glyph};
+    use crate::pdf_engine::ComparableText;
+    let engine = RemotePdfEngine::start(test_config(TEST_CAP)).unwrap();
+    for (bytes, text, reliable) in [
+        (text_pdf(&["An exam-\nple here.\nNext line."]), "An exam-\r\nple here.\r\nNext line.", true),
+        (mapped_text("0002", "(coBop) Tj"), "co\u{2}op", false),
+        (unnamed_glyph(), "coBop", false),
+        (text_pdf(&[""]), "", true),
+    ] {
+        let expected = ComparableText { text: text.into(), reliable };
+        assert_eq!(engine.load_from_vec(bytes, None).unwrap().comparable_text(PageTarget::Source(0)).unwrap(), expected);
+    }
+}
+
 /// T13, read-only half: a source section reaches the helper through a handle that allows reading only, so
 /// a write mapping through it fails while a read mapping sees the app's bytes. A handle shared writable (as
 /// render targets are) does allow writing, which shows the probe can tell the difference.
@@ -823,6 +840,7 @@ fn remote_engine_matches_in_process_engine_on_the_fixtures() {
                     assert!(left_png == right_png, "{case} viewer PNG differs");
                     renders += 1;
                     same(format!("{case} text"), format!("{:?}", left.visible_text(PageTarget::Planned(&spec))), format!("{:?}", right.visible_text(PageTarget::Planned(&spec))));
+                    same(format!("{case} comparable text"), format!("{:?}", left.comparable_text(PageTarget::Planned(&spec))), format!("{:?}", right.comparable_text(PageTarget::Planned(&spec))));
                     let geometry = |document: &dyn EngineDocument| format!("{:?}", document.text_geometry(PageTarget::Planned(&spec), 7, source as u16, 3).map(|geometry| serde_json::to_string(&geometry).unwrap()));
                     same(format!("{case} geometry"), geometry(&left), geometry(&right));
                     same(format!("{case} bookmark view"), format!("{:?}", left.bookmark_page_view(&spec)), format!("{:?}", right.bookmark_page_view(&spec)));

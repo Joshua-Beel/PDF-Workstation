@@ -108,6 +108,7 @@ fn record(seed: u8, generation: u64) -> RecoveryRecord {
                 annotations: vec![],
                 ..Default::default()
             }],
+            ..Default::default()
         },
     }
 }
@@ -336,6 +337,27 @@ fn a_process_that_ends_before_publishing_leaves_one_temporary_that_the_next_writ
     assert_eq!(read_recovery(&root, record(0xd1, 1).source, None, 0).expect("read old record"), Some(record(0xd1, 1)));
 }
 
+/// SM7 A-19: the next start removes it too, so it does not wait for the next edit. A write in progress is left alone.
+#[test]
+fn the_next_start_removes_what_a_killed_process_left() {
+    let folder = tempfile::tempdir().expect("store parent");
+    let nonce = random_nonce();
+    let root = owned_root(&plain_directory(folder.path()), &nonce, "crash-start");
+    let crashed = child(&root, &nonce, "crash", 0xd4, 1, &root.join("crash.result"), None, None);
+    assert_eq!(wait_exit(crashed, "that ends early").code(), Some(EXIT_BEFORE_PUBLISH));
+    let foreign = root.join(".smacrec-notes.tmp");
+    std::fs::write(&foreign, b"not a recovery file").expect("a file of someone else");
+    assert_eq!(temporaries(&root).len(), 2);
+    {
+        let _writing = acquire_writer_lock(&root).expect("another process is writing");
+        drop(start_session(&root, CHILD_LIMIT).expect("start beside a write"));
+        assert_eq!(temporaries(&root).len(), 2);
+    }
+    drop(start_session(&root, CHILD_LIMIT).expect("start store session"));
+    assert_eq!(temporaries(&root), [foreign.clone()]);
+    assert!(foreign.exists());
+}
+
 #[test]
 fn another_process_never_removes_a_write_in_progress() {
     let folder = tempfile::tempdir().expect("store parent");
@@ -470,7 +492,7 @@ fn seed_finished(root: &Path, count: usize) {
     for index in 0..count {
         let mut sha256 = [0x11; 32];
         sha256[..8].copy_from_slice(&(index as u64).to_be_bytes());
-        let finished = RecoveryRecord { active: false, source: SourceIdentity { bytes: 4096, sha256 }, edit_state: RecoveryEditState { pages: Vec::new() }, ..record(1, 2) };
+        let finished = RecoveryRecord { active: false, source: SourceIdentity { bytes: 4096, sha256 }, edit_state: RecoveryEditState::default(), ..record(1, 2) };
         let mut file = File::create_new(root.join(record_name(finished.source))).expect("create finished record");
         file.write_all(&encode_recovery(&finished).expect("encode finished record")).expect("write finished record");
         file.set_modified(SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60)).expect("date finished record");

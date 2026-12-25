@@ -37,6 +37,7 @@ const DOCUMENT_KINDS: &[u16] = &[
     kind::PAGE_SIZES,
     kind::PLANNED_PAGE_SIZE,
     kind::VISIBLE_TEXT,
+    kind::COMPARABLE_TEXT,
     kind::TEXT_GEOMETRY,
     kind::TEXT_GEOMETRY_WITH_SOURCE,
     kind::BOOKMARKS,
@@ -265,6 +266,15 @@ impl<'e> State<'e> {
                 match document.visible_text(target.as_target()) {
                     Ok(text) if text.len() > MAX_TEXT_REPLY_BYTES => Err((class::TEXT_TEXT, TOO_MUCH_TEXT.into())),
                     Ok(text) => Ok(put_text(&mut out, &text)),
+                    Err(error) => Err(text_error(error)),
+                }
+            }
+            kind::COMPARABLE_TEXT => {
+                let target = get_target(&mut reader)?;
+                reader.finish()?;
+                match document.comparable_text(target.as_target()) {
+                    Ok(page) if page.text.len() > MAX_TEXT_REPLY_BYTES => Err((class::TEXT_TEXT, TOO_MUCH_TEXT.into())),
+                    Ok(page) => Ok(put_comparable_text(&mut out, &page)),
                     Err(error) => Err(text_error(error)),
                 }
             }

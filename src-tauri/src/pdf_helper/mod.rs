@@ -32,7 +32,7 @@ mod tests;
 
 use std::path::PathBuf;
 
-use crate::pdf_engine::{EngineBookmark, EngineDocument, InProcessDocument, InProcessEngine, LoadError, PageSize, PageTarget, PdfEngine, ProbeError, RenderError, RenderMode, RenderedPng, TextError};
+use crate::pdf_engine::{ComparableText, EngineBookmark, EngineDocument, InProcessDocument, InProcessEngine, LoadError, PageSize, PageTarget, PdfEngine, ProbeError, RenderError, RenderMode, RenderedPng, TextError};
 
 #[cfg(windows)]
 pub(crate) use remote::{RemoteDocument, RemotePdfEngine};
@@ -239,6 +239,9 @@ impl EngineDocument for SelectedDocument<'_> {
     }
     fn character_boxes(&self, index: usize) -> Result<Vec<[f32; 4]>, String> {
         dispatch!(self, document => document.character_boxes(index))
+    }
+    fn comparable_text(&self, target: PageTarget<'_>) -> Result<ComparableText, TextError> {
+        dispatch!(self, document => document.comparable_text(target))
     }
     fn text_geometry(&self, target: PageTarget<'_>, id: u64, index: u16, revision: u64) -> Result<crate::text_geometry::PageTextGeometry, String> {
         dispatch!(self, document => document.text_geometry(target, id, index, revision))

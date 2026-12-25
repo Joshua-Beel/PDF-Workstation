@@ -14,7 +14,7 @@ use super::protocol::*;
 use super::section::{Section, View, FILE_MAP_READ, FILE_MAP_WRITE};
 use super::supervisor::{CallError, HelperConfig, HelperFailure, Supervisor};
 use crate::editor::{CropBox, PageSpec};
-use crate::pdf_engine::{bgra_len, EngineBookmark, EngineDocument, LoadError, PageSize, PageTarget, PdfEngine, ProbeError, RenderError, RenderMode, RenderedPng, TextError};
+use crate::pdf_engine::{bgra_len, ComparableText, EngineBookmark, EngineDocument, LoadError, PageSize, PageTarget, PdfEngine, ProbeError, RenderError, RenderMode, RenderedPng, TextError};
 
 pub(crate) const SUSPECT_MESSAGE: &str = "This file couldn't be displayed. Try again to reload it.";
 pub(crate) const CLOSED_MESSAGE: &str = "This file couldn't be displayed: the PDF engine stopped on it twice.";
@@ -446,6 +446,9 @@ impl EngineDocument for RemoteDocument<'_> {
 
     fn character_boxes(&self, index: usize) -> Result<Vec<[f32; 4]>, String> {
         self.read(kind::CHARACTER_BOXES, |writer| writer.u64(index as u64), get_boxes)
+    }
+    fn comparable_text(&self, target: PageTarget<'_>) -> Result<ComparableText, TextError> {
+        self.request(kind::COMPARABLE_TEXT, 64, |writer| put_target(writer, target), MAX_DTO_REPLY, Deadline::Read, class::TEXT, get_comparable_text).map_err(text_error)
     }
 
     fn text_geometry(&self, target: PageTarget<'_>, id: u64, index: u16, revision: u64) -> Result<crate::text_geometry::PageTextGeometry, String> {

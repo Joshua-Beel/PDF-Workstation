@@ -687,6 +687,8 @@ impl FormDocument {
             } }
             return Ok(Self { document, fields: Vec::new(), pages: pages.len() });
         };
+        // An empty shell has nothing to fill, whatever else it says and whatever comments are on the pages.
+        if crate::form_shell::is_empty_shell(&document) { return Ok(Self { document, fields: Vec::new(), pages: pages.len() }); }
         let form = dict(&document, form)?; keys(form, &[b"Fields", b"DA", b"DR", b"NeedAppearances"])?;
         if form.get(b"NeedAppearances").ok().is_some_and(|value| value.as_bool().ok() != Some(false)) { return Err("Forms requiring viewer-generated appearances are not supported.".into()); }
         let roots = object(&document, form.get(b"Fields").map_err(|_| "The form field tree is missing.")?)?.as_array().map_err(|_| "The form field tree is invalid.")?;

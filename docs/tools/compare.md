@@ -1,0 +1,41 @@
+# Compare files
+
+The source build can compare the text of two open PDFs and list what was added, removed or changed. It only reads: nothing is saved, stored or changed.
+
+## Use it
+
+1. Open both PDFs, go to **All tools** and choose **Compare files**.
+2. Choose the **Old file** and the **New file**. The PDF you are looking at starts as the new one.
+3. Choose **Compare text**. You can keep reading while it runs, and you can cancel.
+4. Each difference shows the old and new text with a few words around it. Choose a page button to go to that page in that file.
+
+Unsaved edits are included, and the panel says so. If you edit or close either file, the result is discarded; compare again. Going to Home, All tools or Organize pages, or marking areas to redact, also ends the result.
+
+## What counts
+
+- Letters, case, digits, signs, punctuation and currency marks count. "1 000" and "1000" are different.
+- The amount of space between words, line breaks, joined letters such as "ﬁ", soft hyphens inside words and the hyphen at the end of a line do not count. Every other hyphen counts, because it can be a minus sign or a range. So a word split at a line end, such as "re-" and "sign", is taken as "resign". A word split over a page break is shown as a difference.
+- Text that only moved to another page is not a difference. Text that moved past other text is shown as removed in one place and added in another.
+
+## What the result does not cover
+
+- Pictures, drawings, comments and form entries are not compared.
+- A page can look different from the text stored in it, and only the stored text is compared. Check important pages yourself.
+- A scanned page has no text until OCR adds it. Pages without text are listed as not compared.
+- Pages with characters that the file does not explain are listed as not read reliably, never as compared. Some fonts store bullets this way.
+- Text outside the visible part of a page, for example after a crop, is not compared.
+- Programs store text in different orders, so two pages that look the same can show differences.
+- Text without spaces between words, such as Chinese or Japanese, is compared line by line, so other line breaks show as differences.
+
+A difference that a page like this may have caused says so.
+
+## Limits
+
+- 2,000 pages, 1,000,000 words and 8,000,000 characters for each file, 1 MiB of text for a page, 90 seconds for reading and 120 seconds in total. At a limit, the panel lists the pages of each file that were compared and those that were not.
+- The first 1,000 differences are shown, and all are counted. Long passages are cut with "…".
+- When finding the exact words takes too long, a difference is shown larger than it is, and the panel says so.
+- A PDF that does not allow text extraction is refused.
+
+Invisible and direction-changing characters are shown as their code, such as `[U+202E]`.
+
+This is source-build evidence from synthetic files, with one short trial in the running app. It has not been tried with arbitrary real PDFs.

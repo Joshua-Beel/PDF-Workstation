@@ -170,7 +170,8 @@ describe('pinned Rust toolchain', () => {
 });
 
 const notProbes: string[] = [
-  ...under('service::recovery_restart_tests', 'restart_child_a_persists_without_close', 'restart_child_b_keeps_and_undoes', 'restart_child_c_observes_tombstone'),
+  ...under('service::recovery_restart_tests', 'restart_child_a_persists_without_close', 'restart_child_b_keeps_and_undoes', 'restart_child_c_observes_tombstone', 'restart_child_marks_are_placed', 'restart_child_marks_are_restored'),
+  ...under('fill_speed_tests', 'time_to_place_marks'),
   ...under('service::structural_refs_tests', 'timing_move_and_delete_on_a_large_file'),
   ...under('service::tests', 'worker_backlog_probe_measures_close_release_and_live_reply_retention', 'export_controlled_cross_viewer_outputs', 'engine_render_timing_probe'),
   ...under('pdf_helper::tests', 't15_real_files_open_and_render_identically', 't16_helper_performance_budget', 'sm5_t12_idle_probe'),
@@ -186,6 +187,7 @@ const notProbes: string[] = [
   ...under('annotations::qpdf_check::tests', 'qpdf_reads_the_interchange_fixtures_when_provided'),
   ...under('comments::tests', 'write_dialog_annotation_fixture'),
   ...under('comments::lockdown_tests', 'annotation_census_real_files', 'ink_points_per_file_census_real_files', 'ink_highlight_render_comparison_real_files'),
+  ...under('form_shell::tests', 'form_shell_census_real_files'),
   ...under('forms::hardening', 'forms_hardening_probe_measures_scale', 'forms_hardening_probe_writes_load_fixtures', 'forms_hardening_probe_parses_one_file'),
   ...under('recovery_owner::tests', 'owner_child_holds_a_claim'),
   ...under('recovery_store::process_tests', 'store_process_child'),
@@ -210,7 +212,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
   const listed = listedProbes();
 
   it('lists the recovery, shape, drawing and unwired probes, each a full test path, once', () => {
-    expect(listed.length).toBe(29);
+    expect(listed.length).toBe(33);
     expect(new Set(listed).size).toBe(listed.length);
     for (const name of [
       'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',
@@ -236,7 +238,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
     expect(helper).not.toMatch(/continue-on-error|--include-ignored|--skip/);
   });
 
-  it('lists exactly the source probes that must run alone, plus the two multi-process parents, at their real module paths', () => {
+  it('lists exactly the source probes that must run alone, plus the three multi-process parents, at their real module paths', () => {
     const found = ignoredTests(readIfPresent);
     const alone = found.filter((test) => test.reason.includes(aloneReason));
     expect(alone.length).toBeGreaterThanOrEqual(15);
@@ -358,7 +360,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
 });
 
 const aloneReason = 'must run alone because PDFium binding is process-global';
-const multiProcessParents = ['restart_recovery_survives_fresh_workers', 'cross_process_lock_serializes_admission_and_generations'];
+const multiProcessParents = ['restart_recovery_survives_fresh_workers', 'marks_survive_a_process_that_ends_without_closing', 'cross_process_lock_serializes_admission_and_generations'];
 
 type Token = { kind: 'word' | 'string' | 'punct'; text: string };
 type IgnoredTest = { path: string; reason: string };
