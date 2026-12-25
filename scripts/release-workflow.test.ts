@@ -225,6 +225,18 @@ describe('release workflow contract', () => {
     expect([...workflow.matchAll(/secrets\.([A-Z_]+)/g)].map(match => match[1]).filter((name, index, all) => all.indexOf(name) === index).sort()).toEqual(['AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_SIGNING_ACCOUNT', 'AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_PROFILE', 'AZURE_TENANT_ID', 'TAURI_SIGNING_PRIVATE_KEY']);
   });
 
+  it('rechecks the tracked tree after the test gates and before any build or signing', () => {
+    const steps = workflow.split(/\n      - /).filter(text => text.startsWith('name: Recheck tracked source after the test gates'));
+    expect(steps).toHaveLength(1);
+    for (const command of ['git diff --quiet --\n', 'git diff --cached --quiet --\n']) expect(steps[0]).toContain(command);
+    expect(steps[0].match(/if \(\$LASTEXITCODE -ne 0\) \{ throw /g)).toHaveLength(2);
+    expect(steps[0]).not.toMatch(/continue-on-error|^\s+if:/m);
+    const at = workflow.indexOf('name: Recheck tracked source after the test gates');
+    expect(at).toBeGreaterThan(workflow.indexOf('run: ./scripts/run-native-recovery-gates.ps1'));
+    expect(at).toBeGreaterThan(workflow.indexOf('run: npm test'));
+    expect(at).toBeLessThan(workflow.indexOf('Build the pinned unsigned OCR setup'));
+  });
+
   it('checks the packaged executable for debug-only setting names after the build and before any upload', () => {
     const steps = workflow.split(/\n      - /).filter(text => text.includes('assert-release-exe-clean.ps1'));
     expect(steps).toHaveLength(1);

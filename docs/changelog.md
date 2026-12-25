@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Release dry-run leftovers (SM6 Open 18(c) and 18(d); branch `sm6/followups-1225`).
+  - `scripts/release-manifest.mjs` and the `build-installer.ps1` branch without an output folder now use `CARGO_TARGET_DIR` when it is set, and refuse a relative value. Without it the paths are the same as before.
+  - The release OCR build still stages into `src-tauri/target/release/bundle/nsis` and now passes that folder to the manifest script, because its own `CARGO_TARGET_DIR` points at the build folder.
+  - `release.yml` fails if the test gates changed a tracked file or the index, before the engine build and signing.
+  - Run locally: the installer, manifest and release workflow test files. No installer was built and no workflow ran.
+
 - Release executable check (SM6, SM5 Open 19; branch `sm6/followups-1225`).
   - New `scripts/assert-release-exe-clean.ps1` fails if an executable contains `PDF_WORKSTATION_TEST_DATA_DIR` or `PDF_WORKSTATION_PDF_ENGINE_HELPER` (ASCII or UTF-16), or is missing or not an executable.
   - `release.yml` runs it on the application extracted from the installer, after the build and before any upload. `ci.yml` has no release-profile build, so it is unchanged.

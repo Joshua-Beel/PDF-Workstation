@@ -92,6 +92,13 @@ jobs:
       - run: npm test -- --pool=threads --maxWorkers=1 --no-file-parallelism
       - run: ./scripts/run-native-recovery-gates.ps1
         shell: pwsh
+      - name: Recheck tracked source after the test gates
+        shell: pwsh
+        run: |
+          git diff --quiet --
+          if ($LASTEXITCODE -ne 0) { throw 'The test gates changed tracked working-tree files.' }
+          git diff --cached --quiet --
+          if ($LASTEXITCODE -ne 0) { throw 'The test gates changed the tracked index.' }
       - name: Build the pinned unsigned OCR setup
         shell: pwsh
         run: ./scripts/setup-ocr.ps1 -OutputRoot $env:OCR_SETUP_ROOT -Jobs 4

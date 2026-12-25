@@ -133,6 +133,16 @@ function Copy-ReleaseOcrAssets {
     if ($staged.Count -ne $expected.Count -or (Compare-Object $expected $staged -CaseSensitive)) { throw 'Staged release folder does not hold exactly the verified assets.' }
 }
 
+function Get-DefaultTargetRoot {
+    param(
+        [Parameter(Mandatory = $true)][string]$ProjectRoot,
+        [AllowNull()][AllowEmptyString()][string]$CargoTargetDir
+    )
+    if (-not $CargoTargetDir) { return Join-Path $ProjectRoot 'src-tauri/target' }
+    if ($CargoTargetDir -notmatch '^([A-Za-z]:[\\/]|\\\\)') { throw 'CARGO_TARGET_DIR must be an absolute path.' }
+    return $CargoTargetDir
+}
+
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $projectRoot
 . (Join-Path $PSScriptRoot 'ocr/installer-package.ps1')
@@ -165,6 +175,7 @@ if ($OutputRoot) {
     $cargoTarget = Join-Path $resolvedOutput 'cargo-target'
     $env:CARGO_TARGET_DIR = $cargoTarget
 }
+$defaultTargetRoot = if ($cargoTarget) { $null } else { Get-DefaultTargetRoot -ProjectRoot $projectRoot -CargoTargetDir ([Environment]::GetEnvironmentVariable('CARGO_TARGET_DIR')) }
 
 if ($UnsignedLocal -or $ArtifactOnly) {
     Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
@@ -304,7 +315,7 @@ try {
         Assert-SignedBasePeSources -Plan $baseResources -ExpectedPublisher $ExpectedPublisher
     }
 
-    $targetRoot = if ($cargoTarget) { $cargoTarget } else { Join-Path $projectRoot 'src-tauri/target' }
+    $targetRoot = if ($cargoTarget) { $cargoTarget } else { $defaultTargetRoot }
     $installerDirectory = Join-Path $targetRoot 'release/bundle/nsis'
     if ($resolvedOutput) {
         $installers = @(Get-ChildItem -LiteralPath $installerDirectory -File | Where-Object Name -Like '*_x64-setup.exe')
@@ -408,7 +419,8 @@ try {
         Write-Output ('RELEASE_OCR_IDENTITY identity={0} setupManifestSha256={1} originalEngineBytes={2} originalEngineSha256={3}' -f $ocrPlan.Identity, $ocrPlan.ManifestSha256, $originalEngineReceipt.bytes, $originalEngineReceipt.sha256)
     }
     if (-not $UnsignedLocal -and -not $ArtifactOnly -and ($ReleaseOcr -or -not $OcrSetupRoot)) {
-        node scripts/release-manifest.mjs
+        if ($ReleaseOcr) { node scripts/release-manifest.mjs $releaseBundle }
+        else { node scripts/release-manifest.mjs }
         if ($LASTEXITCODE -ne 0) { throw 'Update manifest generation failed.' }
     }
 } finally {
