@@ -766,24 +766,27 @@ impl EditSession {
             }
             None => self.plan.clone(),
         };
-        let (bytes, tagged) = self.export_unchecked(&plan)?;
-        if tagged {
-            let planned = crate::structure_guard::Planned { plan: &plan, annotated: self.notes_changed(&self.plan), outline: self.outline.pending(), labels: self.labels.changed() };
-            crate::structure_guard::check_copy(&self.load_checked()?, &bytes, &planned)?;
-        }
-        Ok(bytes)
+        self.export_checked(&plan, true)
     }
-    /// The copy holding the pages of `plan`, and whether the source is tagged, which `export` must then check.
-    fn export_unchecked(&self, plan: &[PageSpec]) -> Result<(Vec<u8>, bool), String> {
+    /// The copy holding the pages of `plan`. For a tagged source, what the copy must keep is taken from the source before
+    /// the plan is written into it, and the finished copy is checked against that.
+    fn export_checked(&self, plan: &[PageSpec], check: bool) -> Result<Vec<u8>, String> {
         let (document, numbers) = self.load_numbered()?;
-        let tagged = crate::structure_guard::is_tagged(&document);
+        let expected = (check && crate::structure_guard::is_tagged(&document)).then(|| {
+            let planned = crate::structure_guard::Planned { plan, annotated: self.notes_changed(&self.plan), outline: self.outline.pending(), labels: self.labels.changed() };
+            crate::structure_guard::Expected::of(&document, &planned)
+        });
         let mut document = self.build(&self.plan, plan, document)?;
         #[cfg(test)]
         crate::structure_guard::tests::damage(&mut document);
-        Ok((crate::object_numbers::save(&mut document, &numbers)?, tagged))
+        let bytes = crate::object_numbers::save(&mut document, &numbers)?;
+        drop(document);
+        // After the build, so that a page operation is still refused with its own reason.
+        if let Some(expected) = expected { expected?.check_copy(&bytes)?; }
+        Ok(bytes)
     }
     #[cfg(test)]
-    pub(crate) fn export_unchecked_for_test(&self) -> Result<Vec<u8>, String> { self.export_unchecked(&self.plan).map(|(bytes, _)| bytes) }
+    pub(crate) fn export_unchecked_for_test(&self) -> Result<Vec<u8>, String> { self.export_checked(&self.plan, false) }
     #[cfg(test)]
     pub(crate) fn load_source_for_test(&self) -> Document { self.load_checked().unwrap() }
 

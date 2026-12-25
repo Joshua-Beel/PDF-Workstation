@@ -100,6 +100,9 @@ fn mark(session: &mut EditSession, _: &Parts) {
 }
 const STEPS: [Step; 10] = [("rotate", rotate), ("crop", crop), ("bookmarks", bookmarks), ("labels", labels), ("note", note), ("drawing", drawing), ("app shape", shape), ("move", move_shape), ("restyle", restyle), ("mark", mark)];
 
+fn check_within(source: &Document, copy: &Document, planned: &Planned, limits: Visited) -> Checked<Visited> { let expected = Expected::within(source, planned, limits)?; expected.check(copy)?; Ok(expected.visited) }
+fn check(source: &Document, copy: &Document, planned: &Planned) -> Checked<Visited> { check_within(source, copy, planned, Visited { objects: MAX_OBJECTS, values: MAX_VALUES }) }
+fn check_copy(source: &Document, copy: &[u8], planned: &Planned) -> Result<(), String> { Expected::of(source, planned)?.check_copy(copy) }
 fn planned(session: &EditSession) -> Planned<'_> { Planned { plan: &session.plan, annotated: session.plan.iter().any(|spec| !spec.notes.is_empty() || !spec.drawings.is_empty() || !spec.shapes.is_empty() || !spec.shape_patches.is_empty()), outline: session.outline.pending(), labels: session.labels.changed() } }
 
 /// Condition 4 (and 8 for the move): every planned change saves on its own and all of them together, for each kind.
@@ -298,6 +301,35 @@ fn a_look_the_tags_depend_on_is_never_replaced() {
     assert!(!TAGGED_LOOK.contains(MARKER) && !UNCHECKED_LOOK.contains(MARKER));
 }
 
+/// Values the writer may put in another form have one digest; every other difference gives another.
+#[test]
+fn a_digest_stands_for_the_value() {
+    let of = |value: Object| digest(&value, &[]);
+    let array = |values: Vec<Object>| Object::Array(values);
+    let stream = |dict: Dictionary, content: &[u8]| Object::Stream(Stream::new(dict, content.to_vec()));
+    for real in [5.0f32, -5.0, 0.0, -0.0, 16_777_215.0, 16_777_216.0, 1e9, -3e10, 1e17, 0.1, 1.5, -2.25, 1e-7] {
+        let mut document = Document::with_version("1.7");
+        let id = document.add_object(array(vec![Object::Real(real)]));
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Extra" => id });
+        document.trailer.set("Root", catalog);
+        assert_eq!(of(object(&Document::load_mem(&bytes(document)).unwrap(), id).clone()), of(array(vec![Object::Real(real)])), "{real} as written and read again");
+    }
+    let same = [
+        (Object::String(b"a".to_vec(), lopdf::StringFormat::Hexadecimal), text("a")),
+        (dictionary! { "A" => 1, "B" => 2 }.into(), dictionary! { "B" => 2, "C" => Object::Null, "A" => 1 }.into()),
+        (stream(dictionary! { "Length" => 9 }, b"x"), stream(dictionary! {}, b"x")),
+    ];
+    for (first, second) in same { assert_eq!(of(first.clone()), of(second), "{first:?}"); }
+    let different: Vec<Object> = vec![
+        Object::Null, false.into(), true.into(), 0.into(), 1.into(), Object::Real(1.5), Object::Real(1.25), text("1"), Object::Name(b"1".to_vec()), text(""), Object::Name(Vec::new()),
+        Object::Reference((1, 0)), Object::Reference((1, 1)), Object::Reference((2, 0)), array(vec![]), array(vec![Object::Null]), array(vec![1.into(), 2.into()]), array(vec![2.into(), 1.into()]), array(vec![array(vec![1.into()]), 2.into()]), array(vec![array(vec![1.into(), 2.into()])]),
+        array(vec![text("a"), text("b")]), array(vec![text("ab")]), array(vec![text("ab"), text("")]), dictionary! {}.into(), dictionary! { "A" => 1 }.into(), dictionary! { "A" => dictionary! { "B" => 1 } }.into(), dictionary! { "A" => dictionary! {}, "B" => 1 }.into(),
+        stream(dictionary! {}, b""), stream(dictionary! {}, b"x"), stream(dictionary! { "A" => 1 }, b"x"), stream(dictionary! {}, &[7; 70_000]), stream(dictionary! {}, &[7; 70_001]),
+    ];
+    let digests: HashSet<_> = different.iter().cloned().map(of).collect();
+    assert_eq!(digests.len(), different.len());
+}
+
 /// Condition 14: a tree that loops is walked once, and each limit refuses instead of skipping.
 #[test]
 fn the_walks_end_and_their_limits_refuse() {
@@ -335,39 +367,55 @@ fn a_malformed_tag_root_is_kept_as_it_is() {
     }
 }
 
-/// Condition 14's sizes: a tree at the object limit, one very large `/Nums`, and many shapes sharing one look.
+/// Condition 14's sizes: a tree at the object limit, one very large `/Nums`, many shapes sharing one look, and much
+/// page content. Each file is saved in a process of its own, so that the peak memory is that of the save.
+#[cfg(windows)]
 #[test]
 #[ignore = "manual measurement of the tag checks at their limits; run in release"]
 fn tag_check_limits_probe() {
-    let measure = |name: &str, source: Vec<u8>, parts: &Parts| {
+    const CHILD: &str = "SM5_TAG_CHECK_FILE";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let source = std::fs::read(path).unwrap();
         let started = Instant::now();
+        drop(load(&source));
+        println!("  load: {:?}, peak {:.0} MiB", started.elapsed(), crate::viewer_perf::memory().2);
         let mut session = EditSession::new(source, 2);
-        rotate(&mut session, parts);
-        let edit = started.elapsed();
-        let source = session.load_source_for_test();
+        session.apply(PageEdit::Rotate { pages: vec![0], clockwise: true }).unwrap();
+        println!("  open and rotate: peak {:.0} MiB", crate::viewer_perf::memory().2);
         let started = Instant::now();
-        let saved = session.export(None);
-        let export = started.elapsed();
-        let (check_time, visited) = match &saved { Ok(copy) => { let copy = load(copy); let started = Instant::now(); let visited = check(&source, &copy, &planned(&session)); (started.elapsed(), format!("{visited:?}")) } Err(error) => (Default::default(), error.clone()) };
-        println!("{name}: open and rotate {edit:?}, save {export:?} of which comparing {check_time:?}; {visited}");
+        let copy = session.export(None);
+        println!("  save: {:?}, peak {:.0} MiB, saved: {}", started.elapsed(), crate::viewer_perf::memory().2, copy.is_ok());
+        drop(copy);
+        let source = session.load_source_for_test();
         let started = Instant::now();
         let survey = crate::annotations::survey(&source, &HashSet::new());
         let styling = survey.pages.iter().flatten().filter(|entry| entry.shape.as_ref().is_some_and(|shape| shape.styling.allowed)).count();
-        println!("{name}: listing {:?}, {styling} shapes can be restyled", started.elapsed());
+        println!("  listing: {:?}, {styling} shapes can be restyled", started.elapsed());
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let measure = |name: &str, change: &dyn Fn(&mut Document, &Parts)| {
+        let path = folder.path().join("source.pdf");
+        std::fs::write(&path, tagged(ShapeKind::Square, change).0).unwrap();
+        let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "structure_guard::tests::tag_check_limits_probe", "--ignored", "--nocapture", "--test-threads=1"]).env(CHILD, &path)).unwrap();
+        println!("{name}:");
+        for line in String::from_utf8_lossy(&output.stdout).lines().filter(|line| line.starts_with("  ")) { println!("{line}"); }
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     };
-    let elements = |count: usize| move |document: &mut Document, parts: &Parts| { let figure = parts.figure; let kids: Vec<Object> = (0..count).map(|index| document.add_object(dictionary! { "S" => "P", "P" => figure, "K" => index as i64 }).into()).collect(); document.get_dictionary_mut(figure).unwrap().set("K", kids); };
-    let (source, parts) = tagged(ShapeKind::Square, elements(999_900)); measure("999,900 tag objects", source, &parts);
-    let (source, parts) = tagged(ShapeKind::Square, |document, parts| { let figure = parts.figure; document.get_dictionary_mut(parts.parents).unwrap().set("Nums", (0..5_000_000i64).flat_map(|index| [index.into(), figure.into()]).collect::<Vec<Object>>()); }); measure("10,000,000 values in /Nums", source, &parts);
-    let (source, parts) = tagged(ShapeKind::Square, |document, parts| {
+    measure("999,900 tag objects", &|document, parts| { let figure = parts.figure; let kids: Vec<Object> = (0..999_900).map(|index| document.add_object(dictionary! { "S" => "P", "P" => figure, "K" => index }).into()).collect(); document.get_dictionary_mut(figure).unwrap().set("K", kids); });
+    measure("10,000,000 values in /Nums", &|document, parts| { let figure = parts.figure; document.get_dictionary_mut(parts.parents).unwrap().set("Nums", (0..4_999_900i64).flat_map(|index| [index.into(), figure.into()]).collect::<Vec<Object>>()); });
+    measure("1,500 shapes sharing a look of 1,024 objects", &|document, parts| {
         let many: Vec<Object> = (0..MAX_APPEARANCE_OBJECTS - 1).map(|_| document.add_object(dictionary! {}).into()).collect();
         document.get_object_mut(parts.look).unwrap().as_stream_mut().unwrap().dict.set("Extra", many);
         let shape = document.get_object(parts.shape).unwrap().clone();
         let list: Vec<Object> = (0..1_500).map(|_| document.add_object(shape.clone()).into()).collect();
         document.get_dictionary_mut(parts.pages[0]).unwrap().set("Annots", list);
     });
-    measure("1,500 shapes sharing a look of 1,024 objects", source, &parts);
+    measure("300 MiB of page resources", &|document, parts| {
+        let images: Vec<Object> = (0..30u8).map(|index| document.add_object(Stream::new(dictionary! {}, vec![index; 10 << 20])).into()).collect();
+        document.get_dictionary_mut(parts.pages[1]).unwrap().set("Resources", dictionary! { "Extra" => images });
+    });
 }
-
 /// T0 of the tagged-comments design: a read-only census over a folder of real PDFs. Prints fixed labels and counts
 /// only, never a file name, path or anything from a file.
 /// `SM5_TAGGED_CENSUS_DIR=<folder> cargo test --release --bins tagged_census -- --ignored --nocapture`
@@ -422,8 +470,8 @@ fn tagged_census_real_files() {
         let copy = match session.export_unchecked_for_test() { Ok(copy) => copy, Err(_) => { found.labels.push("copy refused before the check".into()); return Some(found); } };
         found.plain = started.elapsed();
         found.growth = copy.len() as f64 / found.bytes as f64;
-        let started = Instant::now();
         let again = session.load_source_for_test();
+        let started = Instant::now();
         match crate::pdf_load::load(&copy) {
             Err(_) => found.labels.push("MISMATCH: the copy does not load".into()),
             Ok(copy) => match check(&again, &copy, &planned(&session)) {
@@ -475,5 +523,5 @@ fn tagged_census_real_files() {
     spread("copy size over source size", tagged.iter().map(|found| found.growth).filter(|growth| *growth > 0.0).collect());
     spread("load, ms", of(|found| found.load.as_secs_f64() * 1e3));
     spread("save without the check, ms", of(|found| found.plain.as_secs_f64() * 1e3));
-    spread("the check with both loads, ms", of(|found| found.check.as_secs_f64() * 1e3));
+    spread("the check with the load of the copy, ms", of(|found| found.check.as_secs_f64() * 1e3));
 }

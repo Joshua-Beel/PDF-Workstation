@@ -1,10 +1,12 @@
 //! Keeps a tagged PDF's accessibility tags whole (SM7 tagged-comments ruling, conditions 3 to 7, 14 and 15).
 //!
-//! `check_copy` compares a finished copy with its source, both loaded from bytes, before the copy is handed on. lopdf
-//! keeps object numbers, so an object is compared with the one that has its number. "The same" means equal in value:
-//! a real may be written as a whole number and a string in another form. The walk covers everything the source's
-//! catalog and `/Info` reach, not only the tag tree, and stops at pages, annotations and bookmarks. Those are compared
-//! one by one, because the plan may change them:
+//! `Expected` is what a copy must have. It is taken from the loaded source before the plan is written into it, and
+//! `Expected::check_copy` loads the finished copy from its bytes and compares, before the copy is handed on. lopdf
+//! keeps object numbers, so an object is compared with the one that has its number. "The same" means the same SHA-256
+//! of the value in one fixed form (`Fingerprint`): equal in value, where a real may be written as a whole number and a
+//! string in another form. Keeping digests instead of the objects means source and copy are never in memory together.
+//! The walk covers everything the source's catalog and `/Info` reach, not only the tag tree, and stops at pages,
+//! annotations and bookmarks. Those are compared one by one, because the plan may change them:
 //! - page: `/Rotate` and `/CropBox` have the planned values, `/Annots` differs only by the app's own annotations, and
 //!   a page with placed marks has them around its own content; every other key is the same;
 //! - annotation: the same, or for a planned target only the keys its patch may write differ;
@@ -20,11 +22,12 @@
 
 use crate::{editor::{inherited, PageSpec}, outline_edit::Entry};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
+use sha2::{Digest as _, Sha256};
 use std::{cell::{Cell, OnceCell, RefCell}, collections::{HashMap, HashSet}};
 
 /// The open-time object limit.
 const MAX_OBJECTS: usize = 1_000_000;
-const MAX_VALUES: usize = 20_000_000;
+const MAX_VALUES: usize = 10_000_000;
 /// Objects one shape's appearance may reach before its restyle is refused.
 const MAX_APPEARANCE_OBJECTS: usize = 1_024;
 
@@ -64,54 +67,107 @@ type Checked<T> = Result<T, Fault>;
 const NULL: &Object = &Object::Null;
 fn object(document: &Document, id: ObjectId) -> &Object { document.objects.get(&id).unwrap_or(NULL) }
 fn value<'a>(dict: &'a Dictionary, key: &[u8]) -> &'a Object { dict.get(key).unwrap_or(NULL) }
-fn number(value: &Object) -> Option<f32> { match value { Object::Integer(value) => Some(*value as f32), Object::Real(value) => Some(*value), _ => None } }
 
-struct Comparison<'a> {
+type Digest = [u8; 32];
+
+/// SHA-256 of a value in one fixed form: equal digests mean values that are the same as defined above. Dictionary keys
+/// are in order, a null entry is left out as a missing one, and every part has its kind and length in front.
+#[derive(Default)]
+struct Fingerprint { hasher: Sha256, buffer: Vec<u8> }
+
+impl Fingerprint {
+    /// `free` keys of a dictionary are left out; so is a stream's `/Length`, which the writer sets.
+    fn of(&mut self, value: &Object, free: &[&[u8]]) -> Digest {
+        match value { Object::Dictionary(dict) => self.dictionary(b'd', dict, free), value => self.value(value) }
+        self.flush();
+        self.hasher.finalize_reset().into()
+    }
+
+    fn value(&mut self, value: &Object) {
+        match value {
+            Object::Null => self.put(b"n"),
+            Object::Boolean(value) => self.put(&[b'b', u8::from(*value)]),
+            Object::Integer(value) => self.integer(*value),
+            Object::Real(value) => match written_as_integer(*value) { Some(value) => self.integer(value), None => { self.put(b"f"); self.put(&value.to_bits().to_le_bytes()); } },
+            Object::Name(name) => self.text(b'/', name),
+            Object::String(text, _) => self.text(b's', text),
+            Object::Array(values) => { self.length(b'a', values.len()); for value in values { self.value(value); } }
+            Object::Dictionary(dict) => self.dictionary(b'd', dict, &[]),
+            Object::Stream(stream) => { self.dictionary(b't', &stream.dict, &[b"Length"]); self.text(b'c', &stream.content); }
+            Object::Reference((number, generation)) => { self.put(b"r"); self.put(&number.to_le_bytes()); self.put(&generation.to_le_bytes()); }
+        }
+    }
+
+    fn dictionary(&mut self, kind: u8, dict: &Dictionary, free: &[&[u8]]) {
+        let mut entries: Vec<(&[u8], &Object)> = dict.iter().map(|(key, value)| (key.as_slice(), value)).filter(|(key, value)| !matches!(value, Object::Null) && !free.contains(key)).collect();
+        entries.sort_unstable_by_key(|(key, _)| *key);
+        self.length(kind, entries.len());
+        for (key, value) in entries { self.text(b'k', key); self.value(value); }
+    }
+
+    fn integer(&mut self, value: i64) { self.put(b"i"); self.put(&value.to_le_bytes()); }
+    fn length(&mut self, kind: u8, length: usize) { self.put(&[kind]); self.put(&(length as u64).to_le_bytes()); }
+    fn text(&mut self, kind: u8, bytes: &[u8]) { self.length(kind, bytes.len()); self.put(bytes); }
+    fn put(&mut self, bytes: &[u8]) {
+        const BLOCK: usize = 1 << 16;
+        if self.buffer.len() + bytes.len() > BLOCK { self.flush(); }
+        if bytes.len() > BLOCK { self.hasher.update(bytes); } else { self.buffer.extend_from_slice(bytes); }
+    }
+    fn flush(&mut self) { self.hasher.update(&self.buffer); self.buffer.clear(); }
+}
+
+/// The whole number a real is written as, if it is: lopdf writes `5.0` as `5`, which loads as an integer.
+fn written_as_integer(value: f32) -> Option<i64> {
+    if value.fract() != 0.0 { return None; }
+    if value.abs() < 16_777_216.0 { Some(value as i64) } else { value.to_string().parse().ok() }
+}
+
+fn digest(value: &Object, free: &[&[u8]]) -> Digest { Fingerprint::default().of(value, free) }
+fn dictionary_digest(dict: &Dictionary, free: &[&[u8]]) -> Digest { let mut print = Fingerprint::default(); print.dictionary(b'd', dict, free); print.flush(); print.hasher.finalize().into() }
+
+/// Runs `work` over parts of `items` on a few threads.
+fn in_parts<T: Sync, R: Send>(items: &[T], work: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
+    let threads = if items.len() < 256 { 1 } else { std::thread::available_parallelism().map_or(1, usize::from).min(8) };
+    if threads == 1 { return vec![work(items)]; }
+    // Small parts, so that a few large streams do not leave one thread with all the work.
+    let parts: Vec<&[T]> = items.chunks(items.len().div_ceil(threads * 16)).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(|| { let mut done = Vec::new(); while let Some(part) = parts.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { done.push(work(part)); } done })).collect();
+        workers.into_iter().flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+    })
+}
+
+/// Walks what the source's values refer to: each object once, without the ones compared on their own.
+struct Walk<'a> {
     source: &'a Document,
-    copy: &'a Document,
-    /// Compared on their own, never by the walk.
     apart: HashSet<ObjectId>,
+    /// The objects of `apart` something refers to: they must be there, or be missing, in the copy too.
+    met: HashSet<ObjectId>,
     seen: HashSet<ObjectId>,
-    queue: Vec<ObjectId>,
+    order: Vec<ObjectId>,
     visited: Visited,
     limits: Visited,
 }
 
-impl Comparison<'_> {
-    /// Whether two values are the same. Objects both refer to are queued.
-    fn same(&mut self, before: &Object, after: &Object) -> Checked<bool> {
+impl Walk<'_> {
+    fn value(&mut self, value: &Object) -> Checked<()> {
         self.visited.values += 1;
         if self.visited.values > self.limits.values { return Err(Fault::TooLarge); }
-        Ok(match (before, after) {
-            (Object::Reference(before), Object::Reference(after)) => before == after && self.reach(*before)?,
-            (Object::Null, Object::Null) => true,
-            (Object::Boolean(before), Object::Boolean(after)) => before == after,
-            (Object::Integer(before), Object::Integer(after)) => before == after,
-            (Object::Integer(_) | Object::Real(_), Object::Integer(_) | Object::Real(_)) => number(before) == number(after),
-            (Object::Name(before), Object::Name(after)) | (Object::String(before, _), Object::String(after, _)) => before == after,
-            (Object::Array(before), Object::Array(after)) => {
-                if before.len() != after.len() { return Ok(false); }
-                for (before, after) in before.iter().zip(after) { if !self.same(before, after)? { return Ok(false); } }
-                true
-            }
-            (Object::Dictionary(before), Object::Dictionary(after)) => self.same_but(before, after, &[])?,
-            // The writer sets `/Length`; the data itself is compared.
-            (Object::Stream(before), Object::Stream(after)) => before.content == after.content && self.same_but(&before.dict, &after.dict, &[b"Length"])?,
-            _ => false,
-        })
+        match value {
+            Object::Reference(id) if self.apart.contains(id) => { self.met.insert(*id); }
+            Object::Reference(id) => if self.seen.insert(*id) { self.visit()?; self.order.push(*id); },
+            Object::Array(values) => for value in values { self.value(value)?; },
+            Object::Dictionary(dict) => self.dictionary(dict, &[])?,
+            Object::Stream(stream) => self.dictionary(&stream.dict, &[b"Length"])?,
+            _ => {}
+        }
+        Ok(())
     }
 
-    /// Whether two dictionaries are the same outside `free` keys. A null entry is a missing one.
-    fn same_but(&mut self, before: &Dictionary, after: &Dictionary, free: &[&[u8]]) -> Checked<bool> {
-        for (key, before) in before { if !free.contains(&key.as_slice()) && !self.same(before, value(after, key))? { return Ok(false); } }
-        Ok(after.iter().all(|(key, after)| free.contains(&key.as_slice()) || before.has(key) || matches!(after, Object::Null)))
-    }
-
-    /// Queues an object, or for one compared on its own checks that it is still there.
-    fn reach(&mut self, id: ObjectId) -> Checked<bool> {
-        if self.apart.contains(&id) { return Ok(self.source.objects.contains_key(&id) == self.copy.objects.contains_key(&id)); }
-        if self.seen.insert(id) { self.visit()?; self.queue.push(id); }
-        Ok(true)
+    fn dictionary(&mut self, dict: &Dictionary, free: &[&[u8]]) -> Checked<()> {
+        for (key, value) in dict { if !free.contains(&key.as_slice()) { self.value(value)?; } }
+        Ok(())
     }
 
     fn visit(&mut self) -> Checked<()> {
@@ -120,19 +176,12 @@ impl Comparison<'_> {
         Ok(())
     }
 
-    fn drain(&mut self) -> Checked<()> {
-        while let Some(id) = self.queue.pop() {
-            let (before, after) = (object(self.source, id), object(self.copy, id));
-            self.expect(before, after, "object")?;
-        }
-        Ok(())
-    }
-
-    fn expect(&mut self, before: &Object, after: &Object, place: &'static str) -> Checked<()> {
-        if self.same(before, after)? { Ok(()) } else { Err(Fault::Changed(place)) }
-    }
-    fn expect_but(&mut self, before: &Dictionary, after: &Dictionary, free: &[&[u8]], place: &'static str) -> Checked<()> {
-        if self.same_but(before, after, free)? { Ok(()) } else { Err(Fault::Changed(place)) }
+    /// Walks to the end and takes the digest of every object met.
+    fn finish(&mut self) -> Checked<Vec<(ObjectId, Digest)>> {
+        let mut next = 0;
+        while let Some(id) = self.order.get(next).copied() { let source = self.source; self.value(object(source, id))?; next += 1; }
+        let source = self.source;
+        Ok(in_parts(&self.order, |part| { let mut print = Fingerprint::default(); part.iter().map(|id| (*id, print.of(object(source, *id), &[]))).collect::<Vec<_>>() }).concat())
     }
 }
 
@@ -140,130 +189,228 @@ fn entries<'a>(document: &'a Document, page: &'a Dictionary) -> &'a [Object] {
     page.get(b"Annots").ok().and_then(|value| document.dereference(value).ok()).and_then(|(_, value)| value.as_array().ok()).map_or(&[], Vec::as_slice)
 }
 
-/// Loads the finished copy and checks it. Callers hand it on only when this passes.
-pub(crate) fn check_copy(source: &Document, bytes: &[u8], planned: &Planned) -> Result<(), String> {
-    let copy = crate::pdf_load::load(bytes).map_err(|_| CHANGED)?;
-    check(source, &copy, planned).map(|_| ()).map_err(|fault| fault.text().into())
+/// A dictionary of the source and the keys the plan may change in it.
+struct Kept { id: ObjectId, free: Vec<&'static [u8]>, digest: Digest, place: &'static str }
+
+impl Kept {
+    fn new(id: ObjectId, dict: &Dictionary, free: Vec<&'static [u8]>, place: &'static str) -> Self { Self { id, digest: dictionary_digest(dict, &free), free, place } }
+    fn check(&self, copy: &Document) -> Checked<()> { if digest(object(copy, self.id), &self.free) == self.digest { Ok(()) } else { Err(Fault::Changed(self.place)) } }
 }
 
-pub(crate) fn check(source: &Document, copy: &Document, planned: &Planned) -> Checked<Visited> {
-    check_within(source, copy, planned, Visited { objects: MAX_OBJECTS, values: MAX_VALUES })
+struct KeptPage { page: Kept, rotation: i64, crop: Digest, theirs: Option<Vec<Digest>>, marks: Option<KeptContent> }
+
+/// What a page with placed marks had: its content streams, its resources and its forms.
+struct KeptContent { parts: Vec<ObjectId>, resources: Digest, forms: Digest, names: HashSet<Vec<u8>> }
+
+/// Everything a copy of a tagged source must have, taken from the loaded source before the plan is written into it.
+/// It holds digests, not the source's objects, so the source and its copy are never in memory together.
+pub(crate) struct Expected {
+    /// Every object number of the source: any other in the copy is new.
+    ids: Vec<ObjectId>,
+    root: Kept,
+    information: Digest,
+    pages: Vec<KeptPage>,
+    /// Another app's annotations, and bookmarks.
+    listed: Vec<Kept>,
+    /// For a restyled shape, its `/BS` outside `/W`.
+    borders: Vec<(ObjectId, Digest)>,
+    objects: Vec<(ObjectId, Digest)>,
+    /// Pages, annotations and bookmarks something refers to, and whether the source has them.
+    met: Vec<(ObjectId, bool)>,
+    visited: Visited,
 }
 
-fn check_within(source: &Document, copy: &Document, planned: &Planned, limits: Visited) -> Checked<Visited> {
-    let pages: Vec<ObjectId> = source.get_pages().into_values().collect();
-    if copy.get_pages().into_values().ne(pages.iter().copied()) || planned.plan.len() != pages.len() || planned.plan.iter().enumerate().any(|(index, spec)| spec.source != index) { return Err(Fault::Changed("page list")); }
-    let root = source.trailer.get(b"Root").and_then(Object::as_reference).map_err(|_| Fault::Changed("catalog"))?;
-    if copy.trailer.get(b"Root").and_then(Object::as_reference).ok() != Some(root) { return Err(Fault::Changed("catalog")); }
-    let (Object::Dictionary(catalog), Object::Dictionary(new_catalog)) = (object(source, root), object(copy, root)) else { return Err(Fault::Changed("catalog")) };
+const PAGE_LIST: Fault = Fault::Changed("page list");
+const CATALOG: Fault = Fault::Changed("catalog");
+const PAGE: Fault = Fault::Changed("page");
+const MARKED: Fault = Fault::Changed("marked page");
 
-    // The annotations the plan may replace (the app's own, on pages whose list it changes) and patch.
-    let owned = if planned.annotated { Some(crate::comments::read_owned(source).map_err(|_| Fault::Changed("annotations"))?) } else { None };
-    let own: HashSet<ObjectId> = owned.iter().flat_map(|owned| owned.app.keys().chain(owned.popups.values())).copied().collect();
-    let touched = |spec: &PageSpec| owned.as_ref().is_some_and(|owned| spec.notes != owned.notes[spec.source] || spec.drawings != owned.drawings[spec.source] || !spec.shapes.is_empty() || !spec.shape_patches.is_empty());
-    let patches: HashMap<ObjectId, &crate::annotation_shape_plan::ShapePatch> = planned.plan.iter().flat_map(|spec| &spec.shape_patches).map(|patch| (patch.object, patch)).collect();
-    let exact = if patches.is_empty() { HashMap::new() } else { crate::annotation_shape_owned::exact_app_shapes(source).map_err(|_| Fault::Changed("annotations"))?.shapes };
+fn border(document: &Document, shape: &Dictionary) -> Digest {
+    let style = document.dereference(value(shape, b"BS")).ok().and_then(|(_, style)| style.as_dict().ok().cloned()).unwrap_or_else(|| dictionary! { "Type" => "Border", "S" => "S" });
+    dictionary_digest(&style, &[b"W"])
+}
 
-    let page_ids: HashSet<ObjectId> = pages.iter().copied().collect();
-    let mut annotations: Vec<ObjectId> = Vec::new();
-    let mut apart = page_ids.clone();
-    apart.insert(root);
-    for (spec, page) in planned.plan.iter().zip(&pages) {
-        let Object::Dictionary(page) = object(source, *page) else { return Err(Fault::Changed("page")) };
-        for entry in entries(source, page) {
-            let Object::Reference(id) = entry else { continue };
-            if apart.insert(*id) && !(touched(spec) && own.contains(id)) { annotations.push(*id); }
+impl Expected {
+    pub(crate) fn of(source: &Document, planned: &Planned) -> Result<Self, String> { Self::within(source, planned, Visited { objects: MAX_OBJECTS, values: MAX_VALUES }).map_err(|fault| fault.text().into()) }
+
+    fn within(source: &Document, planned: &Planned, limits: Visited) -> Checked<Self> {
+        let pages: Vec<ObjectId> = source.get_pages().into_values().collect();
+        if planned.plan.len() != pages.len() || planned.plan.iter().enumerate().any(|(index, spec)| spec.source != index) { return Err(PAGE_LIST); }
+        let root = source.trailer.get(b"Root").and_then(Object::as_reference).map_err(|_| CATALOG)?;
+        let Object::Dictionary(catalog) = object(source, root) else { return Err(CATALOG) };
+
+        // The annotations the plan may replace (the app's own, on pages whose list it changes) and patch.
+        let owned = if planned.annotated { Some(crate::comments::read_owned(source).map_err(|_| Fault::Changed("annotations"))?) } else { None };
+        let own: HashSet<ObjectId> = owned.iter().flat_map(|owned| owned.app.keys().chain(owned.popups.values())).copied().collect();
+        let touched = |spec: &PageSpec| owned.as_ref().is_some_and(|owned| spec.notes != owned.notes[spec.source] || spec.drawings != owned.drawings[spec.source] || !spec.shapes.is_empty() || !spec.shape_patches.is_empty());
+        let patches: HashMap<ObjectId, &crate::annotation_shape_plan::ShapePatch> = planned.plan.iter().flat_map(|spec| &spec.shape_patches).map(|patch| (patch.object, patch)).collect();
+        let exact = if patches.is_empty() { HashMap::new() } else { crate::annotation_shape_owned::exact_app_shapes(source).map_err(|_| Fault::Changed("annotations"))?.shapes };
+
+        let page_ids: HashSet<ObjectId> = pages.iter().copied().collect();
+        let mut annotations: Vec<ObjectId> = Vec::new();
+        let mut apart = page_ids.clone();
+        apart.insert(root);
+        for (spec, page) in planned.plan.iter().zip(&pages) {
+            let Object::Dictionary(page) = object(source, *page) else { return Err(PAGE) };
+            for entry in entries(source, page) {
+                let Object::Reference(id) = entry else { continue };
+                if apart.insert(*id) && !(touched(spec) && own.contains(id)) { annotations.push(*id); }
+            }
         }
+        let bookmarks: Vec<(ObjectId, &Entry)> = planned.outline.into_iter().flatten().filter_map(|entry| Some((entry.origin?, entry))).collect();
+        apart.extend(bookmarks.iter().map(|(id, _)| *id));
+        let mut walk = Walk { source, apart, met: HashSet::new(), seen: HashSet::new(), order: Vec::new(), visited: Visited::default(), limits };
+
+        let mut free: Vec<&'static [u8]> = Vec::new();
+        if planned.outline.is_some() { free.push(b"Outlines"); }
+        if planned.labels { free.push(b"PageLabels"); }
+        walk.dictionary(catalog, &free)?;
+        let root = Kept::new(root, catalog, free, "catalog");
+        let information = value(&source.trailer, b"Info");
+        walk.value(information)?;
+
+        let mut kept_pages = Vec::with_capacity(pages.len());
+        for (spec, id) in planned.plan.iter().zip(&pages) {
+            walk.visit()?;
+            let Object::Dictionary(page) = object(source, *id) else { return Err(PAGE) };
+            let mut free: Vec<&'static [u8]> = vec![b"Rotate", b"CropBox"];
+            if touched(spec) { free.push(b"Annots"); }
+            if !spec.fills.is_empty() { free.extend([b"Contents".as_slice(), b"Resources"]); }
+            walk.dictionary(page, &free)?;
+            let turned = inherited(source, *id, b"Rotate").ok().flatten().map_or(Some(0), |value| value.as_i64().ok()).ok_or(Fault::Changed("page rotation"))?;
+            let crop = spec.crop.map(|crop| Object::Array([crop.left, crop.bottom, crop.right, crop.top].into_iter().map(Object::Real).collect()));
+            let crop = crop.as_ref().unwrap_or(value(page, b"CropBox"));
+            walk.value(crop)?;
+            let theirs = if touched(spec) {
+                let theirs = entries(source, page).iter().filter(|entry| !matches!(entry, Object::Reference(id) if own.contains(id)));
+                Some(theirs.map(|entry| { walk.value(entry)?; Ok(digest(entry, &[])) }).collect::<Checked<_>>()?)
+            } else { None };
+            let marks = if spec.fills.is_empty() { None } else { Some(KeptContent::of(&mut walk, *id, page)?) };
+            kept_pages.push(KeptPage { crop: digest(crop, &[]), page: Kept::new(*id, page, free, "page"), rotation: (turned.rem_euclid(360) + i64::from(spec.turns) * 90).rem_euclid(360), theirs, marks });
+        }
+
+        let (mut listed, mut borders) = (Vec::new(), Vec::new());
+        let mut whole = Vec::new();
+        for id in annotations {
+            if page_ids.contains(&id) || id == root.id { continue; }
+            walk.visit()?;
+            let before = object(source, id);
+            let Some(patch) = patches.get(&id) else { walk.value(before)?; whole.push((id, digest(before, &[]))); continue };
+            let Object::Dictionary(before) = before else { return Err(Fault::Changed("patched shape")) };
+            let own = exact.contains_key(&id);
+            let mut free: Vec<&'static [u8]> = vec![b"M"];
+            // An app shape as saved is written again in full, so its rectangle and look may both change.
+            if patch.moves() || own { free.extend([b"Rect".as_slice(), b"L", b"Vertices"]); }
+            if patch.restyles() || own { free.extend([b"C".as_slice(), b"IC", b"LE", b"BS", b"AP", b"AS"]); }
+            if own { free.push(b"RD"); }
+            walk.dictionary(before, &free)?;
+            if patch.restyles() && !own {
+                if let Ok((_, Object::Dictionary(style))) = source.dereference(value(before, b"BS")) { walk.dictionary(style, &[b"W"])?; }
+                borders.push((id, border(source, before)));
+            }
+            listed.push(Kept::new(id, before, free, "patched shape"));
+        }
+        for (id, entry) in bookmarks {
+            // A bookmark whose page is unknown stays; one the user deleted is not in the list.
+            walk.visit()?;
+            let Object::Dictionary(before) = object(source, id) else { return Err(Fault::Changed("bookmark")) };
+            let mut expected = before.clone();
+            if let Some(page) = entry.source_page.and_then(|page| pages.get(page)) { crate::outline_edit::retarget_page_number(source, &mut expected, *page, pages.len()); }
+            let mut free: Vec<&'static [u8]> = vec![b"Parent", b"First", b"Last", b"Prev", b"Next", b"Count"];
+            if entry.renamed { free.push(b"Title"); }
+            walk.dictionary(&expected, &free)?;
+            listed.push(Kept::new(id, &expected, free, "bookmark"));
+        }
+        let mut objects = walk.finish()?;
+        objects.append(&mut whole);
+        let met = walk.met.iter().map(|id| (*id, source.objects.contains_key(id))).collect();
+        Ok(Self { ids: source.objects.keys().copied().collect(), root, information: digest(information, &[]), pages: kept_pages, listed, borders, objects, met, visited: walk.visited })
     }
-    let kept: Vec<(ObjectId, &Entry)> = planned.outline.into_iter().flatten().filter_map(|entry| Some((entry.origin?, entry))).collect();
-    apart.extend(kept.iter().map(|(id, _)| *id));
-    let mut work = Comparison { source, copy, apart, seen: HashSet::new(), queue: Vec::new(), visited: Visited::default(), limits };
 
-    let mut free: Vec<&[u8]> = Vec::new();
-    if planned.outline.is_some() { free.push(b"Outlines"); }
-    if planned.labels { free.push(b"PageLabels"); }
-    work.expect_but(catalog, new_catalog, &free, "catalog")?;
-    work.expect(value(&source.trailer, b"Info"), value(&copy.trailer, b"Info"), "document information")?;
+    /// Loads the finished copy and checks it. Callers hand it on only when this passes.
+    pub(crate) fn check_copy(&self, bytes: &[u8]) -> Result<(), String> {
+        let copy = crate::pdf_load::load(bytes).map_err(|_| CHANGED)?;
+        self.check(&copy).map_err(|fault| fault.text().into())
+    }
 
-    let mut fresh: Vec<ObjectId> = Vec::new();
-    for (spec, id) in planned.plan.iter().zip(&pages) {
-        work.visit()?;
-        let (Object::Dictionary(before), Object::Dictionary(after)) = (object(source, *id), object(copy, *id)) else { return Err(Fault::Changed("page")) };
-        let mut free: Vec<&[u8]> = vec![b"Rotate", b"CropBox"];
-        if touched(spec) { free.push(b"Annots"); }
-        if !spec.fills.is_empty() { free.extend([b"Contents".as_slice(), b"Resources"]); }
-        work.expect_but(before, after, &free, "page")?;
-        let turned = inherited(source, *id, b"Rotate").ok().flatten().map_or(Some(0), |value| value.as_i64().ok()).ok_or(Fault::Changed("page rotation"))?;
-        if !matches!(value(after, b"Rotate"), Object::Integer(rotation) if *rotation == (turned.rem_euclid(360) + i64::from(spec.turns) * 90).rem_euclid(360)) { return Err(Fault::Changed("page rotation")); }
-        let crop = spec.crop.map(|crop| Object::Array([crop.left, crop.bottom, crop.right, crop.top].into_iter().map(Object::Real).collect()));
-        work.expect(crop.as_ref().unwrap_or(value(before, b"CropBox")), value(after, b"CropBox"), "page crop")?;
-        if touched(spec) {
-            let is_new = |entry: &&Object| matches!(entry, Object::Reference(id) if !source.objects.contains_key(id) && copy.objects.contains_key(id));
-            let theirs = entries(source, before).iter().filter(|entry| !matches!(entry, Object::Reference(id) if own.contains(id)));
-            let (new, still): (Vec<&Object>, Vec<&Object>) = entries(copy, after).iter().partition(is_new);
-            if theirs.clone().count() != still.len() { return Err(Fault::Changed("annotation list")); }
-            for (before, after) in theirs.zip(still) { work.expect(before, after, "annotation list")?; }
+    fn is_new(&self, copy: &Document, id: &ObjectId) -> bool { self.ids.binary_search(id).is_err() && copy.objects.contains_key(id) }
+
+    fn check(&self, copy: &Document) -> Checked<()> {
+        if copy.get_pages().into_values().ne(self.pages.iter().map(|page| page.page.id)) { return Err(PAGE_LIST); }
+        if copy.trailer.get(b"Root").and_then(Object::as_reference).ok() != Some(self.root.id) { return Err(CATALOG); }
+        self.root.check(copy)?;
+        if digest(value(&copy.trailer, b"Info"), &[]) != self.information { return Err(Fault::Changed("document information")); }
+        let mut fresh: Vec<ObjectId> = Vec::new();
+        for kept in &self.pages { self.check_page(copy, kept, &mut fresh)?; }
+        for kept in &self.listed { kept.check(copy)?; }
+        for (id, before) in &self.borders { if object(copy, *id).as_dict().map(|after| border(copy, after)).ok() != Some(*before) { return Err(Fault::Changed("patched shape")); } }
+        if self.met.iter().any(|(id, there)| copy.objects.contains_key(id) != *there) { return Err(Fault::Changed("object")); }
+        if !in_parts(&self.objects, |part| { let mut print = Fingerprint::default(); part.iter().all(|(id, before)| print.of(object(copy, *id), &[]) == *before) }).into_iter().all(|same| same) { return Err(Fault::Changed("object")); }
+        self.check_new_objects(copy, fresh)
+    }
+
+    fn check_page(&self, copy: &Document, kept: &KeptPage, fresh: &mut Vec<ObjectId>) -> Checked<()> {
+        let Object::Dictionary(after) = object(copy, kept.page.id) else { return Err(PAGE) };
+        kept.page.check(copy)?;
+        if !matches!(value(after, b"Rotate"), Object::Integer(rotation) if *rotation == kept.rotation) { return Err(Fault::Changed("page rotation")); }
+        if digest(value(after, b"CropBox"), &[]) != kept.crop { return Err(Fault::Changed("page crop")); }
+        if let Some(theirs) = &kept.theirs {
+            let (new, still): (Vec<&Object>, Vec<&Object>) = entries(copy, after).iter().partition(|entry| matches!(entry, Object::Reference(id) if self.is_new(copy, id)));
+            if still.len() != theirs.len() || still.iter().zip(theirs).any(|(after, before)| digest(after, &[]) != *before) { return Err(Fault::Changed("annotation list")); }
             fresh.extend(new.into_iter().filter_map(|entry| entry.as_reference().ok()));
         }
-        if !spec.fills.is_empty() { marked_content(&mut work, *id, before, after)?; }
+        if let Some(marks) = &kept.marks { self.check_content(copy, marks, after)?; }
+        Ok(())
     }
 
-    for id in annotations {
-        if page_ids.contains(&id) || id == root { continue; }
-        work.visit()?;
-        let (before, after) = (object(source, id), object(copy, id));
-        let Some(patch) = patches.get(&id) else { work.expect(before, after, "annotation")?; continue };
-        let (Object::Dictionary(before), Object::Dictionary(after)) = (before, after) else { return Err(Fault::Changed("patched shape")) };
-        let own = exact.contains_key(&id);
-        let mut free: Vec<&[u8]> = vec![b"M"];
-        // An app shape as saved is written again in full, so its rectangle and look may both change.
-        if patch.moves() || own { free.extend([b"Rect".as_slice(), b"L", b"Vertices"]); }
-        if patch.restyles() || own { free.extend([b"C".as_slice(), b"IC", b"LE", b"BS", b"AP", b"AS"]); }
-        if own { free.push(b"RD"); }
-        work.expect_but(before, after, &free, "patched shape")?;
-        if patch.restyles() && !own {
-            let border = |document: &Document, shape: &Dictionary| document.dereference(value(shape, b"BS")).ok().and_then(|(_, style)| style.as_dict().ok().cloned()).unwrap_or_else(|| dictionary! { "Type" => "Border", "S" => "S" });
-            work.expect_but(&border(source, before), &border(copy, after), &[b"W"], "patched shape")?;
+    /// A page with placed marks: its content is the page's own streams, in order, between two new ones, and its
+    /// resources are its own plus one new form.
+    fn check_content(&self, copy: &Document, kept: &KeptContent, after: &Dictionary) -> Checked<()> {
+        let is_new = |entry: &Object| matches!(entry, Object::Reference(id) if self.is_new(copy, id));
+        let Object::Array(contents) = value(after, b"Contents") else { return Err(MARKED) };
+        let [open, own @ .., close] = contents.as_slice() else { return Err(MARKED) };
+        if !is_new(open) || !is_new(close) || own.len() != kept.parts.len() || own.iter().zip(&kept.parts).any(|(own, part)| !matches!(own, Object::Reference(id) if id == part)) { return Err(MARKED); }
+        let Object::Dictionary(resources) = value(after, b"Resources") else { return Err(MARKED) };
+        if dictionary_digest(resources, &[b"XObject"]) != kept.resources { return Err(MARKED); }
+        let Object::Dictionary(forms) = value(resources, b"XObject") else { return Err(MARKED) };
+        let added: Vec<&[u8]> = forms.iter().filter(|(key, _)| !kept.names.contains(*key)).map(|(key, _)| key.as_slice()).collect();
+        let [name] = added.as_slice() else { return Err(MARKED) };
+        if is_new(value(forms, name)) && dictionary_digest(forms, &added) == kept.forms { Ok(()) } else { Err(MARKED) }
+    }
+
+    /// Condition 6: only a page's `/Annots` leads from an object of the source to a new annotation (`fresh`), its popup
+    /// or its appearance. No new object has a tag number, which would claim a place in the tag tree.
+    fn check_new_objects(&self, copy: &Document, mut fresh: Vec<ObjectId>) -> Checked<()> {
+        const NEW: Fault = Fault::Changed("new object");
+        let is_new = |id: &ObjectId| self.is_new(copy, id);
+        if copy.objects.iter().any(|(id, value)| dict_of(value).is_some_and(|dict| dict.has(b"StructParent") || dict.has(b"StructParents")) && is_new(id)) { return Err(NEW); }
+        let mut new: HashSet<ObjectId> = HashSet::new();
+        while let Some(id) = fresh.pop() { if new.insert(id) { each_reference(object(copy, id), &mut |id| if is_new(&id) { fresh.push(id); }); } }
+        if new.is_empty() { return Ok(()); }
+        let pages: HashSet<ObjectId> = self.pages.iter().map(|page| page.page.id).collect();
+        let mut leads = false;
+        for (id, value) in copy.objects.iter().filter(|(id, _)| !is_new(id)) {
+            let mut visit = |id: ObjectId| leads |= new.contains(&id);
+            match value {
+                Object::Dictionary(page) if pages.contains(id) => for (key, value) in page { if key != b"Annots" { each_reference(value, &mut visit); } },
+                value => each_reference(value, &mut visit),
+            }
         }
+        if leads { Err(NEW) } else { Ok(()) }
     }
-
-    for (id, entry) in kept {
-        // A bookmark whose page is unknown stays; one the user deleted is not in the list.
-        work.visit()?;
-        let (Object::Dictionary(before), Object::Dictionary(after)) = (object(source, id), object(copy, id)) else { return Err(Fault::Changed("bookmark")) };
-        let mut expected = before.clone();
-        if let Some(page) = entry.source_page.and_then(|page| pages.get(page)) { crate::outline_edit::retarget_page_number(source, &mut expected, *page, pages.len()); }
-        let mut free: Vec<&[u8]> = vec![b"Parent", b"First", b"Last", b"Prev", b"Next", b"Count"];
-        if entry.renamed { free.push(b"Title"); }
-        work.expect_but(&expected, after, &free, "bookmark")?;
-    }
-    work.drain()?;
-    let visited = work.visited;
-    check_new_objects(source, copy, &page_ids, fresh)?;
-    Ok(visited)
 }
 
-/// A page with placed marks: its content is the page's own streams, in order, between two new ones, and its
-/// resources are its own plus one new form.
-fn marked_content(work: &mut Comparison, id: ObjectId, before: &Dictionary, after: &Dictionary) -> Checked<()> {
-    const PLACE: Fault = Fault::Changed("marked page");
-    let (source, copy) = (work.source, work.copy);
-    let is_new = |entry: &Object| matches!(entry, Object::Reference(id) if !source.objects.contains_key(id) && copy.objects.contains_key(id));
-    let parts = crate::fill_content::read_page(source, before, &mut crate::fill_content::Work::new()).map_err(|_| PLACE)?.parts;
-    let Object::Array(contents) = value(after, b"Contents") else { return Err(PLACE) };
-    let [open, own @ .., close] = contents.as_slice() else { return Err(PLACE) };
-    if !is_new(open) || !is_new(close) || own.len() != parts.len() { return Err(PLACE); }
-    for (part, own) in parts.into_iter().zip(own) { work.expect(&Object::Reference(part), own, "marked page")?; }
-
-    let resources = match inherited(source, id, b"Resources") { Ok(Some(Object::Dictionary(resources))) => resources, Ok(None | Some(Object::Null)) => Dictionary::new(), _ => return Err(PLACE) };
-    let Object::Dictionary(new_resources) = value(after, b"Resources") else { return Err(PLACE) };
-    work.expect_but(&resources, new_resources, &[b"XObject"], "marked page")?;
-    let forms = match source.dereference(value(&resources, b"XObject")) { Ok((_, Object::Dictionary(forms))) => forms.clone(), Ok((_, Object::Null)) => Dictionary::new(), _ => return Err(PLACE) };
-    let Object::Dictionary(new_forms) = value(new_resources, b"XObject") else { return Err(PLACE) };
-    let added: Vec<&[u8]> = new_forms.iter().filter(|(key, _)| !forms.has(key)).map(|(key, _)| key.as_slice()).collect();
-    let [name] = added.as_slice() else { return Err(PLACE) };
-    if !is_new(value(new_forms, name)) { return Err(PLACE); }
-    work.expect_but(&forms, new_forms, &added, "marked page")
+impl KeptContent {
+    fn of(walk: &mut Walk, id: ObjectId, page: &Dictionary) -> Checked<Self> {
+        let source = walk.source;
+        let parts = crate::fill_content::read_page(source, page, &mut crate::fill_content::Work::new()).map_err(|_| MARKED)?.parts;
+        for part in &parts { walk.value(&Object::Reference(*part))?; }
+        let resources = match inherited(source, id, b"Resources") { Ok(Some(Object::Dictionary(resources))) => resources, Ok(None | Some(Object::Null)) => Dictionary::new(), _ => return Err(MARKED) };
+        walk.dictionary(&resources, &[b"XObject"])?;
+        let forms = match source.dereference(value(&resources, b"XObject")) { Ok((_, Object::Dictionary(forms))) => forms.clone(), Ok((_, Object::Null)) => Dictionary::new(), _ => return Err(MARKED) };
+        walk.dictionary(&forms, &[])?;
+        Ok(Self { parts, resources: dictionary_digest(&resources, &[b"XObject"]), forms: dictionary_digest(&forms, &[]), names: forms.iter().map(|(key, _)| key.clone()).collect() })
+    }
 }
 
 fn each_reference(value: &Object, visit: &mut impl FnMut(ObjectId)) {
@@ -276,25 +423,6 @@ fn each_reference(value: &Object, visit: &mut impl FnMut(ObjectId)) {
     }
 }
 fn dict_of(value: &Object) -> Option<&Dictionary> { match value { Object::Dictionary(dict) => Some(dict), Object::Stream(stream) => Some(&stream.dict), _ => None } }
-
-/// Condition 6: only a page's `/Annots` leads from an object of the source to a new annotation (`fresh`), its popup or
-/// its appearance. No new object has a tag number, which would claim a place in the tag tree.
-fn check_new_objects(source: &Document, copy: &Document, pages: &HashSet<ObjectId>, mut fresh: Vec<ObjectId>) -> Checked<()> {
-    let is_new = |id: &ObjectId| !source.objects.contains_key(id) && copy.objects.contains_key(id);
-    if copy.objects.iter().any(|(id, value)| is_new(id) && dict_of(value).is_some_and(|dict| dict.has(b"StructParent") || dict.has(b"StructParents"))) { return Err(Fault::Changed("new object")); }
-    let mut new: HashSet<ObjectId> = HashSet::new();
-    while let Some(id) = fresh.pop() { if new.insert(id) { each_reference(object(copy, id), &mut |id| if is_new(&id) { fresh.push(id); }); } }
-    if new.is_empty() { return Ok(()); }
-    let mut leads = false;
-    for (id, value) in copy.objects.iter().filter(|(id, _)| !is_new(id)) {
-        let mut visit = |id: ObjectId| leads |= new.contains(&id);
-        match value {
-            Object::Dictionary(page) if pages.contains(id) => for (key, value) in page { if key != b"Annots" { each_reference(value, &mut visit); } },
-            value => each_reference(value, &mut visit),
-        }
-    }
-    if leads { Err(Fault::Changed("new object")) } else { Ok(()) }
-}
 
 #[derive(Clone, Copy, Debug)]
 enum Look { Clean(usize), Tagged, Unchecked }

@@ -125,6 +125,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Checking the copy of a very large tagged PDF takes about a third less time and memory (SM5; source build).
 - A copy of a tagged PDF is checked to keep its accessibility tags before it is written; commenting on tagged PDFs is still off (SM5; source build).
 - The commenting check for forms stands apart from the one for tagged PDFs; no change for users (SM3).
 - CI runs every native test file, not only the app's own tests and the recovery store; two stale searchable-PDF tests are fixed (SM4).

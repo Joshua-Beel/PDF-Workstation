@@ -2,6 +2,16 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Tagged PDFs: checking a copy is faster and needs less memory (SM5; branch `sm5/tagged-comments`; source build). It checks the same things.
+  - **How:** what a copy must keep is taken from the source once, before the plan is written into it, as SHA-256 digests (`structure_guard.rs`, `Expected`). The source is then released, so it and the finished copy are no longer in memory together, and it is loaded once less. Digests are taken on up to eight threads.
+  - **Limit:** 10,000,000 values per check, half of before. The largest of 431 real tagged files needed 354,475.
+  - **Measured (release build, one process per case, whole save, highest memory of the process):**
+    - 999,900 tag objects: 9.5 s and 2,317 MiB before, 6.8 s and 1,400 MiB now. Opening the file alone reaches 1,287 MiB.
+    - 10,000,000 values: 11.0 s and 3,602 MiB before, 7.0 s and 2,457 MiB now. Opening alone reaches 2,387 MiB.
+    - 300 MiB of page resources: 0.74 s and 1,227 MiB before, 0.83 s and 947 MiB now.
+  - The "2.0 GB" in the entry below was measured another way and is too low.
+  - Native tests: 9 for the check, and 356 for the areas that save, restore or comment. A new one covers what counts as the same value.
+
 - Tagged PDFs: the checks that must exist before they can take comments (SM5; branch `sm5/tagged-comments`; source build). Commenting on them stays refused.
   - **Copies keep their tags:** `EditSession::export` now loads the finished copy of a tagged PDF again and compares it with the source (`structure_guard.rs`). Save a Copy, Split, extract and both recovery restores use it. Everything the catalog and the document information reach must be equal, except what the edits plan: page rotation and crop, the page's annotation list, a patched shape's own keys, bookmark order and titles, page labels and placed marks. A broken reference must stay broken, only a page's `/Annots` may lead to a new annotation, and no new object may have a tag number. Otherwise nothing is written.
   - **Restyling:** another app's shape keeps its look when the tags depend on it: a tag number anywhere in the appearance, or a reference from the tag tree. The list, the command and the writer all refuse, and moving stays available. This only applies to tagged files.
