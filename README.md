@@ -56,6 +56,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
 - Shapes (source build): rectangle, oval, line and arrow; not tried in the running app. [Guide](docs/tools/comments.md)
 - Text boxes (source build): click or drag, then type (**X**); Western European characters only. [Guide](docs/tools/comments.md)
+- Fill & Sign (source build): one line of text, a date, ticks, crosses, dots, or a picture of a signature on a page. It is not a digital signature. [Guide](docs/tools/fill-and-sign.md)
 - Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
@@ -78,7 +79,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 
 ## What's still missing
 
-- Not ready yet: general image conversion, arbitrary text and image editing, OCR checked on real documents, signatures, form preparation, content-preserving redaction, replies, author identity, and foreign-annotation interchange.
+- Not ready yet: general image conversion, arbitrary text and image editing, OCR checked on real documents, certificate signatures, form preparation, content-preserving redaction, replies, author identity, and foreign-annotation interchange.
 - Saving always writes a new copy; some page operations are blocked on signed, form, tagged, bookmarked or annotated files ([Organize Pages guide](docs/tools/organize-pages.md)).
 - Printing is unverified on physical paper and non-Microsoft drivers; more real-document testing is needed.
 - Per-tool limits: [Known limits](docs/features.md#known-limits). Priorities: [Known gaps](docs/gaps.md) and the [development roadmap](docs/development-roadmap.md).
@@ -126,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Fill & Sign tool: text, date, tick, cross, dot and a picture of a signature on a page; not a digital signature (SM3; source build).
 - Fill & Sign, back end only: commands to place, change and check text, ticks and signature pictures, with refusals and warnings; no controls yet (SM3; source build).
 - Fixed: F5 and Ctrl+R no longer reload the app and lose unsaved work; with Comment on, only the edge of a text box takes clicks (SM3; source build).
 - Text boxes and the unreachable page-marks groundwork are joined: one crash-recovery record holds and restores both (SM3; source build).

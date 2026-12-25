@@ -222,8 +222,8 @@ fn marks_that_cannot_be_decrypted_open_the_pdf_view_only_with_a_notice() {
     assert!(fixture.record().active);
 }
 
-/// How long a whole edit takes, with its recovery record, in a PDF that already has signatures. The last rows are an
-/// edit that touches no mark. Run alone in a release build.
+/// How long a whole edit takes, with its recovery record, as one PDF gets more signatures. The rotation touches no
+/// mark. Run alone in a release build.
 #[test]
 #[ignore = "a measurement to run by hand in a release build"]
 fn time_of_a_whole_edit_with_signatures() {
@@ -233,10 +233,9 @@ fn time_of_a_whole_edit_with_signatures() {
         FillKind::Signature(Signature::Image(Arc::new(FillImage::from_rgba(width, height, &rgba).unwrap())))
     };
     let drawing = || FillKind::Signature(Signature::Strokes(Arc::new(Strokes::new((0..4).map(|stroke| (0..150).map(|point| (point as f32 / 150.0, (point * (stroke + 3) % 97) as f32 / 97.0)).collect()).collect(), 2.0).unwrap())));
-    let cases: Vec<(&str, Vec<FillKind>)> = vec![("no signature", vec![]), ("one drawn signature", vec![drawing()]), ("one picture of 0.4 MB", vec![noise(5, 480, 270)]), ("four pictures of 0.9 MB", (1..5).map(|seed| noise(seed, 640, 480)).collect())];
-    let mut fixture = fixture(); let source = std::fs::read(&fixture.path).unwrap();
+    let cases: Vec<(&str, Vec<FillKind>)> = vec![("no signature", vec![]), ("one drawn signature", vec![drawing()]), ("and one picture of 0.4 MB", vec![noise(5, 480, 270)]), ("and four pictures of 0.9 MB", (1..5).map(|seed| noise(seed, 640, 480)).collect())];
+    let fixture = fixture(); let service = &fixture.service; let (mut info, _, _) = fixture.open();
     for (label, kinds) in cases {
-        fixture.turn_to(&source); let service = &fixture.service; let (mut info, _, _) = fixture.open();
         for kind in kinds { info = place(service, &info, 0, kind).unwrap(); }
         let mut best = [std::time::Duration::MAX; 2];
         for _ in 0..4 {
@@ -244,7 +243,6 @@ fn time_of_a_whole_edit_with_signatures() {
             let started = std::time::Instant::now(); info = direct(service, |reply| Request::DurableEdit(info.id, PageEdit::Rotate { pages: vec![2], clockwise: true }, 0, reply)).unwrap(); best[1] = best[1].min(started.elapsed());
         }
         println!("{label}: record {:.2} MB, tick {:.0?}, rotation {:.0?}", fixture.record_bytes().len() as f64 / 1e6, best[0], best[1]);
-        direct(service, |reply| Request::Close(info.id, reply)).unwrap();
     }
 }
 

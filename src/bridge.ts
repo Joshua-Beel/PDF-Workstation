@@ -181,6 +181,23 @@ export const deleteTextBox = (id: number, revision: number, textBoxId: string, c
 export const moveOtherTextBox = (id: number, revision: number, page: number, object: AnnotationRef, dx: number, dy: number, currentPage: number) => invoke<DocumentInfo>('move_other_text_box', { id, revision, page, object, dx, dy, currentPage });
 export const editOtherTextBox = (id: number, revision: number, page: number, object: AnnotationRef, edit: TextBoxEditInput, currentPage: number) => invoke<DocumentInfo>('edit_other_text_box', { id, revision, page, object, edit, currentPage });
 export const otherTextBox = (id: number, revision: number, page: number, object: AnnotationRef) => invoke<TextBoxValues>('other_text_box', { id, revision, page, object });
+/** Something placed with Fill & Sign and not yet saved. `rect` is in displayed fractions of the shown page, not clipped; `turned` counts the clockwise quarter turns it lies from upright. */
+export type PlacedMark = { id: string; page: number; rect: CommentRect | null; turned: number; kind: 'text' | 'tick' | 'cross' | 'dot' | 'line' | 'box' | 'signatureText' | 'signatureDrawing' | 'signaturePicture'; colour: number[]; text?: string; size?: number; line?: number };
+/** `reason` says why this PDF cannot take any, when it was asked for. */
+export type MarkList = { documentId: number; revision: number; reason: string | null; unprotected: boolean; marks: PlacedMark[] };
+/** The upper-left corner in displayed fractions. Text takes no width and height: its box is made as large as it needs. */
+export type MarkInput = { x: number; y: number; width?: number; height?: number; colour: number[]; kind: { text: { text: string; size: number } } | { tick: { width: number } } | { cross: { width: number } } | { dot: Record<string, never> } | { signatureText: { text: string; size: number } } | { signatureDrawing: { strokes: ShapePoint[][]; width: number } } | { signaturePicture: { picture: string } } };
+export type MarkChange = { x?: number; y?: number; width?: number; height?: number; colour?: number[]; text?: string; size?: number; line?: number };
+export type MarkNotice = { page: number; id: string; kind: 'hidden' | 'partlyHidden' | 'covered' };
+export type SignaturePicture = { picture: string; width: number; height: number };
+export const documentMarks = (id: number, revision: number, check: boolean) => invoke<MarkList>('document_marks', { id, revision, check });
+export const checkMarks = (id: number, revision: number) => invoke<{ marks: number; notices: MarkNotice[] }>('check_marks', { id, revision });
+export const placeMark = (id: number, revision: number, page: number, mark: MarkInput, currentPage: number) => invoke<DocumentInfo>('place_mark', { id, revision, page, mark, currentPage });
+export const updateMark = (id: number, revision: number, markId: string, change: MarkChange, currentPage: number) => invoke<DocumentInfo>('update_mark', { id, revision, markId, change, currentPage });
+export const deleteMark = (id: number, revision: number, markId: string, currentPage: number) => invoke<DocumentInfo>('delete_mark', { id, revision, markId, currentPage });
+export const chooseSignaturePicture = () => invoke<SignaturePicture | null>('choose_signature_picture');
+export const signaturePicturePreview = (picture: string) => invoke<ArrayBuffer>('signature_picture_preview', { picture });
+export const forgetSignaturePicture = () => invoke<void>('forget_signature_picture');
 export const createDrawing = (id: number, revision: number, page: number, strokes: DrawingPoint[][], style: DrawingStyle, currentPage: number) => invoke<DocumentInfo>('create_drawing', { id, revision, page, strokes, style: { color: style.color, width: style.width, opacity: style.opacity }, currentPage });
 export const deleteDrawing = (id: number, revision: number, drawingId: string, currentPage: number) => invoke<DocumentInfo>('delete_drawing', { id, revision, drawingId, currentPage });
 export const moveDrawing = (id: number, revision: number, drawingId: string, dx: number, dy: number, currentPage: number) => invoke<DocumentInfo>('move_drawing', { id, revision, drawingId, dx, dy, currentPage });
