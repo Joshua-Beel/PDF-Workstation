@@ -293,23 +293,28 @@ fn service_agrees_with_pdfium_about_which_password_is_the_owner_password() {
     }
 }
 
-fn folder_is_empty(path: &Path) -> bool { std::fs::read_dir(path).map_or(true, |mut entries| entries.next().is_none()) }
+/// The recovery folder of a running service that has written no recovery data holds only its lock file.
+fn holds_only_the_lifetime_lock(path: &Path) -> bool {
+    std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().file_name()).eq([std::ffi::OsString::from(".smacrec-lifetime.lock")])
+}
 
 /// PDFium binds once per process and the shared test service has no recovery folder, so the body runs in a child process
 /// of this test binary that starts its own worker the way production does (`start_with_recovery`).
 #[test]
 fn unlocked_sessions_edit_undo_and_save_under_a_recovery_folder_without_writing_to_it() {
     const NAME: &str = "owner_unlock::tests::unlocked_sessions_edit_undo_and_save_under_a_recovery_folder_without_writing_to_it";
-    if std::env::var_os("OWNER_UNLOCK_RECOVERY_CHILD").is_none() {
-        let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap()).args([NAME, "--exact", "--test-threads=1"]).env("OWNER_UNLOCK_RECOVERY_CHILD", "1")).unwrap();
+    let Some(folder) = std::env::var_os("OWNER_UNLOCK_RECOVERY_CHILD").map(std::path::PathBuf::from) else {
+        // Owned here, because the child keeps the recovery folder's lock file open until it ends.
+        let folder = tempfile::tempdir().unwrap();
+        let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap()).args([NAME, "--exact", "--test-threads=1"]).env("OWNER_UNLOCK_RECOVERY_CHILD", folder.path())).unwrap();
         assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "the child run did not execute the test");
         return;
-    }
-    let folder = tempfile::tempdir().unwrap();
-    let recovery = folder.path().join("recovery");
+    };
+    let recovery = folder.join("recovery");
+    std::fs::create_dir(&recovery).unwrap();
     let service = PdfService::start_with_recovery(root().join("resources/pdfium/bin/pdfium.dll"), recovery.clone());
-    let path = folder.path().join("locked.pdf");
+    let path = folder.join("locked.pdf");
     let original = encrypted(Flavor::R3, "reader", OWNER);
     std::fs::write(&path, &original).unwrap();
     let info = open(&service, &path, "reader");
@@ -323,12 +328,12 @@ fn unlocked_sessions_edit_undo_and_save_under_a_recovery_folder_without_writing_
     let (_, current) = id_and_revision(&json(&block(service.edit(id, rotate(), 0)).unwrap()));
     assert!(current > edited);
     assert!(block(service.checkpoint_recovery(recovery.clone(), id, current, 0)).unwrap_err().contains("not available after unlocking"));
-    let output = folder.path().join("copy.pdf");
+    let output = folder.join("copy.pdf");
     block(service.save_at(id, current, None, output.clone())).unwrap();
     assert!(!std::fs::read(&output).unwrap().windows(8).any(|window| window == b"/Encrypt"));
     block(service.discard_recovery(id, current)).unwrap();
     block(service.close(id)).unwrap();
-    assert!(folder_is_empty(&recovery), "nothing may be written to the recovery folder");
+    assert!(holds_only_the_lifetime_lock(&recovery), "nothing else may be written to the recovery folder");
     assert_eq!(std::fs::read(&path).unwrap(), original, "the original file must not change");
 }
 

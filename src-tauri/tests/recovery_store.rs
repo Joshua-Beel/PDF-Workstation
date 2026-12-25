@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::Arc,
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 fn owned_record_path(root: &std::path::Path, index: usize) -> PathBuf {
@@ -178,20 +178,266 @@ fn refuses_non_file_destination_without_clobbering_it() {
     assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
 }
 
+/// Files in the temporary form that the store did not make are never removed. They do not block writes by themselves,
+/// but they use up the storage totals, and the refusal is then the limit message with its folder button.
 #[test]
-fn bounds_retained_temporary_artifacts_before_writing() {
-    let root = fresh_root("temps");
-    for index in 0..4 {
-        fs::write(
-            root.join(format!(".smacrec-owned-{index}.tmp")),
-            b"sentinel",
-        )
-        .unwrap();
+fn unknown_temporaries_are_kept_and_count_against_the_storage_limit() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    for index in 0..6 { fs::write(root.join(format!(".smacrec-owned-{index}.tmp")), b"sentinel").unwrap(); }
+    write_recovery(root, &record(1, 1)).unwrap();
+    assert_eq!(temporaries(root).len(), 6);
+    assert!(temporaries(root).iter().all(|path| fs::read(path).unwrap() == b"sentinel"));
+    for index in 0..4 { sparse_file(&root.join(format!(".smacrec-large-{index}.tmp")), MAX_RECORD_BYTES); }
+    assert_eq!(write_recovery(root, &record(2, 2)).unwrap_err(), STORAGE_LIMIT_MESSAGE);
+    assert_eq!(read_recovery(root, identity(), None, 0).unwrap().unwrap(), record(1, 1));
+    assert_eq!(temporaries(root).len(), 10);
+    fs::remove_file(root.join(".smacrec-large-0.tmp")).unwrap();
+    write_recovery(root, &record(2, 2)).unwrap();
+}
+
+fn temporaries(root: &std::path::Path) -> Vec<PathBuf> {
+    fs::read_dir(root).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.file_name().unwrap().to_str().unwrap().ends_with(".tmp")).collect()
+}
+/// Opens a file so that others may read it but not replace, rename or delete it, as a scanner or backup tool can.
+fn held_open(path: &std::path::Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    OpenOptions::new().read(true).share_mode(1).open(path).unwrap()
+}
+
+/// A record that cannot be replaced fails each write and leaves nothing behind.
+#[test]
+fn failed_publications_leave_no_temporary_and_do_not_block_later_writes() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let path = write_recovery(root, &record(1, 1)).unwrap();
+    let holder = held_open(&path);
+    for attempt in 0..6 {
+        let error = write_recovery_detailed(root, &record(2, 2)).err().unwrap();
+        assert_eq!((error.message.as_str(), error.published), ("Recovery record could not be published.", false), "attempt {attempt}");
+        assert_eq!(temporaries(root), Vec::<PathBuf>::new(), "attempt {attempt}");
     }
-    assert!(write_recovery(&root, &record(1, 1))
-        .unwrap_err()
-        .contains("temporary record limit"));
-    assert_eq!(fs::read_dir(&root).unwrap().count(), 5);
+    assert_eq!(read_recovery(root, identity(), None, 0).unwrap().unwrap(), record(1, 1));
+    drop(holder);
+    write_recovery(root, &record(2, 2)).unwrap();
+    assert_eq!(read_recovery(root, identity(), None, 0).unwrap().unwrap(), record(2, 2));
+}
+
+/// What a crashed write may leave (nothing, a part, zeros or a whole record) goes with the next write of any PDF,
+/// a Discard's tombstone included, so no note text stays behind.
+#[test]
+fn abandoned_temporaries_are_removed_by_the_next_write() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let path = write_recovery(root, &record(1, 1)).unwrap();
+    let whole = fs::read(&path).unwrap();
+    let leave = || for (name, bytes) in [("aaaaaa", &[][..]), ("AAAAAB", &whole[..5]), ("012345", &whole[..40]), ("aB3dE9", &whole[..]), ("zzzzzz", &[0; 4096][..])] {
+        fs::write(root.join(format!(".smacrec-{name}.tmp")), bytes).unwrap();
+    };
+    leave();
+    write_recovery(root, &tombstone(2, 1)).unwrap();
+    assert_eq!(temporaries(root), Vec::<PathBuf>::new());
+    leave();
+    assert!(write_recovery(root, &record(1, 1)).unwrap_err().contains("stale"));
+    assert_eq!(temporaries(root), Vec::<PathBuf>::new(), "a refused write cleans up too");
+    assert_eq!(read_recovery(root, identity(), None, 0).unwrap().unwrap(), tombstone(2, 1));
+}
+
+/// Nothing but a plain file with the store's own name and content is removed, and none of these stops a write.
+#[test]
+fn cleanup_leaves_everything_that_is_not_an_abandoned_temporary() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let path = write_recovery(root, &record(1, 1)).unwrap();
+    let whole = fs::read(&path).unwrap();
+    let other = owned_record_path(root, 7);
+    let quarantine = root.join(QUARANTINE_DIR);
+    fs::create_dir(&quarantine).unwrap();
+    let kept = [
+        root.join(".smacrec-abcde.tmp"), root.join(".smacrec-abcdefg.tmp"), root.join(".smacrec-abc-ef.tmp"), root.join("smacrec-abcdef.tmp"), root.join(".smacrec-abcdef.tmp.bak"),
+        other, quarantine.join(".smacrec-abcdef.tmp"), quarantine.join(format!("{}.smacrec.1", "5a".repeat(32))),
+    ];
+    for path in &kept { fs::write(path, &whole).unwrap(); }
+    let foreign = root.join(".smacrec-foreig.tmp");
+    fs::write(&foreign, b"someone else's file").unwrap();
+    let nested = root.join(".smacrec-folder.tmp");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("inside"), b"inside").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("target");
+    fs::write(&target, &whole).unwrap();
+    let link = root.join(".smacrec-linked.tmp");
+    let linked = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+    let junction = root.join(".smacrec-joined.tmp");
+    let joined = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&junction).arg(outside.path()).output().unwrap().status.success();
+    assert!(joined, "a junction needs no privilege");
+    for generation in 2..8 { write_recovery(root, &record(generation, generation)).unwrap(); }
+    for path in &kept { assert_eq!(fs::read(path).unwrap(), whole, "{}", path.display()); }
+    assert_eq!(fs::read(&foreign).unwrap(), b"someone else's file");
+    assert_eq!(fs::read(nested.join("inside")).unwrap(), b"inside");
+    assert_eq!(fs::read(&target).unwrap(), whole);
+    assert!(!linked || fs::symlink_metadata(&link).is_ok());
+    assert!(fs::symlink_metadata(&junction).is_ok());
+    fs::remove_dir(&junction).unwrap();
+}
+
+/// A leftover another program holds open is left alone and does not block edits; it goes once it is free.
+#[test]
+fn a_leftover_in_use_does_not_block_writes_and_is_removed_later() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let leftovers: Vec<PathBuf> = (0..5).map(|index| root.join(format!(".smacrec-inuse{index}.tmp"))).collect();
+    for path in &leftovers { fs::write(path, b"SMACREC\0part").unwrap(); }
+    let holders: Vec<fs::File> = leftovers.iter().map(|path| held_open(path)).collect();
+    for generation in 1..4 { write_recovery(root, &record(generation, generation)).unwrap(); }
+    assert_eq!(temporaries(root).len(), 5);
+    drop(holders);
+    write_recovery(root, &record(4, 4)).unwrap();
+    assert_eq!(temporaries(root), Vec::<PathBuf>::new());
+}
+
+/// A read-only leftover cannot be removed, so it stays and takes up space like any other file here.
+#[test]
+fn a_read_only_leftover_stays_and_is_counted() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let leftover = root.join(".smacrec-rdonly.tmp");
+    sparse_file(&leftover, MAX_RECORD_BYTES);
+    let set_read_only = |on: bool| { let mut permissions = fs::metadata(&leftover).unwrap().permissions(); permissions.set_readonly(on); fs::set_permissions(&leftover, permissions).unwrap(); };
+    set_read_only(true);
+    write_recovery(root, &record(1, 1)).unwrap();
+    for index in 0..3 { sparse_file(&owned_record_path(root, index), MAX_RECORD_BYTES); }
+    let refused = write_recovery(root, &record(2, 2));
+    let kept = fs::metadata(&leftover).map(|metadata| metadata.len());
+    set_read_only(false);
+    assert_eq!(refused.unwrap_err(), STORAGE_LIMIT_MESSAGE);
+    assert_eq!(kept.unwrap(), MAX_RECORD_BYTES);
+    write_recovery(root, &record(2, 2)).unwrap();
+    assert!(!leftover.exists());
+}
+
+/// Removing a leftover that is a hard link removes that name only; the data stays under its other name.
+#[test]
+fn a_hard_linked_leftover_loses_only_its_name_here() {
+    let folder = tempfile::tempdir().unwrap();
+    let (root, outside) = (folder.path().join("recovery"), folder.path().join("outside"));
+    fs::create_dir(&root).unwrap();
+    fs::write(&outside, b"SMACREC\0kept elsewhere").unwrap();
+    let leftover = root.join(".smacrec-linked.tmp");
+    fs::hard_link(&outside, &leftover).unwrap();
+    write_recovery(&root, &record(1, 1)).unwrap();
+    assert!(!leftover.exists());
+    assert_eq!(fs::read(&outside).unwrap(), b"SMACREC\0kept elsewhere");
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The finished record of a made-up PDF, by number.
+fn finished(number: usize) -> RecoveryRecord {
+    let mut sha256 = [0x22; 32];
+    sha256[..8].copy_from_slice(&(number as u64).to_be_bytes());
+    RecoveryRecord { source: SourceIdentity { bytes: 4096, sha256 }, ..tombstone(3, 1) }
+}
+fn path_of(root: &std::path::Path, record: &RecoveryRecord) -> PathBuf {
+    root.join(format!("{}.smacrec", record.source.sha256.iter().map(|byte| format!("{byte:02x}")).collect::<String>()))
+}
+fn dated(path: &std::path::Path, bytes: &[u8], written: SystemTime) {
+    fs::write(path, bytes).unwrap();
+    OpenOptions::new().write(true).open(path).unwrap().set_modified(written).unwrap();
+}
+fn put(root: &std::path::Path, record: &RecoveryRecord, written: SystemTime) -> PathBuf {
+    let path = path_of(root, record);
+    dated(&path, &encode_recovery(record).unwrap(), written);
+    path
+}
+fn quarantined(root: &std::path::Path, count: usize) {
+    fs::create_dir(root.join("quarantine")).unwrap();
+    for index in 0..count { dated(&root.join("quarantine").join(format!("{index}")), &encode_recovery(&finished(index)).unwrap(), SystemTime::now() - 30 * DAY); }
+}
+/// Starts and ends a session, as an app start and exit do.
+fn start_and_end(root: &std::path::Path) { drop(start_session(root, Duration::ZERO).unwrap()); }
+
+#[test]
+fn a_start_prunes_the_oldest_finished_records_only_above_the_mark() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let now = SystemTime::now();
+    // The lower the number, the newer the record, so the order is not the name's.
+    let paths: Vec<PathBuf> = (0..512).map(|number| put(root, &finished(number), now - 30 * DAY - Duration::from_secs(number as u64 * 60))).collect();
+    assert_eq!(write_recovery(root, &record(1, 1)).unwrap_err(), STORAGE_LIMIT_MESSAGE);
+    start_and_end(root);
+    let kept: Vec<bool> = paths.iter().map(|path| path.exists()).collect();
+    assert!(kept[..256].iter().all(|kept| *kept) && kept[256..].iter().all(|kept| !*kept), "the 256 newest stay");
+    write_recovery(root, &record(1, 1)).unwrap();
+    for number in 256..383 { put(root, &finished(number), now - 30 * DAY); }
+    start_and_end(root);
+    assert_eq!(paths.iter().filter(|path| path.exists()).count(), 383, "384 files are not above the mark");
+    put(root, &finished(383), now - 30 * DAY);
+    start_and_end(root);
+    assert_eq!(paths.iter().filter(|path| path.exists()).count(), 255);
+    assert_eq!(read_recovery(root, identity(), None, 1).unwrap(), Some(record(1, 1)));
+}
+
+#[test]
+fn pruning_leaves_everything_that_is_not_an_old_finished_record() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let now = SystemTime::now();
+    let old = now - 30 * DAY;
+    quarantined(root, 400);
+    let mut keep = Vec::new();
+    let active = |number: usize| RecoveryRecord { source: finished(number).source, ..record(2, 2) };
+    keep.push(put(root, &active(1), old));
+    let mut unrestorable = active(2);
+    unrestorable.edit_state.pages[0].patches.push(RecoveryPatch { number: 5, generation: 0, subtype: RecoveryPatchSubtype::Ink, before: RecoveryRect { left: 10.0, bottom: 10.0, right: 20.0, top: 20.0 }, dx: 4.0, dy: 0.0, stroke: None, interior: None, width: None, endings: None, modified: "D:20261205120000Z".into() });
+    keep.push(put(root, &unrestorable, old));
+    // Finished, but too young, not yet written by the clock, or not certain.
+    keep.push(put(root, &finished(3), now - 7 * DAY + Duration::from_secs(600)));
+    keep.push(put(root, &finished(4), now + 30 * DAY));
+    let bytes = encode_recovery(&finished(5)).unwrap();
+    let mut add = |number: usize, bytes: &[u8]| { let path = path_of(root, &finished(number)); dated(&path, bytes, old); keep.push(path); };
+    add(6, &bytes);
+    add(5, &restamped(&bytes, 99));
+    add(7, &encode_recovery(&finished(7)).unwrap()[..100]);
+    add(8, b"");
+    add(9, &[encode_recovery(&finished(9)).unwrap(), b"x".to_vec()].concat());
+    let backup = root.join(format!("{}.bak", path_of(root, &finished(10)).file_name().unwrap().to_str().unwrap()));
+    dated(&backup, &encode_recovery(&finished(10)).unwrap(), old);
+    keep.push(backup);
+    let leftover = root.join(".smacrec-abc123.tmp");
+    dated(&leftover, &encode_recovery(&finished(11)).unwrap(), old);
+    keep.push(leftover);
+    let read_only = put(root, &finished(12), old);
+    let set_read_only = |on: bool| { let mut permissions = fs::metadata(&read_only).unwrap().permissions(); permissions.set_readonly(on); fs::set_permissions(&read_only, permissions).unwrap(); };
+    set_read_only(true);
+    let in_use = put(root, &finished(13), old);
+    let reader = held_open(&in_use);
+    let folder_named_like_a_record = path_of(root, &finished(14));
+    fs::create_dir(&folder_named_like_a_record).unwrap();
+    let candidates = [put(root, &finished(20), old), put(root, &finished(21), now - 7 * DAY - Duration::from_secs(600))];
+    let before: Vec<Vec<u8>> = keep.iter().map(|path| fs::read(path).unwrap()).collect();
+    start_and_end(root);
+    let read_only_stayed = read_only.exists();
+    set_read_only(false);
+    assert!(read_only_stayed && in_use.exists() && folder_named_like_a_record.is_dir());
+    drop(reader);
+    assert!(candidates.iter().all(|path| !path.exists()), "the low mark was out of reach, and only these two could go");
+    for (path, before) in keep.iter().zip(before) { assert_eq!(fs::read(path).unwrap(), before, "{path:?}"); }
+    assert_eq!(fs::read_dir(root.join("quarantine")).unwrap().count(), 400);
+}
+
+#[test]
+fn a_start_prunes_at_most_256_records() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    quarantined(root, 400);
+    let paths: Vec<PathBuf> = (0..300).map(|number| put(root, &finished(number), SystemTime::now() - 30 * DAY)).collect();
+    let left = || paths.iter().filter(|path| path.exists()).count();
+    start_and_end(root);
+    assert_eq!(left(), 44);
+    start_and_end(root);
+    assert_eq!(left(), 0);
+    assert_eq!(fs::read_dir(root.join("quarantine")).unwrap().count(), 400);
 }
 
 #[test]

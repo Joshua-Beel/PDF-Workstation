@@ -121,6 +121,8 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- When crash-recovery storage is filling up, the app now clears old records of finished PDFs at startup; records that hold unsaved edits are never removed (SM5; source build).
+- Crash recovery now removes its own leftover temporary files; saved recovery data is not touched (SM5; source build).
 - Restore reads crash-recovery data again once it owns it, and bookmark-only tabs are no longer marked as without crash recovery (SM5; source build).
 - Set aside refuses crash-recovery data that another open tab is using, and data that restore would refuse is checked again once this copy owns it (SM5; source build).
 - A PDF without crash recovery says so for as long as that lasts: a notice over that PDF only, and a mark on its tab (SM5; source build).

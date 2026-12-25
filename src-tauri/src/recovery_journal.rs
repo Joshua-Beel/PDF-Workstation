@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::marker::PhantomData;
 
-const MAGIC: &[u8; 8] = b"SMACREC\0";
+pub(crate) const MAGIC: &[u8; 8] = b"SMACREC\0";
 /// The newest record version this build reads. A record is written at the lowest version that can hold its
 /// content (`record_version`): 2 for plain page edits and numbered notes, 3 when an annotation carries dates or a
 /// UUID ID or a page names deleted annotations, 4 when a page holds an app drawing, an app shape or a patch to another app's object.
@@ -509,6 +509,13 @@ impl std::io::Write for CanonicalWriter<'_> {
 /// only the first 10 bytes, so a caller can classify an unreadable record from its header alone (SM7 J10).
 pub fn header_version(prefix: &[u8]) -> Option<u16> {
     (prefix.len() >= 10 && &prefix[..8] == MAGIC).then(|| u16::from_le_bytes([prefix[8], prefix[9]]))
+}
+
+/// The source identity a record's header names, or `None` when the header is cut short or has no record magic. It is
+/// only a claim until `decode_recovery` accepts the whole record for it.
+pub(crate) fn header_source(prefix: &[u8]) -> Option<SourceIdentity> {
+    if prefix.len() < HEADER_BYTES || &prefix[..8] != MAGIC { return None; }
+    Some(SourceIdentity { bytes: u64::from_le_bytes(prefix[34..42].try_into().ok()?), sha256: prefix[42..74].try_into().ok()? })
 }
 
 fn take<const N: usize>(bytes: &[u8], offset: &mut usize) -> Result<[u8; N], String> {
