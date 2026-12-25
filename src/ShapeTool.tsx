@@ -67,6 +67,8 @@ export function useShapeTool({ doc, busy, annotations, active, setActive, otherT
     reason: !active || !doc || !annotations || supported ? null : `Drawing is unavailable. ${annotations.reason || 'This PDF has annotations or structure this build does not change.'}`,
     selectKey: (key: string) => { const found = find(key); if (found) select(found); },
     closeEditor: () => setSelectedKey(null),
+    /** Whether a shape moved with the keyboard still has to take focus back. */
+    refocusing: () => refocus.current !== null,
     move: (selection: ShapeSelection, dx: number, dy: number) => latest.current.mutate((document, currentPage) => {
       if (selection.type === 'other') return moveOtherShape(document.id, document.revision, selection.shape.page, selection.shape.object, dx, dy, currentPage);
       const input = updateInput(selection.shape, { dx, dy });

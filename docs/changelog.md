@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Arrow keys keep moving a shape (SM1; branch `sm1/compare-memory`; source build; interface only). After a shape was moved with an arrow key, the document took the focus until the page was drawn again, so the next arrow key could scroll it. The document no longer takes the focus while a shape is waiting for it. A drawing moved with an arrow key does not get the focus back yet. Tested with the simulated page view, not in the running app.
+
 - The document view keeps its place after a change (SM1; branch `sm1/keep-scroll`; source build; interface only).
   - **Cause:** every change built the view anew and scrolled it to the top of a page. This showed most on the last page.
   - **Place and zoom:** adding a shape or note, undo, redo and saving a copy now leave the scroll position and zoom alone. If another page changes size, the place on the page is kept.

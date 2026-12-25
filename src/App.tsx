@@ -277,7 +277,7 @@ export default function App() {
     return () => { void unlisten.then(stop => stop()); };
   }, []);
   const doc = documents.find(d => d.id === active);
-  useKeepFocus(busy, doc?.id, doc?.revision);
+  useKeepFocus(busy, doc?.id, doc?.revision, () => shapes.refocusing());
   // A Viewer that comes back, for example from Organize pages, starts at the page last read.
   const viewerShown = !!doc && view === 'document' && !organizing;
   const [viewerWasShown, setViewerWasShown] = useState(false);
