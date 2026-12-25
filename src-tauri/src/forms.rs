@@ -292,7 +292,7 @@ mod tests {
 #[path = "forms_hardening_tests.rs"]
 pub(crate) mod hardening;
 #[derive(Clone, Debug)]
-pub struct FormField { pub field_id: String, pub name: String, pub page: usize, pub value: String, pub max_length: Option<usize>, pub checked: Option<bool>, pub(crate) on_state: Option<String>, pub radio: Option<RadioInfo>, pub choice:Option<ChoiceInfo> }
+pub struct FormField { pub field_id: String, pub name: String, pub label: Option<String>, pub page: usize, pub value: String, pub max_length: Option<usize>, pub checked: Option<bool>, pub(crate) on_state: Option<String>, pub radio: Option<RadioInfo>, pub choice:Option<ChoiceInfo> }
 #[derive(Clone,Debug)]
 pub struct ChoiceInfo { pub presentation:&'static str, pub options:Vec<ChoiceOption>, pub selected_option_id:Option<String>, pub multiple:bool, pub editable:bool, pub selected_option_ids:Vec<String>, pub text:String }
 #[derive(Clone,Debug,Serialize)]
@@ -305,8 +305,8 @@ pub struct RadioInfo { pub options:Vec<RadioOption>, pub selected_option_id:Opti
 pub struct RadioOption { pub option_id:String, pub label:String, #[serde(skip)] pub(crate) object:ObjectId }
 impl Serialize for FormField {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(if self.choice.is_some(){11}else{6}))?;
-        map.serialize_entry("fieldId", &self.field_id)?; map.serialize_entry("name", &self.name)?; map.serialize_entry("page", &self.page)?;
+        let mut map = serializer.serialize_map(Some(if self.choice.is_some(){12}else{7}))?;
+        map.serialize_entry("fieldId", &self.field_id)?; map.serialize_entry("name", &self.name)?; map.serialize_entry("label", &self.label)?; map.serialize_entry("page", &self.page)?;
         if let Some(choice)=&self.choice {map.serialize_entry("kind","choice")?;map.serialize_entry("presentation",choice.presentation)?;map.serialize_entry("options",&choice.options)?;map.serialize_entry("selectedOptionId",&choice.selected_option_id)?;map.serialize_entry("multiple",&choice.multiple)?;map.serialize_entry("editable",&choice.editable)?;map.serialize_entry("selectedOptionIds",&choice.selected_option_ids)?;map.serialize_entry("text",&choice.text)?;}
         else if let Some(radio)=&self.radio {map.serialize_entry("kind","radio")?;map.serialize_entry("options",&radio.options)?;map.serialize_entry("selectedOptionId",&radio.selected_option_id)?;}
         else if let Some(checked) = self.checked { map.serialize_entry("kind", "checkbox")?; map.serialize_entry("checked", &checked)?; }
@@ -338,6 +338,23 @@ fn keys(value: &Dictionary, allowed: &[&[u8]]) -> Result<(), String> { if value.
 fn number(value: &Object) -> Result<f32, String> { let value = value.as_float().map_err(|_| "The form contains an invalid number.")?; if value.is_finite() { Ok(value) } else { Err("The form contains a non-finite number.".into()) } }
 fn numbers(value: &Object) -> Result<Vec<f32>, String> { let values = value.as_array().map_err(|_| "The form contains an invalid numeric array.")?; if values.len() > 6 { return Err("The form numeric array is too large.".into()); } values.iter().map(number).collect() }
 fn text(value: &Object) -> Result<String, String> { lopdf::decode_text_string(value).map_err(|_| "The form contains an unsupported text encoding.".into()) }
+// A field's readable name (/TU) is untrusted text shown beside the internal name. Control, bidi and invisible
+// format characters are removed, whitespace is collapsed and the result is cut to 200 characters. A missing,
+// oversized or unreadable /TU, or one that repeats the name, only means no label: it never refuses the form.
+const MAX_LABEL_SOURCE: usize = 4096;
+const MAX_LABEL_CHARS: usize = 200;
+fn hidden_character(character: char) -> bool { character.is_control() || matches!(character, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}') }
+fn clean_label(text: &str) -> Option<String> {
+    let visible: String = text.chars().map(|character| if character.is_whitespace() { ' ' } else { character }).filter(|character| !hidden_character(*character)).collect();
+    let joined = visible.split(' ').filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    let label = joined.chars().take(MAX_LABEL_CHARS).collect::<String>().trim_end().to_owned();
+    (!label.is_empty()).then_some(label)
+}
+fn field_label(doc: &Document, field: &Dictionary, name: &str) -> Option<String> {
+    let value = object(doc, field.get(b"TU").ok()?).ok()?;
+    if value.as_str().ok()?.len() > MAX_LABEL_SOURCE { return None; }
+    clean_label(&text(value).ok()?).filter(|label| label != name)
+}
 fn ascii(value: &str) -> Result<(), String> { if value.len() > MAX_VALUE { return Err("Each form value is limited to 4 KiB.".into()); } if !value.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) { return Err("This form tool accepts printable ASCII text only, without tabs or newlines.".into()); } Ok(()) }
 fn latin_char(character: char) -> bool { matches!(character as u32, 0x20..=0x7e | 0xa1..=0xff) && character != '\u{ad}' }
 // Text values: printable ASCII plus the Latin-1 Supplement from U+00A1 (the same code points in WinAnsi; U+00A0 is refused because a font may remap code 160 to the euro sign), at most 4 KiB, no tabs or newlines.
@@ -682,7 +699,7 @@ impl FormDocument {
                 let(page,radio,value)=radio_group(&document,field,id,&widgets,&pages,&mut consumed_widgets,&mut ap_bytes)?;
                 option_count+=radio.options.len();if option_count>256{return Err("Form filling is limited to 256 radio and choice options in total.".into());}
                 text_bytes+=name.len()+value.len()+radio.options.iter().map(|option|option.label.len()).sum::<usize>();if text_bytes>MAX_TEXT{return Err("The form names, options and values exceed 1 MiB.".into());}
-                fields.push(ParsedField {dto:FormField {field_id:format!("field-{}-{}",id.0,id.1),name,page,value,max_length:None,checked:None,on_state:None,radio:Some(radio),choice:None},object:id,style:None,on_state:None});continue;
+                fields.push(ParsedField {dto:FormField {field_id:format!("field-{}-{}",id.0,id.1),label:field_label(&document,field,&name),name,page,value,max_length:None,checked:None,on_state:None,radio:Some(radio),choice:None},object:id,style:None,on_state:None});continue;
             }
             if !consumed_widgets.insert(id){return Err("A form widget is repeated or shared between fields.".into());}
             let is_checkbox=field.get(b"FT").and_then(Object::as_name).ok()==Some(b"Btn");
@@ -700,10 +717,10 @@ impl FormDocument {
             if is_checkbox {
                 let (on_state,checked)=checkbox(&document,field,&mut ap_bytes)?;
                 text_bytes+=name.len(); if text_bytes>MAX_TEXT {return Err("The form text exceeds 1 MiB.".into());}
-                fields.push(ParsedField {dto:FormField {field_id:format!("field-{}-{}",id.0,id.1),name,page,value:checked.to_string(),max_length:None,checked:Some(checked),on_state:Some(String::from_utf8(on_state.clone()).map_err(|_|"Invalid checkbox state name.")?),radio:None,choice:None},object:id,style:None,on_state:Some(on_state)});
+                fields.push(ParsedField {dto:FormField {field_id:format!("field-{}-{}",id.0,id.1),label:field_label(&document,field,&name),name,page,value:checked.to_string(),max_length:None,checked:Some(checked),on_state:Some(String::from_utf8(on_state.clone()).map_err(|_|"Invalid checkbox state name.")?),radio:None,choice:None},object:id,style:None,on_state:Some(on_state)});
                 continue;
             }
-            if is_choice{let(choice,style,value)=choice_field(&document,form,field,id,&mut ap_bytes)?;option_count+=choice.options.len();if option_count>256{return Err("Form filling is limited to 256 radio and choice options in total.".into());}text_bytes+=name.len()+value.len()+choice.options.iter().map(|option|option.label.len()+option.export.len()).sum::<usize>();if text_bytes>MAX_TEXT{return Err("The form names, options and values exceed 1 MiB.".into());}fields.push(ParsedField {dto:FormField {field_id:format!("field-{}-{}",id.0,id.1),name,page,value,max_length:None,checked:None,on_state:None,radio:None,choice:Some(choice)},object:id,style:Some(style),on_state:None});continue;}
+            if is_choice{let(choice,style,value)=choice_field(&document,form,field,id,&mut ap_bytes)?;option_count+=choice.options.len();if option_count>256{return Err("Form filling is limited to 256 radio and choice options in total.".into());}text_bytes+=name.len()+value.len()+choice.options.iter().map(|option|option.label.len()+option.export.len()).sum::<usize>();if text_bytes>MAX_TEXT{return Err("The form names, options and values exceed 1 MiB.".into());}fields.push(ParsedField {dto:FormField {field_id:format!("field-{}-{}",id.0,id.1),label:field_label(&document,field,&name),name,page,value,max_length:None,checked:None,on_state:None,radio:None,choice:Some(choice)},object:id,style:Some(style),on_state:None});continue;}
             let value = field.get(b"V").ok().map(text).transpose()?.unwrap_or_default(); latin(&value)?;
             if let Ok(default) = field.get(b"DV") { latin(&text(default)?)?; }
             text_bytes += name.len() + value.len(); if text_bytes > MAX_TEXT { return Err("The form text exceeds 1 MiB.".into()); }
@@ -711,7 +728,7 @@ impl FormDocument {
             if max_length.is_some_and(|value| value == 0 || value > i32::MAX as usize) { return Err("The form MaxLength is unsupported.".into()); }
             let style = style(&document, form, field)?;
             validate_text_appearance(&document,field,&style,&appearance(&style,&value),!value.is_empty(),&mut ap_bytes)?;
-            let parsed = ParsedField { dto: FormField { field_id: format!("field-{}-{}", id.0, id.1), name, page, value, max_length, checked:None, on_state:None, radio:None,choice:None }, object: id, style:Some(style), on_state:None }; fits(&parsed, &parsed.dto.value)?; fields.push(parsed);
+            let parsed = ParsedField { dto: FormField { field_id: format!("field-{}-{}", id.0, id.1), label: field_label(&document, field, &name), name, page, value, max_length, checked:None, on_state:None, radio:None,choice:None }, object: id, style:Some(style), on_state:None }; fits(&parsed, &parsed.dto.value)?; fields.push(parsed);
         }
         if consumed_widgets.len() != widgets.len() { return Err("The form contains orphaned or foreign page annotations.".into()); }
         Ok(Self { document, fields, pages: pages.len() })
@@ -771,6 +788,9 @@ impl FormDocument {
     }
 }
 
+#[cfg(test)]
+#[path = "forms_label_tests.rs"]
+mod label_tests;
 #[cfg(test)]
 #[path = "forms_h2_tests.rs"]
 mod h2_tests;

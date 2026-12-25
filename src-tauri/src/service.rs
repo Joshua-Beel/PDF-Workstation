@@ -2664,7 +2664,7 @@ mod tests {
     }
     #[test]
     fn forms_empty_values_require_an_actual_named_engine_field() {
-        let expected = vec![crate::forms::FormField {field_id:"opaque".into(),name:"Name".into(),page:0,value:String::new(),max_length:None,checked:None,on_state:None,radio:None,choice:None}];
+        let expected = vec![crate::forms::FormField {field_id:"opaque".into(),name:"Name".into(),label:None,page:0,value:String::new(),max_length:None,checked:None,on_state:None,radio:None,choice:None}];
         assert!(filled_values_agree(&expected,&HashMap::from([("Name".into(),None)])), "PDFium's present empty field is valid");
         assert!(filled_values_agree(&expected,&HashMap::from([("Name".into(),Some(String::new()))])));
         assert!(!filled_values_agree(&expected,&HashMap::from([("Unknown".into(),None)])), "An unrelated empty field cannot substitute for the missing canonical name");

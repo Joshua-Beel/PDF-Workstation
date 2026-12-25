@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Readable form field names (SM1; branch `sm1/ux-fixes`). Fill existing fields now leads with a field's `/TU` name and keeps the internal name as secondary text.
+  - `/TU` is untrusted: the native side removes control, bidi and invisible format characters, collapses whitespace and cuts it to 200 characters. A missing, empty, non-string, over-4-KiB or unreadable value, or one equal to the internal name, gives no label and never refuses the form.
+  - When there is no label, the dialog and its accessible names are unchanged, so the installed verify scripts (whose reportlab fixtures repeat the name in `/TU`) still match.
+  - Rust tests in `forms_label_tests.rs` and a dialog test; the installed app was not exercised.
+
 - Close warning (SM1; branch `sm1/ux-fixes`). "Discard unsaved edits?" said only page and bookmark edits would be lost; comments, drawings and other edits are lost too, so it now says "Edits that are not in a saved copy will be lost." No ruling words this sentence; only the false part was removed.
 
 - Zoom keys (SM1; branch `sm1/ux-fixes`). Ctrl+plus (or Ctrl+=) and Ctrl+minus step zoom by 25% through the same action as the zoom buttons; Ctrl+0 still fits the page. They do nothing while a field or dialog has focus, or with AltGr. Unit tested; key delivery inside the installed WebView2 was not exercised.

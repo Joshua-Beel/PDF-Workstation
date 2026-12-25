@@ -121,6 +121,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Fill existing fields shows a field's readable name (/TU), cleaned as untrusted text (SM1; source build).
 - The close warning no longer says that only page and bookmark edits are lost (SM1; source build).
 - Ctrl+plus and Ctrl+minus zoom like the zoom buttons; Ctrl+0 still fits the page (SM1; source build).
 - In-app feature texts now come from one list checked against docs/features.md: Comment and OCR are described correctly (SM1; source build).
