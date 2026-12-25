@@ -1,7 +1,7 @@
 //! Tests for placed marks: the model, the strict content reader, the writer and the session around them. Every test
 //! names the ruling condition it covers (SM7, A-1 to A-24).
 use crate::editor::{CropBox, EditSession, PageEdit, PageSpec};
-use crate::fill_content::check_content;
+use crate::fill_content::{check_content, Work};
 use crate::fill_items::{self, FillImage, FillItem, FillKind, FillText, Mark, Signature, Strokes};
 use crate::fill_write::{self, FillNotice};
 use crate::pdf_engine::PageFrame;
@@ -166,7 +166,7 @@ fn balanced_content_is_accepted_and_inline_data_is_not_mistaken_for_operators() 
     let inline = "q BI /W 8 /H 1 /BPC 8 /CS /DeviceGray ID x EI Q q\nEI Q";
     check_content(inline.as_bytes()).unwrap();
     assert!(check_content(format!("{inline} Q").as_bytes()).unwrap_err().contains("never saved"));
-    let drawn = check_content(b"/A Do q /B Do Q").unwrap(); assert!(drawn.len() == 2 && drawn.contains(b"A".as_slice()));
+    let drawn = check_content(b"/A Do q /PdfWorkstationMarks7 Do Q").unwrap(); assert!(drawn.len() == 1 && drawn.contains(b"PdfWorkstationMarks7".as_slice()));
 }
 
 fn flate(plain: &[u8]) -> Vec<u8> { let mut stream = Stream::new(Dictionary::new(), plain.to_vec()); stream.compress().unwrap(); assert!(stream.dict.has(b"Filter")); stream.content }
@@ -208,6 +208,66 @@ fn content_streams_are_decoded_strictly_and_joined_with_white_space() {
     for empty in [Object::Null, Object::Array(Vec::new())] { place(&|_| empty.clone()).unwrap(); }
     for bad in [Object::Integer(3), Object::Reference((9_000, 0)), vec![Object::Reference((9_000, 0))].into(), vec![Object::Null].into()] { assert!(place(&|_| bad.clone()).unwrap_err().contains("certainty")); }
     assert!(place(&|document| document.add_object(Stream::new(dictionary! { "F" => Object::string_literal("other.bin") }, b"q Q".to_vec())).into()).unwrap_err().contains("certainty"));
+}
+
+/// SM7 N1: the parser needs far more memory for a value than the value has bytes, so one operator may have only so
+/// many of them, whatever kind they are. Content is otherwise parsed in parts, across which states still count.
+#[test]
+fn an_operator_with_too_many_values_is_refused_and_long_content_is_not() {
+    for value in ["1 ", "[]", "/a", "()", "<>", "null ", "<<>>", "%\n"] {
+        let error = check_content(format!("{}g", value.repeat(70_000)).as_bytes()).err().unwrap_or_else(|| panic!("accepted: {value}"));
+        assert!(error.contains("too large"), "{value}: {error}");
+    }
+    check_content(format!("[{}] TJ", "1 ".repeat(50_000)).as_bytes()).unwrap();
+    let long = "0 g BI /W 2 /H 1 /BPC 8 /CS /DeviceGray ID xQ EI ".repeat(20_000);
+    check_content(format!("q {long} Q").as_bytes()).unwrap();
+    assert!(check_content(format!("q {long}").as_bytes()).unwrap_err().contains("graphics state open"));
+    assert!(check_content(format!("{long} 0q").as_bytes()).unwrap_err().contains("certainty"));
+}
+
+/// SM7 N2: a small file whose page names one stream of nothing but empty blocks again and again.
+#[test]
+fn a_stream_used_again_and_again_is_refused() {
+    let mut empty = vec![0x78, 0x01]; empty.extend([0, 0, 0, 0xff, 0xff].repeat(200_000)); empty.extend([1, 0, 0, 0xff, 0xff, 0, 0, 0, 1]);
+    let place = |times: usize| { let empty = empty.clone(); let source = bytes(&mut two_pages(move |document| { let id = document.add_object(Stream::new(dictionary! { "Filter" => "FlateDecode" }, empty.clone())); vec![Object::Reference(id); times].into() }).0); EditSession::new(source, 2).proposed_fill(0, BOX, 0, BLACK, tick()).map(|_| ()) };
+    place(3).unwrap();
+    assert!(place(200).unwrap_err().contains("too large"));
+    // The reading stops at the limit, and all marked pages share one more.
+    let (mut document, pages) = plain_pages();
+    let plan = [spec(0, vec![item(tick())]), spec(1, vec![item(tick())])];
+    let mut work = Work::new(); fill_write::write_within(&mut document.clone(), &plan, &pages, &mut work).unwrap();
+    let both = work.total(); assert!(both > 2 * PLAIN.len());
+    fill_write::write_within(&mut document.clone(), &plan, &pages, &mut Work::limited(both)).unwrap();
+    fill_write::write_within(&mut document.clone(), &plan[..1], &pages, &mut Work::limited(both - 1)).unwrap();
+    assert!(fill_write::write_within(&mut document, &plan, &pages, &mut Work::limited(both - 1)).unwrap_err().contains("together"));
+}
+
+/// `/Resources null` means the entry is absent, so the parent's resources apply. Viewers differ, so the page is refused
+/// when that matters.
+#[test]
+fn a_null_resource_entry_never_hides_inherited_resources() {
+    let null = |inherited: bool, indirect: bool| {
+        let (mut document, pages) = plain_pages();
+        let null: Object = if indirect { document.add_object(Object::Null).into() } else { Object::Null };
+        document.get_dictionary_mut(pages[0]).unwrap().set("Resources", null);
+        if !inherited { let root = document.get_dictionary(pages[0]).unwrap().get(b"Parent").unwrap().as_reference().unwrap(); document.get_dictionary_mut(root).unwrap().remove(b"Resources"); }
+        fill_write::write(&mut document, &[spec(0, vec![item(tick())])], &pages)
+    };
+    for indirect in [false, true] { assert!(null(true, indirect).unwrap_err().contains("resources")); null(false, indirect).unwrap(); }
+}
+
+/// A new or moved mark must lie on the part of the page that shows.
+#[test]
+fn a_mark_must_be_placed_on_the_visible_page() {
+    let mut session = EditSession::new(bytes(&mut plain_pages().0), 2);
+    let outside = CropBox { left: 280.0, bottom: 60.0, right: 320.0, top: 100.0 };
+    assert!(session.proposed_fill(0, outside, 0, BLACK, tick()).unwrap_err().contains("visible part"));
+    let id = place(&mut session, 0, tick());
+    assert!(session.proposed_fill_update(&id, |item| item.rect = outside).unwrap_err().contains("visible part"));
+    session.apply(PageEdit::Crop { page: 0, crop: CropBox { left: 100.0, bottom: 0.0, right: 300.0, top: 400.0 } }).unwrap();
+    assert!(session.proposed_fill(0, BOX, 0, BLACK, tick()).unwrap_err().contains("visible part"));
+    // A mark a later crop hides can still be recoloured.
+    session.proposed_fill_update(&id, |item| item.colour = [1.0, 0.0, 0.0]).unwrap();
 }
 
 fn ascii85(data: &[u8]) -> Vec<u8> {
@@ -258,9 +318,9 @@ fn shared_and_inherited_objects_are_never_changed() {
         check_content(&form.content).unwrap();
         let own = form.dict.get(b"Resources").unwrap().as_dict().unwrap();
         assert!(own.get(b"Font").unwrap().as_dict().unwrap().get(b"Regular").unwrap().as_dict().is_ok(), "the form carries its own font");
-        assert_eq!(after.get_dictionary(pages[0]).unwrap().get(b"Contents").unwrap().as_array().unwrap().len() - 2, crate::fill_content::read_page(&before, before.get_dictionary(pages[0]).unwrap()).unwrap().parts.len());
+        assert_eq!(after.get_dictionary(pages[0]).unwrap().get(b"Contents").unwrap().as_array().unwrap().len() - 2, crate::fill_content::read_page(&before, before.get_dictionary(pages[0]).unwrap(), &mut Work::new()).unwrap().parts.len());
         // The result is itself content the reader accepts, so a saved copy can take marks again.
-        crate::fill_content::read_page(&after, page).unwrap();
+        crate::fill_content::read_page(&after, page, &mut Work::new()).unwrap();
     }
     // A name the page draws without defining it is not used either: it would start to draw our form.
     let mut document = Document::load_mem(&with_content(b"/PdfWorkstationMarks1 Do")).unwrap();
@@ -355,7 +415,7 @@ fn a_picture_becomes_colours_and_a_mask_and_is_stored_once() {
     let images: Vec<&Stream> = document.objects.values().filter_map(|object| object.as_stream().ok()).filter(|stream| stream.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Image")).collect();
     assert_eq!(images.len(), 2, "one picture and its mask");
     let by_colour = |colour: &[u8]| images.iter().find(|image| image.dict.get(b"ColorSpace").unwrap().as_name().unwrap() == colour).unwrap();
-    assert_eq!(by_colour(b"DeviceRGB").decompressed_content().unwrap(), [255, 0, 0, 0, 255, 0, 0, 0, 255, 9, 8, 7]);
+    assert_eq!(by_colour(b"DeviceRGB").decompressed_content().unwrap(), [255, 0, 0, 0, 255, 0, 255, 255, 255, 9, 8, 7], "the colour under a fully transparent pixel is not kept");
     assert_eq!(by_colour(b"DeviceGray").decompressed_content().unwrap(), [255, 128, 0, 255]);
     assert!(by_colour(b"DeviceRGB").dict.has(b"SMask"));
     let keys: Vec<_> = images.iter().flat_map(|image| image.dict.iter().map(|(key, _)| String::from_utf8_lossy(key).into_owned())).collect();
@@ -414,8 +474,11 @@ fn every_command_carries_the_marks_or_refuses() {
     let mut session = EditSession::new(source, 6);
     let next = session.proposed_comment(Some((0, BOX)), None, Some("note")).unwrap(); session.commit_comments(next);
     place(&mut session, 0, tick());
-    let saved = Document::load_mem(&session.export(None).unwrap()).unwrap(); let page = saved.get_pages()[&1];
-    assert!(!drawn(&saved, page).is_empty() && saved.get_dictionary(page).unwrap().has(b"Annots"));
+    // The saved copy, and what preview, print, page images and OCR render.
+    for output in [session.export(None).unwrap(), session.note_source(&session.plan).unwrap().unwrap()] {
+        let output = Document::load_mem(&output).unwrap(); let page = output.get_pages()[&1];
+        assert!(!drawn(&output, page).is_empty() && output.get_dictionary(page).unwrap().has(b"Annots"));
+    }
 }
 
 /// A-5: form first and marks second works, and loses neither.

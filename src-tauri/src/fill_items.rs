@@ -92,12 +92,13 @@ impl Strokes {
 
 impl FillImage {
     /// A picture from plain red, green, blue and alpha bytes. Reading a PNG or JPEG file, with its own limits,
-    /// belongs to the caller and does not exist yet.
+    /// belongs to the caller and does not exist yet. The colour under a fully transparent pixel is dropped: it does
+    /// not show, but anyone could read it from the saved file.
     pub(crate) fn from_rgba(width: u32, height: u32, pixels: &[u8]) -> Result<Self, String> {
         let count = u64::from(width) * u64::from(height);
         if width == 0 || height == 0 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || count > MAX_IMAGE_PIXELS { return Err("The signature picture is too large.".into()); }
         if pixels.len() as u64 != count * 4 { return Err("The signature picture is incomplete.".into()); }
-        let rgb = deflate(pixels.chunks_exact(4).flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect())?;
+        let rgb = deflate(pixels.chunks_exact(4).flat_map(|pixel| if pixel[3] == 0 { [255; 3] } else { [pixel[0], pixel[1], pixel[2]] }).collect())?;
         let alpha = if pixels.chunks_exact(4).all(|pixel| pixel[3] == 255) { None } else { Some(deflate(pixels.chunks_exact(4).map(|pixel| pixel[3]).collect())?) };
         let image = Self { width, height, rgb, alpha };
         if image.stored_bytes() > MAX_IMAGE_BYTES { return Err("The signature picture is too detailed to store.".into()); }
@@ -198,8 +199,8 @@ impl FillItem {
         }
     }
 
-    /// A value that changes whenever the item's private content does, without giving it away: the content is hashed
-    /// together with the item's random ID.
+    /// A value that changes whenever the item's private content does. The content is hashed together with the item's
+    /// random ID, but `Debug` prints that ID too, so a short text could be guessed from it: do not log the print.
     fn tag(&self) -> String {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();

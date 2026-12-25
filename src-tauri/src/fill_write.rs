@@ -7,19 +7,22 @@
 //! other pages and stay exactly as they were. `/Annots`, the form, the structure tree and the page labels are not
 //! touched, which is why files with those can take marks although they cannot take comments.
 //!
-//! Every page is read and every new object is prepared before the document is changed; the caller discards the
-//! document when this fails.
+//! Every page is read before the document is changed. The caller discards the document when this fails, since some
+//! pages may have been written by then.
 
 use crate::{editor::{inherited, visible_box, CropBox, PageSpec}, fill_content, fill_items::{self, FillImage, FillItem, FillKind, FillText, Mark, Signature}, forms};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
-use std::{collections::HashMap, fmt::Write as _, sync::Arc};
+use std::{collections::{HashMap, HashSet}, fmt::Write as _, sync::Arc};
 
 const MAX_METADATA: usize = 16 * 1024 * 1024;
 
 pub(crate) fn has_items(plan: &[PageSpec]) -> bool { plan.iter().any(|spec| !spec.fills.is_empty()) }
 
 /// Draws the plan's marks. `pages` are the document's page objects in source order.
-pub(crate) fn write(document: &mut Document, plan: &[PageSpec], pages: &[ObjectId]) -> Result<(), String> {
+pub(crate) fn write(document: &mut Document, plan: &[PageSpec], pages: &[ObjectId]) -> Result<(), String> { write_within(document, plan, pages, &mut fill_content::Work::new()) }
+
+/// `write` with the work of reading the marked pages counted in `work`.
+pub(crate) fn write_within(document: &mut Document, plan: &[PageSpec], pages: &[ObjectId], work: &mut fill_content::Work) -> Result<(), String> {
     if !has_items(plan) { return Ok(()); }
     fill_items::validate_plan(plan)?;
     refuse_document(document)?;
@@ -27,7 +30,7 @@ pub(crate) fn write(document: &mut Document, plan: &[PageSpec], pages: &[ObjectI
     for spec in plan.iter().filter(|spec| !spec.fills.is_empty()) {
         let id = *pages.get(spec.source).ok_or("Source page mapping is invalid.")?;
         if prepared.iter().any(|(other, ..)| *other == id) { return Err("Source page mapping is invalid.".into()); }
-        let content = fill_content::read_page(document, document.get_dictionary(id).map_err(|_| "The page could not be read.")?)?;
+        let content = fill_content::read_page(document, document.get_dictionary(id).map_err(|_| "The page could not be read.")?, work)?;
         prepared.push((id, spec, content, page_resources(document, id)?));
     }
     // A picture's opacity mask needs PDF 1.4.
@@ -41,7 +44,7 @@ pub(crate) fn write(document: &mut Document, plan: &[PageSpec], pages: &[ObjectI
             Ok(value) => match document.dereference(value) { Ok((_, Object::Dictionary(objects))) => objects.clone(), Ok((_, Object::Null)) => Dictionary::new(), _ => return Err(RESOURCES.into()) },
         };
         // Neither a name the page defines nor one its content draws without defining it, which would start to draw.
-        let name = (0..).map(|index| format!("PdfWorkstationMarks{index}")).find(|name| !objects.has(name.as_bytes()) && !content.drawn_names.contains(name.as_bytes())).ok_or(RESOURCES)?;
+        let name = (0..).map(|index| format!("{}{index}", fill_content::MARKS)).find(|name| !objects.has(name.as_bytes()) && !content.drawn_names.contains(name.as_bytes())).ok_or(RESOURCES)?;
         objects.set(name.as_bytes().to_vec(), form);
         resources.set("XObject", objects);
         let open = document.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
@@ -83,15 +86,25 @@ fn claims_archival(document: &Document, catalog: &Dictionary) -> Result<bool, St
     }
     let Ok(value) = catalog.get(b"Metadata") else { return Ok(false) };
     let stream = match document.dereference(value) { Ok((_, Object::Null)) => return Ok(false), Ok((_, Object::Stream(stream))) => stream, _ => return Err(unreadable()) };
-    let mut text = fill_content::decode_stream(stream, MAX_METADATA).map_err(|_| unreadable())?;
+    let mut text = fill_content::decode_stream(stream, MAX_METADATA, &mut fill_content::Work::new()).map_err(|_| unreadable())?;
     // The packet may be UTF-16 or UTF-32; without its zero bytes the ASCII namespace reads the same.
     text.retain(|byte| *byte != 0);
     Ok(text.windows(PDFA_NAMESPACE.len()).any(|window| window == PDFA_NAMESPACE))
 }
 const PDFA_NAMESPACE: &[u8] = b"www.aiim.org/pdfa/ns/id";
 
-/// A copy of the page's own or inherited resources, to change without touching the original.
+/// A copy of the page's own or inherited resources, to change without touching the original. A null entry counts as
+/// absent, so resources further up apply, but not every viewer looks there. Such a page would change in some of them.
 fn page_resources(document: &Document, page: ObjectId) -> Result<Dictionary, String> {
+    let (mut id, mut null, mut seen) = (page, false, HashSet::new());
+    while seen.insert(id) {
+        let node = document.get_dictionary(id).map_err(|_| RESOURCES)?;
+        if let Ok(value) = node.get(b"Resources") {
+            if !matches!(document.dereference(value).map_err(|_| RESOURCES)?.1, Object::Null) { if null { return Err(RESOURCES.into()); } break; }
+            null = true;
+        }
+        match node.get(b"Parent") { Ok(parent) => id = parent.as_reference().map_err(|_| RESOURCES)?, Err(_) => break }
+    }
     match inherited(document, page, b"Resources").map_err(|_| RESOURCES)? {
         None | Some(Object::Null) => Ok(Dictionary::new()),
         Some(Object::Dictionary(resources)) => Ok(resources),

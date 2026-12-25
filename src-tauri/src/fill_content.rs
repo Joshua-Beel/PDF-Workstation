@@ -3,7 +3,8 @@
 //! The page's streams are decoded under one explicit limit, never with a fallback to raw bytes, and joined with
 //! white space, because an operator and its operands may sit in different streams. Two independent readers must then
 //! agree on the list of operators: `Content::decode_strict` and the small scanner below, which splits words the way
-//! viewers do. A page that is damaged, that either reader cannot finish, or that leaves a graphics state, text
+//! viewers do. The scanner goes first and hands the content over in parts with a limited number of values, because
+//! the parser needs over a hundred bytes of memory for a value that takes two in the content. A page that is damaged, that either reader cannot finish, or that leaves a graphics state, text
 //! object, marked-content section, path or clip open is refused. Nothing here changes the document.
 
 use lopdf::{content::{Content, Operation}, Dictionary, Document, Object, ObjectId, Stream};
@@ -13,12 +14,24 @@ use std::collections::HashSet;
 pub(crate) const MAX_PAGE_CONTENT: usize = 16 * 1024 * 1024;
 /// The most content streams one page may name.
 pub(crate) const MAX_CONTENT_PARTS: usize = 4_096;
-/// The most words that look like operators (counted before the full parse, which needs far more memory per word).
-const MAX_OPERATOR_WORDS: usize = 4_000_000;
+/// The most values (numbers, names, strings, arrays, dictionaries and comments) one operator may follow.
+const MAX_VALUES: usize = 65_536;
+/// Content is parsed in parts that end at the first operator after this many values and operators.
+const PART: usize = 65_536;
+/// Longer words are not operators, and the parser could read many values in one.
+const MAX_WORD: usize = 16;
+const MAX_IMAGE_HEADER: usize = 4_096;
+/// Bytes that may be read and decoded for one page, and for all pages of one write. A page's decoded content has a
+/// limit of its own, but a stream may be named again and again, and may decode to nothing.
+const MAX_PAGE_WORK: usize = 64 * 1024 * 1024;
+const MAX_WORK: usize = 256 * 1024 * 1024;
+/// How the writer's own names begin.
+pub(crate) const MARKS: &str = "PdfWorkstationMarks";
 const MAX_DEPTH: usize = 512;
 
 const UNREADABLE: &str = "This page's content could not be read with certainty, so marks cannot be added to it.";
 const TOO_LARGE: &str = "This page's content is too large for adding marks.";
+const TOO_LARGE_TOGETHER: &str = "The pages with marks have too much content together for adding another mark.";
 const FILTER: &str = "This page's content uses a compression method that marks cannot be added to yet.";
 
 /// What the writer needs to know about a page's existing content.
@@ -26,18 +39,35 @@ const FILTER: &str = "This page's content uses a compression method that marks c
 pub(crate) struct PageContent {
     /// References to the existing content streams, in order.
     pub parts: Vec<ObjectId>,
-    /// Every name the content draws with `Do`, defined or not.
+    /// The names beginning like the writer's own that the content draws with `Do`, defined or not.
     pub drawn_names: HashSet<Vec<u8>>,
 }
 
+/// Bytes read and decoded so far, for the current page and in total.
+pub(crate) struct Work { page: usize, total: usize, limit: usize }
+
+impl Work {
+    pub(crate) fn new() -> Self { Self::limited(MAX_WORK) }
+    pub(crate) fn limited(limit: usize) -> Self { Self { page: 0, total: 0, limit } }
+    #[cfg(test)]
+    pub(crate) fn total(&self) -> usize { self.total }
+    fn spend(&mut self, bytes: usize) -> Result<(), String> {
+        self.page = self.page.saturating_add(bytes); self.total = self.total.saturating_add(bytes);
+        if self.page > MAX_PAGE_WORK { return Err(TOO_LARGE.into()); }
+        if self.total > self.limit { return Err(TOO_LARGE_TOGETHER.into()); }
+        Ok(())
+    }
+}
+
 /// Reads the content of `page` and refuses it unless marks drawn afterwards would be unaffected by it.
-pub(crate) fn read_page(document: &Document, page: &Dictionary) -> Result<PageContent, String> {
+pub(crate) fn read_page(document: &Document, page: &Dictionary, work: &mut Work) -> Result<PageContent, String> {
+    work.page = 0;
     let parts = content_parts(document, page)?;
     let mut joined = Vec::new();
     let mut joins = Vec::new();
     for id in &parts {
         let Some(Object::Stream(stream)) = document.objects.get(id) else { return Err(UNREADABLE.into()) };
-        joined.extend(decode_stream(stream, MAX_PAGE_CONTENT - joined.len())?);
+        joined.extend(decode_stream(stream, MAX_PAGE_CONTENT - joined.len(), work)?);
         if joined.len() >= MAX_PAGE_CONTENT { return Err(TOO_LARGE.into()); }
         joins.push(joined.len());
         joined.push(b'\n');
@@ -80,7 +110,7 @@ fn content_parts(document: &Document, page: &Dictionary) -> Result<Vec<ObjectId>
 
 /// Decodes one content stream within `limit`, or refuses. lopdf returns what it could read of damaged Flate data
 /// without an error, so the checksum at the end of the data is compared with the decoded bytes here.
-pub(crate) fn decode_stream(stream: &Stream, limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_stream(stream: &Stream, limit: usize, work: &mut Work) -> Result<Vec<u8>, String> {
     if stream.dict.has(b"F") || stream.dict.has(b"FFilter") { return Err(UNREADABLE.into()); }
     let filters: Vec<&[u8]> = match stream.dict.get(b"Filter") {
         Err(_) | Ok(Object::Null) => Vec::new(),
@@ -90,6 +120,8 @@ pub(crate) fn decode_stream(stream: &Stream, limit: usize) -> Result<Vec<u8>, St
     };
     if filters.len() > 4 { return Err(FILTER.into()); }
     if !filters.is_empty() && !plain_parameters(stream.dict.get(b"DecodeParms").ok()) { return Err(FILTER.into()); }
+    // Even an empty stream costs something.
+    work.spend(stream.content.len() + 64)?;
     let mut data = std::borrow::Cow::Borrowed(stream.content.as_slice());
     for filter in filters {
         data = std::borrow::Cow::Owned(match filter {
@@ -97,6 +129,7 @@ pub(crate) fn decode_stream(stream: &Stream, limit: usize) -> Result<Vec<u8>, St
             b"ASCII85Decode" => ascii85(&data, limit)?,
             _ => return Err(FILTER.into()),
         });
+        work.spend(data.len())?;
     }
     if data.len() > limit { return Err(TOO_LARGE.into()); }
     Ok(data.into_owned())
@@ -160,26 +193,43 @@ fn is_space(byte: u8) -> bool { matches!(byte, 0 | b'\t' | b'\n' | 12 | b'\r' | 
 fn is_delimiter(byte: u8) -> bool { matches!(byte, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%') }
 fn is_regular(byte: u8) -> bool { !is_space(byte) && !is_delimiter(byte) }
 
-/// Both readers and the state check over a page's joined content. Returns the names drawn with `Do`.
+/// Both readers and the state check over a page's joined content. Returns the names in `PageContent::drawn_names`.
 pub(crate) fn check_content(data: &[u8]) -> Result<HashSet<Vec<u8>>, String> {
-    let starts = data.iter().scan(false, |inside, byte| { let letter = byte.is_ascii_alphabetic() || matches!(byte, b'\'' | b'"'); let start = letter && !*inside; *inside = letter; Some(start) });
-    if starts.filter(|start| *start).count() > MAX_OPERATOR_WORDS { return Err(TOO_LARGE.into()); }
-    let content = Content::decode_strict(data).map_err(|_| UNREADABLE)?;
-    let words = scan(data, &content.operations)?;
-    if words.len() != content.operations.len() || words.iter().zip(&content.operations).any(|(word, operation)| *word != operation.operator.as_bytes()) { return Err(UNREADABLE.into()); }
-    check_state(&content.operations)?;
-    Ok(content.operations.iter().filter(|operation| operation.operator == "Do").filter_map(|operation| operation.operands.last()?.as_name().ok().map(<[u8]>::to_vec)).collect())
+    let (mut state, mut names) = (State::default(), HashSet::new());
+    let mut start = 0;
+    loop {
+        let (words, end) = scan(data, start)?;
+        let operations = Content::decode_strict(&data[start..end]).map_err(|_| UNREADABLE)?.operations;
+        if words.len() != operations.len() { return Err(UNREADABLE.into()); }
+        for (word, operation) in words.iter().zip(&operations) {
+            let agree = match (word, operation.operands.as_slice()) {
+                (Word::Operator(word), _) => *word == operation.operator.as_bytes(),
+                (Word::Image(content), [Object::Stream(image)]) => operation.operator == "BI" && image.content == *content,
+                (Word::Image(_), _) => false,
+            };
+            if !agree { return Err(UNREADABLE.into()); }
+            state.step(&operation.operator);
+            if operation.operator == "Do" { if let Some(Object::Name(name)) = operation.operands.last() { if name.starts_with(MARKS.as_bytes()) { names.insert(name.clone()); } } }
+        }
+        if end == data.len() { break; }
+        start = end;
+    }
+    state.finish()?;
+    Ok(names)
 }
 
 /// The byte length of an inline image's data, when both its form and its size are certain. Only unfiltered images
 /// with a device colour space are: any other needs its data decoded to know where it ends.
-fn inline_image_length(operation: &Operation) -> Result<usize, String> {
-    let [Object::Stream(image)] = operation.operands.as_slice() else { return Err(UNREADABLE.into()) };
+fn inline_image_length(header: &[u8]) -> Result<usize, String> {
+    if header.len() > MAX_IMAGE_HEADER { return Err(UNREADABLE.into()); }
+    let header = Content::decode_strict(&[b"<<", header, b"\n>> BI"].concat()).map_err(|_| UNREADABLE)?.operations;
+    let [Operation { operands, .. }] = header.as_slice() else { return Err(UNREADABLE.into()) };
+    let [Object::Dictionary(image)] = operands.as_slice() else { return Err(UNREADABLE.into()) };
     let known: [(&[u8], &[u8]); 9] = [(b"W", b"Width"), (b"H", b"Height"), (b"BPC", b"BitsPerComponent"), (b"CS", b"ColorSpace"), (b"IM", b"ImageMask"), (b"D", b"Decode"), (b"I", b"Interpolate"), (b"Intent", b"Intent"), (b"L", b"Length")];
-    let count = |wanted: &[u8]| image.dict.iter().filter(|(key, _)| key.as_slice() == wanted).count();
-    // `Length` is set by lopdf itself; every other key must be known and given in one form only.
-    if image.dict.iter().any(|(key, _)| !known.iter().any(|(short, long)| key == short || key == long)) || known[..8].iter().any(|(short, long)| short != long && count(short) + count(long) > 1) { return Err(UNREADABLE.into()); }
-    let get = |short: &[u8], long: &[u8]| image.dict.get(short).or_else(|_| image.dict.get(long)).ok();
+    let count = |wanted: &[u8]| image.iter().filter(|(key, _)| key.as_slice() == wanted).count();
+    // Every key must be known, and all but the length, which is not used, given in one form only.
+    if image.iter().any(|(key, _)| !known.iter().any(|(short, long)| key == short || key == long)) || known[..8].iter().any(|(short, long)| short != long && count(short) + count(long) > 1) { return Err(UNREADABLE.into()); }
+    let get = |short: &[u8], long: &[u8]| image.get(short).or_else(|_| image.get(long)).ok();
     let number = |short: &[u8], long: &[u8]| get(short, long).and_then(|value| value.as_i64().ok()).and_then(|value| usize::try_from(value).ok()).filter(|value| (1..=65_535).contains(value)).ok_or(UNREADABLE);
     let (width, height, bits) = (number(b"W", b"Width")?, number(b"H", b"Height")?, number(b"BPC", b"BitsPerComponent")?);
     let mask = match get(b"IM", b"ImageMask") { None => false, Some(value) => value.as_bool().map_err(|_| UNREADABLE)? };
@@ -191,22 +241,31 @@ fn inline_image_length(operation: &Operation) -> Result<usize, String> {
         _ => return Err(UNREADABLE.into()),
     };
     if !matches!(bits, 1 | 2 | 4 | 8 | 16) { return Err(UNREADABLE.into()); }
-    let length = (width as u64 * colours * bits as u64).div_ceil(8) * height as u64;
-    if length != image.content.len() as u64 { return Err(UNREADABLE.into()); }
-    Ok(image.content.len())
+    usize::try_from((width as u64 * colours * bits as u64).div_ceil(8) * height as u64).map_err(|_| UNREADABLE.into())
 }
 
-/// The operator words of `data`, split at white space and delimiters only, so `0q` or `Qq` is one unknown word here
-/// as it is in a viewer. An inline image counts as one `BI`; its data is skipped by its certain length.
-fn scan<'a>(data: &'a [u8], operations: &[Operation]) -> Result<Vec<&'a [u8]>, String> {
+/// An operator, or an inline image's data. An image counts as the one operator `BI`.
+enum Word<'a> { Operator(&'a [u8]), Image(&'a [u8]) }
+
+/// The operators of the part of `data` that begins at `start`, and where the part ends. Words are split at white space
+/// and delimiters only, so `0q` or `Qq` is one unknown word here as it is in a viewer. An inline image's data is
+/// skipped by its certain length.
+fn scan(data: &[u8], start: usize) -> Result<(Vec<Word<'_>>, usize), String> {
     let refused = || UNREADABLE.to_owned();
-    let mut words: Vec<&[u8]> = Vec::new();
-    let mut at = 0;
+    let mut words = Vec::new();
+    let mut at = start;
     let mut nesting: Vec<u8> = Vec::new();
-    let mut image = false;
+    // Where the header of the inline image being read begins.
+    let mut image: Option<usize> = None;
+    // Values since the last operator, and values and operators in this part.
+    let (mut values, mut size) = (0usize, 0usize);
     while at < data.len() {
         let byte = data[at];
         if is_space(byte) { at += 1; continue; }
+        size += 1;
+        if !matches!(byte, b'>' | b']') { values += 1; }
+        if values > MAX_VALUES { return Err(TOO_LARGE.into()); }
+        let count = words.len();
         match byte {
             b'%' => while at < data.len() && !matches!(data[at], b'\r' | b'\n') { at += 1; },
             b'(' => {
@@ -229,35 +288,35 @@ fn scan<'a>(data: &'a [u8], operations: &[Operation]) -> Result<Vec<&'a [u8]>, S
             b'/' => { at += 1; while at < data.len() && is_regular(data[at]) { at += 1; } }
             b'{' | b'}' | b')' => return Err(refused()),
             _ => {
-                let start = at;
+                let begin = at;
                 while at < data.len() && is_regular(data[at]) { at += 1; }
-                let word = &data[start..at];
+                let word = &data[begin..at];
                 if matches!(word, b"true" | b"false" | b"null") || is_number(word) { continue; }
-                if !nesting.is_empty() { return Err(refused()); }
-                match word {
-                    b"BI" if !image => { image = true; words.push(word); }
-                    b"ID" if image => {
-                        let length = inline_image_length(operations.get(words.len() - 1).ok_or_else(refused)?)?;
+                if !nesting.is_empty() || word.len() > MAX_WORD { return Err(refused()); }
+                match (word, image) {
+                    (b"BI", None) => image = Some(at),
+                    (b"ID", Some(header)) => {
+                        let length = inline_image_length(&data[header..begin])?;
                         // One white-space byte, the data, white space, then the word `EI`.
                         if !data.get(at).is_some_and(|byte| is_space(*byte)) { return Err(refused()); }
                         let begin = at + 1;
                         at = begin.checked_add(length).filter(|end| *end < data.len()).ok_or_else(refused)?;
-                        let content = &operations[words.len() - 1].operands[0].as_stream().map_err(|_| refused())?.content;
-                        if data[begin..at] != content[..] || !is_space(data[at]) { return Err(refused()); }
+                        let content = &data[begin..at];
+                        if !is_space(data[at]) { return Err(refused()); }
                         while at < data.len() && is_space(data[at]) { at += 1; }
                         if data.get(at..at + 2) != Some(b"EI") || data.get(at + 2).is_some_and(|byte| is_regular(*byte)) { return Err(refused()); }
-                        at += 2; image = false;
+                        at += 2; image = None; words.push(Word::Image(content));
                     }
-                    b"BI" | b"ID" | b"EI" => return Err(refused()),
-                    _ if image => return Err(refused()),
-                    _ => words.push(word),
+                    (b"BI" | b"ID" | b"EI", _) | (_, Some(_)) => return Err(refused()),
+                    _ => words.push(Word::Operator(word)),
                 }
             }
         }
+        if words.len() > count { values = 0; if size >= PART { return Ok((words, at)); } }
         if nesting.len() > MAX_DEPTH { return Err(refused()); }
     }
-    if !nesting.is_empty() || image { return Err(refused()); }
-    Ok(words)
+    if !nesting.is_empty() || image.is_some() { return Err(refused()); }
+    Ok((words, at))
 }
 
 fn is_number(word: &[u8]) -> bool {
@@ -265,32 +324,36 @@ fn is_number(word: &[u8]) -> bool {
     digits.iter().any(u8::is_ascii_digit) && digits.iter().all(|byte| byte.is_ascii_digit() || *byte == b'.') && digits.iter().filter(|byte| **byte == b'.').count() <= 1
 }
 
-/// Refuses content that would leave something open for the marks that follow it, or close something it never opened.
-fn check_state(operations: &[Operation]) -> Result<(), String> {
-    let open = |what: &str| Err(format!("This page's content {what}, so marks cannot be added to it safely."));
-    let (mut states, mut marked, mut compatibility) = (0usize, 0usize, 0usize);
-    let (mut text, mut path, mut clip) = (false, false, false);
-    for operation in operations {
-        match operation.operator.as_str() {
-            "q" => states += 1,
-            "Q" => match states.checked_sub(1) { Some(left) => states = left, None => return open("restores a graphics state it never saved") },
-            "BT" => { if text { return open("starts a text object inside another"); } text = true; }
-            "ET" => { if !text { return open("ends a text object it never started"); } text = false; }
-            "BMC" | "BDC" => marked += 1,
-            "EMC" => match marked.checked_sub(1) { Some(left) => marked = left, None => return open("ends a marked section it never started") },
-            "BX" => compatibility += 1,
-            "EX" => match compatibility.checked_sub(1) { Some(left) => compatibility = left, None => return open("ends a compatibility section it never started") },
-            "m" | "l" | "c" | "v" | "y" | "h" | "re" => path = true,
-            "W" | "W*" => clip = true,
-            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" => { path = false; clip = false; }
-            _ => {}
+/// What the content has open so far. Content that would leave something open for the marks that follow it, or that
+/// closes something it never opened, is refused.
+#[derive(Default)]
+struct State { states: usize, marked: usize, compatibility: usize, text: bool, path: bool, clip: bool, problem: Option<&'static str> }
+
+impl State {
+    fn step(&mut self, operator: &str) {
+        let close = |count: &mut usize| match count.checked_sub(1) { Some(left) => { *count = left; true } None => false };
+        let problem = match operator {
+            "q" => { self.states += 1; None }
+            "Q" => (!close(&mut self.states)).then_some("restores a graphics state it never saved"),
+            "BT" => std::mem::replace(&mut self.text, true).then_some("starts a text object inside another"),
+            "ET" => (!std::mem::replace(&mut self.text, false)).then_some("ends a text object it never started"),
+            "BMC" | "BDC" => { self.marked += 1; None }
+            "EMC" => (!close(&mut self.marked)).then_some("ends a marked section it never started"),
+            "BX" => { self.compatibility += 1; None }
+            "EX" => (!close(&mut self.compatibility)).then_some("ends a compatibility section it never started"),
+            "m" | "l" | "c" | "v" | "y" | "h" | "re" => { self.path = true; None }
+            "W" | "W*" => { self.clip = true; None }
+            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n" => { self.path = false; self.clip = false; None }
+            _ => None,
+        };
+        self.problem = self.problem.or(problem);
+    }
+
+    fn finish(self) -> Result<(), String> {
+        let open = [(self.states != 0, "leaves a graphics state open"), (self.text, "leaves a text object open"), (self.marked != 0, "leaves a marked section or layer open"), (self.compatibility != 0, "leaves a compatibility section open"), (self.path, "leaves a path unfinished"), (self.clip, "leaves a clip unfinished")];
+        match self.problem.or(open.into_iter().find(|(open, _)| *open).map(|(_, what)| what)) {
+            Some(what) => Err(format!("This page's content {what}, so marks cannot be added to it safely.")),
+            None => Ok(()),
         }
     }
-    if states != 0 { return open("leaves a graphics state open"); }
-    if text { return open("leaves a text object open"); }
-    if marked != 0 { return open("leaves a marked section or layer open"); }
-    if compatibility != 0 { return open("leaves a compatibility section open"); }
-    if path { return open("leaves a path unfinished"); }
-    if clip { return open("leaves a clip unfinished"); }
-    Ok(())
 }

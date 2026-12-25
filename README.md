@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The unreachable page-marks groundwork limits memory and repeated reading, and drops colours hidden under transparent pixels (SM3; source build).
 - Groundwork for typing text, ticks and a signature onto a page: model and writer only, not reachable in the app yet (SM3; source build).
 - The signed-file check that runs on open does a limited amount of work, whatever the file holds (SM3; source build).
 - Signed files are recognised in more forms, so page tools, comments, saving and form filling refuse them (SM3; source build).

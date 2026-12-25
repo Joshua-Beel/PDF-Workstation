@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The page-marks groundwork has tighter limits (SM3; branch `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
+  - A page's content is parsed in parts, and one operator may follow at most 65,536 values, so a small file can no longer make the reader use gigabytes of memory.
+  - Bytes read and decoded are counted for each page (64 MiB) and for all marked pages of one write (256 MiB), so naming one stream thousands of times is refused.
+  - The colour under a fully transparent pixel of a signature picture is no longer kept. It does not show, but could have been read from the saved file.
+  - A page whose own `/Resources` is null while a parent has some is refused, because viewers differ on what it shows and the copy would have lost them.
+  - Tests: one for each of these, failing before the change, and two for rules that had none: a mark must be on the visible page, and comments next to marks appear in what preview, print, page images and OCR render.
+
 - Groundwork for typed text, marks and a signature picture on a page (SM3; branch `sm3/fill-sign-a1`; source build). Nothing in the app reaches it yet: there is no button and no command, and unsaved marks cannot be recovered after a crash, so a recovery record that would leave them out is refused.
   - `fill_items.rs` is the model: one line of Latin text, tick, cross, dot, line, box, and a signature that is drawn, typed or a picture, each with fixed limits. Marks are part of the page plan, so undo, crop, rotation and page moves cover them. A picture is held once however many undo steps use it.
   - `fill_write.rs` writes them into the page content of the saved copy, in one Form XObject for each page. Only new objects are written: shared content, resources and picture lists of the source are not changed, and forms, tags, page labels and annotations stay as they were.
