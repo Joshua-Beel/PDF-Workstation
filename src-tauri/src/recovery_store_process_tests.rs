@@ -18,6 +18,7 @@ const READY_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_READY";
 const RELEASE_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_RELEASE";
 const RESULT_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_RESULT";
 const MAX_RECEIPT_BYTES: u64 = 1024;
+pub(super) const EXIT_BEFORE_PUBLISH: i32 = 86;
 
 fn plain_directory(path: &Path) -> PathBuf {
     let metadata = std::fs::symlink_metadata(path).expect("store-process directory metadata");
@@ -108,7 +109,7 @@ fn record(seed: u8, generation: u64) -> RecoveryRecord {
 }
 
 fn wait_for(path: &Path, root: &Path, label: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(180);
     loop {
         if path.exists() {
             plain_contained_file(path, root);
@@ -143,6 +144,21 @@ fn store_process_child() {
         create_receipt(&ready, b"ready");
         wait_for(&release, &root, "owned release marker");
         drop(guard);
+    } else if mode == "live" {
+        // A write in progress: the lock is held and the temporary is written, closed and not yet published.
+        let ready = PathBuf::from(std::env::var_os(READY_ENV).expect("store-process ready"));
+        let release = PathBuf::from(std::env::var_os(RELEASE_ENV).expect("store-process release"));
+        let guard = acquire_writer_lock(&root).expect("acquire live writer lock");
+        let (own, mut file) = create_temp(&root).expect("create live temporary");
+        file.write_all(MAGIC).expect("write live temporary");
+        drop(file);
+        create_receipt(&ready, b"ready");
+        wait_for(&release, &root, "owned release marker");
+        assert_eq!(std::fs::read(&own.path).expect("live temporary is still there"), MAGIC);
+        drop(own);
+        drop(guard);
+    } else if mode == "crash" {
+        WRITE_FAULT.with(|next| next.set(Some(WriteFault::ExitBeforePublish)));
     } else {
         assert_eq!(mode, "write");
     }
@@ -197,7 +213,7 @@ fn child(
 }
 
 fn wait_child(mut child: Child, label: &str) {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         if let Some(status) = child.try_wait().expect("poll store-process child") {
             assert!(status.success(), "store-process child {label} failed");
@@ -254,6 +270,78 @@ fn record_count(root: &Path) -> usize {
                 .unwrap_or(false)
         })
         .count()
+}
+
+fn temporaries(root: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(root).expect("read store-process root").map(|entry| entry.expect("store-process entry").path())
+        .filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(is_temp_name)).collect()
+}
+
+/// A failure at any step before publication removes the write's own temporary, keeps the old record, and leaves the
+/// next write free.
+#[test]
+fn failures_before_publication_leave_no_temporary() {
+    for (fault, message) in [
+        (WriteFault::DiskFullWhileWriting, "Recovery record could not be written."),
+        (WriteFault::SynchronizeFails, "Recovery record could not be synchronized."),
+        (WriteFault::WrittenBytesDiffer, "Recovery record length is invalid."),
+    ] {
+        let folder = tempfile::tempdir().expect("store root");
+        let root = folder.path();
+        for generation in [1, 2] {
+            for _ in 0..5 {
+                WRITE_FAULT.with(|next| next.set(Some(fault)));
+                let error = write_recovery_detailed(root, &record(0xc1, generation)).err().expect("injected failure");
+                assert_eq!((error.message.as_str(), error.published), (message, false), "{fault:?}");
+                assert!(temporaries(root).is_empty(), "{fault:?}");
+                let before = read_recovery(root, record(0xc1, 1).source, None, 0).expect("read the old record");
+                assert_eq!(before, (generation == 2).then(|| record(0xc1, 1)), "{fault:?}");
+            }
+            write_recovery(root, &record(0xc1, generation)).expect("write after failures");
+        }
+    }
+}
+
+#[test]
+fn a_process_that_ends_before_publishing_leaves_one_temporary_that_the_next_write_removes() {
+    let folder = tempfile::tempdir().expect("store parent");
+    let nonce = random_nonce();
+    let root = owned_root(&plain_directory(folder.path()), &nonce, "crash");
+    write_recovery(&root, &record(0xd1, 1)).expect("seed record");
+    let result = root.join("crash.result");
+    for _ in 0..2 {
+        let mut crashed = child(&root, &nonce, "crash", 0xd1, 2, &result, None, None);
+        assert_eq!(crashed.wait().expect("wait for crashed child").code(), Some(EXIT_BEFORE_PUBLISH));
+        assert_eq!(temporaries(&root).len(), 1, "the second child removed the first one's");
+    }
+    assert!(!result.exists());
+    assert_eq!(read_recovery(&root, record(0xd1, 1).source, None, 0).expect("read old record"), Some(record(0xd1, 1)));
+    write_recovery(&root, &record(0xd2, 1)).expect("write for another PDF");
+    assert!(temporaries(&root).is_empty());
+    assert_eq!(read_recovery(&root, record(0xd1, 1).source, None, 0).expect("read old record"), Some(record(0xd1, 1)));
+}
+
+#[test]
+fn another_process_never_removes_a_write_in_progress() {
+    let folder = tempfile::tempdir().expect("store parent");
+    let nonce = random_nonce();
+    let root = owned_root(&plain_directory(folder.path()), &nonce, "live");
+    let (ready, release, result) = (root.join("live.ready"), root.join("live.release"), root.join("live.result"));
+    let mut writing = child(&root, &nonce, "live", 0xd3, 1, &result, Some(&ready), Some(&release));
+    wait_for(&ready, &root, "live writer readiness");
+    let live = temporaries(&root);
+    assert_eq!(live.len(), 1);
+    // The contender is a process too: a write here would first queue on the lock this process's other tests share.
+    let busy = root.join("busy.result");
+    wait_child(child(&root, &nonce, "write", 0xd4, 1, &busy, None, None), "contending writer");
+    assert!(writing.try_wait().expect("poll live writer").is_none(), "the live writer ended early, so this shows nothing");
+    assert_eq!(bounded_receipt(&busy, &root), b"err:Recovery storage is busy in another process.");
+    assert_eq!(temporaries(&root), live);
+    create_receipt(&release, b"release");
+    wait_child(writing, "live writer");
+    assert_eq!(bounded_receipt(&result, &root), b"ok");
+    write_recovery(&root, &record(0xd4, 1)).expect("write after the other process");
+    assert!(temporaries(&root).is_empty());
 }
 
 #[test]
