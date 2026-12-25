@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { testRunRoot } from './vitest-run-root';
 
 describe('Azure signing configuration', () => {
   it('validates settings without building or reading signing credentials', () => {
@@ -84,7 +85,7 @@ describe('Azure signing configuration', () => {
       $roundtrip = $config | ConvertFrom-Json
       $command = $roundtrip.bundle.windows.signCommand
       if($command.cmd -cne 'powershell.exe' -or ($command.args -join '|') -cne ('-NoProfile|-NonInteractive|-ExecutionPolicy|Bypass|-File|' + $helper + '|-TauriSign|-Path|%1')) { throw 'OCR-aware wrapper command changed.' }
-      $ephemeral = Join-Path (Resolve-Path target) ('ephemeral-config-' + [Guid]::NewGuid().ToString('N') + '.json')
+      $ephemeral = Join-Path (Resolve-Path '${testRunRoot()}') ('ephemeral-config-' + [Guid]::NewGuid().ToString('N') + '.json')
       [IO.File]::WriteAllText($ephemeral,'{}')
       $failed=$false
       try { $null=Invoke-TauriInstallerBuild -ConfigPath $ephemeral -DeleteConfig -BuildCommand { param($ignored) throw 'mock build failed' } } catch { $failed=$true }

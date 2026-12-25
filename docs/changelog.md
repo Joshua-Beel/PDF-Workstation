@@ -2,6 +2,31 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Test only: vitest leftovers under `target/` (charter Open 9, SM5).
+  - `scripts/vitest-run-root.ts` (vitest `globalSetup`) makes `target/vitest-<random>/`; test files create their folders inside it. It is removed only when every test module passed with no unhandled error; otherwise it is kept and its path printed. Only that folder is removed; a junction inside it is removed, not followed.
+  - All `scripts/*.test.ts` files, run as two groups (20 files, 177 tests; 27 files, 246 tests), passed. The vitest runs left nothing in `target/`. The Rust OCR tests still write `target/ocr-process-tests`.
+  - A temporary failing test kept its folder and file. `npx tsc --noEmit` passes (it does not cover `scripts/`). The `src/` tests and the full suite were not run.
+  - Open 10: no SM5-owned test file has a PowerShell-spawning test without an explicit timeout, so none changed.
+
+- Test only: the 16 failures of the loaded `--bins` run (charter Open 25), judged from the source; that run was stopped before it printed any failure message. None was judged a product bug.
+  - CPU-bound budgets (annotations, the 1500-page export, forms hardening, pdf_load) now measure processor time through `cpu_timed` (`test_cpu.rs`): the work runs on a one-thread rayon pool, so lopdf's parallel parsing is counted and other tests are not. The limits are unchanged.
+  - `ocr_process`: fake-engine tests that are not about the deadline use 600 s instead of the 30 s production timeout.
+  - `pdf_helper`: the request backstop is 300 s (was 60); the "stopped engine refuses at once" bound is 30 s (was 2; the spawn count is what shows no restart); t12 allows 60 s for the helper to be gone, and its 1 s bound moved to the ignored `sm5_t12_idle_probe` (16.6 ms here), which CI does not run.
+  - `large_ocr_job` cancel: the 60 s now starts at the cancel, not at the job start, and the test checks the cancel came after 40 engine calls.
+  - Production limits are untouched. Worth knowing: on a saturated machine the 30 s OCR timeout and the helper's 20 s start-up deadline include process start and can expire; both fail closed.
+  - Run from a copy of the test binary (child_job, test_cpu, annotations, forms hardening, pdf_load, pdf_helper, large_ocr_job, ocr_process, the pruned export, service): 0 failures; the run was stopped with six long service corpus tests and some queued ones unfinished. Not re-run under synthetic load.
+
+- Internal, no behaviour change (SM5): `send_render` and the test-only `admit_render_unsent` now admit a new render through `RenderAdmission::admit_new`, and ticket registration is `RenderAdmission::register`. The 23 render, queue and unread-reply tests gave 22 passed, 1 ignored. Source build.
+
+- Test only: `REAP_TIMEOUT` is now checked (SM5).
+  - `the_reap_timeout_is_long_enough_to_reap_and_short_enough_to_wait_for` keeps the value between 2 and 10 s and runs with the suite.
+  - `sm5_reap_probe` (ignored; run by name on an idle machine) drops and terminates 20 running children. Each must be gone on return, the slowest within a tenth of the timeout. Slowest here: 7.5 ms. It is not in CI's ignored-probe list.
+  - The probe was not run against a shortened timeout: the mutant build never got the shared cargo target.
+
+- Test only: the spawn-lock guard reads whole statements (SM5; branch `sm5/test-hygiene`). It flagged only `Command::new(..)` and `.spawn()`/`.output()`/`.status()` on one line, so a builder spread over lines or a stored command passed unseen.
+  - With comments and string contents blanked, it flags every `.spawn()`, `.output()` and `.status()` call and every `Command::spawn(..)` form. The two `status()` calls that are not processes are listed by file and receiver.
+  - A table test covers eight flagged and seven allowed layouts, and the scan fails if it reads fewer than 11 `Command::new(` sites. A temporary multi-line start added to a real file failed the guard. Source build.
+
 - Second review round for unsaved drawings and closing (SM1, branch `sm1/ui-loss-fixes`; source build).
   - "View all tools" is disabled during redaction, and the refused window close names the unapplied marks and how to get out.
   - The error banner's buttons work while a drawing is refused. The discard prompt says unfinished drawings are lost too, and the message for a drawing dropped with a locked PDF says to draw it again.

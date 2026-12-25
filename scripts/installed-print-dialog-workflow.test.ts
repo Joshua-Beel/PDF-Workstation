@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { testRunRoot } from './vitest-run-root';
 
 function runPowerShell7(source: string) {
-  const root = `target/print-dialog-test-${randomUUID()}`;
+  const root = `${testRunRoot()}/print-dialog-test-${randomUUID()}`;
   mkdirSync(root, { recursive: true });
   const path = `${root}/run.ps1`;
   writeFileSync(path, source, 'utf8');
@@ -325,7 +326,7 @@ public static class PrintSpoolWriterFixture {
   }
 }
 '@
-      $root=Join-Path (Resolve-Path 'target') ('stable-print-'+[guid]::NewGuid().ToString('N'))
+      $root=Join-Path (Resolve-Path '${testRunRoot()}') ('stable-print-'+[guid]::NewGuid().ToString('N'))
       [IO.Directory]::CreateDirectory($root)|Out-Null
       $originalMaximum=$script:PrintPins.OutputBytesMaximum
       try {

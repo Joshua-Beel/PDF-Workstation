@@ -2190,6 +2190,10 @@ impl RenderAdmission{
     fn key_of(&self,token:u64)->Option<RenderKey>{self.keys.iter().find_map(|(key,value)|(*value==token).then_some(*key))}
     fn claim(&mut self,token:u64)->Option<(RenderKey,Reply<Vec<u8>>)>{if self.spare.remove(&token).is_some(){return None}let key=self.key_of(token)?;self.take(token).map(|reply|(key,reply))}
     fn remember_cancelled(&mut self,ticket:u64){if self.cancelled.contains(&ticket){return}if self.cancelled.len()>=CANCELLED_TICKET_MEMORY{self.cancelled.pop_front();}self.cancelled.push_back(ticket);}
+    /// Ties `token` to the viewer's `ticket` (none: the token keeps no ticket).
+    fn register(&mut self,token:u64,ticket:Option<u64>){self.forget_ticket(token);if let Some(ticket)=ticket{self.tickets.insert(ticket,token);self.ticket_of.insert(token,ticket);}}
+    /// Records a render that needs its own channel message and returns its new token.
+    fn admit_new(&mut self,key:RenderKey,ticket:Option<u64>,reply:Reply<Vec<u8>>)->u64{self.next=self.next.wrapping_add(1);let token=self.next;self.keys.insert(key,token);self.replies.insert(token,reply);self.register(token,ticket);token}
     fn forget_ticket(&mut self,token:u64){if let Some(ticket)=self.ticket_of.remove(&token){if self.tickets.get(&ticket)==Some(&token){self.tickets.remove(&ticket);}}}
     fn take(&mut self,token:u64)->Option<Reply<Vec<u8>>>{self.spare.remove(&token);let key=self.keys.iter().find_map(|(key,value)|(*value==token).then_some(*key));if let Some(key)=key{self.keys.remove(&key);}self.forget_ticket(token);self.replies.remove(&token)}
     fn cancel(&mut self,ticket:u64)->bool{
@@ -2211,7 +2215,7 @@ impl RequestSender{
     fn admit_render_unsent(&self,id:u64,page:u16,width:i32,reply:Reply<Vec<u8>>)->Request{
         let mut a=self.renders.lock().expect("render admission mutex poisoned");let key=(id,page,width,a.epoch);
         assert!(!a.keys.contains_key(&key)&&a.keys.len()<self.limit,"a test render must be a new admission below the limit");
-        a.next=a.next.wrapping_add(1);let token=a.next;a.forget_ticket(token);a.keys.insert(key,token);a.replies.insert(token,reply);
+        let token=a.admit_new(key,None,reply);
         Request::AdmittedRender(id,page,width,token)
     }
     fn send_cleanup(&self,request:Request)->Result<(),SendRejected>{
@@ -2226,12 +2230,11 @@ impl RequestSender{
     fn cancel_render(&self,ticket:u64)->bool{self.renders.lock().expect("render admission mutex poisoned").cancel(ticket)}
     fn send_render(&self,id:u64,page:u16,width:i32,ticket:Option<u64>,reply:Reply<Vec<u8>>)->Result<(),SendRejected>{
         let mut a=self.renders.lock().expect("render admission mutex poisoned");let key=(id,page,width,a.epoch);
-        let register=|a:&mut RenderAdmission,token:u64|{a.forget_ticket(token);if let Some(ticket)=ticket{a.tickets.insert(ticket,token);a.ticket_of.insert(token,ticket);}};
         if let Some(t)=ticket{if let Some(at)=a.cancelled.iter().position(|c|*c==t){a.cancelled.remove(at);let _=reply.send(Err("Viewer render was cancelled because the page is no longer visible.".into()));return Ok(())}}
-        if let Some(token)=a.keys.get(&key).copied(){register(&mut a,token);if let Some(old)=a.replies.insert(token,reply){let _=old.send(Err("Viewer render was superseded by a newer request.".into()));}return Ok(())}
+        if let Some(token)=a.keys.get(&key).copied(){a.register(token,ticket);if let Some(old)=a.replies.insert(token,reply){let _=old.send(Err("Viewer render was superseded by a newer request.".into()));}return Ok(())}
         if a.keys.len()>=self.limit{let _=reply.send(Err("Viewer render queue is full. Try again.".into()));return Ok(())}
-        if let Some(token)=a.spare.iter().find_map(|(token,epoch)|(*epoch==key.3).then_some(*token)){if a.worker_gone(){return Err(SendRejected::Closed)}a.spare.remove(&token);a.keys.insert(key,token);a.replies.insert(token,reply);register(&mut a,token);return Ok(())}
-        a.next=a.next.wrapping_add(1);let token=a.next;a.keys.insert(key,token);a.replies.insert(token,reply);register(&mut a,token);
+        if let Some(token)=a.spare.iter().find_map(|(token,epoch)|(*epoch==key.3).then_some(*token)){if a.worker_gone(){return Err(SendRejected::Closed)}a.spare.remove(&token);a.keys.insert(key,token);a.replies.insert(token,reply);a.register(token,ticket);return Ok(())}
+        let token=a.admit_new(key,ticket,reply);
         if self.inner.send(Request::AdmittedRender(id,page,width,token)).is_err(){a.take(token);return Err(SendRejected::Closed)}Ok(())
     }
     fn send(&self,request:Request)->Result<(),SendRejected>{

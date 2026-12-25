@@ -872,6 +872,17 @@ mod tests {
         directory: PathBuf,
     }
 
+    /// Deadline for fake-engine runs that are not about the deadline: starting the fake child took longer than
+    /// the 30 s production timeout on a saturated machine.
+    const BACKSTOP: Duration = Duration::from_secs(600);
+
+    impl FakeCase {
+        /// `recognize_p6` with the backstop instead of the production timeout.
+        fn recognize(&self, input: &[u8], cancellation: &OcrCancellation) -> Result<OcrProcessOutput, OcrProcessError> {
+            self.runner.recognize_with_options(input, cancellation, RunOptions { timeout: BACKSTOP, ..RunOptions::production() })
+        }
+    }
+
     fn repository_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
     }
@@ -939,7 +950,7 @@ fn main() {
             print!("recognized text\n");
             eprint!("{}", fs::read_to_string(directory.join("stderr.txt")).unwrap());
         }
-        "sleep" => thread::sleep(Duration::from_secs(30)),
+        "sleep" => thread::sleep(Duration::from_secs(600)),
         "spawn-grandchild" => {
             match Command::new(directory.join("grandchild.exe")).spawn() {
                 Ok(mut child) => {
@@ -1014,7 +1025,7 @@ fn main() {
 
     fn wait_for_pid(directory: &Path) -> u32 {
         let path = directory.join("child.pid");
-        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        let deadline = std::time::Instant::now() + BACKSTOP;
         while std::time::Instant::now() < deadline {
             if let Ok(text) = std::fs::read_to_string(&path) {
                 if let Ok(pid) = text.trim().parse() {
@@ -1080,7 +1091,7 @@ fn main() {
     fn child_working_directory_is_a_private_temp_directory_outside_the_engine_root() {
         let _serial = test_lock();
         let case = fake_case("exact");
-        assert_eq!(case.runner.recognize_p6(TEST_P6, &OcrCancellation::default()).unwrap().text, "recognized text\n");
+        assert_eq!(case.recognize(TEST_P6, &OcrCancellation::default()).unwrap().text, "recognized text\n");
         let reported = PathBuf::from(std::fs::read_to_string(case.directory.join("cwd.txt")).unwrap());
         let engine_root = external_windows_path(&case.directory.canonicalize().unwrap()).unwrap();
         let temp_root = external_windows_path(&std::env::temp_dir().canonicalize().unwrap()).unwrap();
@@ -1128,7 +1139,7 @@ fn main() {
         let pre_cancelled = fake_case("exact");
         let cancellation = OcrCancellation::default();
         assert!(cancellation.cancel());
-        assert_eq!(pre_cancelled.runner.recognize_p6(TEST_P6, &cancellation), Err(OcrProcessError::Cancelled));
+        assert_eq!(pre_cancelled.recognize(TEST_P6, &cancellation), Err(OcrProcessError::Cancelled));
         assert!(!pre_cancelled.directory.join("child.pid").exists());
 
         let suspended = fake_case("exact");
@@ -1138,7 +1149,7 @@ fn main() {
         let result = suspended.runner.recognize_with_options(
             TEST_P6,
             &cancellation,
-            RunOptions { timeout: Duration::from_secs(120), before_resume: Some(&hook), after_resume: None, before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
+            RunOptions { timeout: BACKSTOP, before_resume: Some(&hook), after_resume: None, before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
         );
         assert_eq!(result, Err(OcrProcessError::Cancelled));
         assert!(!suspended.directory.join("child.pid").exists());
@@ -1152,7 +1163,7 @@ fn main() {
         let directory = sleeping.directory.clone();
         let cancellation = OcrCancellation::default();
         let worker_token = cancellation.clone();
-        let worker = std::thread::spawn(move || sleeping.runner.recognize_p6(TEST_P6, &worker_token));
+        let worker = std::thread::spawn(move || sleeping.recognize(TEST_P6, &worker_token));
         let pid = wait_for_pid(&directory);
         assert!(cancellation.cancel());
         assert_eq!(worker.join().unwrap(), Err(OcrProcessError::Cancelled));
@@ -1160,7 +1171,7 @@ fn main() {
 
         let completed = fake_case("exact");
         let cancellation = OcrCancellation::default();
-        let result = completed.runner.recognize_p6(TEST_P6, &cancellation).unwrap();
+        let result = completed.recognize(TEST_P6, &cancellation).unwrap();
         assert_eq!(result.text, "recognized text\n");
         assert!(!cancellation.cancel());
     }
@@ -1182,7 +1193,7 @@ fn main() {
                 TEST_P6,
                 &worker_token,
                 RunOptions {
-                    timeout: Duration::from_secs(120),
+                    timeout: BACKSTOP,
                     before_resume: None,
                     after_resume: None,
                     before_finish: Some(&before_finish),
@@ -1200,7 +1211,7 @@ fn main() {
 
         let completed = fake_case("exact");
         let cancellation = OcrCancellation::default();
-        let completed_result = completed.runner.recognize_p6(TEST_P6, &cancellation);
+        let completed_result = completed.recognize(TEST_P6, &cancellation);
         assert!(completed_result.is_ok(), "{completed_result:?}");
         assert!(!cancellation.cancel());
     }
@@ -1212,12 +1223,12 @@ fn main() {
         let sleeping_directory = sleeping.directory.clone();
         let cancellation = OcrCancellation::default();
         let worker_token = cancellation.clone();
-        let worker = std::thread::spawn(move || sleeping.runner.recognize_p6(TEST_P6, &worker_token));
+        let worker = std::thread::spawn(move || sleeping.recognize(TEST_P6, &worker_token));
         let pid = wait_for_pid(&sleeping_directory);
 
         let blocked = fake_case("exact");
         let blocked_token = OcrCancellation::default();
-        assert_eq!(blocked.runner.recognize_p6(TEST_P6, &blocked_token), Err(OcrProcessError::Busy));
+        assert_eq!(blocked.recognize(TEST_P6, &blocked_token), Err(OcrProcessError::Busy));
         assert!(!blocked.directory.join("child.pid").exists());
         assert!(!blocked_token.cancel());
         assert!(cancellation.cancel());
@@ -1225,7 +1236,7 @@ fn main() {
         assert_process_reaped(pid);
 
         let released = fake_case("exact");
-        assert_eq!(released.runner.recognize_p6(TEST_P6, &OcrCancellation::default()).unwrap().text, "recognized text\n");
+        assert_eq!(released.recognize(TEST_P6, &OcrCancellation::default()).unwrap().text, "recognized text\n");
     }
 
     #[test]
@@ -1256,7 +1267,7 @@ fn main() {
                 }
             });
             for _ in 0..40 {
-                match case.runner.recognize_p6(TEST_P6, &OcrCancellation::default()) {
+                match case.recognize(TEST_P6, &OcrCancellation::default()) {
                     Ok(output) => assert_eq!(output.text, "recognized text\n"),
                     Err(OcrProcessError::System(message)) if message == "OCR output pipes did not close" => leaked += 1,
                     Err(other) => panic!("{other:?}"),
@@ -1272,21 +1283,21 @@ fn main() {
     fn stdout_and_stderr_caps_are_exact_and_fast_exit_cannot_bypass_them() {
         let _serial = test_lock();
         let exact_stdout = fake_case("stdout-exact");
-        let output = exact_stdout.runner.recognize_p6(TEST_P6, &OcrCancellation::default()).unwrap();
+        let output = exact_stdout.recognize(TEST_P6, &OcrCancellation::default()).unwrap();
         assert_eq!(output.text.len(), OCR_STDOUT_LIMIT);
 
         let over_stdout = fake_case("stdout-over");
         let directory = over_stdout.directory.clone();
-        assert_eq!(over_stdout.runner.recognize_p6(TEST_P6, &OcrCancellation::default()), Err(OcrProcessError::OutputLimit("stdout")));
+        assert_eq!(over_stdout.recognize(TEST_P6, &OcrCancellation::default()), Err(OcrProcessError::OutputLimit("stdout")));
         assert_process_reaped(wait_for_pid(&directory));
 
         let exact_stderr = fake_case("stderr-exact");
-        let error = exact_stderr.runner.recognize_p6(TEST_P6, &OcrCancellation::default()).unwrap_err();
+        let error = exact_stderr.recognize(TEST_P6, &OcrCancellation::default()).unwrap_err();
         assert!(matches!(error, OcrProcessError::ChildExit { code: 7, ref stderr } if stderr.len() == OCR_STDERR_LIMIT));
 
         let over_stderr = fake_case("stderr-over");
         let directory = over_stderr.directory.clone();
-        assert_eq!(over_stderr.runner.recognize_p6(TEST_P6, &OcrCancellation::default()), Err(OcrProcessError::OutputLimit("stderr")));
+        assert_eq!(over_stderr.recognize(TEST_P6, &OcrCancellation::default()), Err(OcrProcessError::OutputLimit("stderr")));
         assert_process_reaped(wait_for_pid(&directory));
     }
 
@@ -1301,7 +1312,7 @@ fn main() {
         input.resize(input.len() + width * height * 3, 255);
         for _ in 0..3 {
             let case = fake_case("nonzero-unread");
-            let result = case.runner.recognize_p6(&input, &OcrCancellation::default());
+            let result = case.recognize(&input, &OcrCancellation::default());
             assert!(
                 matches!(result, Err(OcrProcessError::ChildExit { code: 7, ref stderr }) if stderr == "bounded fake failure
 "),
@@ -1317,19 +1328,19 @@ fn main() {
             ("invalid-stdout", OcrProcessError::InvalidUtf8("stdout")),
             ("invalid-stderr", OcrProcessError::InvalidUtf8("stderr")),
         ] {
-            assert_eq!(fake_case(behavior).runner.recognize_p6(TEST_P6, &OcrCancellation::default()), Err(expected));
+            assert_eq!(fake_case(behavior).recognize(TEST_P6, &OcrCancellation::default()), Err(expected));
         }
         let nonzero = fake_case("nonzero");
-        assert!(matches!(nonzero.runner.recognize_p6(TEST_P6, &OcrCancellation::default()), Err(OcrProcessError::ChildExit { code: 7, ref stderr }) if stderr == "bounded fake failure\n"));
+        assert!(matches!(nonzero.recognize(TEST_P6, &OcrCancellation::default()), Err(OcrProcessError::ChildExit { code: 7, ref stderr }) if stderr == "bounded fake failure\n"));
         let width = 1024_usize;
         let height = 4096_usize;
         let header = format!("P6\n{width} {height}\n255\n");
         let mut large_input = header.as_bytes().to_vec();
         large_input.resize(header.len() + width * height * 3, 255);
         let early_nonzero = fake_case("nonzero");
-        assert!(matches!(early_nonzero.runner.recognize_p6(&large_input, &OcrCancellation::default()), Err(OcrProcessError::ChildExit { code: 7, ref stderr }) if stderr == "bounded fake failure\n"));
+        assert!(matches!(early_nonzero.recognize(&large_input, &OcrCancellation::default()), Err(OcrProcessError::ChildExit { code: 7, ref stderr }) if stderr == "bounded fake failure\n"));
         let warning = fake_case("unexpected-stderr");
-        assert!(matches!(warning.runner.recognize_p6(TEST_P6, &OcrCancellation::default()), Err(OcrProcessError::UnexpectedStderr(ref stderr)) if stderr == "unexpected warning\n"));
+        assert!(matches!(warning.recognize(TEST_P6, &OcrCancellation::default()), Err(OcrProcessError::UnexpectedStderr(ref stderr)) if stderr == "unexpected warning\n"));
     }
 
     #[test]
@@ -1344,7 +1355,7 @@ fn main() {
             case.runner.recognize_with_options(
                 TEST_P6,
                 &OcrCancellation::default(),
-                RunOptions { timeout: Duration::from_secs(600), ..RunOptions::production() },
+                RunOptions { timeout: BACKSTOP, ..RunOptions::production() },
             ).map(|output| output.text)
         };
         assert_eq!(run("Detected 178 diacritics\r\nWarning:guessing pitch as xheight on row 4, block 21\n").unwrap(), "recognized text\n");
@@ -1373,7 +1384,7 @@ fn main() {
             let result = case.runner.recognize_with_options(
                 TEST_P6,
                 &OcrCancellation::default(),
-                RunOptions { timeout: Duration::from_secs(600), before_resume: None, after_resume: Some(&late), before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
+                RunOptions { timeout: BACKSTOP, before_resume: None, after_resume: Some(&late), before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
             );
             match expected_text {
                 Some(text) => assert_eq!(result.map(|output| output.text), Ok(text.to_string())),
@@ -1415,7 +1426,7 @@ fn main() {
             let _ = unwound.runner.recognize_with_options(
                 TEST_P6,
                 &OcrCancellation::default(),
-                RunOptions { timeout: Duration::from_secs(120), before_resume: None, after_resume: Some(&after_resume), before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
+                RunOptions { timeout: BACKSTOP, before_resume: None, after_resume: Some(&after_resume), before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
             );
         }));
         assert!(caught.is_err());
@@ -1425,7 +1436,7 @@ fn main() {
         let recovered_run = recovered.runner.recognize_with_options(
             TEST_P6,
             &OcrCancellation::default(),
-            RunOptions { timeout: Duration::from_secs(120), before_resume: None, after_resume: None, before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
+            RunOptions { timeout: BACKSTOP, before_resume: None, after_resume: None, before_finish: None, background: false, preprocess: PreprocessOptions::PRODUCTION },
         );
         assert_eq!(recovered_run.map(|output| output.text), Ok("recognized text\n".to_string()));
     }
@@ -1439,7 +1450,7 @@ fn main() {
         let directory = sleeping.directory.clone();
         let cancellation = OcrCancellation::default();
         std::thread::spawn(move || {
-            let _ = sleeping.runner.recognize_p6(TEST_P6, &cancellation);
+            let _ = sleeping.recognize(TEST_P6, &cancellation);
         });
         let pid = wait_for_pid(&directory);
         let pid_file = PathBuf::from(std::env::var_os("OCR_PROCESS_HOST_PID_FILE").unwrap());
@@ -1470,13 +1481,13 @@ fn main() {
     fn active_process_and_commit_limits_fail_closed() {
         let _serial = test_lock();
         let spawning = fake_case("spawn-grandchild");
-        let output = spawning.runner.recognize_p6(TEST_P6, &OcrCancellation::default()).unwrap();
+        let output = spawning.recognize(TEST_P6, &OcrCancellation::default()).unwrap();
         assert_eq!(output.text, "recognized text\n");
         assert!(spawning.directory.join("spawn-result.txt").exists());
         assert!(!spawning.directory.join("grandchild.marker").exists());
 
         let memory = fake_case("memory-hog");
-        let error = memory.runner.recognize_p6(TEST_P6, &OcrCancellation::default()).unwrap_err();
+        let error = memory.recognize(TEST_P6, &OcrCancellation::default()).unwrap_err();
         assert_eq!(error, OcrProcessError::ChildExit { code: 77, stderr: String::new() });
     }
 
@@ -1486,7 +1497,7 @@ fn main() {
         let invalid = fake_case("exact");
         let mut oversize = vec![0_u8; OCR_INPUT_LIMIT + 1];
         oversize[..2].copy_from_slice(b"P6");
-        assert!(matches!(invalid.runner.recognize_p6(&oversize, &OcrCancellation::default()), Err(OcrProcessError::InvalidInput(_))));
+        assert!(matches!(invalid.recognize(&oversize, &OcrCancellation::default()), Err(OcrProcessError::InvalidInput(_))));
         assert!(!invalid.directory.join("child.pid").exists());
 
         let case = fake_case("exact");

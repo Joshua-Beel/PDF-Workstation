@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { testRunRoot } from './vitest-run-root';
 
 const workflow = readFileSync('.github/workflows/default-rehearsal-verification.yml', 'utf8').replace(/\r\n?/g, '\n');
 const expanded = readFileSync('scripts/verify-default-expanded-page-tools.ps1', 'utf8').replace(/\r\n?/g, '\n');
@@ -11,7 +12,7 @@ const extraction = readFileSync('scripts/verify-default-artifact.ps1', 'utf8').r
 const cwd = process.cwd().replaceAll("'", "''");
 
 function runPowerShell(source: string, timeout = 60_000) {
-  const root = `target/default-rehearsal-test-${randomUUID()}`; mkdirSync(root, { recursive: true });
+  const root = `${testRunRoot()}/default-rehearsal-test-${randomUUID()}`; mkdirSync(root, { recursive: true });
   const path = `${root}/run.ps1`; writeFileSync(path, source, 'utf8');
   try { return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout }); }
   finally { rmSync(root, { recursive: true, force: true }); }
@@ -144,7 +145,7 @@ describe('pre-tag default rehearsal workflow', () => {
       Import-TestFunctions ./scripts/verify-signed-ocr-upgrade.ps1 @('Assert-ExactProperties','Assert-ReceiptValue','Assert-FileReceipt')
       Import-TestFunctions ./scripts/verify-default-draft.ps1 @('ConvertTo-ExactUInt64')
       ${receiptFixture}
-      $root=Join-Path (Get-Location) ('target/rehearsal-read-'+[guid]::NewGuid());$proof=Join-Path $root 'proof';$artifact=Join-Path $root 'artifact';[IO.Directory]::CreateDirectory($proof)|Out-Null;[IO.Directory]::CreateDirectory($artifact)|Out-Null
+      $root=Join-Path (Get-Location) ('${testRunRoot()}/rehearsal-read-'+[guid]::NewGuid());$proof=Join-Path $root 'proof';$artifact=Join-Path $root 'artifact';[IO.Directory]::CreateDirectory($proof)|Out-Null;[IO.Directory]::CreateDirectory($artifact)|Out-Null
       try{
         $installer=Join-Path $artifact $InstallerName;[IO.File]::WriteAllBytes($installer,[byte[]](1..64));$InstallerBytes='64';$InstallerSha256=Get-ExactSha256 $installer;$receipt.assets[0].bytes=[uint64]64;$receipt.assets[0].sha256=$InstallerSha256
         [IO.File]::WriteAllText((Join-Path $artifact 'artifact-verification.json'),'{}')
@@ -178,7 +179,7 @@ describe('pre-tag default rehearsal workflow', () => {
       $ArtifactName='signed-ocr-installer-'+('3'*40);Reject {Assert-ArtifactIdentityInputs} 'unbound artifact name';$ArtifactName='signed-ocr-installer-'+$TargetSourceRevision
       $ArtifactDigest='sha256:'+('A'*64);Reject {Assert-ArtifactIdentityInputs} 'uppercase digest';$ArtifactDigest='sha256:'+('a'*64)
       $InstallerName='PDF Workstation_0.3.0_x64-setup.exe';Reject {Assert-ArtifactIdentityInputs} 'other version installer';$InstallerName='PDF Workstation_0.3.1_x64-setup.exe'
-      $root=Join-Path (Get-Location) ('target/rehearsal-export-'+[guid]::NewGuid());[IO.Directory]::CreateDirectory($root)|Out-Null
+      $root=Join-Path (Get-Location) ('${testRunRoot()}/rehearsal-export-'+[guid]::NewGuid());[IO.Directory]::CreateDirectory($root)|Out-Null
       try{
         $installer=Join-Path $root $InstallerName;[IO.File]::WriteAllBytes($installer,[byte[]](1..32));$sha=Get-ExactSha256 $installer
         $record=[ordered]@{schemaVersion=1;mode='azure-signed-artifact-only-ocr';sourceRevision=$TargetSourceRevision;installer=[ordered]@{fileName=$InstallerName;bytes=32;sha256=$sha};signatures=[ordered]@{expectedPublisher=$ExpectedPublisher};verification=[ordered]@{updaterArtifacts=@()}}

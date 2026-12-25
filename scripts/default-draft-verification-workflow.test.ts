@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { testRunRoot } from './vitest-run-root';
 
 const workflow = readFileSync('.github/workflows/default-draft-verification.yml', 'utf8');
 const verifier = readFileSync('scripts/verify-default-draft.ps1', 'utf8');
@@ -11,7 +12,7 @@ const wrongVersion = '0.0.0';
 if (!/^\d+\.\d+\.\d+$/.test(currentVersion) || currentVersion === wrongVersion) throw new Error('package.json version is not a usable release version.');
 
 function runPowerShell(source: string) {
-  const root = `target/default-draft-test-${randomUUID()}`;
+  const root = `${testRunRoot()}/default-draft-test-${randomUUID()}`;
   mkdirSync(root, { recursive: true });
   const script = `${root}/run.ps1`;
   writeFileSync(script, source, 'utf8');

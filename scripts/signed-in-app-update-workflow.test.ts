@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { testRunRoot } from './vitest-run-root';
 
 function runPwshFile(source: string, env: NodeJS.ProcessEnv = process.env) {
-  const root = `target/in-app-update-test-${randomUUID()}`;
+  const root = `${testRunRoot()}/in-app-update-test-${randomUUID()}`;
   mkdirSync(root, { recursive: true });
   const path = `${root}/run.ps1`;
   writeFileSync(path, source, 'utf8');
@@ -139,7 +140,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
   }
 }
 '@
-        $root=Join-Path (Resolve-Path target) ('in-app-api-'+[Guid]::NewGuid().ToString('N'))
+        $root=Join-Path (Resolve-Path '${testRunRoot()}') ('in-app-api-'+[Guid]::NewGuid().ToString('N'))
         [IO.Directory]::CreateDirectory($root)|Out-Null
         try{
           $token=Read-ApiTokenFromEnvironment -Name 'IN_APP_UPDATE_API_TOKEN'
@@ -287,7 +288,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
         if($message-cne'The native update confirmation did not match before its deadline: defaultButton(actual=6).'){throw ('A Yes-default box was not refused: '+$message)}
       `,
     );
-    const root = `target/in-app-update-test-${randomUUID()}`;
+    const root = `${testRunRoot()}/in-app-update-test-${randomUUID()}`;
     mkdirSync(root, { recursive: true });
     try {
       writeFileSync(`${root}/expected.txt`, expected, 'utf8');
@@ -409,7 +410,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
     expect(script).not.toContain('$driverCapture.Start(); $driver');
     const startFailure = verifierHarness(['Start-WebDriverSession', 'Stop-WebDriverSession', 'Assert-WebDriverSessionStopped'], String.raw`
       $script:UpdatePins=[ordered]@{PortHandoffTimeoutMilliseconds=5000}
-      $profileDir=Join-Path (Resolve-Path target) ('in-app-start-failure-'+[Guid]::NewGuid().ToString('N'))
+      $profileDir=Join-Path (Resolve-Path '${testRunRoot()}') ('in-app-start-failure-'+[Guid]::NewGuid().ToString('N'))
       try{
         $message='';try{$null=Start-WebDriverSession -ApplicationPath 'C:\absent\pdf-workstation.exe' -TauriDriverPath (Join-Path $profileDir 'missing-tauri-driver.exe') -EdgeDriverPath 'C:\absent\msedgedriver.exe' -ExpectedEdgeDriverVersion '1.2.3.4' -ProfileRoot $profileDir}catch{$message=$_.Exception.Message}
         if(-not$message.Contains('start process')){throw ('The driver start failure was replaced by a cleanup error: '+$message)}
@@ -484,7 +485,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
   });
 
   it('keeps exact receipts and trusted timestamped signatures in hosted publisher evidence', () => {
-    const fixture = `target/in-app-hosted-publisher-${process.pid}-${Date.now()}.exe`;
+    const fixture = `${testRunRoot()}/in-app-hosted-publisher-${process.pid}-${Date.now()}.exe`;
     const source = verifierHarness(
       ['Assert-NoReparseAncestors', 'Get-WindowsSignatureFacts', 'Assert-TrustedWindowsSignature', 'Assert-HostedPublisherUiEvidence'],
       String.raw`
@@ -583,7 +584,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
       }
       if(('{"x":"'+'${jwt}'.ToUpperInvariant()+'"}') -match $pattern){throw 'The JWT prefix match is not case-sensitive.'}
     `;
-    const root = `target/in-app-update-test-${randomUUID()}`;
+    const root = `${testRunRoot()}/in-app-update-test-${randomUUID()}`;
     mkdirSync(root, { recursive: true });
     try {
       writeFileSync(`${root}/pattern.txt`, pattern, 'utf8');
@@ -653,7 +654,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
         }
         $text=Get-TextReceipt -Value 'é'
         if($text.bytes-ne2-or$text.sha256-cnotmatch'^[A-F0-9]{64}$'){throw 'UTF-8 text receipt failed.'}
-        $root=[IO.Path]::GetFullPath('target/mock-installed')
+        $root=[IO.Path]::GetFullPath('${testRunRoot()}/mock-installed')
         $receipt=[pscustomobject]@{bytes=[uint64]10;sha256=('A'*64)}
         $facts=[pscustomobject]@{displayName='PDF Workstation';displayVersion='1.2.3';installLocation=('"'+$root+'"');appBytes=[uint64]10;appSha256=('A'*64);fileVersion='1.2.3';productVersion='1.2.3';signatureStatus='Valid';publisher='Joshua Beel';hasTimestamp=$true}
         Assert-InstallFacts -Facts $facts -Version '1.2.3' -InstallRoot $root -ApplicationReceipt $receipt -Publisher 'Joshua Beel' -SignatureStatus 'Valid'

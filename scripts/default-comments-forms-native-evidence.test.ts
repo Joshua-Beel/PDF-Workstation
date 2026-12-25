@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { testRunRoot } from './vitest-run-root';
 
 const scriptPath = 'scripts/default-comments-forms-native-evidence.ps1';
 
@@ -47,7 +48,7 @@ describe('comments and forms native evidence', () => {
   });
 
   it('rejects a non-exact fake Cargo footer and accepts the exact six-test sequence', () => {
-    const root = join(process.cwd(), 'target', `pdf-workstation-native-evidence-${randomUUID()}`);
+    const root = join(process.cwd(), testRunRoot(), `pdf-workstation-native-evidence-${randomUUID()}`);
     const project = join(root, 'project'); const output = join(root, 'receipt.json');
     mkdirSync(join(project, 'src-tauri', 'src'), { recursive: true });
     mkdirSync(join(project, 'src-tauri', 'resources', 'pdfium', 'bin'), { recursive: true });

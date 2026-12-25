@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { testRunRoot } from './vitest-run-root';
 
 const defaultWorkflows = [
   '.github/workflows/default-draft-verification.yml',
@@ -81,7 +82,7 @@ describe('installed-app verifier reachability', () => {
   }, 150_000);
 
   it('reproduces why GetNewClosure() breaks under the hosted runner invocation while a plain callback works', () => {
-    const root = join('target', `closure-scope-${randomUUID()}`);
+    const root = join(testRunRoot(), `closure-scope-${randomUUID()}`);
     mkdirSync(root, { recursive: true });
     try {
       writeFileSync(join(root, 'helper.ps1'), [

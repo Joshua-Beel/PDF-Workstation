@@ -1558,13 +1558,11 @@ mod tests {
         let count = Document::load_mem(&source).unwrap().get_pages().len();
         let mut session = EditSession::new(source, count);
         session.apply(PageEdit::Rotate { pages: vec![0], clockwise: true }).unwrap();
-        let started = std::time::Instant::now();
-        let output = session.export(None).unwrap();
-        let elapsed = started.elapsed();
+        let (output, elapsed) = crate::test_cpu::cpu_timed(|| session.export(None).unwrap());
         eprintln!("SM2-PRUNE 1500-page rotate export: {elapsed:?}, {} bytes", output.len());
         assert_eq!(Document::load_mem(&output).unwrap().get_pages().len(), count);
-        // Measured about 130 ms in a debug build; 5 s leaves room for a loaded machine while still
-        // catching a regression to a much slower walk.
+        // Measured about 130 ms in a debug build; 5 s of processor time leaves room for a slower machine while
+        // still catching a regression to a much slower walk.
         assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
     }
 
