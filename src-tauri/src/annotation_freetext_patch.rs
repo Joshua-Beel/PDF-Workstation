@@ -283,7 +283,7 @@ fn restyle_with(document: &mut Document, id: ObjectId, style: &FreeTextStyle, no
     if foreign.rich_text && style.text_colour.as_ref().is_some_and(|colour| *colour != current) { return Err("This text box has rich text (/RC), so only its fill colour can change; its text colour stays as it is.".into()); }
     if let Some(fill) = &style.fill { freetext.fill = fill.clone(); }
     if let Some(colour) = &style.text_colour { freetext.text_colour = colour.clone(); }
-    let metrics = metrics.ok_or("Text boxes can't be redrawn yet: the font metrics are not included.")?;
+    let metrics = metrics.ok_or("This text box's font can't be redrawn.")?;
     let appearance = freetext_appearance_with(&freetext, metrics).map_err(|error| format!("{error} Nothing was changed."))?;
     let da = match &style.text_colour { Some(colour) if *colour != current => Some(default_appearance_string(&DefaultAppearance { font: freetext.font, size: freetext.size, colour: colour.clone() })?), _ => None };
     let mut after = before.clone();
@@ -309,7 +309,7 @@ fn retext_with(document: &mut Document, id: ObjectId, text: &str, now: &str, met
         let da = DefaultAppearance { font: freetext.font, size: freetext.size, colour: freetext.text_colour.clone() };
         Some(write_rich_text(text, &da, freetext.align).map_err(|refusal| format!("This text can't be written as this box's rich text ({}). Nothing was changed.", refusal.label()))?)
     } else { None };
-    let metrics = metrics.ok_or("Text boxes can't be redrawn yet: the font metrics are not included.")?;
+    let metrics = metrics.ok_or("This text box's font can't be redrawn.")?;
     let appearance = freetext_appearance_with(&freetext, metrics).map_err(|error| format!("{error} Nothing was changed."))?;
     let mut after = before.clone();
     after.set("Contents", Object::String(contents, StringFormat::Literal));
@@ -319,7 +319,7 @@ fn retext_with(document: &mut Document, id: ObjectId, text: &str, now: &str, met
     Ok(appearance.overflow)
 }
 
-/// The compiled-in metrics for the box's font, when the strict read gives one (none until SM6 clears the tables).
+/// The compiled-in metrics for the box's font, when the strict read gives one.
 fn metrics_for(document: &Document, id: ObjectId) -> Option<&'static FontMetrics> {
     let annotation = annotation(document, id).ok()?;
     standard_metrics(read_foreign_freetext(document, &annotation).ok()?.edit.ok()?.font.font)
@@ -563,6 +563,20 @@ pub(crate) mod tests {
         assert!(content.contains("1.000000 0.000000 0.000000 rg\n") && content.contains("<48656C6C6F20776F726C64> Tj"), "{content}");
     }
 
+    /// `/DA` with no colour operator over a fill: the text must not take the fill's colour. `/DA` stays as it is.
+    #[test]
+    fn a_box_with_a_fill_and_no_text_colour_is_redrawn_with_black_text() {
+        for retexted in [false, true] {
+            let (mut document, id, _) = foreign_freetext(|freetext, _| freetext.set("DA", Object::string_literal("/Helv 12 Tf")));
+            let before = get(&document, id);
+            if retexted { retext_foreign_freetext(&mut document, id, "New text", NOW).unwrap(); }
+            else { restyle_foreign_freetext(&mut document, id, &FreeTextStyle { fill: Some(vec![1.0, 1.0, 0.0]), ..FreeTextStyle::default() }, NOW).unwrap(); }
+            let content = new_content(&document, id);
+            assert!(content.contains(" rg\n") && content.contains("/F1 12.000000 Tf\n0 g\n"), "{content}");
+            same(&before, &get(&document, id), b"DA");
+        }
+    }
+
     #[test]
     fn a_fill_only_edit_keeps_da_byte_identical_and_an_empty_fill_removes_c() {
         let (mut document, id, _) = foreign_freetext(|_, _| {});
@@ -644,9 +658,25 @@ pub(crate) mod tests {
             assert!(retext(&mut document, id, "New", now).is_err(), "{now:?}");
             assert!(move_foreign_freetext(&mut document, id, 1.0, 1.0, now).is_err(), "{now:?}");
         }
-        assert!(restyle_foreign_freetext(&mut document, id, &red_text(), NOW).unwrap_err().contains("metrics"), "no tables until SM6");
-        assert!(retext_foreign_freetext(&mut document, id, "New", NOW).unwrap_err().contains("metrics"));
+        assert!(restyle_with(&mut document, id, &red_text(), NOW, None).unwrap_err().contains("font can't be redrawn"));
+        assert!(retext_with(&mut document, id, "New", NOW, None).unwrap_err().contains("font can't be redrawn"));
         assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (before, objects));
+    }
+
+    /// J3 with the compiled-in metrics: an overflowing edit is kept and reported; `/Rect`, `/DA` and the text stay as
+    /// asked, and a shorter text clears the report.
+    #[test]
+    fn an_overflowing_edit_is_kept_and_reported_without_resizing_or_shrinking() {
+        let (mut document, id, _) = foreign_freetext(|_, _| {});
+        let before = get(&document, id);
+        let long = "Net mineral acres ".repeat(30);
+        assert!(retext_foreign_freetext(&mut document, id, &long, NOW).unwrap(), "30 repeats do not fit 200 by 60 points");
+        let after = get(&document, id);
+        assert_eq!(after.get(b"Contents").unwrap().as_str().unwrap(), long.as_bytes());
+        for key in [b"Rect".as_slice(), b"DA"] { same(&before, &after, key); }
+        assert!(new_content(&document, id).contains("/F1 10.000000 Tf"));
+        assert!(restyle_foreign_freetext(&mut document, id, &red_text(), NOW).unwrap(), "a colour change on a full box still reports it");
+        assert!(!retext_foreign_freetext(&mut document, id, "Short", NOW).unwrap());
     }
 
     #[test]
@@ -718,3 +748,7 @@ pub(crate) mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "annotation_freetext_fixture_tests.rs"]
+mod fixture_tests;
