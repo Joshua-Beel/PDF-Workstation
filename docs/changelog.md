@@ -2,6 +2,19 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Starred files survive the 50-file limit, and an unsaved history clear says so (SM1; branch `sm1/decided-ux`; source build; interface only).
+  - **Limit:** older code kept the newest 50, starred or not. Now only files without a star make room. When stars fill the list, the newest other file is still listed, so the list can then exceed 50.
+  - **Failed save:** if clearing cannot be saved, the message says the removed files will be listed again, not that the change lasts for this session.
+  - **Checks:** automated tests only, not tried in the running app.
+  - **Test fix:** the reading-tools script test still expected the text layer rule from before the text box tool, and failed after the merge.
+
+- Select tool at start, a Planned group, and a safer Clear file history (SM1; branch `sm1/decided-ux`; source build; interface only).
+  - **Start tool:** the app now starts with Select. All preferences are saved together, so a stored Hand from before this change was usually just the old default; it is ignored once and every other preference is kept. A Hand chosen from now on is remembered.
+  - **Planned:** tools that are not built are plain text under a Planned heading on the All tools page and in the side panel, not buttons. OCR in a build without it is not listed as planned.
+  - **Clear file history:** asks first, removes only files without a star, and is disabled when there are none.
+  - **Move to page:** no change. The number already was where the first selected page lands; a test now checks every position.
+  - **Tried in the debug build:** an old stored Hand starts as Select, a Hand chosen afterwards survives a restart, the Planned lists, and the Clear file history question by Escape, Cancel and confirm. No screen reader was used; the accessibility tree was read. **Not tried:** an installed build. The installed persistence check (`scripts/installed-persistence.ps1`) now unstars the sample, cancels the question once and then confirms it; it has not been run whole against any build (only its answer-the-question step, in the debug build) and no longer fits 0.3.1.
+
 - PDF helper reaping, after one failure of test `t14` ("the helper was kept") under very heavy load (SM3; branch `sm3/helper-reap`; source build).
   - `discard` records why ending the job and waiting for the helper failed (`last_reap_error` in the supervisor's counters). It dropped the error.
   - `t14` opens a handle to the helper while it is alive and asserts on that handle. It reopened the process by id, which Windows may have given to another process. The assertion is as strict as before.

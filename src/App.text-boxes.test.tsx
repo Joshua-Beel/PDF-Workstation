@@ -228,6 +228,18 @@ it('asks before typed text is discarded', async () => {
   act(() => ui.unmount());
 });
 
+it('counts the typed-text question as a dialog of the app, so focus returns to where it was opened', async () => {
+  const ui = await open();
+  await type(ui, 'Note');
+  const opener = { isConnected: true, focus: vi.fn(), closest: () => null, matches: () => false };
+  act(() => ui.root.find(node => node.type === 'div' && !!node.props.onFocusCapture).props.onFocusCapture({ target: opener }));
+  await press(ui, 'Discard');
+  expect(opener.focus).not.toHaveBeenCalled();
+  await press(ui, 'Cancel');
+  expect(opener.focus).toHaveBeenCalledOnce();
+  act(() => ui.unmount());
+});
+
 it('keeps a refused text on screen with the reason, tries again, and offers to discard it on closing', async () => {
   const reason = 'This text box can\u2019t hold characters outside Western European text yet.';
   vi.mocked(createTextBox).mockRejectedValueOnce(reason).mockRejectedValueOnce(reason);

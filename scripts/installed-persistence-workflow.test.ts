@@ -21,9 +21,15 @@ describe('installed persistence WebDriver proof', () => {
     const result = runPowerShell(check);
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(source).not.toMatch(/localStorage|sessionStorage|__TAURI__|invoke\s*\(/i);
-    for (const control of ['Explore a sample PDF', 'Zoom in', 'Fit page', 'Select text on page', 'Collapse all tools', 'Pages', 'Toggle theme', 'Star welcome.pdf', 'Clear file history']) {
+    for (const control of ['Explore a sample PDF', 'Zoom in', 'Fit page', 'Select text on page', 'Collapse all tools', 'Pages', 'Toggle theme', 'Star welcome.pdf', 'Unstar welcome.pdf', 'Clear file history', 'Clear history', 'Cancel']) {
       expect(source).toContain(control);
     }
+    const dialog = readFileSync('src/App.tsx', 'utf8');
+    for (const wording of ['title="Clear file history?"', 'confirmLabel="Clear history"']) expect(dialog).toContain(wording);
+    const flow = source.slice(source.indexOf('function Invoke-PersistenceUiFlow'), source.indexOf('function Invoke-RealPersistenceLaunch'));
+    expect(flow.indexOf("-Stage 'unstar-write'")).toBeGreaterThan(-1);
+    expect(flow.indexOf("-Stage 'unstar-write'")).toBeLessThan(flow.indexOf("foreach ($answer in @('Cancel','Clear history'))"));
+    expect(flow.indexOf("foreach ($answer in @('Cancel','Clear history'))")).toBeLessThan(flow.indexOf("-Stage 'clear-history-observe'"));
   });
 
   it('keeps every formerly split script as one exact runtime value with valid JavaScript syntax', () => {
