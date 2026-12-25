@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Dropping a PDF on the window is refused while redaction marks are unapplied or any dialog, including Organizer's, is open (SM1; source build).
 - Closing Bookmarks or Page labels before an edit finishes no longer leaves the tab unmarked as unsaved (SM1; source build).
 - Shortcuts such as Ctrl+W and Ctrl+Z no longer act on the document behind Fill forms or any other open dialog (SM1; source build).
 - Pen: a drawing finished while the previous one is still saving is queued and saved after it; a failed save keeps the strokes on screen to retry or undo (SM1; source build).

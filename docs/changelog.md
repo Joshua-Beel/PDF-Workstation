@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A dropped file no longer discards work in progress (SM1, branch `sm1/ui-loss-fixes`; source build). Opening a dropped PDF switched tabs, which threw away unapplied redaction marks and open Organizer dialogs.
+  - The drop now gets the existing "Finish the current operation or dialog" message while any redaction mark is unapplied. Redaction mode with no marks still accepts a drop.
+  - Open dialogs, Organizer's included, are covered by the on-screen dialog check added for the shortcut guard.
+  - Two new tests in `App.drop.test.tsx`: the redaction one fails without this change, the Organizer one fails without the dialog check. Drop, redaction and open tests: 17/17. Not exercised in the running app.
+
 - A bookmark or page-label edit marks the tab unsaved even when its panel closes first (SM1, branch `sm1/ui-loss-fixes`; source build). Before, the reply was ignored once the panel had unmounted, so the tab showed no unsaved changes and could be closed without a prompt.
   - Both panels now report the result to the app before checking whether they are still mounted.
   - The app ignores such a reply if the document has a newer page revision by then.

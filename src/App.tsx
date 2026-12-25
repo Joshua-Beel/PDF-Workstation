@@ -181,11 +181,12 @@ export default function App() {
     }).catch(() => { if (!disposed) setOcr(unavailableOcr('OCR is unavailable in this build.')); });
     return () => { disposed = true; };
   }, []);
-  const latest = useRef({ documents, busy, active, dialogOpen: false, recoveryLocked: false });
+  const latest = useRef({ documents, busy, active, dialogOpen: false, recoveryLocked: false, unsavedMarks: false });
   latest.current = {
     documents, busy, active,
     dialogOpen: modalOpen,
     recoveryLocked: recoveryLocked.size > 0,
+    unsavedMarks: !!redactionDraft?.rectangles.length,
   };
   useEffect(() => {
     if (!native) return;
@@ -471,7 +472,7 @@ export default function App() {
     void window.onDragDropEvent(event => {
       if (disposed || event.payload.type !== 'drop') return;
       const paths = event.payload.paths;
-      if (dropOpening.current || passwordBlocking.current || latest.current.busy || closingDocument.current !== null || latest.current.dialogOpen || dialogOnScreen()) {
+      if (dropOpening.current || passwordBlocking.current || latest.current.busy || closingDocument.current !== null || latest.current.dialogOpen || latest.current.unsavedMarks || dialogOnScreen()) {
         setNotice('Finish the current operation or dialog before opening a dropped PDF.');
         return;
       }
