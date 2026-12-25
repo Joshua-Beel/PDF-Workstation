@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Split and Extract work after every page label is removed (SM1, branch `sm1/ui-loss-fixes`; source build). Both failed with "The page-label ranges do not cover every source page."
+  - `output_ranges` in `page_label_edit.rs` now writes no labels for a subset or split when none are left, so the output pages are numbered 1, 2, 3.
+  - A new test in `page_label_edit_service_tests.rs` fails without the fix. `cargo test --bins page_label` with a private target folder: 36/36. Not exercised in the running app.
+
 - A dropped file no longer discards work in progress (SM1, branch `sm1/ui-loss-fixes`; source build). Opening a dropped PDF switched tabs, which threw away unapplied redaction marks and open Organizer dialogs.
   - The drop now gets the existing "Finish the current operation or dialog" message while any redaction mark is unapplied. Redaction mode with no marks still accepts a drop.
   - Open dialogs, Organizer's included, are covered by the on-screen dialog check added for the shortcut guard.

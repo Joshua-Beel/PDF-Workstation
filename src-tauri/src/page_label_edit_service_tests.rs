@@ -310,3 +310,19 @@ fn discarding_the_overlay_edits_lifts_the_refusal() {
     let outcome = direct(&service, |reply| Request::PreflightRasterRedaction(info.id, info.revision, 0, rect(), reply));
     assert!(outcome.is_ok(), "{outcome:?}");
 }
+
+#[test]
+fn selected_pages_and_split_still_save_after_every_page_label_is_removed() {
+    let service = service(); let folder = tempfile::tempdir().unwrap();
+    let info = open_bytes(&service, folder.path(), "labels.pdf", FIXTURE);
+    let mut current = view(&service, &info);
+    while let Some(start_page) = current.view.ranges.last().map(|range| range.start_page) {
+        current = edit(&service, &info, current.view.version, LabelOp::Delete { start_page }).unwrap();
+    }
+    assert!(current.view.changed);
+    let extracted = folder.path().join("extracted.pdf");
+    save(&service, &info, Some(vec![2, 3, 12]), extracted.clone()).unwrap();
+    assert_eq!(lopdf_labels(&extracted), strs(&["1", "2", "3"]));
+    let split = direct(&service, |reply| Request::Split(info.id, info.revision, 7, folder.path().join("parts"), reply)).unwrap();
+    assert_eq!(split.files.len(), 2);
+}
