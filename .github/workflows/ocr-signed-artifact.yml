@@ -55,7 +55,9 @@ jobs:
           node-version: '22'
           package-manager-cache: false
 
-      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch head on 2026-10-06
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # action code from 2026-10-06; installs the pinned toolchain below, not stable
+        with:
+          toolchain: 1.100.1
 
       - run: npm ci
       - run: npm run fixtures

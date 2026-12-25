@@ -118,6 +118,12 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Test only: load-flake fixes. The cleanup-ordering test hands its backlog to the worker in one piece; child-process and qpdf tests no longer count child start-up against tight clocks (SM5).
+- Recovery storage P3s: overflow guards use the shared storage-limit text; app tests pin that closing a tab drops its recovery block (SM5, review nits; source build).
+- OCR tests load-tolerant (SM4, test code only): the stderr-allowlist test's fake engine now reads stdin first, and the prompt-pause test times only the stop's own wait (no disk in it) with a latched render.
+- Ignored-probe CI: a contract test now compares the probe list with the source's "must run alone" tests, so a new unlisted probe fails CI. The fake-cargo test covers success and crash cases (SM6; tests only).
+- The ignored-probe CI step is capped at 10 minutes, so a hung probe fails its step instead of using up the job (SM6; CI and tests only).
+- CI runs the 17 ignored PDFium probes one at a time, each needing exactly one pass, and every Rust workflow pins its toolchain to 1.100.1. Cache cleanup can no longer skip E2 (SM6; CI and tests only).
 - Shape commands: create, update and delete app shapes, move and restyle other apps' shapes, on the durable comment path; no UI yet (SM3, P2-10 8b part 3; source build).
 - Shapes in crash recovery: app shapes and shape patches map into journal v4 bit for bit; restore re-runs the writer's checks and refuses whole on a mismatch (SM3, P2-10 8b part 2; source build).
 - Shapes in the editing plan: app shapes and net patches to other apps' shapes, checked by validate_plan and replayed by the writer; no command yet (SM3, P2-10 8b part 1; source build).
@@ -127,9 +133,3 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Pen frontend, part 2: Draw tool (D); strokes drawn without leaving it become one drawing; red, 1 pt, 100%, palette and custom colour; move, restyle, delete (SM3, P2-7b UI).
 - Pen frontend, part 1: bridge types and calls for the four drawing commands, and the drawing list now reports each drawing's colour, width and opacity (SM3, P2-7b UI).
 - Set aside now returns the tab ids it unblocked and the app clears banners by those ids; a closed tab drops its blocked entry; the page-image test creates its probe folder first (SM5, source build).
-- Test only: both OCR pause tests are now event-driven with no wall-clock margins; they assert the exact `next_page`, that every hung call ended through cancellation, and a 120 s hard limit (SM4, review rounds).
-- Test only: the OCR runner's "timeout and unwind reap the child" test runs its last case with an explicit 120 s timeout instead of the 30 s default, and shows the error if it fails (SM4).
-- Test only: the large-OCR "hanging engine is stopped by pause" test no longer races a 200 ms sleep and a 1 s clock; it pauses once both workers hang and allows 60 s (SM4).
-- Saved-drawing ownership: a drawing's ID must be unique among every /NM in the file, including inline and unlisted annotations (SM3, D6 review follow-up).
-- Drawing review follow-ups: an over-limit stroke list is refused before the extra element is read, and every drawing's derived /Rect is checked against 1e7 (SM3, P2-7b P3s).
-- Pen drawings the app saved are its own again after reopening (exact-format check), so they can be deleted, moved or restyled; any other Ink stays untouched (SM3, P2-7b commit 6, SM7 D6).

@@ -194,8 +194,11 @@ pub(crate) static LIVE_PAGES: std::sync::atomic::AtomicUsize = std::sync::atomic
 #[cfg(test)]
 pub(crate) static MAX_LIVE_PAGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// When the last stop finished waiting for workers (before the checkpoint's
-/// disk flushes, whose time depends on the disk, not on this code).
+/// When the last stop began and finished waiting for workers. The wait touches
+/// no disk; what comes before it (the pages still queued for the writer) and
+/// after it (the checkpoint's flushes) depends on the disk, not on this code.
+#[cfg(test)]
+pub(crate) static STOP_WAIT_STARTED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 #[cfg(test)]
 pub(crate) static WORKERS_RELEASED_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -420,6 +423,8 @@ pub(crate) fn run_job(
     }
     signal.notify_all();
     if stop_reason.is_some() { control.cancellation().cancel(); }
+    #[cfg(test)]
+    { *STOP_WAIT_STARTED_AT.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now()); }
     {
         let deadline = Instant::now() + STOP_WAIT;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -640,13 +645,16 @@ pub(crate) mod tests {
         stop_document_at: Option<u32>,
         panic_at: Option<u32>,
         hang_at: Option<u32>,
-        hang_for: Duration,
         hang_entered: std::sync::atomic::AtomicBool,
-        hang_ended: Mutex<Option<Instant>>,
+        /// The stuck render ignores cancellation and returns only when the test
+        /// sets this (or after `HANG_SAFETY_CAP`, so a failed test frees its thread).
+        hang_release: std::sync::atomic::AtomicBool,
     }
 
+    const HANG_SAFETY_CAP: Duration = Duration::from_secs(900);
+
     impl FakeSource {
-        fn new() -> Self { Self { fail_render: Vec::new(), render_calls: AtomicU32::new(0), stop_document_at: None, panic_at: None, hang_at: None, hang_for: Duration::from_secs(8), hang_entered: std::sync::atomic::AtomicBool::new(false), hang_ended: Mutex::new(None) } }
+        fn new() -> Self { Self { fail_render: Vec::new(), render_calls: AtomicU32::new(0), stop_document_at: None, panic_at: None, hang_at: None, hang_entered: std::sync::atomic::AtomicBool::new(false), hang_release: std::sync::atomic::AtomicBool::new(false) } }
     }
 
     fn raster(page: u32) -> Vec<u8> {
@@ -679,8 +687,8 @@ pub(crate) mod tests {
             if self.panic_at == Some(page) { panic!("simulated bug while rendering page {page}"); }
             if self.hang_at == Some(page) {
                 self.hang_entered.store(true, Ordering::Release);
-                std::thread::sleep(self.hang_for);
-                *self.hang_ended.lock().unwrap() = Some(Instant::now());
+                let cap = Instant::now() + HANG_SAFETY_CAP;
+                while !self.hang_release.load(Ordering::Acquire) && Instant::now() < cap { std::thread::sleep(Duration::from_millis(5)); }
             }
             Ok(RenderedPage { width: 200, height: 260, page_width: 96.0, page_height: 124.8, p6: raster(page), reduced_resolution: page % 97 == 5 })
         }
@@ -1048,8 +1056,8 @@ pub(crate) mod tests {
         let folder = tempfile::tempdir().unwrap();
         let mut source = FakeSource::new();
         source.hang_at = Some(6);
-        source.hang_for = Duration::from_secs(60);
         let source = Arc::new(source);
+        *STOP_WAIT_STARTED_AT.lock().unwrap() = None;
         *WORKERS_RELEASED_AT.lock().unwrap() = None;
         let control = JobControl::default();
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -1063,21 +1071,42 @@ pub(crate) mod tests {
         };
         // Pages 0 to 5 are in the writer's queue before the one worker claims
         // page 6, and the worker then sticks in a render that ignores cancellation.
-        let deadline = Instant::now() + Duration::from_secs(120);
-        while !source.hang_entered.load(Ordering::Acquire) { assert!(Instant::now() < deadline, "the render of page 7 was never reached"); std::thread::sleep(Duration::from_millis(1)); }
+        // Getting there writes the job folder and six pages to disk, so how
+        // long it takes is the disk's business: no clock here, only a check
+        // that the job has not ended early.
+        while !source.hang_entered.load(Ordering::Acquire) {
+            if let Ok(outcome) = receiver.try_recv() { panic!("the job ended before the render of page 7 was reached: {outcome:?}"); }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let paused_at = Instant::now();
         control.pause();
-        let outcome = receiver.recv_timeout(Duration::from_secs(120)).expect("pause did not return while a render was stuck");
+        // Pages still queued for the writer are drained first, with their disk
+        // flushes, so the stop begins at a disk-dependent time. Its own wait
+        // for the workers touches no disk and is timed from where it begins.
+        let started = loop {
+            if let Some(started) = *STOP_WAIT_STARTED_AT.lock().unwrap() { break started; }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let bound = STOP_WAIT + Duration::from_secs(30);
+        let released = loop {
+            if let Some(released) = *WORKERS_RELEASED_AT.lock().unwrap() { break released; }
+            assert!(started.elapsed() < bound, "the stop was still waiting for the stuck worker {:?} after it began", started.elapsed());
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        // The stop waits the whole STOP_WAIT for the stuck worker and then gives
+        // up on it, and no longer than that plus scheduling.
+        let waited = released.saturating_duration_since(started);
+        assert!(waited >= STOP_WAIT && waited < bound, "{waited:?}");
+        // The render is still stuck (it only returns once released below), so
+        // the job returning at all shows it gave up on the worker instead of
+        // waiting for it. The checkpoint behind this is disk-bound, hence the
+        // generous wait.
+        assert!(!source.hang_release.load(Ordering::Acquire));
+        let outcome = receiver.recv_timeout(Duration::from_secs(600)).expect("pause did not return while a render was stuck");
+        source.hang_release.store(true, Ordering::Release);
         runner.join().unwrap();
         assert!(matches!(outcome, JobOutcome::Paused { reason: PauseReason::User, next_page: 6, .. }), "{outcome:?}");
-        let released = WORKERS_RELEASED_AT.lock().unwrap().expect("the stop recorded when it released the workers");
-        let waited = released.saturating_duration_since(paused_at);
-        // The stop waits the whole STOP_WAIT for the stuck worker and then
-        // gives up on it. Giving up has to come before the render returns on its
-        // own (60 s), which is an ordering check and holds at any load.
-        assert!(waited >= STOP_WAIT, "{waited:?}");
-        let render_ended = *source.hang_ended.lock().unwrap();
-        assert!(render_ended.is_none_or(|ended| released < ended), "the stop waited for the stuck render instead of giving up after STOP_WAIT ({waited:?})");
+        eprintln!("pause to released {:?}, stop wait {waited:?}", released.saturating_duration_since(paused_at));
     }
 
     const SPLIT_PAGES: u32 = 60;

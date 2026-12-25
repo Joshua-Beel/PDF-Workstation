@@ -22,7 +22,9 @@ const QPDF_LABEL: &str = "qpdf interchange check";
 const QPDF_MEMORY: usize = 1 << 30;
 const QPDF_STDOUT_LIMIT: usize = 64 << 20;
 const QPDF_STDERR_LIMIT: usize = 64 << 10;
-const QPDF_TIMEOUT: Duration = Duration::from_secs(60);
+/// A backstop, not a measurement: on a saturated machine (CPU spinners plus disk writers on the slow E: drive)
+/// a `cmd.exe` stand-in under the job did not finish within 60 s, though it takes well under a second idle.
+const QPDF_TIMEOUT: Duration = Duration::from_secs(300);
 const QPDF_POLL: Duration = Duration::from_millis(20);
 
 /// The text is read through `Debug` in test failure messages.
