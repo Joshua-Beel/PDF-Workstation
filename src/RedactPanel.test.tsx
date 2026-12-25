@@ -1,23 +1,91 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import RedactPanel from './RedactPanel';
+import { cancelRedaction, redactionProgress } from './bridge';
+import type { DocumentInfo } from './model';
+import { WIDTH_WARNING, type RedactionDraft } from './redaction';
 
-it('states destructive raster limits and manages exact rectangle actions', () => {
-  const remove=vi.fn(), clear=vi.fn(), apply=vi.fn(), close=vi.fn(); let ui!:ReactTestRenderer;
-  act(() => { ui=create(<RedactPanel page={1} rectangles={[{x:10,y:20,width:30,height:40}]} busy={false} remove={remove} clear={clear} apply={apply} close={close}/>); });
-  const text=JSON.stringify(ui.toJSON());
-  expect(ui.root.findByType('h2').children.join('')).toBe('Redact page 2'); expect(text).toContain('150 DPI'); expect(text).toContain('rasterizes every page'); expect(text).toContain('searchable text'); expect(text).toContain('source PDF stays unchanged');
-  act(() => ui.root.findAllByType('button').find(button => button.children.join('')==='Remove')!.props.onClick());
-  act(() => ui.root.findAllByType('button').find(button => button.children.join('')==='Clear')!.props.onClick());
-  act(() => ui.root.findAllByType('button').find(button => button.children.join('')==='Create redacted copy…')!.props.onClick());
-  act(() => ui.root.findByProps({'aria-label':'Close redaction'}).props.onClick());
-  expect(remove).toHaveBeenCalledWith(0); expect(clear).toHaveBeenCalledOnce(); expect(apply).toHaveBeenCalledOnce(); expect(close).toHaveBeenCalledOnce();
+vi.mock('./bridge', () => ({ cancelRedaction: vi.fn(), redactionProgress: vi.fn() }));
+
+const letter = { width: 612, height: 792 };
+const source: DocumentInfo = { id: 1, revision: 2, name: 'Smith-divorce.pdf', path: 'C:/Smith-divorce.pdf', pages: [letter, letter, { width: 792, height: 612 }, letter], dirty: false, can_undo: false, can_redo: false };
+const mark = { x: 10, y: 20, width: 30, height: 40 };
+const draft = (pages: RedactionDraft['pages'] = {}): RedactionDraft => ({ id: 1, revision: 2, pages, skipped: [], notice: '' });
+const handlers = () => ({ change: vi.fn(), go: vi.fn(), apply: vi.fn(), close: vi.fn() });
+const read = (node: unknown): string => typeof node === 'string' ? node : Array.isArray(node) ? node.map(read).join('') : node && typeof node === 'object' ? read((node as { children: unknown }).children ?? '') : '';
+const text = (ui: ReactTestRenderer) => read(ui.toJSON());
+const button = (ui: ReactTestRenderer, name: string) => ui.root.findAllByType('button').find(item => item.children.join('') === name || item.props['aria-label'] === name)!;
+
+beforeEach(() => { vi.useFakeTimers(); vi.mocked(redactionProgress).mockResolvedValue(null); vi.mocked(cancelRedaction).mockResolvedValue(true); });
+afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); });
+
+it('lists every marked page and says that unmarked pages keep everything visible', () => {
+  const calls = handlers(); let ui!: ReactTestRenderer;
+  act(() => { ui = create(<RedactPanel document={source} draft={draft({ 0: [mark, mark], 3: [mark] })} page={0} busy={false} {...calls} />); });
+  expect(text(ui)).toContain('Page 1 · 2 areas');
+  expect(text(ui)).toContain('Page 4 · 1 area');
+  expect(text(ui)).toContain('Pages without marks keep everything visible: 2–3.');
+  expect(text(ui)).toContain('source PDF stays unchanged');
+  act(() => button(ui, 'Show page 4').props.onClick());
+  expect(calls.go).toHaveBeenCalledWith(3);
+  act(() => button(ui, 'Remove area 2').props.onClick());
+  expect(calls.change.mock.lastCall![0].pages).toEqual({ 0: [mark], 3: [mark] });
+  act(() => button(ui, 'Clear all').props.onClick());
+  expect(calls.change.mock.lastCall![0].pages).toEqual({});
+  act(() => button(ui, 'Close redaction').props.onClick());
+  expect(calls.close).toHaveBeenCalledOnce();
 });
 
-it('disables mutation while busy or empty', () => {
-  let ui!:ReactTestRenderer;
-  act(() => { ui=create(<RedactPanel page={0} rectangles={[]} busy={false} remove={vi.fn()} clear={vi.fn()} apply={vi.fn()} close={vi.fn()}/>); });
-  expect(ui.root.findAllByType('button').find(button => button.children.join('')==='Create redacted copy…')!.props.disabled).toBe(true);
-  act(() => { ui.update(<RedactPanel page={0} rectangles={[{x:1,y:1,width:2,height:2}]} busy remove={vi.fn()} clear={vi.fn()} apply={vi.fn()} close={vi.fn()}/>); });
-  expect(ui.root.findAllByType('button').every(button => button.props.disabled)).toBe(true);
+it('repeats an area on the chosen pages and keeps the skipped ones listed in the review', () => {
+  const calls = handlers(); let ui!: ReactTestRenderer;
+  const show = (value: RedactionDraft) => <RedactPanel document={source} draft={value} page={0} busy={false} {...calls} />;
+  act(() => { ui = create(show(draft({ 0: [mark] }))); });
+  act(() => ui.root.findByType('input').props.onChange({ target: { value: '9' } }));
+  act(() => button(ui, 'Repeat area 1 on pages').props.onClick());
+  expect(calls.change).not.toHaveBeenCalled();
+  expect(text(ui)).toContain('Choose pages between 1 and 4.');
+  act(() => ui.root.findByType('input').props.onChange({ target: { value: '2-3' } }));
+  act(() => button(ui, 'Repeat area 1 on pages').props.onClick());
+  const next: RedactionDraft = calls.change.mock.lastCall![0];
+  expect([Object.keys(next.pages), next.skipped]).toEqual([['0', '1'], [2]]);
+  act(() => ui.update(show(next)));
+  expect(text(ui)).toContain('Same position marked on 1 more page. Skipped');
+  act(() => button(ui, 'Review…').props.onClick());
+  act(() => ui.update(show({ ...next, notice: '' })));
+  expect(text(ui)).toContain('Skipped when an area was repeated: 3.');
+});
+
+it('asks for a review that shows the width warning, the suggested name and refused areas', () => {
+  const calls = handlers(); let ui!: ReactTestRenderer;
+  act(() => { ui = create(<RedactPanel document={source} draft={draft()} page={0} busy={false} {...calls} />); });
+  expect(button(ui, 'Review…').props.disabled).toBe(true);
+  act(() => ui.update(<RedactPanel document={source} draft={draft({ 1: [mark] })} page={0} busy={false} {...calls} />));
+  expect(button(ui, 'Create redacted copy…')).toBeUndefined();
+  act(() => button(ui, 'Review…').props.onClick());
+  expect(text(ui)).toContain('1 area on 1 of 4 pages');
+  expect(text(ui)).toContain(WIDTH_WARNING);
+  expect(text(ui)).toContain('Smith-divorce-redacted.pdf');
+  expect(text(ui)).toContain('Pages without marks keep everything visible: 1, 3–4.');
+  act(() => ui.update(<RedactPanel document={source} draft={{ ...draft({ 1: [mark] }), notice: 'That area was not added: reason' }} page={0} busy={false} {...calls} />));
+  expect(text(ui)).toContain('That area was not added: reason');
+  act(() => button(ui, 'Create redacted copy…').props.onClick());
+  expect(calls.apply).toHaveBeenCalledOnce();
+  act(() => button(ui, 'Back').props.onClick());
+  expect(button(ui, 'Review…')).toBeDefined();
+});
+
+it('shows progress with the projected size and leaves only Cancel enabled while it runs', async () => {
+  const calls = handlers(); let ui!: ReactTestRenderer;
+  vi.mocked(redactionProgress).mockResolvedValue({ phase: 'pages', pagesDone: 3, pageCount: 98, bytesWritten: 5 * 1048576, projectedBytes: 160 * 1048576 });
+  act(() => { ui = create(<RedactPanel document={source} draft={draft({ 0: [mark] })} page={0} busy {...calls} />); });
+  expect(ui.root.findAllByType('button').every(item => item.props.disabled)).toBe(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+  expect(text(ui)).toContain('Redacting: page 3 of 98 · 5 MB written, about 160 MB expected');
+  expect(ui.root.findAllByType('button').filter(item => !item.props.disabled).map(item => item.children.join(''))).toEqual(['Cancel']);
+  await act(async () => button(ui, 'Cancel').props.onClick());
+  expect(cancelRedaction).toHaveBeenCalledOnce();
+  expect(button(ui, 'Cancelling…').props.disabled).toBe(true);
+  act(() => ui.update(<RedactPanel document={source} draft={draft({ 0: [mark] })} page={0} busy={false} {...calls} />));
+  expect(text(ui)).not.toContain('Redacting: page');
+  act(() => ui.unmount());
 });

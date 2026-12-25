@@ -2,6 +2,17 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Redaction on many pages (SM2; branch `sm2/redact-pages`). Marks can be drawn on any number of pages and are saved together as an image-only new copy. Source build only.
+  - The panel keeps marks by page, lists every marked page, repeats an area at the same position on pages of the same displayed size (0.01 pt; skipped pages are listed), and asks for a review before saving. An area that is not added is now always reported; it used to be dropped silently. A running job shows progress and the expected size and can be cancelled.
+  - The job (`src-tauri/src/redaction_job.rs`) handles one page at a time. The worker renders with the viewer's settings and blacks the page in one step (`render_blacked`), and the writer accepts only the resulting `BlackedPage`. It has its own folder, with no manifest, journal or resume. Any error, change, close or cancel stops the whole job and deletes the work file; a folder left by a killed app is removed at the next start.
+  - Limits: 1 to 4,096 pages, 256 areas on a page, 4,096 in all, 32 megapixels a page, 1 GiB for the copy. The old limit of 32 megapixels for the whole document is gone. PDFs opened with their owner password are refused (save an unlocked copy first).
+  - `src-tauri/src/redaction_verify.rs` reads the finished file back from disk and shares no code with the writer. It accounts for every byte, checks page order and size, checks that every pixel under every mark is black, and that each picture encodes to the same bytes again. PDFium then reopens the copy and must find no text.
+  - `ImageOnlyWriter` was added to `searchable_pdf_stream.rs`. OCR copies are byte-identical: a test pins six hashes recorded from the writer before the change.
+  - `redaction_adversarial.rs` gains XFA, transparency group, soft mask, blend mode and Type 3 font vectors. Its render-flag guard failed on the base commit because it read past the end of `render_bgra_into`; it now stops there.
+  - `flate2` is a direct dependency now (same locked version); the notices inventory was regenerated.
+  - Tests: 42 adversarial and 5 raster tests, 110 native tests (redaction, writer, bookmark and page label edits) and 31 frontend tests in 5 files pass. The memory measurement over 98 and 1,500 pages (`redaction_private_bytes_stay_flat_over_98_and_1500_pages`, an ignored test) has not been run yet.
+  - Not exercised: drawing with a pointer and saving in the running or installed app, and real documents.
+
 - Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
   - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.
   - The text is the copyright line of each of the 14 AFM files, Adobe's paragraph unchanged, and a line saying only extracted advance widths are included. It was copied from Apache PDFBox's copy of the AFM set and `MustRead.html`; the paragraph matches PDFBox's `LICENSE.txt` and SPDX `APAFML`.

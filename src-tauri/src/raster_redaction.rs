@@ -1,10 +1,19 @@
+//! The blacking step for redacted copies, and the one rule for where a mark may lie.
+//!
+//! `render_blacked` is the only owner of a page's unblacked pixels: it renders, blacks every marked pixel and
+//! returns a `BlackedPage`, or returns an error and drops the pixels. A `BlackedPage` cannot be made any other way,
+//! and the encoder, the hash and the job accept nothing else, so no code path can write a page that skipped this.
+
+#[cfg(test)]
 use crate::sanitization::{build_clean_raster_pdf, CleanRasterPage};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
-const MAX_PAGES: usize = 4_096;
 const MAX_PAGE_PIXELS: u64 = 32_000_000;
-const MAX_TOTAL_PIXELS: u64 = 32_000_000;
-const MAX_RECTS: usize = 4_096;
+/// How far a mark may reach past the page edge and still be accepted (cut at the edge). Screen coordinates come from
+/// a fraction times the page size, so a mark drawn to the edge can overshoot by rounding. `src/redaction.ts` applies
+/// the same rule; `src/redactionClampCases.json` holds the cases both are tested on.
+pub const EDGE_TOLERANCE: f64 = 0.01;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,9 +24,96 @@ pub struct RasterRedactionRect {
     pub height: f32,
 }
 
-/// `rgb` is a complete white-flattened rendering of the displayed page after
-/// crop and cardinal rotation. Rectangle coordinates use that displayed page's
-/// top-left point origin and must lie wholly inside its point dimensions.
+/// One page of a redacted copy: its displayed size in points (after crop and rotation), the size of its picture, and
+/// its marks, measured in points from the displayed page's top left.
+#[derive(Clone, Debug)]
+pub struct RedactionPage {
+    pub page_width: f32,
+    pub page_height: f32,
+    pub image_width: u32,
+    pub image_height: u32,
+    pub marks: Vec<RasterRedactionRect>,
+}
+
+/// A mark cut to its page, as edges in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClampedMark {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+/// A page's picture with every marked pixel black. Only `render_blacked` makes one.
+pub struct BlackedPage {
+    page_width: f32,
+    page_height: f32,
+    image_width: u32,
+    image_height: u32,
+    rgb: Vec<u8>,
+}
+
+impl BlackedPage {
+    pub fn page_size(&self) -> (f32, f32) { (self.page_width, self.page_height) }
+    pub fn image_size(&self) -> (u32, u32) { (self.image_width, self.image_height) }
+    pub fn rgb(&self) -> &[u8] { &self.rgb }
+    pub fn pixels_sha256(&self) -> [u8; 32] { Sha256::digest(&self.rgb).into() }
+}
+
+/// Cuts a mark to its page. Anything further outside than `EDGE_TOLERANCE`, empty or not a number is refused.
+pub fn clamp_mark(page_width: f32, page_height: f32, mark: RasterRedactionRect) -> Result<ClampedMark, String> {
+    let RasterRedactionRect { x, y, width, height } = mark;
+    let (page_width, page_height) = (f64::from(page_width), f64::from(page_height));
+    let (left, top) = (f64::from(x), f64::from(y));
+    let (right, bottom) = (left + f64::from(width), top + f64::from(height));
+    let clamped = ClampedMark { left: left.max(0.0), top: top.max(0.0), right: right.min(page_width), bottom: bottom.min(page_height) };
+    let valid = [left, top, right, bottom].iter().all(|edge| edge.is_finite())
+        && width > 0.0 && height > 0.0
+        && left >= -EDGE_TOLERANCE && top >= -EDGE_TOLERANCE
+        && right <= page_width + EDGE_TOLERANCE && bottom <= page_height + EDGE_TOLERANCE
+        && clamped.left < clamped.right && clamped.top < clamped.bottom;
+    if valid { Ok(clamped) } else { Err("a marked area is empty or outside the page.".into()) }
+}
+
+struct PixelRect { left: usize, top: usize, right: usize, bottom: usize }
+
+/// Every pixel the mark touches, rounded outwards.
+fn map_mark(page: &RedactionPage, mark: RasterRedactionRect) -> Result<PixelRect, String> {
+    let clamped = clamp_mark(page.page_width, page.page_height, mark)?;
+    let across = f64::from(page.image_width) / f64::from(page.page_width);
+    let down = f64::from(page.image_height) / f64::from(page.page_height);
+    let rect = PixelRect {
+        left: (clamped.left * across).floor() as usize,
+        top: (clamped.top * down).floor() as usize,
+        right: (clamped.right * across).ceil().min(f64::from(page.image_width)) as usize,
+        bottom: (clamped.bottom * down).ceil().min(f64::from(page.image_height)) as usize,
+    };
+    if rect.left >= rect.right || rect.top >= rect.bottom { return Err("a marked area covers no pixels.".into()); }
+    Ok(rect)
+}
+
+/// Renders one page through `render` (which returns its complete RGB pixels) and blacks its marks.
+pub fn render_blacked(page: &RedactionPage, render: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<BlackedPage, String> {
+    if ![page.page_width, page.page_height].iter().all(|size| size.is_finite() && *size > 0.0) { return Err("the page has an invalid size.".into()); }
+    let pixels = u64::from(page.image_width) * u64::from(page.image_height);
+    if pixels == 0 || pixels > MAX_PAGE_PIXELS { return Err("the page image exceeds the 32 megapixel page limit.".into()); }
+    let marks = page.marks.iter().map(|mark| map_mark(page, *mark)).collect::<Result<Vec<_>, _>>()?;
+    let mut rgb = render()?;
+    if rgb.len() as u64 != pixels * 3 { return Err("the page's RGB byte count does not match its dimensions.".into()); }
+    black(&mut rgb, page.image_width as usize, &marks);
+    Ok(BlackedPage { page_width: page.page_width, page_height: page.page_height, image_width: page.image_width, image_height: page.image_height, rgb })
+}
+
+fn black(rgb: &mut [u8], image_width: usize, marks: &[PixelRect]) {
+    for mark in marks {
+        for y in mark.top..mark.bottom { rgb[(y * image_width + mark.left) * 3..(y * image_width + mark.right) * 3].fill(0); }
+    }
+}
+
+/// The whole-document form the extraction tests in `tests/` use: the same blacking step as the app, written with the
+/// small in-memory writer in `sanitization.rs` instead of the streaming one.
+#[cfg(test)]
+#[allow(dead_code)]
 #[derive(Debug)]
 pub struct RasterRedactionPage {
     pub page_width: f32,
@@ -28,6 +124,8 @@ pub struct RasterRedactionPage {
     pub rectangles: Vec<RasterRedactionRect>,
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct PreparedRasterRedaction {
     pub bytes: Vec<u8>,
@@ -36,186 +134,26 @@ pub struct PreparedRasterRedaction {
     pub covered_pixels: u64,
 }
 
-#[derive(Clone, Copy)]
-struct PixelRect {
-    left: u32,
-    top: u32,
-    right: u32,
-    bottom: u32,
-}
-
-pub fn redact_raster_pages(
-    mut pages: Vec<RasterRedactionPage>,
-) -> Result<PreparedRasterRedaction, String> {
-    if pages.is_empty() || pages.len() > MAX_PAGES {
-        return Err("Raster redaction requires 1 to 4,096 displayed pages.".into());
-    }
-
-    let mut total_pixels = 0u64;
-    let mut total_rectangles = 0usize;
-    let mut mapped = Vec::with_capacity(pages.len());
-    for (index, page) in pages.iter().enumerate() {
-        let label = format!("page {}", index + 1);
-        validate_page(page, &label)?;
-        let pixels = u64::from(page.image_width) * u64::from(page.image_height);
-        total_pixels = total_pixels
-            .checked_add(pixels)
-            .ok_or("The raster redaction pixel count is out of range.")?;
-        if total_pixels > MAX_TOTAL_PIXELS {
-            return Err("Raster redaction exceeds the 32 megapixel aggregate limit.".into());
-        }
-        total_rectangles = total_rectangles
-            .checked_add(page.rectangles.len())
-            .ok_or("The redaction rectangle count is out of range.")?;
-        if total_rectangles > MAX_RECTS {
-            return Err("Raster redaction exceeds the 4,096 rectangle limit.".into());
-        }
-        let mut page_rects = Vec::with_capacity(page.rectangles.len());
-        for rect in &page.rectangles {
-            page_rects.push(map_rect(page, *rect, &label)?);
-        }
-        mapped.push(page_rects);
-    }
-    if total_rectangles == 0 {
-        return Err("Raster redaction requires at least one rectangle.".into());
-    }
-
-    let mut covered_pixels = 0u64;
-    for (page, page_rects) in pages.iter_mut().zip(mapped) {
-        let pixels = usize::try_from(u64::from(page.image_width) * u64::from(page.image_height))
-            .map_err(|_| "The page pixel count is out of range.")?;
-        let mut covered = vec![0u8; pixels.saturating_add(7) / 8];
-        for rect in page_rects {
-            for y in rect.top..rect.bottom {
-                let row = usize::try_from(y).unwrap() * usize::try_from(page.image_width).unwrap();
-                for x in rect.left..rect.right {
-                    let pixel = row + usize::try_from(x).unwrap();
-                    let marker = &mut covered[pixel / 8];
-                    let mask = 1u8 << (pixel % 8);
-                    if *marker & mask == 0 {
-                        *marker |= mask;
-                        covered_pixels += 1;
-                    }
-                    let rgb = pixel * 3;
-                    page.rgb[rgb..rgb + 3].fill(0);
-                }
-            }
-        }
-    }
-
+#[cfg(test)]
+#[allow(dead_code)]
+pub fn redact_raster_pages(pages: Vec<RasterRedactionPage>) -> Result<PreparedRasterRedaction, String> {
     let page_count = pages.len();
-    let clean_pages = pages
-        .into_iter()
-        .map(|page| CleanRasterPage {
-            page_width: page.page_width,
-            page_height: page.page_height,
-            image_width: page.image_width,
-            image_height: page.image_height,
-            rgb: page.rgb,
-        })
-        .collect();
-    let bytes = build_clean_raster_pdf(clean_pages)?;
-    Ok(PreparedRasterRedaction {
-        bytes,
-        pages: page_count,
-        rectangles: total_rectangles,
-        covered_pixels,
-    })
-}
-
-pub fn validate_displayed_rectangles(
-    page_width: f32,
-    page_height: f32,
-    image_width: u32,
-    image_height: u32,
-    rectangles: &[RasterRedactionRect],
-) -> Result<(), String> {
-    if rectangles.is_empty() || rectangles.len() > 256 {
-        return Err("Choose 1 to 256 redaction rectangles on one page.".into());
+    let rectangles = pages.iter().map(|page| page.rectangles.len()).sum();
+    if rectangles == 0 { return Err("Raster redaction requires at least one rectangle.".into()); }
+    let mut covered_pixels = 0;
+    let mut clean = Vec::with_capacity(page_count);
+    for (index, page) in pages.into_iter().enumerate() {
+        let RasterRedactionPage { page_width, page_height, image_width, image_height, rgb, rectangles } = page;
+        let page = RedactionPage { page_width, page_height, image_width, image_height, marks: rectangles };
+        let blacked = render_blacked(&page, || Ok(rgb)).map_err(|problem| format!("Page {}: {problem}", index + 1))?;
+        let mut covered = std::collections::HashSet::new();
+        for mark in &page.marks {
+            let rect = map_mark(&page, *mark)?;
+            covered.extend((rect.top..rect.bottom).flat_map(|y| (rect.left..rect.right).map(move |x| (x, y))));
+        }
+        covered_pixels += covered.len() as u64;
+        clean.push(CleanRasterPage { page_width, page_height, image_width, image_height, rgb: blacked.rgb });
     }
-    let page = RasterRedactionPage {
-        page_width,
-        page_height,
-        image_width,
-        image_height,
-        rgb: Vec::new(),
-        rectangles: Vec::new(),
-    };
-    for rect in rectangles {
-        map_rect(&page, *rect, "The selected page")?;
-    }
-    Ok(())
-}
-
-fn validate_page(page: &RasterRedactionPage, label: &str) -> Result<(), String> {
-    if !page.page_width.is_finite()
-        || !page.page_height.is_finite()
-        || page.page_width <= 0.0
-        || page.page_height <= 0.0
-    {
-        return Err(format!("{label} has invalid displayed-page dimensions."));
-    }
-    let pixels = u64::from(page.image_width)
-        .checked_mul(u64::from(page.image_height))
-        .ok_or_else(|| format!("{label}'s image dimensions are out of range."))?;
-    if pixels == 0 || pixels > MAX_PAGE_PIXELS {
-        return Err(format!(
-            "{label}'s image exceeds the 32 megapixel page limit."
-        ));
-    }
-    let expected = pixels
-        .checked_mul(3)
-        .and_then(|value| usize::try_from(value).ok())
-        .ok_or_else(|| format!("{label}'s RGB byte count is out of range."))?;
-    if page.rgb.len() != expected {
-        return Err(format!(
-            "{label}'s RGB byte count does not match its dimensions."
-        ));
-    }
-    Ok(())
-}
-
-fn map_rect(
-    page: &RasterRedactionPage,
-    rect: RasterRedactionRect,
-    label: &str,
-) -> Result<PixelRect, String> {
-    let right = rect.x + rect.width;
-    let bottom = rect.y + rect.height;
-    if !rect.x.is_finite()
-        || !rect.y.is_finite()
-        || !rect.width.is_finite()
-        || !rect.height.is_finite()
-        || rect.x < 0.0
-        || rect.y < 0.0
-        || rect.width <= 0.0
-        || rect.height <= 0.0
-        || !right.is_finite()
-        || !bottom.is_finite()
-        || right > page.page_width
-        || bottom > page.page_height
-    {
-        return Err(format!(
-            "{label} has an invalid or out-of-bounds redaction rectangle."
-        ));
-    }
-    let scale_x = page.image_width as f64 / f64::from(page.page_width);
-    let scale_y = page.image_height as f64 / f64::from(page.page_height);
-    let left = (f64::from(rect.x) * scale_x).floor().max(0.0) as u32;
-    let top = (f64::from(rect.y) * scale_y).floor().max(0.0) as u32;
-    let right = (f64::from(right) * scale_x)
-        .ceil()
-        .min(f64::from(page.image_width)) as u32;
-    let bottom = (f64::from(bottom) * scale_y)
-        .ceil()
-        .min(f64::from(page.image_height)) as u32;
-    if left >= right || top >= bottom {
-        return Err(format!("{label}'s redaction rectangle maps to no pixels."));
-    }
-    Ok(PixelRect {
-        left,
-        top,
-        right,
-        bottom,
-    })
+    let bytes = build_clean_raster_pdf(clean)?;
+    Ok(PreparedRasterRedaction { bytes, pages: page_count, rectangles, covered_pixels })
 }
