@@ -70,7 +70,7 @@ const STALE_SPLIT: &str = "Document changed. Start splitting again.";
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum OpenResult {
-    Opened { document: DocumentInfo, recovery: Option<RecoveryOffer>, blocked: Option<RecoveryBlocked>, notice: Option<&'static str> },
+    Opened { document: DocumentInfo, recovery: Option<RecoveryOffer>, blocked: Option<RecoveryBlocked>, notice: Option<&'static str>, view_only: Option<String> },
     PasswordRequired { request_id: u64, name: String, incorrect: bool },
 }
 pub struct PrintSnapshotInfo { pub token: u64, pub pages: usize, pub name: String, cleanup: RequestSender }
@@ -782,12 +782,14 @@ impl PdfService {
                                     StoredRecovery::Unreadable(kind) => { blocked = Some(kind); Ok(None) }
                                 }
                             }).unwrap_or_else(|_: String| { notice = Some(crate::recovery_owner::UNCHECKED_NOTICE); None }));
+                            // Said on opening, so no work is put into an edit that will be refused.
+                            let view_only = session.view_only_reason().filter(|_| notice.is_none()).map(str::to_owned);
                             sessions.insert(id, (session, info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             let offer = recovery.as_ref().map(|record| RecoveryOffer { revision: record.revision, current_page: record.current_page });
                             if let Some(record) = recovery { recovery_offers.insert(id, record); }
                             if let Some(kind) = blocked { recovery_blocked.insert(id, kind); }
-                            Ok(OpenResult::Opened { document: info, recovery: offer, blocked: blocked.map(RecoveryBlocked::from), notice })
+                            Ok(OpenResult::Opened { document: info, recovery: offer, blocked: blocked.map(RecoveryBlocked::from), notice, view_only })
                         })();
                         if !matches!(&result, Ok(OpenResult::PasswordRequired { .. })) { pending.remove(&request_id); }
                         let result = result.map(|value| {
@@ -6537,7 +6539,7 @@ mod tests {
         let other=recovery.join(format!("{}.smacrec","ab".repeat(32)));
         {use std::io::Write;let mut file=std::fs::File::create(&other).unwrap();file.write_all(b"SMACREC\0").unwrap();file.write_all(&(crate::recovery_journal::NEWEST_VERSION+1).to_le_bytes()).unwrap();file.set_len(33*1024*1024).unwrap();}
         let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();
-        let document=match opened{OpenResult::Opened{document,recovery:None,blocked:None,notice:None}=>document,_=>panic!("no record of its own: opens normally")};
+        let document=match opened{OpenResult::Opened{document,recovery:None,blocked:None,notice:None,view_only:None}=>document,_=>panic!("no record of its own: opens normally")};
         assert!(call(&service,|reply|Request::SetAsideRecovery(document.id,reply)).err().unwrap().contains("no crash-recovery data"));
         assert_eq!(call(&service,|reply|Request::Edit(document.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),crate::recovery_store::STORAGE_BLOCKED_NOTICE);
         assert!(!record_path.exists(),"nothing was journaled");

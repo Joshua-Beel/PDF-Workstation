@@ -115,6 +115,14 @@ fn names_crypt_filter(document: &Document, stream: &lopdf::Stream) -> bool {
 
 enum Source { Locked, Opened }
 
+/// The loader's sentences for a file it cannot read speak of editing; here it is the unlock that failed.
+fn unlock_error(failure: crate::pdf_load::LoadFailure, unread: &str) -> String {
+    let error = failure.to_string();
+    if error == crate::pdf_load::UNREADABLE_STRUCTURE || error == crate::pdf_load::UNREADABLE_SECURITY { unread.to_owned() } else { error }
+}
+
+const FAILED_CHECK: &str = "The unlocked copy did not pass its own check, so nothing was changed.";
+
 /// Checks `password` as the owner password of `source` and, only when it is correct, returns the same document
 /// re-saved without encryption (no `/Encrypt`, no permission restrictions), with what is known about the decryption of
 /// its attachments, which the copy no longer shows. `Err(INCORRECT)` leaves nothing changed.
@@ -123,7 +131,7 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
     if password.len() > MAX_PASSWORD_BYTES { return Err("Passwords cannot be longer than 1 KiB.".into()); }
     if password.contains('\0') { return Err("Passwords cannot contain a null character.".into()); }
     let probe = crate::pdf_load::load(source).map_err(|error| {
-        let error = error.to_string();
+        let error = unlock_error(error, UNREADABLE);
         // lopdf reads no object of a PDF whose security dictionary is written directly in the trailer.
         let direct = || crate::pdf_load::load_unreconciled(source).is_ok_and(|document| document.trailer.get(b"Encrypt").is_ok_and(|value| value.as_dict().is_ok()));
         if error == crate::faithful_load::INCOMPLETE && direct() { UNREADABLE.to_owned() } else { error }
@@ -168,7 +176,7 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
                 let recovered = user_password_from_owner(&encoded, owner_value, revision, key_bytes(dictionary, revision)?);
                 ascii_user_password(&recovered).ok_or(NON_ASCII_USER_PASSWORD)?
             };
-            let document = crate::pdf_load::load_with_password(source, &load_password).map_err(|error| error.to_string())?;
+            let document = crate::pdf_load::load_with_password(source, &load_password).map_err(|error| unlock_error(error, UNREADABLE))?;
             if document.is_encrypted() || document.encryption_state.is_none() { return Err(UNREADABLE.into()); }
             document
         }
@@ -185,9 +193,9 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
     let content = |document: &Document| document.get_pages().into_values().map(|id| crate::faithful_load::page_content_bytes(document, id)).collect::<Vec<_>>();
 
     let bytes = crate::object_numbers::save(&mut document, &numbers).map_err(|error| format!("The unlocked copy could not be written: {error}"))?;
-    let check = crate::pdf_load::load(&bytes).map_err(|error| error.to_string())?;
+    let check = crate::pdf_load::load(&bytes).map_err(|error| unlock_error(error, FAILED_CHECK))?;
     if check.is_encrypted() || check.encryption_state.is_some() || check.get_pages().len() != page_count || content(&check) != content(&document) {
-        return Err("The unlocked copy did not pass its own check, so nothing was changed.".into());
+        return Err(FAILED_CHECK.into());
     }
     Ok((bytes, attachments))
 }

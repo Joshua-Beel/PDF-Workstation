@@ -64,6 +64,22 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **Tests:** each kind, plain and styled, through save, reopen, delete and save; one deviation at a time for every key and value; forgeries; sixteen kinds of sharing or reference; order of other entries; Undo before and after Save a Copy; each limit and one over; refused documents; recovery with released and current records.
   - **Results:** 403 targeted native tests, `--test recovery_store` 34, three service probes each run alone, 44 interface tests, and `npx tsc --noEmit` clean. The full suites were not run.
 
+- Review fixes for the trial fixes, after joining `sm0/integration-i` (SM3; branch `sm3/trial-2-fixes`; source build).
+  - A view-only reason shows with its own PDF only; it stayed in the message bar over the next one.
+  - A security method that cannot be read is named as such, not as a damaged structure. A failed owner unlock says the unlock failed, not that the file cannot be edited.
+  - Restore says nothing is "available to restore": data set aside earlier still exists.
+  - A test now covers the text-access change on its way through the viewer.
+  - Automated tests only, not tried again in the running app.
+
+- Fixes from a second trial of the running app (SM3; branch `sm3/trial-2-fixes`; source build).
+  - After an owner-password unlock, on-page text and search highlights are asked for again. They stayed "unavailable" until the page was drawn anew. The permission check itself is unchanged: the backend answers for the document the tab holds.
+  - "Restore manual recovery point" now says when the chosen PDF has nothing to restore. It did nothing.
+  - A file whose structure cannot be read is explained in plain words instead of the parser's message. Text selection stays off for it, because the copy permission cannot be checked.
+  - A view-only PDF now says so as it opens, unless the recovery notice already does.
+  - The "another open tab owns recovery" messages say that identical copies count as the same PDF.
+  - Tried in the running app (debug source build, synthetic files).
+  - Not changed: Undo after "Keep recovered edits" removes them all at once, and the crowded layout of a small window.
+
 - Script tests no longer fail on short hang limits on a busy PC (SM1; branch `sm4/test-time-limits`; tests only).
   - **Shared limits:** `scripts/test-limits.ts` gives each PowerShell start 3 minutes and each script test or hook 10 minutes. No product script and no assertion changed.
   - **Outer waits loosened:** the structural proof that should succeed (5 to 60 s), the two process receipts in the orphan launch test (5 to 60 s), and the fake-provider print dialog waits in one test (2 to 30 s).

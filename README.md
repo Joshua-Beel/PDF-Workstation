@@ -135,6 +135,8 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Shapes and text boxes the app saved can be deleted after reopening, from the list or the page, also in PDFs with an empty form; the list says when a reply prevents it (SM3; source build).
 - The app's own text boxes can be edited and deleted after a saved copy is reopened, under the same rule as shapes; no text box button on this branch (SM3; source build).
 - The app's own shapes can be moved, restyled and deleted after a saved copy is reopened, while they are still exactly as the app wrote them (SM3; source build).
+- Trial fixes, review follow-up: view-only reason stays with its PDF; unlock and restore messages corrected (SM3; source build).
+- Trial fixes: text works right after an owner unlock, Restore says when nothing is stored, unreadable and view-only files are explained plainly (SM3; source build).
 - Script tests no longer fail on short hang limits on a busy PC; limits that a test proves are unchanged (SM1; tests only).
 - The 50-file limit never drops a starred file, and a history clear that cannot be saved says so (SM1; source build).
 - Starts with Select, unbuilt tools listed under Planned, Clear file history asks and keeps starred files (SM1; source build).

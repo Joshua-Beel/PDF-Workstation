@@ -497,3 +497,11 @@ fn faithful_load_census() {
     println!("reasons: {reasons:?}");
     println!("load {loading:?}, check {checking:?}, slowest check {:?} on a load of {:?}", slowest.1, slowest.0);
 }
+
+#[test]
+fn a_file_lopdf_cannot_read_is_explained_in_plain_words() {
+    let [_, _, (bytes, _)] = view_only_files();
+    let session = crate::editor::EditSession::new(bytes, 2);
+    assert_eq!(session.view_only_reason(), Some("This PDF's structure could not be read, so it cannot be edited or saved safely. Viewing is unaffected."));
+    assert_eq!(session.text_extraction_permission(), Err("The permission to copy text could not be checked, because this PDF's structure could not be read.".into()));
+}

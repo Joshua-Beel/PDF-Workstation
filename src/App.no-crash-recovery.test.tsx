@@ -19,7 +19,7 @@ vi.mock('./bridge', () => ({
 }));
 const panel = vi.hoisted(() => ({ reply: null as null | ((document: object) => void) }));
 vi.mock('./BookmarksPanel', () => ({ default: ({ onDocument }: { onDocument: (document: object) => void }) => { panel.reply = onDocument; return null; } }));
-vi.mock('./Viewer', () => ({ default: ({ document }: { document: DocumentInfo }) => <div data-viewed-document={document.id}>{document.name}</div> }));
+vi.mock('./Viewer', () => ({ default: ({ document, textAccess }: { document: DocumentInfo; textAccess: number }) => <div data-viewed-document={document.id} data-text-access={textAccess}>{document.name}</div> }));
 
 const first: DocumentInfo = { id: 1, name: 'a.pdf', path: 'C:/a.pdf', pages: [{ width: 612, height: 792 }], revision: 3, dirty: true, can_undo: true, can_redo: false };
 const second: DocumentInfo = { ...first, id: 2, name: 'b.pdf', path: 'C:/b.pdf', revision: 5 };
@@ -198,4 +198,30 @@ it('keeps saying that a PDF unlocked with the owner password has no crash recove
   vi.mocked(editPages).mockResolvedValueOnce({ ...first, revision: 1 });
   await act(async () => labelled('Undo').props.onClick());
   expect(marked('a.pdf')).toBe(true); expect(banner()).toBe(OWNER_UNLOCKED_NOTICE);
+});
+
+it('says as it opens that a PDF is for viewing only, without calling it unprotected', async () => {
+  const reason = 'This PDF cannot be edited or saved safely.';
+  await mount(opened(clean(first), { view_only: reason }));
+  expect(text(ui.root)).toContain(reason);
+  expect(marked('a.pdf')).toBe(false); expect(banner()).toBe('');
+});
+
+it('tells the viewer to ask for text again after an owner unlock', async () => {
+  vi.mocked(documentProperties).mockReturnValue(new Promise(() => {}));
+  await mount(opened(clean(first)));
+  const access = () => ui.root.find(node => node.type === 'div' && node.props['data-viewed-document'] === 1).props['data-text-access'];
+  const before = access();
+  act(() => ui.root.findByProps({ 'aria-expanded': false }).props.onClick());
+  await press('Document properties… ');
+  act(() => ui.root.findByType(DocumentProperties).props.onUnlocked());
+  expect(access()).toBe(before + 1);
+});
+
+it('shows a viewing-only reason with its own PDF, not over the next one', async () => {
+  const reason = 'This PDF cannot be edited or saved safely.';
+  await mount(opened(clean(first), { view_only: reason }), opened(clean(second)));
+  expect(text(ui.root)).not.toContain(reason);
+  await act(async () => tab('a.pdf').props.onClick());
+  expect(text(ui.root)).toContain(reason);
 });
