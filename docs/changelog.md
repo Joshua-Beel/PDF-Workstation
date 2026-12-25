@@ -2,6 +2,31 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Large-document OCR: "Pausing…" is announced in the panel's status region (review P3; SM4; source build). `LargeOcrPanel.test.tsx`: 14 passed; `tsc --noEmit` clean. Not tried with a screen reader.
+
+- The OCR reap tests fail when the engine process is not killed (review P3; SM4; test code only, `ocr_process.rs`).
+  - The fake engine's sleep was 30 s, shorter than the 120 s reap wait, so the child ended by itself and the tests passed. It is now 900 s, and the two cancel tests check the process before joining the run, which reports `Cancelled` however the child ended.
+  - `ocr_process::` and `large_ocr_job::`: 46 passed, 3 ignored, in the worker's own target folder. Temporary mutants (cancel never observed; no kill on drop or job close) failed all four tests with "remains alive".
+
+- OCR docs name both reasons 0.3.1's searchable copy refuses real scans (code and SM7 review of `05b3007`; SM4; docs only).
+  - The parser figure (seven of ten) read as the whole refusal rate. The exact-text check also refused: it matched on at most one of the ten in source measurements. The docs now say to expect 0.3.1 to fail on most real scans.
+  - A pause during "Checking the copy…" is stated to take effect only when the check ends. Nothing was re-measured.
+
+- Large-document OCR: the Pause button shows that it was clicked (SM4; branch `sm4/timing-followups`; source build).
+  - Pause returns only after the finished pages are saved, which a slow or busy disk can stretch to many seconds; the panel showed no change in that time. The button is now disabled and reads "Pausing…" until the job has stopped, and returns to "Pause" if the request fails.
+  - The pause itself is no faster. `LargeOcrPanel.test.tsx`: 14 passed; `tsc --noEmit` clean. Not clicked in a running app.
+
+- OCR wording now matches what shipped in 0.3.1 (SM4; branch `sm4/timing-followups`; docs only: `README.md`, `docs/features.md`, `docs/ocr-feasibility.md`).
+  - Stated as a 0.3.1 limitation: its searchable copy can refuse real scans. This rests on the existing source measurement with the same engine arguments and parser (seven of ten real scanned pages refused); `searchable_ocr.rs` is unchanged between `v0.3.1` and the commit measured. The installed app was not tried.
+  - Preprocessing, automatic page layout, the looser parser, word separators, the counted-character reopen check and large-document OCR are marked as source only.
+  - Stale statements corrected in `ocr-feasibility.md`: the 0.3.1 installed recognition check, the `tsv` config fault (fixed before 0.3.1) and the setup recipe's use by the release workflow. Nothing was re-run for this change.
+
+- OCR test robustness (SM4; branch `sm4/timing-followups`; test code only, `large_ocr_job.rs` and `ocr_process.rs`).
+  - The prompt-pause test had two loops with no clock. Both now have a 600 s deadline and watch the job's channel with `try_recv`, so a job that ends early, dies, or never gets there fails with a message instead of hanging.
+  - New tests pin `STOP_WAIT` (2 s; the pause test's bounds are relative to it) and the production engine timeout (30 s).
+  - The fake-engine tests that ran under the 30 s production timeout now use 600 s through `recognize_p6_patiently`; only the timeout differs, and no assertion changed. The real-engine tests (ignored by default) keep the production timeout.
+  - `ocr_process::` and `large_ocr_job::` tests: 46 passed, 3 ignored, on a busy machine. Temporary mutants each made their test fail: stop wait 20 s, engine timeout 31 s, a stop that never gives up, a stop that is never stamped, ignored exit code, ignored stdout cap, any stderr accepted.
+
 - Test only: vitest leftovers under `target/` (charter Open 9, SM5).
   - `scripts/vitest-run-root.ts` (vitest `globalSetup`) makes `target/vitest-<random>/`; test files create their folders inside it. It is removed only when every test module passed with no unhandled error; otherwise it is kept and its path printed. Only that folder is removed; a junction inside it is removed, not followed.
   - All `scripts/*.test.ts` files, run as two groups (20 files, 177 tests; 27 files, 246 tests), passed. The vitest runs left nothing in `target/`. The Rust OCR tests still write `target/ocr-process-tests`.
