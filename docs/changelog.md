@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The descriptions of the page-marks groundwork are corrected (SM3; branch `sm3/fill-sign-a2-recovery`; text only).
+  - `docs/gaps.md` says that unsaved marks are kept in crash recovery in the source build, where nothing can place one yet.
+  - The recovery entry below no longer says that nothing about the marks is readable in a record, and a results line left behind by a merge is gone.
+
 - Placing marks with the page-marks groundwork is faster (SM3; branch `sm3/fill-sign-a2-recovery`; source build). Still no button or command reaches it.
   - A page that took a mark is not read again for its next mark or preview. Only the cost of its reading and the numbers of a few names are remembered, for that open document, and never on disk.
   - Saving, extracting and restoring still load the file and read every marked page. If one of them refuses a page, what was remembered is dropped, nothing is written and the marks stay.
@@ -12,7 +16,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
 
 - The page-marks groundwork is kept in crash recovery (SM3; branch `sm3/fill-sign-a2-recovery`; source build). Still no button or command reaches it.
   - A recovery record with marks has version 6 (`MARKS_VERSION`, one constant; 5 is for text boxes, and the final number is set when this reaches master). Records without marks keep their lower versions. A lower version stamped on a record with marks is refused.
-  - The texts, drawings and pictures are encrypted for the Windows user and tied to that PDF, and nothing about them is readable in the record. This does not protect them from other programs the same user runs.
+  - The texts, drawings and pictures are encrypted for the Windows user and tied to that PDF, and their content is not readable in the record, which shows only that it has marks and roughly how large they are. This does not protect them from other programs the same user runs.
   - If Windows cannot decrypt them, the PDF opens for viewing with a notice of its own. The record is kept until it is set aside, and then moved, not deleted.
   - Limits are the model's and are checked while reading. All drawn signatures of a document together may now have at most 131,072 points, so that a record can hold them. An edit whose record would be over 32 MiB is refused and changes nothing.
   - A picture from a record is fully decoded and checked before it is used, because its bytes go into saved files. Restoring marks runs every check that placing them does.
@@ -205,8 +209,6 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - `flate2` is a direct dependency now (same locked version); the notices inventory was regenerated.
   - Tests: 42 adversarial and 5 raster tests, 110 native tests (redaction, writer, bookmark and page label edits) and 31 frontend tests in 5 files pass. The memory measurement over 98 and 1,500 pages (`redaction_private_bytes_stay_flat_over_98_and_1500_pages`, an ignored test) has not been run yet.
   - Not exercised: drawing with a pointer and saving in the running or installed app, and real documents.
-
-  - Results: `--test recovery_store` 24/24 with the cross-process lock probe included, run from a scratch crate that compiles the same source files; `--bin pdf-workstation recovery_` 18/18; five recovery probes, each run alone, 1/1; `tsc --noEmit` clean. The two-process tests now wait up to 180 seconds, because 30 was too short on a loaded machine.
 
 - P2-8 text boxes: fixes from the code and security reviews of the metrics slice (SM3; branch `sm3/annot-p2-8-c2`; source and tests only, still not wired to editing).
   - **Black text over a fill.** A box whose `/DA` names no colour was redrawn with its text in the fill colour, so the text could not be seen. The appearance now says `0 g`; `/DA` is left as it is.
