@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const scriptPath = 'scripts/default-comments-forms-native-evidence.ps1';
 
@@ -43,7 +44,7 @@ describe('comments and forms native evidence', () => {
 
   it('parses as PowerShell', () => {
     const absolute = join(process.cwd(), scriptPath).replaceAll("'", "''");
-    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', `$t=$null;$e=$null;[Management.Automation.Language.Parser]::ParseFile('${absolute}',[ref]$t,[ref]$e)|Out-Null;if($e.Count){$e|% ToString;exit 1}`], { encoding: 'utf8', timeout: 15_000 });
+    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', `$t=$null;$e=$null;[Management.Automation.Language.Parser]::ParseFile('${absolute}',[ref]$t,[ref]$e)|Out-Null;if($e.Count){$e|% ToString;exit 1}`], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
@@ -68,16 +69,16 @@ describe('comments and forms native evidence', () => {
         expect(result.status, result.stderr).toBe(0);
       }
       const command = ['-NoProfile', '-NonInteractive', '-File', join(process.cwd(), scriptPath), '-ProjectRoot', project, '-OutputPath', output, '-CargoPath', fake, '-TestTimeoutMilliseconds', '10000'];
-      const rejected = spawnSync('pwsh.exe', command, { encoding: 'utf8', timeout: 90_000, env: { ...process.env, PDF_WORKSTATION_BAD_FOOTER:'1' } });
+      const rejected = spawnSync('pwsh.exe', command, { encoding: 'utf8', timeout: SPAWN_HANG_MS, env: { ...process.env, PDF_WORKSTATION_BAD_FOOTER:'1' } });
       expect(rejected.status).not.toBe(0);
       expect(rejected.stderr).toContain('exact native evidence test footer was missing');
       expect(existsSync(output)).toBe(false);
-      const result = spawnSync('pwsh.exe', command, { encoding: 'utf8', timeout: 90_000 });
+      const result = spawnSync('pwsh.exe', command, { encoding: 'utf8', timeout: SPAWN_HANG_MS });
       expect(result.status, result.stderr || result.stdout).toBe(0);
       const receipt = JSON.parse(readFileSync(output, 'utf8'));
       expect(receipt.exactTestCount).toBe(6);
       expect(receipt.exactTestsPassed).toEqual(['comments-undo','sticky-render','area-highlight-render','selected-text-render','forms-engine','forms-round-trip']);
       expect(receipt.limitations).toEqual({ installedApplicationVerified:false, nativeDesktopInteractionVerified:false, arbitraryPdfCompatibilityVerified:false });
     } finally { rmSync(root, { recursive: true, force: true }); }
-  }, 100_000);
+  });
 });

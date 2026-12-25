@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const workflow = readFileSync('.github/workflows/default-expanded-page-tools-verification.yml', 'utf8');
 const verifier = readFileSync('scripts/verify-default-expanded-page-tools.ps1', 'utf8');
@@ -10,7 +11,7 @@ const verifier = readFileSync('scripts/verify-default-expanded-page-tools.ps1', 
 function runPowerShell(source: string) {
   const root = `${testRunRoot()}/default-expanded-test-${randomUUID()}`; mkdirSync(root, { recursive: true });
   const path = `${root}/run.ps1`; writeFileSync(path, source, 'utf8');
-  try { return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout: 30_000 }); }
+  try { return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout: SPAWN_HANG_MS }); }
   finally { rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -99,5 +100,5 @@ describe('default installed expanded page-tools workflow', () => {
       Write-Output PASS
     `;
     const result=runPowerShell(check);expect(result.error).toBeUndefined();expect(result.status,result.stderr||result.stdout).toBe(0);expect(result.stdout).toContain('PASS');
-  },20_000);
+  });
 });

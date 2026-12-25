@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { offlineCargoMetadata, prepareMplSourceArchives } from './mpl-source-archives.mjs';
+import './test-limits';
 
 const source = 'registry+https://github.com/rust-lang/crates.io-index';
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -97,4 +98,4 @@ it('verifies the five checked-in archive resources against offline locked Cargo 
   expect(entries.map(entry => `${entry.name}@${entry.version}`)).toEqual([
     'cssparser@0.36.0', 'cssparser-macros@0.6.1', 'dtoa-short@0.3.5', 'option-ext@0.2.0', 'selectors@0.36.1',
   ]);
-}, 30_000);
+});
