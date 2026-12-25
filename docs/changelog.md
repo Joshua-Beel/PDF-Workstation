@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Pen strokes are no longer dropped around a save (SM1, branch `sm1/ui-loss-fixes`; source build). Before: draw on page 1, draw on page 2, press Esc before the first save returned, and the page 2 strokes were lost; a refused or failed save also removed the strokes.
+  - Ended drawings now wait in a queue in `PenTool.tsx` and are saved one at a time.
+  - A drawing whose save fails stays on screen and in the unsaved guard. Finish drawing (or any other way of ending a group) tries again; Undo removes its strokes one at a time. The pen options bar stays visible until then, also after leaving the pen.
+  - Three new tests in `App.pen.test.tsx` fail without the fix. `App.pen`, `PenTool` and `PenLayer` tests: 33/33. Not exercised in the running app.
+
 - Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
   - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.
   - The text is the copyright line of each of the 14 AFM files, Adobe's paragraph unchanged, and a line saying only extracted advance widths are included. It was copied from Apache PDFBox's copy of the AFM set and `MustRead.html`; the paragraph matches PDFBox's `LICENSE.txt` and SPDX `APAFML`.

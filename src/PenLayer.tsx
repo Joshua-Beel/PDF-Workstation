@@ -7,6 +7,8 @@ export type PenView = {
   active: boolean;
   style: DrawingStyle;
   pending: { page: number; strokes: DrawingPoint[][]; style: DrawingStyle } | null;
+  /** Ended drawings that are not saved yet, oldest first. */
+  queued?: NonNullable<PenView['pending']>[];
   drawings: Drawing[];
   selectable: boolean;
   onStroke: (page: number, stroke: DrawingPoint[], pageWidth: number, pageHeight: number) => void;
@@ -109,13 +111,13 @@ export default function PenLayer({ page, pageWidth, pageHeight, view, imageBound
     const [dx, dy] = clampMove(drawing.rect, direction[0], direction[1]);
     if (dx !== 0 || dy !== 0) view.onMove(drawing, dx, dy);
   };
-  const pending = view.pending?.page === page ? view.pending : null;
+  const unsaved = [...view.queued ?? [], ...view.pending ? [view.pending] : []].filter(group => group.page === page);
   const stroke = live.current;
   const targets = view.selectable && !view.active ? view.drawings.filter(drawing => drawing.page === page && drawing.rect && [drawing.rect.x, drawing.rect.y, drawing.rect.width, drawing.rect.height].every(Number.isFinite) && drawing.rect.width > 0 && drawing.rect.height > 0) : [];
   const tooManyTargets = targets.length > MAX_PAGE_DRAWING_TARGETS;
   return <div className={`${s.layer} ${view.active ? s.drawing : ''}`} data-pen-surface="" data-testid="pen-layer" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={() => { if (live.current) cancel(); }}>
-    {(pending || stroke) && <svg className={s.ink} viewBox={`0 0 ${pageWidth} ${pageHeight}`} preserveAspectRatio="none" aria-hidden="true">
-      {pending && <Strokes strokes={pending.strokes} style={pending.style} pageWidth={pageWidth} pageHeight={pageHeight} />}
+    {(unsaved.length > 0 || stroke) && <svg className={s.ink} viewBox={`0 0 ${pageWidth} ${pageHeight}`} preserveAspectRatio="none" aria-hidden="true">
+      {unsaved.map((group, index) => <Strokes key={index} strokes={group.strokes} style={group.style} pageWidth={pageWidth} pageHeight={pageHeight} />)}
       {stroke && <Strokes strokes={[stroke.points]} style={view.style} pageWidth={pageWidth} pageHeight={pageHeight} />}
     </svg>}
     {tooManyTargets ? <p className={s.targetFallback} role="status">Use Comments to edit drawings on this page.</p> : targets.map(drawing => {

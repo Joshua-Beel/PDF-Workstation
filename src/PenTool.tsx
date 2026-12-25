@@ -24,11 +24,16 @@ const widthLabel = (width: number) => `${Number(width.toFixed(2))} pt`;
  * drawing (one `create_drawing`, so one undo and one delete) when the group ends: Escape or Finish, leaving the
  * pen, a stroke on another page, a style change, or the next stroke not fitting the native limits. While strokes
  * are held, any click or shortcut outside the pages and the pen options first adds the drawing and is swallowed.
+ * Ended groups wait in a queue and are saved one at a time. A group whose save fails stays at the head, on screen,
+ * until the next Finish (or other group end) retries it or Undo removes its strokes.
  */
 export function usePenTool({ doc, busy, annotations, active, setActive, otherToolActive, selecting, mutate, report }: { doc: DocumentInfo | undefined; busy: boolean; annotations: DocumentAnnotations | null; active: boolean; setActive: (active: boolean) => void; otherToolActive: boolean; selecting: boolean; mutate: Mutate; report: (message: string) => void }) {
   const [style, setStyleState] = useState<DrawingStyle>(PEN_DEFAULT_STYLE);
   const [pending, setPending] = useState<Group | null>(null);
-  const [committing, setCommitting] = useState<Group | null>(null);
+  const [queue, setQueue] = useState<Group[]>([]);
+  const [failed, setFailed] = useState(false);
+  const queueRef = useRef<Group[]>([]);
+  const saving = useRef(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const pendingRef = useRef<Group | null>(null);
   const latest = useRef({ doc, mutate, report, style, setActive });
@@ -40,25 +45,35 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
   selectedRef.current = selected;
 
   const hold = (group: Group | null) => { pendingRef.current = group; setPending(group); };
+  const keep = (next: Group[]) => { queueRef.current = next; setQueue(next); };
   const commit = useCallback(async (group: Group) => {
     const { doc: current, mutate: run, report: tell } = latest.current;
     const page = current?.pages[group.page];
-    if (!current || current.id !== group.docId || !page || page.width !== group.size.width || page.height !== group.size.height) { tell('The unfinished drawing was not added because the document changed.'); return; }
-    setCommitting(group);
-    try { await run((document, currentPage) => createDrawing(document.id, document.revision, group.page, group.strokes, group.style, currentPage)); }
-    catch (reason) { tell(`The drawing was not added. ${String(reason)}`); }
-    finally { setCommitting(null); }
+    const done = () => keep(queueRef.current.filter(item => item !== group));
+    if (!current || current.id !== group.docId || !page || page.width !== group.size.width || page.height !== group.size.height) { done(); tell('The unfinished drawing was not added because the document changed.'); return; }
+    saving.current = true;
+    try {
+      await run((document, currentPage) => createDrawing(document.id, document.revision, group.page, group.strokes, group.style, currentPage));
+      saving.current = false; done();
+    } catch (reason) { saving.current = false; setFailed(true); tell(`The drawing was not added. ${String(reason)}`); }
   }, []);
+  useEffect(() => {
+    const next = queueRef.current[0];
+    if (next && !failed && !busy && !saving.current) void commit(next);
+  }, [queue, failed, busy, commit]);
   const flush = useCallback(() => {
     const group = pendingRef.current;
-    if (!group) return;
-    hold(null);
-    void commit(group);
-  }, [commit]);
+    if (group) { hold(null); keep([...queueRef.current, group]); }
+    setFailed(false);
+  }, []);
   const undoStroke = useCallback(() => {
-    const group = pendingRef.current;
-    if (!group) return;
-    hold(group.strokes.length > 1 ? { ...group, strokes: group.strokes.slice(0, -1) } : null);
+    const less = (group: Group) => group.strokes.length > 1 ? { ...group, strokes: group.strokes.slice(0, -1) } : null;
+    if (pendingRef.current) { hold(less(pendingRef.current)); return; }
+    const last = queueRef.current.length - 1;
+    if (last < 0 || (last === 0 && saving.current)) return;
+    const shorter = less(queueRef.current[last]);
+    keep(shorter ? [...queueRef.current.slice(0, last), shorter] : queueRef.current.slice(0, last));
+    if (last === 0 && !shorter) setFailed(false);
   }, []);
   const onStroke = useCallback((page: number, raw: DrawingPoint[], pageWidth: number, pageHeight: number) => {
     const current = latest.current.doc;
@@ -83,8 +98,10 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
   useEffect(() => { if (otherToolActive) setActive(false); }, [otherToolActive]);
   useEffect(() => { setActive(false); setSelectedId(null); }, [doc?.id]);
   useEffect(() => { if (!active && pendingRef.current && !busy) flush(); }, [active, busy, flush]);
+  const unsaved = pending ?? (failed ? queue : queue.slice(1)).at(-1) ?? null;
+  const held = unsaved !== null;
   useEffect(() => {
-    if (!pending || typeof document === 'undefined') return;
+    if (!held || typeof document === 'undefined') return;
     const inside = (target: EventTarget | null) => target instanceof Element && target.closest('[data-pen-surface]') !== null;
     const click = (event: MouseEvent) => { if (inside(event.target)) return; event.preventDefault(); event.stopPropagation(); flush(); };
     const key = (event: KeyboardEvent) => {
@@ -98,13 +115,13 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
     document.addEventListener('click', click, true);
     document.addEventListener('keydown', key, true);
     return () => { document.removeEventListener('click', click, true); document.removeEventListener('keydown', key, true); };
-  }, [pending, flush, undoStroke]);
+  }, [held, flush, undoStroke]);
 
   const available = active && !!doc && supported;
-  const view = useMemo<PenView | undefined>(() => !doc || !supported ? undefined : { active: available && !busy, style, pending: pending ?? committing, drawings, selectable: selecting && !busy, onStroke, onSelect: select, onMove: move }, [doc, supported, available, busy, style, pending, committing, drawings, selecting, onStroke, select, move]);
+  const view = useMemo<PenView | undefined>(() => !doc || (!supported && !pending && !queue.length) ? undefined : { active: available && !busy, style, pending: pending ?? queue.at(-1) ?? null, queued: pending ? queue : queue.slice(0, -1), drawings, selectable: selecting && !busy, onStroke, onSelect: select, onMove: move }, [doc, supported, available, busy, style, pending, queue, drawings, selecting, onStroke, select, move]);
   return {
-    active, available, busy, style, setStyle, view, flush, undoStroke,
-    pending: pending ? { page: pending.page, strokes: pending.strokes.length, points: pointCount(pending.strokes) } : null,
+    active, available, busy, style, setStyle, view, flush, undoStroke, failed,
+    pending: unsaved ? { page: unsaved.page, strokes: unsaved.strokes.length, points: pointCount(unsaved.strokes) } : null,
     reason: !active || !doc || !annotations || supported ? null :`Drawing is unavailable. ${annotations.reason || 'This PDF has annotations or structure this build does not change.'}`,
     selected, select, closeEditor: () => setSelectedId(null),
     restyle: (drawing: Drawing, next: DrawingStyle) => latest.current.mutate((document, currentPage) => restyleDrawing(document.id, document.revision, drawing.id, next, currentPage)),
@@ -129,12 +146,12 @@ function StyleControls({ style, change, disabled, prefix }: { style: DrawingStyl
 
 /** The pen's options bar, shown while the pen is the active tool. */
 export function PenOptions({ pen }: { pen: PenTool }) {
-  if (!pen.active) return null;
+  if (!pen.active && !pen.failed) return null;
   const count = pen.pending?.strokes ?? 0;
   return <div className={s.options} role="toolbar" aria-label="Pen options" data-pen-surface="">
     {pen.reason ? <p role="status">{pen.reason}</p> : <>
       <StyleControls style={pen.style} change={pen.setStyle} disabled={pen.busy} prefix="Pen" />
-      <p role="status">{count ? `${count} ${count === 1 ? 'stroke' : 'strokes'} on page ${pen.pending!.page + 1}. Esc or Finish adds them as one drawing.` : 'Draw on a page. Strokes drawn without leaving the pen become one drawing.'}</p>
+      <p role="status">{pen.failed && count ? `Not saved yet: ${count} ${count === 1 ? 'stroke' : 'strokes'} on page ${pen.pending!.page + 1}. Finish drawing tries again. Undo removes the last stroke.` : count ? `${count} ${count === 1 ? 'stroke' : 'strokes'} on page ${pen.pending!.page + 1}. Esc or Finish adds them as one drawing.` : 'Draw on a page. Strokes drawn without leaving the pen become one drawing.'}</p>
       <button type="button" className={s.done} disabled={!count || pen.busy} onClick={pen.flush}>Finish drawing</button>
     </>}
   </div>;
