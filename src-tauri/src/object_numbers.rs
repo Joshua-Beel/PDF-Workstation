@@ -83,13 +83,6 @@ pub(crate) fn reserve(document: &mut Document) -> ObjectNumbers {
     ObjectNumbers::choose(document, used)
 }
 
-/// Whether `save` would accept the numbers of a trial copy that is then thrown away.
-pub(crate) fn check(document: &mut Document, numbers: &ObjectNumbers) -> Result<(), String> {
-    // An object above the new ones may be unused, and a real copy is pruned before it is saved.
-    if document.objects.keys().next_back().is_some_and(|(number, _)| *number > document.max_id) { crate::pdf_load::prune_unreachable(document); }
-    settle(document, numbers)
-}
-
 /// Serializes a document numbered by `reserve`, or refuses it before anything is written.
 pub(crate) fn save(document: &mut Document, numbers: &ObjectNumbers) -> Result<Vec<u8>, String> {
     settle(document, numbers)?;
@@ -98,7 +91,7 @@ pub(crate) fn save(document: &mut Document, numbers: &ObjectNumbers) -> Result<V
     Ok(bytes)
 }
 
-fn settle(document: &mut Document, numbers: &ObjectNumbers) -> Result<(), String> {
+pub(crate) fn settle(document: &mut Document, numbers: &ObjectNumbers) -> Result<(), String> {
     let highest = document.objects.keys().next_back().map_or(0, |(number, _)| *number);
     if document.max_id > numbers.last { return Err(NO_ROOM.into()); }
     if highest > CEILING { return Err(TOO_HIGH.into()); }
