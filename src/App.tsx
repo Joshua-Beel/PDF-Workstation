@@ -59,6 +59,16 @@ function IconButton({ icon: Icon, label, onClick, onPointerDown, disabled = fals
 /** What follows once the redaction panel is left: nothing, the Select tool or the Pan tool. */
 type LeaveRedaction = 'close' | 'select' | 'pan';
 const MARKS_KEEP_WINDOW = 'Unapplied redaction marks would be lost. Create the redacted copy, or press Esc to discard the marks, before closing the window.';
+/** What closing the app would lose or interrupt. Closing the window and installing an update both ask `closeBlocker`. */
+type CloseBlocker = 'locked' | 'busy' | 'refused-drawing' | 'drawing' | 'marks' | 'edits';
+const UPDATE_REFUSED: Record<CloseBlocker, string> = {
+  locked: 'Close the recovery-locked PDF before updating.',
+  busy: 'Finish the current operation or dialog before updating.',
+  'refused-drawing': 'A drawing could not be saved. Finish or undo it before updating.',
+  drawing: 'Finish or undo the drawing in progress before updating.',
+  marks: 'Unapplied redaction marks would be lost. Create the redacted copy, or close Software updates and press Esc to discard the marks, before updating.',
+  edits: 'Save a copy of every edited document or discard those edits before updating.',
+};
 type AnnotationsLoad = { request: string; annotations: DocumentAnnotations | null; error: string };
 type FormsLoad = { request: string; fields: DocumentFormFields | null; error: string };
 type PageLabelsLoad = { request: string; labels: DocumentPageLabels | null };
@@ -78,7 +88,7 @@ function shareRequest<T>(requests: Map<string, Promise<T>>, key: string, start: 
 }
 
 // Every dialog here is a <dialog>, so one that the app state does not list is still found on screen.
-const dialogOnScreen = () => !!globalThis.document?.querySelector?.('dialog[open]');
+const dialogOnScreen = (selector = 'dialog[open]') => !!globalThis.document?.querySelector?.(selector);
 
 export default function App() {
   const [preferences] = useState(readPreferences);
@@ -165,7 +175,8 @@ export default function App() {
   const windowDiscarding = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const modalOpen = discardMarks !== null || recoveryLocked.size > 0 || recoveryOffer !== null || updatesOpen || pageTextOpen || pageOcrTarget !== null || searchableOcrTarget !== null || newCopyModalOpen || printOpen || propertiesOpen || noticesOpen || passwordRequest !== null || pendingClose !== null || discardDrawing !== null || createOpen || pageImageTarget !== null || combineOpen || insertOpen || replaceOpen || formsOpen || commentEditor !== null;
+  const modalBesidesUpdates = discardMarks !== null || recoveryLocked.size > 0 || recoveryOffer !== null || pageTextOpen || pageOcrTarget !== null || searchableOcrTarget !== null || newCopyModalOpen || printOpen || propertiesOpen || noticesOpen || passwordRequest !== null || pendingClose !== null || discardDrawing !== null || createOpen || pageImageTarget !== null || combineOpen || insertOpen || replaceOpen || formsOpen || commentEditor !== null;
+  const modalOpen = modalBesidesUpdates || updatesOpen;
   useLayoutEffect(() => {
     if (modalOpen && !modalWasOpen.current) {
       modalReturnFocus.current = lastWorkspaceFocus.current;
@@ -193,23 +204,42 @@ export default function App() {
     }).catch(() => { if (!disposed) setOcr(unavailableOcr('OCR is unavailable in this build.')); });
     return () => { disposed = true; };
   }, []);
-  const latest = useRef({ documents, busy, active, dialogOpen: false, recoveryLocked: false, unsavedMarks: false, drawing: null as 'held' | 'refused' | null });
+  const latest = useRef({ documents, busy, active, dialogOpen: false, dialogBesidesUpdates: false, recoveryLocked: false, unsavedMarks: false, drawing: null as 'held' | 'refused' | null });
   latest.current = {
     documents, busy, active,
     dialogOpen: modalOpen,
+    dialogBesidesUpdates: modalBesidesUpdates,
     recoveryLocked: recoveryLocked.size > 0,
     unsavedMarks: markedAreas > 0,
     drawing: null,
   };
+  /** Reads only refs, so that every caller sees the state at the moment it asks. */
+  const closeBlocker = (busyNow: boolean, dialogNow: boolean): CloseBlocker | null => {
+    const now = latest.current;
+    if (now.recoveryLocked) return 'locked';
+    if (busyNow || dialogNow || closingDocument.current !== null) return 'busy';
+    if (now.drawing) return now.drawing === 'refused' ? 'refused-drawing' : 'drawing';
+    if (now.unsavedMarks) return 'marks';
+    if (overlayEdits.current.size) return 'busy';
+    return now.documents.some(document => document.dirty) ? 'edits' : null;
+  };
+  /** Why an update cannot be installed now. `downloading` leaves out the busy state the update itself sets. */
+  const updateBlocked = (downloading = false) => {
+    const blocker = closeBlocker(!downloading && latest.current.busy, latest.current.dialogBesidesUpdates || dialogOnScreen('dialog[open]:not([aria-labelledby="updates-title"])'));
+    return blocker && UPDATE_REFUSED[blocker];
+  };
   useEffect(() => {
     if (!native) return;
     const unlisten = getCurrentWindow().onCloseRequested(event => {
-      if (latest.current.busy || closingDocument.current !== null || latest.current.dialogOpen || dialogOnScreen() || latest.current.recoveryLocked) { event.preventDefault(); setNotice(latest.current.recoveryLocked ? 'Close the recovery-locked PDF before closing the window.' : 'Finish the current operation or dialog before closing.'); }
-      else if (latest.current.drawing === 'refused') { event.preventDefault(); setDiscardDrawing('window'); }
-      else if (latest.current.drawing) { event.preventDefault(); setNotice('Finish or undo the drawing in progress before closing.'); }
-      else if (latest.current.unsavedMarks) { event.preventDefault(); setError(''); setNotice(MARKS_KEEP_WINDOW); }
-      else if (overlayEdits.current.size) { event.preventDefault(); setNotice('Finish the current operation or dialog before closing.'); }
-      else if (latest.current.documents.some(document => document.dirty)) { event.preventDefault(); setPendingClose('window'); }
+      const blocker = closeBlocker(latest.current.busy, latest.current.dialogOpen || dialogOnScreen());
+      if (!blocker) return;
+      event.preventDefault();
+      if (blocker === 'locked') setNotice('Close the recovery-locked PDF before closing the window.');
+      else if (blocker === 'busy') setNotice('Finish the current operation or dialog before closing.');
+      else if (blocker === 'refused-drawing') setDiscardDrawing('window');
+      else if (blocker === 'drawing') setNotice('Finish or undo the drawing in progress before closing.');
+      else if (blocker === 'marks') { setError(''); setNotice(MARKS_KEEP_WINDOW); }
+      else setPendingClose('window');
     });
     return () => { void unlisten.then(stop => stop()); };
   }, []);
@@ -234,7 +264,7 @@ export default function App() {
   }, [annotationsNeeded, annotationsRequest, doc?.id, doc?.revision]);
   const annotations = annotationsLoad.request === annotationsRequest ? annotationsLoad.annotations : null;
   const pen = usePenTool({ doc, busy, annotations, active: penMode, setActive: setPenMode, otherToolActive: hand || commentMode || highlightMode || !!redactionDraft || organizing || view !== 'document', selecting: commentMode && !hand && !highlightMode && !redactionDraft, mutate: operation => mutateAnnotation(operation), report: setError, lost: setLostDrawing, locked: recoveryLocked, openDocuments: documents });
-  if (pen.selected) latest.current.dialogOpen = true;
+  if (pen.selected) latest.current.dialogOpen = latest.current.dialogBesidesUpdates = true;
   latest.current.drawing = !pen.pending ? null : pen.failed ? 'refused' : 'held';
   const formsRequest = doc ? `${doc.id}:${doc.revision}` : '';
   useEffect(() => {
@@ -868,7 +898,7 @@ export default function App() {
       <button disabled={busy || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) { setMenu(false); setNoticesOpen(true); } }}>Third-party notices…</button>
       <button onClick={() => { setNotice(buildSummary(ocr.available)); setMenu(false); }}>About this build</button>
     </div>}
-    {updatesOpen && <Updates dirty={documents.some(document => document.dirty)} busy={busy} setBusy={setBusy} close={() => setUpdatesOpen(false)} />}
+    {updatesOpen && <Updates blocked={updateBlocked} setBusy={setBusy} close={() => setUpdatesOpen(false)} />}
     {recoveryOffer && <RecoveryOfferDialog name={recoveryOffer.document.name} revision={recoveryOffer.offer.revision} busy={busy} error={recoveryChoiceError} keep={() => void chooseRecovery(true)} original={() => void chooseRecovery(false)} />}
     {pageTextOpen && doc && <PageText key={`${doc.id}-${doc.revision}-${page}`} document={doc} page={page} close={() => setPageTextOpen(false)} />}
     {pageOcrTarget && <PageOcrDialog key={`${pageOcrTarget.id}-${pageOcrTarget.revision}-${pageOcrTarget.page}`} target={pageOcrTarget} setBusy={setBusy} close={() => setPageOcrTarget(null)} />}

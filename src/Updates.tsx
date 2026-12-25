@@ -5,7 +5,8 @@ import { native } from './bridge';
 import { clearUpdateAttempt, readUpdateAttempt, writeUpdateAttempt } from './updateAttempt';
 import s from './Updates.module.css';
 
-export default function Updates({ dirty, busy, setBusy, close }: { dirty: boolean; busy: boolean; setBusy: (value: boolean) => void; close: () => void }) {
+/** Installing restarts the app, so `blocked` gives the reason closing it would lose work, read again before the installer starts. */
+export default function Updates({ blocked, setBusy, close }: { blocked: (downloading?: boolean) => string | null; setBusy: (value: boolean) => void; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pending = useRef<Update | null>(null);
   const downloadedOffer = useRef<Update | null>(null);
@@ -45,8 +46,13 @@ export default function Updates({ dirty, busy, setBusy, close }: { dirty: boolea
     })();
     return () => { disposed = true; const release = pending.current?.close(); if (release) void release.catch(() => {}); };
   }, []);
+  const blockedNow = useRef(blocked);
+  blockedNow.current = blocked;
+  const reason = installing ? null : blocked();
   const install = async () => {
-    if (!available || dirty || busy || installing || recoveryBlocked) return;
+    if (!available || installing || recoveryBlocked) return;
+    const refused = blockedNow.current();
+    if (refused) { setError(`Update not installed: ${refused}`); return; }
     const alreadyDownloaded = downloadedOffer.current === available;
     setInstalling(true); setBusy(true); setError(''); setRecovery(''); setStatus(alreadyDownloaded ? 'Starting installer…' : 'Downloading signed update…');
     let downloaded = 0, total = 0;
@@ -69,6 +75,8 @@ export default function Updates({ dirty, busy, setBusy, close }: { dirty: boolea
         downloadComplete = true;
         downloadedOffer.current = available;
       }
+      const late = blockedNow.current(true);
+      if (late) throw new InstallRefused(late);
       try {
         await writeUpdateAttempt({ schemaVersion: 1, fromVersion: version, targetVersion: available.version, phase: 'installing' });
       } catch (reason) {
@@ -116,7 +124,7 @@ export default function Updates({ dirty, busy, setBusy, close }: { dirty: boolea
     {recovery && <p>{recovery}</p>}
     {error && <p role="alert" className={s.error}>{error}</p>}
     {available?.body && <pre className={s.notes}>{available.body}</pre>}
-    {available && <p>The app will close and reopen during installation. {dirty ? 'Save a copy of every edited document or discard those edits before updating.' : 'Save your work before continuing.'}</p>}
-    <div className={s.actions}><button autoFocus disabled={installing} onClick={close}>Close</button>{available && <button disabled={checking || installing || dirty || busy || recoveryBlocked} onClick={() => void install()}>Install update and restart</button>}</div>
+    {available && <p>The app will close and reopen during installation. {reason ?? 'Save your work before continuing.'}</p>}
+    <div className={s.actions}><button autoFocus disabled={installing} onClick={close}>Close</button>{available && <button disabled={checking || installing || reason !== null || recoveryBlocked} onClick={() => void install()}>Install update and restart</button>}</div>
   </dialog>;
 }

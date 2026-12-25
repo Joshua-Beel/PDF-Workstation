@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Installing an update no longer loses work (SM2; branch `sm2/redact-pages`; source build). It restarts the app, but only looked at unsaved edits and the busy state. Redaction marks, unfinished or refused drawings and bookmark or label edits still being sent were lost without a word.
+  - Closing the window and installing an update now ask one function (`closeBlocker` in `src/App.tsx`). Software updates shows the reason and does not download. It asks again after the download, before the installer starts; the downloaded update is kept.
+  - Seven refusal tests in `App.updates.test.tsx`. The four for marks, drawings and a bookmark edit in flight were run on the old code and failed there. No real update was installed.
+
 - Redaction marks and closing the window (SM2; merge of `sm1/ui-loss-fixes` into `sm2/redact-pages`; source build). The window stays open while any page has marks, also a page that is not the current one, and the message is no longer hidden behind an older error. Discarding a refused drawing with the window stops at the marks too, before the question about edits, which does not mention them. The question about dropping marks is asked once, when the tool is left. Two new tests in `App.held-drawing.test.tsx` cover this; not exercised in the running app.
 
 - Redaction review fixes (SM2; branch `sm2/redact-pages`). Source build only; not exercised in the running or installed app.
