@@ -1,9 +1,8 @@
 //! The model of marks placed on a page: typed text, ticks and other simple marks, and pictures of a signature. They
 //! become page content when a copy is saved (`fill_write.rs`), not annotations and not digital signatures.
 //!
-//! The items live in the page plan next to the annotations, so undo, crop, rotation and page moves cover them. No
-//! command or button reaches them yet: the recovery journal cannot hold them, and an edit that could not be
-//! recovered is not allowed.
+//! The items live in the page plan next to the annotations, so undo, crop, rotation and page moves cover them, and
+//! `fill_journal.rs` keeps them for crash recovery. No command or button reaches them yet.
 //!
 //! What a signature looks like and what was typed is personal. `Debug` prints only a tag for them, and no error
 //! message here repeats them.
@@ -16,11 +15,17 @@ pub(crate) const MAX_TEXT_CHARS: usize = 1_000;
 pub(crate) const MIN_TEXT_SIZE: f32 = 2.0;
 pub(crate) const MAX_TEXT_SIZE: f32 = 300.0;
 pub(crate) const MAX_LINE_WIDTH: f32 = 24.0;
+/// Thinner lines may not show.
+pub(crate) const MIN_LINE_WIDTH: f32 = 0.1;
+/// How far from the origin an item may be, in points.
+pub(crate) const MAX_COORDINATE: f32 = 1.0e6;
 /// The largest side of an item, in points.
 pub(crate) const MAX_SIDE: f32 = 14_400.0;
 /// A drawn signature: far below the pen tool's limits.
 pub(crate) const MAX_STROKES: usize = 128;
 pub(crate) const MAX_STROKE_POINTS: usize = 8_192;
+/// All drawn signatures of a document, each counted once, so a recovery record can hold them.
+pub(crate) const MAX_STROKE_POINTS_PER_DOCUMENT: usize = 131_072;
 /// A stored signature picture. Larger pictures are scaled down before they get here.
 pub(crate) const MAX_IMAGE_SIDE: u32 = 2_000;
 pub(crate) const MAX_IMAGE_PIXELS: u64 = 1_000_000;
@@ -104,6 +109,20 @@ impl FillImage {
         if image.stored_bytes() > MAX_IMAGE_BYTES { return Err("The signature picture is too detailed to store.".into()); }
         Ok(image)
     }
+    /// A picture as `rgb` and `alpha` gave it, from a recovery record. The bytes go into saved files as they are, so
+    /// they must be what `from_rgba` could have made: whole, of the right length, with nothing under clear pixels.
+    pub(crate) fn from_stored(width: u32, height: u32, rgb: &[u8], alpha: Option<&[u8]>) -> Result<Self, String> {
+        let damaged = || "The signature picture is damaged.".to_owned();
+        let count = u64::from(width) * u64::from(height);
+        if width == 0 || height == 0 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || count > MAX_IMAGE_PIXELS || rgb.len() + alpha.map_or(0, <[u8]>::len) > MAX_IMAGE_BYTES { return Err("The signature picture is too large.".into()); }
+        let plain = |data: &[u8], length: u64| crate::fill_content::inflate(data, length as usize).ok().filter(|plain| plain.len() as u64 == length).ok_or_else(damaged);
+        let colours = plain(rgb, count * 3)?;
+        if let Some(alpha) = alpha {
+            let opacity = plain(alpha, count)?;
+            if opacity.iter().all(|value| *value == 255) || colours.chunks_exact(3).zip(&opacity).any(|(colour, opacity)| *opacity == 0 && colour != [255; 3]) { return Err(damaged()); }
+        }
+        Ok(Self { width, height, rgb: rgb.to_vec(), alpha: alpha.map(<[u8]>::to_vec) })
+    }
     pub(crate) fn size(&self) -> (u32, u32) { (self.width, self.height) }
     /// Zlib data: 8-bit RGB, and 8-bit grey opacity when any pixel is not opaque.
     pub(crate) fn rgb(&self) -> &[u8] { &self.rgb }
@@ -135,7 +154,7 @@ fn stored_zlib(plain: &[u8]) -> Vec<u8> {
     output
 }
 
-fn check_width(width: f32) -> Result<(), String> { if width.is_finite() && (0.1..=MAX_LINE_WIDTH).contains(&width) { Ok(()) } else { Err("The line width is out of range.".into()) } }
+fn check_width(width: f32) -> Result<(), String> { if width.is_finite() && (MIN_LINE_WIDTH..=MAX_LINE_WIDTH).contains(&width) { Ok(()) } else { Err("The line width is out of range.".into()) } }
 
 impl FillText {
     fn validate(&self) -> Result<(), String> {
@@ -166,7 +185,7 @@ impl FillItem {
     fn validate(&self) -> Result<(), String> {
         if !crate::comments::is_uuid(&self.id) { return Err("The mark's identifier is invalid.".into()); }
         let rect = self.rect;
-        if ![rect.left, rect.bottom, rect.right, rect.top].iter().all(|value| value.is_finite() && value.abs() <= 1.0e6) || self.turns > 3 { return Err("The mark's position is invalid.".into()); }
+        if ![rect.left, rect.bottom, rect.right, rect.top].iter().all(|value| value.is_finite() && value.abs() <= MAX_COORDINATE) || self.turns > 3 { return Err("The mark's position is invalid.".into()); }
         let (width, height) = self.upright_size();
         if !(1.0..=MAX_SIDE).contains(&width) || !(1.0..=MAX_SIDE).contains(&height) { return Err("The mark is too small or too large.".into()); }
         if !self.colour.iter().all(|value| (0.0..=1.0).contains(value)) { return Err("The mark's colour is invalid.".into()); }
@@ -236,12 +255,14 @@ pub(crate) fn place(frame: &PageFrame, x: f64, y: f64, width: f64, height: f64) 
 /// Checks every item of a plan and the limits over the whole document.
 pub(crate) fn validate_plan(plan: &[PageSpec]) -> Result<(), String> {
     let mut ids = HashSet::new();
-    let (mut shared, mut image_bytes) = (HashSet::new(), 0usize);
+    let (mut shared, mut image_bytes, mut points) = (HashSet::new(), 0usize, 0usize);
     for item in plan.iter().flat_map(|spec| &spec.fills) {
         item.validate()?;
         if !ids.insert(item.id.as_str()) { return Err("Two marks have the same identifier.".into()); }
         if ids.len() > MAX_ITEMS { return Err(format!("A document can have at most {MAX_ITEMS} marks.")); }
-        if let FillKind::Signature(Signature::Image(image)) = &item.kind { if shared.insert(Arc::as_ptr(image)) { image_bytes += image.stored_bytes(); } }
+        if let FillKind::Signature(Signature::Image(image)) = &item.kind { if shared.insert(Arc::as_ptr(image) as usize) { image_bytes += image.stored_bytes(); } }
+        if let FillKind::Signature(Signature::Strokes(strokes)) = &item.kind { if shared.insert(Arc::as_ptr(strokes) as usize) { points += strokes.strokes.iter().map(Vec::len).sum::<usize>(); } }
+        if points > MAX_STROKE_POINTS_PER_DOCUMENT { return Err("The drawn signatures in this document have too many strokes together.".into()); }
         if image_bytes > MAX_IMAGE_BYTES_PER_DOCUMENT { return Err("The signature pictures in this document are too large together.".into()); }
     }
     Ok(())

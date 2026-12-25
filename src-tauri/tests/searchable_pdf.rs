@@ -19,6 +19,9 @@ fn word(text: &str) -> SearchableWord {
     SearchableWord { x: 20.0, y: 10.0, width: 60.0, height: 12.0, text: text.into() }
 }
 
+/// Two bytes for each code from 0 to the separator's 0x2001.
+const GID_MAP_BYTES: usize = (0x2001 + 1) * 2;
+
 #[test]
 fn writes_canonical_raster_with_invisible_ascii_text() {
     let expected = vec![page(vec![word("Hello")])];
@@ -72,7 +75,10 @@ fn unicode_words_use_a_type0_identity_font_with_to_unicode_for_every_code() {
         assert!(to_unicode.contains(line), "{line} missing from {to_unicode}");
     }
     assert!(to_unicode.contains("11 beginbfchar"));
-    assert_eq!(gid_map.len(), 24);
+    // The word separator has its own code, past every document character, and
+    // the glyph map always reaches it.
+    assert!(to_unicode.contains("1 beginbfchar\n<2001> <0020>"), "{to_unicode}");
+    assert_eq!(gid_map.len(), GID_MAP_BYTES);
     assert_eq!(&gid_map[..4], &[0, 0, 0, 1]);
     assert!(gid_map[2..].chunks(2).all(|pair| pair == [0, 1]));
     assert_eq!(&program[..4], &[0, 1, 0, 0]);
@@ -87,7 +93,10 @@ fn unicode_words_use_a_type0_identity_font_with_to_unicode_for_every_code() {
     let operations = Content::decode(&document.get_page_content(page_id)).unwrap().operations;
     let shown = operations.iter().filter(|op| op.operator == "Tj")
         .map(|op| op.operands[0].as_str().unwrap().to_vec()).collect::<Vec<_>>();
-    assert_eq!(shown[2], vec![0, 4, 0, 10, 0, 11]);
+    // The three words share a row, so a separator is drawn after the first two.
+    assert_eq!(shown.len(), 5);
+    assert_eq!([&shown[1], &shown[3]], [&vec![0x20, 0x01]; 2]);
+    assert_eq!(shown[4], vec![0, 4, 0, 10, 0, 11]);
 }
 
 #[test]
@@ -102,11 +111,12 @@ fn bmp_and_non_bmp_characters_round_trip_through_many_cmap_blocks() {
     let count = words.len();
     let bytes = write_searchable_pdf(&[page(words)]).unwrap();
     let (_, _, to_unicode, gid_map, _) = font_parts(&Document::load_mem(&bytes).unwrap());
-    assert_eq!(to_unicode.matches("beginbfchar").count(), count.div_ceil(100));
-    assert_eq!(to_unicode.lines().filter(|line| line.starts_with('<') && !line.starts_with("<0000> <FFFF>")).count(), count);
+    // One more block and line than the characters need: the word separator.
+    assert_eq!(to_unicode.matches("beginbfchar").count(), count.div_ceil(100) + 1);
+    assert_eq!(to_unicode.lines().filter(|line| line.starts_with('<') && !line.starts_with("<0000> <FFFF>")).count(), count + 1);
     assert!(to_unicode.contains("<D83DDE00>"));
     assert!(to_unicode.contains("<D840DC00>"));
-    assert_eq!(gid_map.len(), (count + 1) * 2);
+    assert_eq!(gid_map.len(), GID_MAP_BYTES);
 }
 
 #[test]
