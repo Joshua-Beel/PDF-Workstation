@@ -5,7 +5,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
 - PDF helper reaping, after one failure of test `t14` ("the helper was kept") under very heavy load (SM3; branch `sm3/helper-reap`; source build).
   - `discard` records why ending the job and waiting for the helper failed (`last_reap_error` in the supervisor's counters). It dropped the error.
   - `t14` opens a handle to the helper while it is alive and asserts on that handle. It reopened the process by id, which Windows may have given to another process. The assertion is as strict as before.
-  - The cause of the one failure is not known: a slow exit, a failed termination and a reused id are all possible in the code, and there is no log of it.
+  - The cause of the one failure is not known: a slow exit, a failed termination and a reused id are all possible in the code. The log of that run shows the failure but no times.
 - The installed reading check follows the text box tool (SM0; test only): page text can be selected when no text box is being placed or typed.
 
 - **Review fixes for the text box tool (SM3; source build)**, on top of the merge of `sm3/text-and-marks`.
