@@ -875,12 +875,15 @@ pub(crate) mod tests {
         engine.hang_after_calls = Some(60);
         let engine = Arc::new(engine);
         let control = JobControl::default();
-        let watcher = when_calls_reach(engine.clone(), 40, { let control = control.clone(); move || control.cancel() });
-        let started = Instant::now();
-        let outcome = run_job(settings(&directory, 300, &destination, 3, false), Arc::new(FakeSource::new()), engine, control, silent());
+        let cancelled_at = Arc::new(Mutex::new(None));
+        let watcher = when_calls_reach(engine.clone(), 40, { let (control, cancelled_at) = (control.clone(), cancelled_at.clone()); move || { *cancelled_at.lock().unwrap() = Some(Instant::now()); control.cancel() } });
+        let outcome = run_job(settings(&directory, 300, &destination, 3, false), Arc::new(FakeSource::new()), engine.clone(), control, silent());
         watcher.join().unwrap();
         assert_eq!(outcome, JobOutcome::Cancelled);
-        assert!(started.elapsed() < Duration::from_secs(60));
+        assert!(engine.calls.load(Ordering::Acquire) >= 40, "the cancel did not come mid job");
+        // Timed from the cancel: the 40 pages before it are written to disk, at the disk's own speed.
+        let stopping = cancelled_at.lock().unwrap().expect("the watcher cancelled").elapsed();
+        assert!(stopping < Duration::from_secs(60), "{stopping:?}");
         assert!(!directory.exists() && !destination.exists());
     }
 

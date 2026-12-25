@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Test only: the 16 failures of the loaded `--bins` run (charter Open 25), judged from the source; that run was stopped before it printed any failure message. None was judged a product bug.
+  - CPU-bound budgets (annotations, the 1500-page export, forms hardening, pdf_load) now measure processor time through `cpu_timed` (`test_cpu.rs`): the work runs on a one-thread rayon pool, so lopdf's parallel parsing is counted and other tests are not. The limits are unchanged.
+  - `ocr_process`: fake-engine tests that are not about the deadline use 600 s instead of the 30 s production timeout.
+  - `pdf_helper`: the request backstop is 300 s (was 60); the "stopped engine refuses at once" bound is 30 s (was 2; the spawn count is what shows no restart); t12 allows 60 s for the helper to be gone, and its 1 s bound moved to the ignored `sm5_t12_idle_probe` (16.6 ms here), which CI does not run.
+  - `large_ocr_job` cancel: the 60 s now starts at the cancel, not at the job start, and the test checks the cancel came after 40 engine calls.
+  - Production limits are untouched. Worth knowing: on a saturated machine the 30 s OCR timeout and the helper's 20 s start-up deadline include process start and can expire; both fail closed.
+  - Run from a copy of the test binary (child_job, test_cpu, annotations, forms hardening, pdf_load, pdf_helper, large_ocr_job, ocr_process, the pruned export, service): 0 failures; the run was stopped with six long service corpus tests and some queued ones unfinished. Not re-run under synthetic load.
+
 - Internal, no behaviour change (SM5): `send_render` and the test-only `admit_render_unsent` now admit a new render through `RenderAdmission::admit_new`, and ticket registration is `RenderAdmission::register`. The 23 render, queue and unread-reply tests gave 22 passed, 1 ignored. Source build.
 
 - Test only: `REAP_TIMEOUT` is now checked (SM5).

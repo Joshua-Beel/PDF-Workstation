@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod service;
 mod pdf_engine;
+#[cfg(test)]
+mod test_cpu;
 mod pdf_helper;
 mod open_path;
 mod open_limits;
