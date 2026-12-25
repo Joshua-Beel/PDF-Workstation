@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Signed files are recognised in more forms (SM3; branch `sm3/fill-sign-a1`; source build). Editing a signed PDF breaks its signature, so the app refuses to; the three checks for that are now one shared check, `src-tauri/src/signed_guard.rs`.
+  - `editor.rs` (page tools, crop, labels, bookmarks, save, split, combine, page images, OCR), `comments.rs` and `forms.rs` all ask it. Their messages are unchanged.
+  - It reads every dictionary, also those written directly inside other dictionaries, arrays and stream dictionaries, and follows references to names and values. It looks for `/ByteRange`, `/Type /Sig` and `/DocTimeStamp`, a catalog `/Perms`, permission entries and transforms (`DocMDP`, `UR`, `UR3`, `FieldMDP`), the append-only bit of `/SigFlags`, and any signature field with a value, where the type or the value may come from a parent field.
+  - A signature field nobody has signed is still accepted by the page tools, as is the `/SigFlags` bit that only says such a field exists. A signature value or flag that cannot be read counts as signed. Form filling still refuses every signature field, as before.
+  - Tests: `signed_guard_tests.rs` tries each form for rotate, crop, save, page images, comments and form filling, and checks that nothing changed.
+
 - Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
   - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.
   - The text is the copyright line of each of the 14 AFM files, Adobe's paragraph unchanged, and a line saying only extracted advance widths are included. It was copied from Apache PDFBox's copy of the AFM set and `MustRead.html`; the paragraph matches PDFBox's `LICENSE.txt` and SPDX `APAFML`.
