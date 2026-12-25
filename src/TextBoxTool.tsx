@@ -59,8 +59,9 @@ export function useTextBoxTool({ doc, busy, annotations, active, setActive, othe
   const finish = useCallback(async () => {
     const current = draftRef.current;
     const { doc: shown, busy: working, mutate: run, notify: tell, style: chosen, locked: closed } = latest.current;
-    if (!current || sendingRef.current || !shown || shown.id !== current.docId) return;
+    if (!current || sendingRef.current) return;
     if (blankText(current.text)) { hold(null); return; }
+    if (!shown || shown.id !== current.docId) return;
     if (working || closed.has(current.docId)) return;
     sendingRef.current = true; setSending(true);
     let cut = false;

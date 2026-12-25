@@ -51,13 +51,40 @@ it('marks a refused text as invalid, and holds it still while it is sent', () =>
   act(() => ui.unmount());
 });
 
+it('takes presses only on the outline with Comment on, so a note or highlight on the box stays in reach', async () => {
+  const fsModule = 'node:fs';
+  const { readFileSync } = await import(/* @vite-ignore */ fsModule);
+  const texts = view({ active: false, boxes: [mine] });
+  const ui = render(texts);
+  const target = ui.root.findByType('button');
+  expect(target.props.className).toContain('shapeTarget');
+  expect(target.props.className).not.toContain('textTarget');
+  const outline = target.findByProps({ 'data-hit': '' });
+  expect(outline.props.className).toMatch(/hit/);
+  const css = readFileSync(new URL('./PenTool.module.css', import.meta.url), 'utf8') as string;
+  expect(css).toMatch(/\.shapeTarget\{pointer-events:none\}/);
+  expect(css).toMatch(/\.hit\{fill:none;[^}]*pointer-events:stroke/);
+  const pressed = { setPointerCapture: vi.fn() };
+  const press = { ...pointer(10, 10), target: pressed };
+  act(() => target.props.onPointerDown(press));
+  expect(pressed.setPointerCapture).toHaveBeenCalledOnce();
+  expect(press.currentTarget.setPointerCapture).not.toHaveBeenCalled();
+  act(() => target.props.onPointerUp(press));
+  act(() => target.props.onClick());
+  expect(texts.onSelect).toHaveBeenCalledOnce();
+  act(() => ui.update(<TextBoxLayer page={0} pageWidth={612} pageHeight={792} scale={1.5} view={{ ...texts, active: true }} imageBounds={bounds} layoutKey="1" />));
+  expect(ui.root.findByType('button').props.className).toContain('textTarget');
+  expect(ui.root.findAllByProps({ 'data-hit': '' })).toHaveLength(0);
+  act(() => ui.unmount());
+});
+
 it('offers targets that move by drag or arrow keys, and only selects a box that cannot move', () => {
   const locked = { allowed: false, reason: { code: 'locked', text: 'Locked.' } };
   const other = { key: 'other-text:8.0', page: 0, object: { number: 8, generation: 0 }, rect, move: locked, edit: offer, textColour: offer, unseen: false };
   const texts = view({ boxes: [mine], others: [other, { ...other, key: 'other-text:9.0', unseen: true }, { ...other, key: 'other-text:10.0', edit: locked, textColour: locked }] });
   const ui = render(texts);
   expect(ui.root.findAllByType('button')).toHaveLength(2);
-  const movable = ui.root.findByProps({ 'aria-label': 'Edit text box on page 1. Arrow keys move it.' });
+  const movable = ui.root.findByProps({ 'aria-label': 'Edit text box on page 1: Hello. Arrow keys move it.' });
   act(() => movable.props.onPointerDown(pointer(10, 10)));
   act(() => movable.props.onPointerMove(pointer(20, 30)));
   act(() => movable.props.onPointerUp(pointer(20, 30)));

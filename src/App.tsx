@@ -315,8 +315,8 @@ export default function App() {
   if (pen.stroking || shapes.drawing || texts.dragging) latest.current.dialogOpen = true;
   latest.current.liveDrawing = shapes.drawing || pen.stroking || texts.dragging;
   latest.current.text = texts.unsaved;
-  /** A box being typed is not in the document yet, so nothing that reads or leaves the document starts before it is. */
-  const textInTheWay = () => { if (!texts.holds()) return false; setError(''); setNotice(TEXT_FIRST); return true; };
+  /** A box being typed is not in the document yet, so nothing that reads or leaves this document starts before it is. */
+  const textInTheWay = () => { if (!doc || !texts.holds(doc.id)) return false; setError(''); setNotice(TEXT_FIRST); return true; };
   latest.current.drawing = !pen.pending ? null : pen.failed ? 'refused' : 'held';
   useEffect(() => {
     if (notice !== FINISH_BEFORE_CLOSING) return;
@@ -756,6 +756,7 @@ export default function App() {
   };
   const launchRedaction = () => {
     if (!doc || busy || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
+    if (textInTheWay()) return;
     retainedTextHighlightSelection.current=null; pointerTextHighlightSelection.current=null; setTextHighlightSelection(null);
     setMenu(false); setOrganizing(false); setView('document'); closeSearch(); setBookmarksOpen(false); setCommentsOpen(false); setCommentEditor(null); setCommentMode(false); setHighlightMode(false); setHand(false);
     setRedactionDraft(newRedactionDraft(doc));
@@ -872,8 +873,10 @@ export default function App() {
   const applyImageReplacement=async(target:ImageReplacementTarget):Promise<SavedCopy|null>=>{const source=documents.find(document=>document.id===target.documentId);if(!source||source.revision!==target.revision||busy||closingDocument.current!==null)throw new Error('This document changed. Inspect the image again.');setBusy(true);setError('');setNotice('');try{return await replacePdfImageCopy(target.selectionId,target.documentId,target.revision);}finally{setBusy(false);}};
   const launchTextReplacement=async()=>{if(!doc||busy||redactionDraft||searchableOcrTarget||multiImageOpen||imageReplacementTarget||textReplacementTarget||closingDocument.current!==null)return;const captured={id:doc.id,revision:doc.revision,page:clampPage(page,doc.pages.length)};setMenu(false);setBusy(true);setError('');try{const target=await inspectTextReplacementTarget(captured.id,captured.revision,captured.page);if(target.documentId!==captured.id||target.revision!==captured.revision||target.page!==captured.page)throw new Error('Text replacement inspection returned the wrong document revision.');setTextReplacementTarget(target);}catch(reason){setError(reason instanceof Error?reason.message:String(reason));}finally{setBusy(false);}};
   const applyTextReplacement=async(target:TextReplacementTarget,replacement:string):Promise<SavedCopy|null>=>{const source=documents.find(document=>document.id===target.documentId);if(!source||source.revision!==target.revision||busy||closingDocument.current!==null)throw new Error('This document changed. Inspect the text again.');setBusy(true);setError('');setNotice('');try{return await replacePdfTextCopy(target.selectionId,target.documentId,target.revision,target.runId,replacement);}finally{setBusy(false);}};
+  const launchPrint = () => { if (!textInTheWay()) setPrintOpen(true); };
   const launchPageImageExport = () => {
     if (!doc || busy || redactionDraft || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
+    if (textInTheWay()) return;
     const currentPage = clampPage(page, doc.pages.length), size = doc.pages[clampPage(page, doc.pages.length)];
     if (!size) return;
     setMenu(false); setPageImageTarget({ id: doc.id, revision: doc.revision, page: currentPage, size });
@@ -946,10 +949,12 @@ export default function App() {
       if (redactionDraft && (busy || event.ctrlKey)) { if (event.ctrlKey) event.preventDefault(); return; }
       if (event.ctrlKey && event.key.toLowerCase() === 'o') { event.preventDefault(); void open(); }
       if (event.ctrlKey && event.key.toLowerCase() === 'f' && doc) { event.preventDefault(); setView('document'); setOrganizing(false); setSearchOpen(true); return; }
-      if (event.ctrlKey && event.key.toLowerCase() === 'p' && doc) { event.preventDefault(); if (!busy) setPrintOpen(true); return; }
+      if (event.ctrlKey && event.key.toLowerCase() === 'p' && doc) { event.preventDefault(); if (!busy) launchPrint(); return; }
       if (event.ctrlKey && event.key.toLowerCase() === 'd' && doc) { event.preventDefault(); if (!busy) setPropertiesOpen(true); return; }
       if (event.key === 'Escape' && searchOpen) { closeSearch(); return; }
       if (event.key === 'Escape' && (commentsOpen || commentMode || highlightMode || penMode || shapeMode || textMode || redactionDraft)) { event.preventDefault(); setCommentsOpen(false); setCommentMode(false); setHighlightMode(false); setPenMode(false); setShapeMode(false); setTextMode(false); leaveRedaction('close'); return; }
+      // A refused text keeps the cursor in its field, and closing is how it can be discarded.
+      if (event.ctrlKey && event.key.toLowerCase() === 'w' && view === 'document' && doc && texts.draft?.error) { event.preventDefault(); void close(doc.id); return; }
       if ((event.target as HTMLElement).matches('input,select,textarea') || (event.target as HTMLElement).isContentEditable) return;
       if (event.key === 'F4') { event.preventDefault(); event.shiftKey ? setToolsOpen(v => !v) : setNav(v => !v); }
       if (event.ctrlKey && event.key === '2') { event.preventDefault(); setFit('width'); }
@@ -1044,7 +1049,7 @@ export default function App() {
     {doc && <DrawingEditor pen={pen} pageSize={index => doc.pages[index] ?? null} />}{doc && <ShapeStylePanel shapes={shapes} pageSize={index => doc.pages[index] ?? null} />}{doc && <TextBoxPanel texts={texts} pageSize={index => doc.pages[index] ?? null} />}
     <div className={s.globalbar}>
       <nav className={s.primaryNav} aria-label="Primary"><button className={toolsOpen && view !== 'home' ? s.selectedNav : ''} aria-pressed={toolsOpen && view !== 'home'} disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) view === 'document' ? setToolsOpen(v => !v) : setView('tools'); }}>All tools</button><button disabled>Edit</button><button disabled>Convert</button><button disabled>E-sign</button></nav>
-      <div className={s.globalActions}><IconButton icon={Search} label="Find text" disabled={!doc || busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen} active={searchOpen} onClick={() => { if (!newCopyModalOpen) { setView('document'); setOrganizing(false); searchOpen ? closeSearch() : setSearchOpen(true); } }} /><span className={s.divider} /><IconButton icon={Undo2} label="Undo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || (!doc?.can_undo && !pen.pending)} penSurface={!!pen.pending} onClick={() => { if (pen.pending) pen.undoStroke(); else void edit({ kind: 'undo' }); }} /><IconButton icon={Redo2} label="Redo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc?.can_redo} onClick={() => void edit({ kind: 'redo' })} /><IconButton icon={Save} label="Save a copy" penSave disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => void save()} /><IconButton icon={Printer} label="Print" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => { if (!searchableOcrTarget && !newCopyModalOpen) setPrintOpen(true); }} /><IconButton icon={Sun} label="Toggle theme" onClick={() => setDark(v => !v)} /><IconButton icon={CircleHelp} label="Build information" onClick={() => setNotice(buildSummary(ocr.available))} /><button className={s.openButton} onClick={() => void open()} disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen}><FolderOpen size={16} /> {busy ? 'Working…' : 'Open a file'}</button></div>
+      <div className={s.globalActions}><IconButton icon={Search} label="Find text" disabled={!doc || busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen} active={searchOpen} onClick={() => { if (!newCopyModalOpen) { setView('document'); setOrganizing(false); searchOpen ? closeSearch() : setSearchOpen(true); } }} /><span className={s.divider} /><IconButton icon={Undo2} label="Undo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || (!doc?.can_undo && !pen.pending)} penSurface={!!pen.pending} onClick={() => { if (pen.pending) pen.undoStroke(); else void edit({ kind: 'undo' }); }} /><IconButton icon={Redo2} label="Redo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc?.can_redo} onClick={() => void edit({ kind: 'redo' })} /><IconButton icon={Save} label="Save a copy" penSave disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => void save()} /><IconButton icon={Printer} label="Print" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => { if (!searchableOcrTarget && !newCopyModalOpen) launchPrint(); }} /><IconButton icon={Sun} label="Toggle theme" onClick={() => setDark(v => !v)} /><IconButton icon={CircleHelp} label="Build information" onClick={() => setNotice(buildSummary(ocr.available))} /><button className={s.openButton} onClick={() => void open()} disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen}><FolderOpen size={16} /> {busy ? 'Working…' : 'Open a file'}</button></div>
     </div>
     {(error || notice || lostDrawing) && <div className={`${s.banner} ${error || lostDrawing ? s.error : ''}`} data-pen-passthrough="" role={error || lostDrawing ? 'alert' : 'status'}><span>{[error || notice, lostDrawing].filter(Boolean).join(' ')}</span>{error && showsQuarantineFolder(error) && <button onClick={revealQuarantine}>Show quarantine folder</button>}<IconButton icon={X} label="Dismiss message" onClick={() => { setError(''); setNotice(''); setLostDrawing(''); }} /></div>}
     {startWait && <div className={s.banner} role="status">Getting crash recovery ready. This usually takes less than 15 seconds.</div>}

@@ -185,6 +185,35 @@ it('does not start OCR of a large document while text is being typed', async () 
   act(() => ui.unmount());
 });
 
+it.each(['Redact', 'Print', 'Export page as image\u2026'])('does not start %s while text is typed', async action => {
+  const ui = await open();
+  await type(ui, 'Note');
+  if (action === 'Redact') await act(async () => ui.root.findAllByType('button').find(item => item.children.some(child => typeof child !== 'string' && child.children.join('') === 'Redact a PDF'))!.props.onClick());
+  else if (action === 'Print') { await act(async () => labelled(ui, 'Print').props.onClick()); }
+  else { await act(async () => ui.root.findByProps({ 'aria-controls': 'app-menu' }).props.onClick()); await press(ui, action); }
+  expect(shown(ui)).toContain('Finish or discard the text box in progress first.');
+  expect(view(ui)!.draft).toMatchObject({ text: 'Note' });
+  expect(ui.root.findAllByProps({ 'aria-label': 'Redact a PDF' })).toHaveLength(0);
+  act(() => ui.unmount());
+});
+
+it('asks to discard a refused text on Ctrl+W from its own field, and not before it was refused', async () => {
+  vi.mocked(createTextBox).mockRejectedValue('Refused.');
+  const ui = await open();
+  await type(ui, 'Note');
+  const closeKey = () => act(async () => keydown!({ key: 'w', ctrlKey: true, altKey: false, metaKey: false, shiftKey: false, preventDefault: vi.fn(), target: field }));
+  await closeKey();
+  expect(shown(ui)).not.toContain('Discard unsaved edits?');
+  await press(ui, 'Add text box');
+  expect(await send('keydown', { key: 'w', ctrlKey: true }, field)).toBe(false);
+  await closeKey();
+  expect(shown(ui)).toContain('Discard unsaved edits?');
+  expect(closeDocument).not.toHaveBeenCalled();
+  await press(ui, 'Discard and close');
+  expect(closeDocument).toHaveBeenCalledOnce();
+  act(() => ui.unmount());
+});
+
 it('asks before typed text is discarded', async () => {
   const ui = await open();
   await type(ui, 'Note');

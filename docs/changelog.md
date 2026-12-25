@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Review fixes for the text box tool (SM3; source build)**, on top of the merge of `sm3/text-and-marks`.
+  - **Reload:** F5, Ctrl+R and Ctrl+Shift+R are stopped before the app starts and everywhere in it (`src/reloadKeys.ts`). They reloaded the page and dropped typed text and drawings without a question. The page's right-click menu has the same Refresh entry, so it now opens only on a text field or on selected text.
+  - **Comment on:** only the outline of a text box takes a press, as for shapes, so notes and highlights on it can be reached and a new note can be placed there. With the text box tool the whole box still does.
+  - **Ctrl+W** in the field of a refused text asks to discard it; before, it did nothing.
+  - **Typed text first:** redaction, printing and page image export now wait for the typed box too, and only the PDF that holds it is concerned; closing the window still checks all.
+  - **Small:** the app's own boxes are named with their first words for screen readers, a blank box is dropped also when another PDF is shown, and the Comments guide says that cut-off text stays in the PDF and that text being typed is not covered by crash recovery.
+  - **Checks:** 324 tests in 50 related interface files, `tsc`, and 14 mutations of the guards, each caught, among them those the review found untested. The native code is identical to `sm3/text-and-marks`. In a debug build with synthetic files, F5 sent to the window reloaded a page of the app without this guard and did nothing with it, with the typed text kept; Ctrl+R was sent only through the debugging interface. A note on a text box, edge click and drag, and Ctrl+W after a refusal were tried there as well. No release build was tried.
+  - **Not done:** keyboard focus after adding a box is unchanged.
+
 - Merge of `sm3/fill-sign-a2-recovery` into `sm0/integration-g` on `sm3/text-and-marks` (SM3; source build). Text boxes and page marks are kept together from here on. Still no button or command reaches the marks, and the running app was not exercised.
   - **Recovery versions:** a record with marks is version 6, whatever else it holds; with text boxes or text box changes but no marks it is version 5. Records without either keep their version and bytes. This build reads all of them, and any other version number on the same content is refused.
   - **Restore:** marks, text boxes, changed text boxes, shapes and changed shapes come back together after one check through the writer, or not at all.

@@ -27,6 +27,7 @@ export type TextBoxView = {
 
 const MAX_PAGE_TEXT_TARGETS = 512;
 const DRAG_THRESHOLD = 3;
+const firstWords = (text: string) => { const line = text.trim().replace(/\s+/g, ' '); return line.length > 40 ? `${line.slice(0, 40).trimEnd()}\u2026` : line; };
 
 const positioned = (rect: CommentRect) => ({ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%` });
 
@@ -106,7 +107,8 @@ export default function TextBoxLayer({ page, pageWidth, pageHeight, scale, view,
     if (!target.movable || event.button !== 0 || drag.current) return;
     const bounds = usable();
     if (!bounds) return;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    // With only the outline taking presses, the button itself takes no pointer events.
+    ((outlineOnly ? event.target : event.currentTarget) as Element).setPointerCapture?.(event.pointerId);
     dragged.current = false;
     drag.current = { target, pointerId: event.pointerId, bounds, start: { x: event.clientX, y: event.clientY }, moved: false };
   };
@@ -150,13 +152,18 @@ export default function TextBoxLayer({ page, pageWidth, pageHeight, scale, view,
   const placing = live.current && placedBox(live.current.start, live.current.end, pageWidth, pageHeight);
   const draft = view.draft?.page === page ? view.draft : null;
   const targets = view.selectable && !view.draft?.text.trim() ? targetsOn(page, view) : [];
+  // With Comment on, only the outline takes a press, as for shapes, so notes and highlights on a text box stay in reach.
+  const outlineOnly = !view.active;
   const tooManyTargets = targets.length > MAX_PAGE_TEXT_TARGETS;
   return <div className={`${s.layer} ${view.active ? s.drawing : ''}`} data-testid="text-box-layer" onPointerDown={down} onPointerMove={event => { if (track(event)) redraw(); }} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={() => { if (live.current) cancel(); }}>
     {placing && <div className={s.textPlacing} style={positioned(placing)} aria-hidden="true" />}
     {tooManyTargets ? <p className={s.targetFallback} role="status">Use Comments to edit text boxes on this page.</p> : targets.map(target => {
       const { selection, rect, movable } = target;
       const shift = offset?.key === selection.key ? offset : null;
-      return <button key={selection.key} type="button" className={`${s.target} ${s.textTarget} ${movable ? '' : s.fixed} ${shift ? s.dragging : ''}`} aria-label={`Edit text box on page ${page + 1}.${movable ? ' Arrow keys move it.' : ''}`} title={movable ? 'Edit text box (drag to move)' : 'Edit text box'} style={positioned(shift ? { ...rect, x: rect.x + shift.dx, y: rect.y + shift.dy } : rect)} onPointerDown={dragDown(target)} onPointerMove={dragMove} onPointerUp={dragUp} onPointerCancel={cancel} onLostPointerCapture={() => { if (drag.current) cancel(); }} onClick={click(target)} onKeyDown={nudge(target)} ref={focusAgain(selection.key)} />;
+      const named = selection.type === 'app' ? `: ${firstWords(selection.box.text)}` : '';
+      return <button key={selection.key} type="button" className={`${s.target} ${outlineOnly ? s.shapeTarget : s.textTarget} ${movable ? '' : s.fixed} ${shift ? s.dragging : ''}`} aria-label={`Edit text box on page ${page + 1}${named}.${movable ? ' Arrow keys move it.' : ''}`} title={movable ? 'Edit text box (drag to move)' : 'Edit text box'} style={positioned(shift ? { ...rect, x: rect.x + shift.dx, y: rect.y + shift.dy } : rect)} onPointerDown={dragDown(target)} onPointerMove={dragMove} onPointerUp={dragUp} onPointerCancel={cancel} onLostPointerCapture={() => { if (drag.current) cancel(); }} onClick={click(target)} onKeyDown={nudge(target)} ref={focusAgain(selection.key)}>
+        {outlineOnly && <svg className={s.hitArea} aria-hidden="true"><rect data-hit="" className={s.hit} x="0" y="0" width="100%" height="100%" /></svg>}
+      </button>;
     })}
     {draft && <DraftEditor page={page} scale={scale} draft={draft} view={view} />}
   </div>;
