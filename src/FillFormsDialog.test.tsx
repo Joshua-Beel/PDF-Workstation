@@ -191,3 +191,17 @@ describe('FillFormsDialog', () => {
     });
   });
 });
+
+it('leads with the readable field name and keeps the internal name as secondary text', async () => {
+  const labelled: DocumentFormFields = { ...fields, fields: [{ kind: 'text', fieldId: 'a', name: 'f1_01', label: 'First name', page: 0, value: '', maxLength: null }, { kind: 'text', fieldId: 'b', name: 'City', label: null, page: 0, value: '', maxLength: null }] };
+  let ui!: ReactTestRenderer;
+  await act(async () => { ui = create(<FillFormsDialog document={document} formFields={labelled} error="" busy={false} fill={vi.fn()} close={vi.fn()} />, { createNodeMock: element => element.type === 'dialog' ? { showModal: vi.fn() } : null }); });
+  expect(ui.root.findAllByType('input').map(input => input.props['aria-label'])).toEqual(['First name (f1_01)', 'City']);
+  expect(ui.root.findAllByType('bdi').map(node => node.children.join(''))).toEqual(['First name', 'f1_01']);
+  act(() => ui.unmount());
+});
+
+it('names both the readable and internal name in a validation message, so shared labels stay apart', () => {
+  const twins: DocumentFormFields = { ...fields, fields: ['a', 'b'].map(id => ({ kind: 'text' as const, fieldId: id, name: `f_${id}`, label: 'Name', page: 0, value: '', maxLength: 2 })) };
+  expect(validateFormPatches(twins.fields, { b: 'long' }, 4096)).toMatch(/^Name \(f_b\) exceeds its/);
+});

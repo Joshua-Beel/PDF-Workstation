@@ -42,7 +42,7 @@ const tab = (name: string) => buttons().find(button => button.findAllByType('spa
 const marked = (name: string) => tab(name).findAllByProps({ role: 'img', 'aria-label': NO_CRASH_RECOVERY }).length > 0;
 const text = (node: ReactTestInstance | string): string => typeof node === 'string' ? node : node.children.map(text).join('');
 const banner = () => ui.root.findAllByProps({ 'data-no-crash-recovery': true }).map(text).join('');
-const spoken = () => ui.root.findAllByProps({ role: 'status' }).map(text).join('|');
+const spoken = () => ui.root.findAllByProps({ 'aria-live': 'polite', 'aria-atomic': 'true' }).map(text).join('|');
 async function mount(...results: OpenResult[]) {
   for (const result of results) vi.mocked(openDocument).mockResolvedValueOnce(result);
   await act(async () => { ui = create(<App />); await Promise.resolve(); });

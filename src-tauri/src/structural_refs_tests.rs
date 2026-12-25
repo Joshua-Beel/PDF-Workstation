@@ -318,6 +318,41 @@ fn hostile_or_unsupported_references_still_refuse_page_removal_and_leave_the_ses
     refused(&mut form, PageEdit::Move { from: 0, to: 1 }, "forms");
 }
 
+/// `move_pages` passes the same gates as `move` (SM7 note on ac8eeb3): each refusal has the same text and leaves the
+/// session as it was, and what `move` allows, `move_pages` allows.
+#[test]
+fn move_pages_is_refused_and_allowed_exactly_where_move_is() {
+    let edits = || [PageEdit::Move { from: 0, to: 1 }, PageEdit::MovePages { pages: vec![0, 2], before: 4 }];
+    let gate = |name: &str, change: &dyn Fn(&mut lopdf::Document), expected: &str| {
+        let mut document = fixture(); change(&mut document);
+        let bytes = save_bytes(&mut document);
+        for edit in edits() {
+            let mut session = EditSession::new(bytes.clone(), 6);
+            let error = session.apply(edit).unwrap_err();
+            assert!(error.contains(expected), "{name}: {error}");
+            assert_eq!((session.revision, session.can_undo(), session.dirty()), (0, false, false), "{name}"); assert_eq!(session.source, bytes, "{name}");
+        }
+    };
+    gate("signed", &|document| document.catalog_mut().unwrap().set("Perms", dictionary! { "DocMDP" => Object::Reference((9999, 0)) }), "Signed");
+    for key in ["AcroForm", "StructTreeRoot", "Threads"] { gate(key, &|document| document.catalog_mut().unwrap().set(key, dictionary! {}), "forms, tagged PDFs, or article threads"); }
+    gate("page number", &|document| document.catalog_mut().unwrap().set("OpenAction", fit_n(0)), "by its number");
+    gate("labels", &|document| {
+        let labels = document.catalog().unwrap().get(b"PageLabels").unwrap().as_reference().unwrap();
+        document.get_dictionary_mut(labels).unwrap().set("Nums", vec![Object::Integer(1), Object::Dictionary(dictionary! { "S" => "D" })]);
+    }, "physical page 0");
+    for edit in edits() {
+        let mut session = EditSession::new(save_bytes(&mut fixture()), 6);
+        let version = session.label_view().version;
+        session.label_edit(version, crate::page_label_edit::LabelOp::Delete { start_page: 5 }).unwrap();
+        assert_eq!(session.apply(edit).unwrap_err(), crate::page_label_edit::PENDING_REFUSAL);
+    }
+    for edit in edits() {
+        let mut session = EditSession::new(save_bytes(&mut fixture()), 6);
+        session.apply(edit).unwrap();
+        assert_eq!(session.revision, 1); assert!(session.export(None).is_ok(), "bookmarks, names and labels do not block a move");
+    }
+}
+
 /// A generated 2,000-page file of about 190 MiB (each page a ~96 KiB incompressible-text content stream).
 fn large(outline_and_labels: bool) -> Vec<u8> {
     let mut document = lopdf::Document::with_version("1.7");
