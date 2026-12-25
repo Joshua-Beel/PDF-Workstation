@@ -7,7 +7,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **Planned:** tools that are not built are plain text under a Planned heading on the All tools page and in the side panel, not buttons. OCR in a build without it is not listed as planned.
   - **Clear file history:** asks first, removes only files without a star, and is disabled when there are none.
   - **Move to page:** no change. The number already was where the first selected page lands; a test now checks every position.
-  - **Not tried:** the running app. The installed persistence check (`scripts/installed-persistence.ps1`) was written for 0.3.1 and still expects Clear file history to remove a starred file without asking; it needs updating before it is run against a build with this change.
+  - **Tried in the debug build:** an old stored Hand starts as Select, a Hand chosen afterwards survives a restart, the Planned lists, and the Clear file history question by Escape, Cancel and confirm. No screen reader was used; the accessibility tree was read. **Not tried:** an installed build. The installed persistence check (`scripts/installed-persistence.ps1`) now unstars the sample, cancels the question once and then confirms it; it has not been run whole against any build (only its answer-the-question step, in the debug build) and no longer fits 0.3.1.
 - The document view keeps its place after a change (SM1; branch `sm1/keep-scroll`; source build; interface only).
   - **Cause:** every change built the view anew and scrolled it to the top of a page. This showed most on the last page.
   - **Place and zoom:** adding a shape or note, undo, redo and saving a copy now leave the scroll position and zoom alone. If another page changes size, the place on the page is kept.
