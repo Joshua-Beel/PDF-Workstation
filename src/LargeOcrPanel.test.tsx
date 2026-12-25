@@ -53,6 +53,7 @@ it('says Pausing until the job has stopped', async () => {
   await act(async () => { button(ui, 'Pause').props.onClick(); });
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(button(ui, 'Pausing…').props.disabled).toBe(true);
+  expect(flatten(ui.root.findByProps({ role: 'status' }).children)).toBe('Pausing…');
   vi.mocked(calls.status).mockResolvedValue(status(job({ running: false, pauseReason: { kind: 'user' } }, { state: 'paused' })));
   await act(async () => { await vi.advanceTimersByTimeAsync(500); });
   expect(button(ui, 'Resume')).toBeDefined();

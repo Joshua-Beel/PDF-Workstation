@@ -92,7 +92,8 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
   };
   const pause = () => {
     setPausing(true);
-    void act(() => api.pause().catch(reason => { setPausing(false); throw reason; }));
+    setAnnounced('Pausing…');
+    void act(() => api.pause().catch(reason => { setPausing(false); setAnnounced(''); throw reason; }));
   };
   const progress = job.progress;
   const done = `Page ${Math.min(progress.pagesDone + (job.running ? 1 : 0), progress.pageCount).toLocaleString()} of ${progress.pageCount.toLocaleString()}`;

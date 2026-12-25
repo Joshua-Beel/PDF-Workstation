@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Large-document OCR: "Pausing…" is announced in the panel's status region (review P3; SM4; source build). `LargeOcrPanel.test.tsx`: 14 passed; `tsc --noEmit` clean. Not tried with a screen reader.
+
 - The OCR reap tests fail when the engine process is not killed (review P3; SM4; test code only, `ocr_process.rs`).
   - The fake engine's sleep was 30 s, shorter than the 120 s reap wait, so the child ended by itself and the tests passed. It is now 900 s, and the two cancel tests check the process before joining the run, which reports `Cancelled` however the child ended.
   - `ocr_process::` and `large_ocr_job::`: 46 passed, 3 ignored, in the worker's own target folder. Temporary mutants (cancel never observed; no kill on drop or job close) failed all four tests with "remains alive".
