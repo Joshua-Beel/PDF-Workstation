@@ -183,7 +183,7 @@ const notProbes: string[] = [
   ...under('annotation_freetext_patch::fixture_tests', 'write_freetext_fixture'),
   ...under('object_numbers_tests', 'object_number_scan_time', 'pdfium_reads_an_object_at_the_ceiling'),
   ...under('redaction_job::tests', 'redaction_private_bytes_stay_flat_over_98_and_1500_pages'),
-  ...under('redaction_text::tests', 'release_gate_what_is_under_a_mark_changes_nothing_with_the_real_engine', 'a_partly_covered_word_leaves_no_piece_and_no_guess_and_is_listed'),
+  ...under('redaction_text::tests', 'release_gate_what_is_under_a_mark_changes_nothing_with_the_real_engine', 'a_partly_covered_word_leaves_no_piece_and_no_guess_and_is_listed', 'a_partly_covered_word_with_widely_spaced_letters_leaves_no_piece'),
   ...under('annotations::qpdf_check::tests', 'qpdf_reads_the_interchange_fixtures_when_provided'),
   ...under('comments::tests', 'write_dialog_annotation_fixture'),
   ...under('comments::lockdown_tests', 'annotation_census_real_files', 'ink_points_per_file_census_real_files', 'ink_highlight_render_comparison_real_files'),

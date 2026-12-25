@@ -59,7 +59,7 @@ export default function RedactPanel({ document, draft, page, busy, review, textF
   </div>;
   const text = review && (review.textAvailable ? <>
     <label className={s.check}><input type="checkbox" checked={searchable} onChange={event => setSearchable(event.target.checked)} disabled={busy} />Make the copy searchable</label>
-    {searchable && <p role="note">{SEARCHABLE_NOTE} Words close to a marked area are left out.</p>}
+    {searchable && <p role="note">{SEARCHABLE_NOTE} Words close to a marked area are usually left out, but part of a word can remain if its letters are widely spaced. Anything outside a box stays visible and may be searchable. Make sure each box covers the whole word.</p>}
     {searchable && !!review.tooLarge.length && <div className={s.warning} role="group" aria-label="Pages too large for OCR"><p>Too large to be made searchable: page {pageList(review.tooLarge)}.</p><label className={s.check}><input type="checkbox" checked={leaveLarge} onChange={event => setLeaveLarge(event.target.checked)} disabled={busy} />Leave these pages as pictures without text</label></div>}
   </> : <p role="note">The copy will not be searchable: text recognition is not available in this build.</p>);
 

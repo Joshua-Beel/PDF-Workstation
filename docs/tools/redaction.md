@@ -26,7 +26,11 @@ Marks show, and can be drawn, on every page on screen. To repeat or remove areas
 
 The text comes only from recognising the finished pictures, with the marks already black. The text, forms, comments, bookmarks and properties of the source are never used. It is invisible, and some words may be wrong or missing.
 
-Words close to a marked area, joined to it by ink, or on the same line without a space between, are left out, because they can be the remains of a covered word. This can also leave out some whole words nearby. The notice after saving says how many, never which.
+Words close to a marked area, joined to it by ink, or on the same line without a space between, are usually left out, because they can be the remains of a covered word. This can also leave out some whole words nearby. The notice after saving says how many, never which.
+
+Part of a word can remain if its letters are widely spaced. Anything outside a box stays visible and may be searchable. When a box ends in a gap between two letters, nothing crosses its edge, so the review does not list it. Make sure each box covers the whole word.
+
+Very faint text that sticks out past a box may not be listed. Zoom in and check the edges yourself.
 
 If recognition fails on any page, takes too long, or finds more different characters than the copy can hold, nothing is saved. The panel says why and offers a copy without searchable text as a separate button.
 
@@ -46,6 +50,11 @@ The width of a box can help someone guess what was under it. For sensitive words
 Any problem on any page stops the whole job: a render or write error, a changed or closed document, a failed check or a cancel. Nothing is saved and the work file is deleted. There is no resume and no partial copy.
 
 The unfinished file is kept in the app's data folder, in `redaction-jobs`. It holds pages whose marks are already black, and no source name, destination or list of marks. Pages without marks are in it in full, as they are in the copy. If the app is killed, the folder is removed at the next start. A save to another drive first puts a temporary copy of the finished file beside the destination, and for that moment the folder also holds that copy's path, so that the next start can remove both.
+
+While text is being recognised, two more things are kept in the Windows temporary folder:
+
+- `pdf-workstation-ocr-…`, the OCR engine's working folder. The app puts nothing in it and removes it after each page. One left behind by a crash is removed by a later OCR run once it is a day old.
+- `lp.…`, a file the OCR engine's image library can make of the page it is reading. The marks in it are already black, but it holds the rest of the page, or all of a page without marks. Windows removes it when the engine closes it or is stopped. A power cut could leave it behind.
 
 ## How the copy is checked
 

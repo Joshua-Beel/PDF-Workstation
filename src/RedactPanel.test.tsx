@@ -112,6 +112,17 @@ it('lists each box that something continues past, and waits until they were look
   expect(button(ui, 'Create redacted copy…').props.disabled).toBe(true);
 });
 
+const LIMIT = 'Words close to a marked area are usually left out, but part of a word can remain if its letters are widely spaced. Anything outside a box stays visible and may be searchable. Make sure each box covers the whole word.';
+
+it('states what can remain in the text whenever the copy is to be searchable, with or without boxes to check', () => {
+  for (const edges of [[], [{ page: 0, mark: 0 }]]) {
+    const calls = { ...handlers(), review: reviewed({ textAvailable: true, edges }) }; let ui!: ReactTestRenderer;
+    act(() => { ui = create(<RedactPanel document={source} draft={draft({ 0: [mark] })} page={0} busy={false} {...calls} />); });
+    expect(text(ui)).toContain(LIMIT);
+    act(() => ui.unmount());
+  }
+});
+
 it('makes the copy searchable unless that is switched off, and asks about pages too large for it', () => {
   const calls = { ...handlers(), review: reviewed({ textAvailable: true, tooLarge: [2, 3] }) }; let ui!: ReactTestRenderer;
   act(() => { ui = create(<RedactPanel document={source} draft={draft({ 0: [mark] })} page={0} busy={false} {...calls} />); });
@@ -126,6 +137,7 @@ it('makes the copy searchable unless that is switched off, and asks about pages 
   tick(ui, 'Leave these pages as pictures without text', false);
   tick(ui, 'Make the copy searchable', false);
   expect(text(ui)).not.toContain(SEARCHABLE_NOTE);
+  expect(text(ui)).not.toContain(LIMIT);
   act(() => create_().props.onClick());
   expect(calls.apply).toHaveBeenLastCalledWith(null);
 });

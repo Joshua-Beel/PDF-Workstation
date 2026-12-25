@@ -237,6 +237,14 @@ fn a_word_near_a_mark_is_dropped_on_every_side() {
 }
 
 #[test]
+fn large_text_above_or_below_a_mark_keeps_a_larger_distance() {
+    // 60 pixels high, so the margin is 6 pixels up and down, not 3.
+    let page = || blacked(400, 400, vec![rect(100.0, 150.0, 200.0, 60.0)], &[]);
+    assert_eq!(kept(&page(), &[(120, 85, 100, 60, "above"), (120, 215, 100, 60, "below")]), (Vec::new(), 2), "5 pixels away");
+    assert_eq!(kept(&page(), &[(120, 83, 100, 60, "above"), (120, 217, 100, 60, "below")]), (vec!["above".into(), "below".into()], 0), "7 pixels away");
+}
+
+#[test]
 fn the_box_that_is_written_counts_as_well_as_the_box_that_was_read() {
     // A dash clear of the mark by itself, on a line whose band reaches down to it.
     let answer = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n1\t1\t0\t0\t0\t0\t0\t0\t300\t300\t-1\t\n2\t1\t1\t0\t0\t0\t50\t60\t200\t38\t-1\t\n3\t1\t1\t1\t0\t0\t50\t60\t200\t38\t-1\t\n4\t1\t1\t1\t1\t0\t50\t60\t200\t38\t-1\t\n5\t1\t1\t1\t1\t1\t110\t70\t20\t4\t90\t-\n5\t1\t1\t1\t1\t2\t240\t62\t10\t30\t90\tx\n";
@@ -258,16 +266,48 @@ fn a_word_whose_ink_runs_into_a_mark_is_dropped_however_far_away_it_is() {
 #[test]
 fn a_piece_further_along_the_same_word_is_dropped_too() {
     // The engine reads what is left of a word as two pieces, or misses the first. The gap between letters is 2 pixels
-    // and the gap between words 8; the margin is 5.
+    // and the gap between words at least 8; the margin is 6. The next words are too long to be single spaced letters.
     let letters = |from: usize, count: usize| (0..count).map(move |at| [from + at * 12, 100, from + at * 12 + 10, 120]);
     let mark = || vec![rect(100.0, 98.0, 60.0, 24.0)];
-    let right = letters(162, 5).chain(letters(228, 3)).chain(letters(26, 2)).chain([[78, 100, 88, 120], [90, 100, 98, 120]]).collect::<Vec<_>>();
-    let words: &[_] = &[(186, 100, 34, 20, "piece"), (228, 100, 34, 20, "next"), (26, 100, 22, 20, "before"), (78, 100, 10, 20, "p")];
+    let right = letters(162, 5).chain(letters(228, 5)).chain(letters(4, 5)).chain([[78, 100, 88, 120], [90, 100, 98, 120]]).collect::<Vec<_>>();
+    let words: &[_] = &[(186, 100, 34, 20, "piece"), (228, 100, 58, 20, "next"), (4, 100, 58, 20, "before"), (78, 100, 10, 20, "p")];
     let page = blacked(300, 300, mark(), &right);
     assert_eq!(kept(&page, words), (vec!["next".into(), "before".into()], 2));
     // The same words on another line are not followed.
     let other = right.iter().map(|[left, top, right, bottom]| [*left, top + 60, *right, bottom + 60]).collect::<Vec<_>>();
     assert_eq!(kept(&blacked(300, 300, mark(), &other), &[(186, 160, 34, 20, "piece"), (78, 160, 10, 20, "p")]).1, 0);
+}
+
+#[test]
+fn a_piece_of_a_widely_spaced_word_is_dropped_on_either_side_of_a_mark() {
+    // Letters 12 wide and 20 high, 12 apart: twice the margin, so each looks like a word of its own.
+    let letters = |from: usize, count: usize| (0..count).map(move |at| [from + at * 24, 100, from + at * 24 + 12, 120]);
+    let page = |mark: [f32; 2], ink: Vec<[usize; 4]>| blacked(500, 300, vec![rect(mark[0], 98.0, mark[1], 24.0)], &ink);
+    // The first three letters of eight are covered and the box ends between two letters: no edge warning.
+    let left = page([100.0, 74.0], letters(180, 5).collect());
+    assert_eq!(left.continues(), [false]);
+    assert_eq!(kept(&left, &[(180, 100, 36, 20, "LO"), (228, 100, 12, 20, "W"), (252, 100, 36, 20, "AY")]), (Vec::new(), 3));
+    let right = page([190.0, 100.0], letters(100, 4).collect());
+    assert_eq!(kept(&right, &[(100, 100, 84, 20, "HOLL")]), (Vec::new(), 1));
+    let middle = page([140.0, 80.0], letters(100, 2).chain(letters(228, 3)).collect());
+    assert_eq!(kept(&middle, &[(100, 100, 12, 20, "H"), (124, 100, 12, 20, "O"), (228, 100, 12, 20, "W"), (252, 100, 36, 20, "AY")]), (Vec::new(), 4));
+}
+
+#[test]
+fn a_spaced_word_is_followed_when_only_some_of_its_gaps_are_wider_than_the_margin() {
+    // The margin is 6. The first gap is 8, and the four letters after it are 5 apart: one block of 75, over twice the 24
+    // of the text, that no ordinary word of this size would look like.
+    let page = blacked(500, 300, vec![rect(100.0, 98.0, 60.0, 24.0)], &[[166, 100, 180, 120], [188, 100, 203, 120], [208, 100, 223, 120], [228, 100, 243, 120], [248, 100, 263, 120]]);
+    assert_eq!(page.continues(), [false]);
+    assert_eq!(kept(&page, &[(166, 100, 14, 20, "L"), (188, 100, 75, 20, "OWAY")]), (Vec::new(), 2));
+}
+
+#[test]
+fn an_ordinary_long_word_one_space_from_a_mark_is_kept() {
+    // Ten letters 10 wide with 2 between them, one space of 8 from the mark.
+    let word = |from: usize| (0..10).map(move |at| [from + at * 12, 100, from + at * 12 + 10, 120]);
+    let page = blacked(500, 300, vec![rect(200.0, 98.0, 60.0, 24.0)], &word(74).chain(word(268)).collect::<Vec<_>>());
+    assert_eq!(kept(&page, &[(74, 100, 118, 20, "agreements"), (268, 100, 118, 20, "statements")]).1, 0);
 }
 
 #[test]
@@ -333,31 +373,71 @@ fn a_mark_that_was_not_in_the_review_stops_the_job() {
 
 // R2-6: a word that is only partly covered.
 
+const SECRET: &str = "HOLLOWAY";
+const CLEAR: [&str; 21] = ["This", "agreement", "is", "made", "in", "Denver", "between", "the", "buyer", "and", "seller", "of", "land.", "Payment", "due", "on", "first", "day", "each", "month.", "Witness"];
+
+/// A page with the secret on a line of its own words, 0.48 pt to the pixel; or only the secret. `spacing` is what is
+/// added between the secret's letters, in points.
+fn covered_word_page(degrees: f64, spacing: u32, only: bool) -> Vec<u8> {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let place = |x: f64, y: f64, text: &str| format!("BT /F1 14 Tf {cos:.6} {sin:.6} {:.6} {cos:.6} {:.3} {:.3} Tm ({text}) Tj ET ", -sin, 60.0 + x * cos - y * sin, 60.0 + x * sin + y * cos);
+    let secret = format!("{spacing} Tc {}0 Tc ", place(120.0, 170.0, SECRET));
+    let rest = [(0.0, 290.0, "This agreement is made in Denver between"), (0.0, 260.0, "the buyer and the seller of the land."), (0.0, 170.0, "Witness"), (0.0, 80.0, "Payment is due on the first day of each month."), (0.0, 50.0, "This agreement is made in Denver.")];
+    let content = if only { secret } else { rest.iter().map(|(x, y, text)| place(*x, *y, text)).collect::<String>() + &secret };
+    pdf("", &[("/MediaBox [0 0 420 432]".into(), content)], &[])
+}
+
+/// Where the secret's ink is, in pixels, from a copy of a page that holds nothing else: left, top, right, bottom.
+fn covered_word_ink(job: &Job, degrees: f64, spacing: u32) -> [u32; 4] {
+    let alone = job.open("alone.pdf", &covered_word_page(degrees, spacing, true));
+    let picture = page_images(&job.copy(&alone, &[on(0, &[rect(0.0, 0.0, 1.0, 1.0)])], "alone-copy.pdf", reads(&[(200, 800, 40, 12, "word")])).0).remove(0);
+    for file in ["alone.pdf", "alone-copy.pdf"] { std::fs::remove_file(job.folder.path().join(file)).unwrap(); }
+    let ink = picture.2.chunks_exact(3).enumerate().filter(|(at, pixel)| pixel[0] < 200 && *at as u32 % picture.0 > 5).map(|(at, _)| (at as u32 % picture.0, at as u32 / picture.0)).collect::<Vec<_>>();
+    [ink.iter().map(|at| at.0).min().unwrap(), ink.iter().map(|at| at.1).min().unwrap(), ink.iter().map(|at| at.0).max().unwrap() + 1, ink.iter().map(|at| at.1).max().unwrap() + 1]
+}
+
+/// A mark that covers exactly these pixels: a hair inside them, so that rounding outwards gives them back.
+fn exact_mark([x0, y0, x1, y1]: [u32; 4]) -> Vec<PageMarks> {
+    let points = |pixel: u32| pixel as f32 * 0.48;
+    vec![on(0, &[rect(points(x0) + 0.01, points(y0) + 0.01, points(x1 - x0) - 0.02, points(y1 - y0) - 0.02)])]
+}
+
+/// The words in the text that are not on the page outside the secret.
+fn pieces(text: &str) -> Vec<&str> { text.split_whitespace().filter(|word| !CLEAR.contains(word) && !["land", "month", "Denver."].contains(word)).collect() }
+
+#[test]
+#[ignore = "needs the OCR engine (see the top of this file)"]
+fn a_partly_covered_word_with_widely_spaced_letters_leaves_no_piece() {
+    let _serial = crate::ocr_process::test_lock();
+    let job = Job::new();
+    let mut kept_pieces = Vec::new();
+    for spacing in 3..=7 {
+        let [left, top, right, bottom] = covered_word_ink(&job, 0.0, spacing);
+        let part = |percent: u32| left + (right - left) * percent / 100;
+        let document = job.open("source.pdf", &covered_word_page(0.0, spacing, false));
+        for (name, from, to) in [("left 35%", left - 4, part(35)), ("left half", left - 4, part(50)), ("left 80%", left - 4, part(80)), ("right half", part(50), right + 4), ("middle", part(30), part(70))] {
+            let marks = exact_mark([from, top - 4, to, bottom + 4]);
+            let edges = job.review(&document, &marks).edges.len();
+            let (_, text, left_out) = job.copy(&document, &marks, "copy.pdf", real_engine());
+            std::fs::remove_file(job.folder.path().join("copy.pdf")).unwrap();
+            eprintln!("{spacing} pt, {name}: {edges} edge warnings, left out {left_out}, pieces {:?}", pieces(&text[0]));
+            if !pieces(&text[0]).is_empty() { kept_pieces.push(format!("{spacing} pt, {name}: {:?}", pieces(&text[0]))); }
+            for word in ["buyer", "seller", "Payment"] { assert!(text[0].contains(word), "{spacing} pt, {name}: {word} is missing from {:?}", text[0]); }
+        }
+        tauri::async_runtime::block_on(job.service.close(document.id)).unwrap();
+        std::fs::remove_file(job.folder.path().join("source.pdf")).unwrap();
+    }
+    assert!(kept_pieces.is_empty(), "{kept_pieces:#?}");
+}
+
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn a_partly_covered_word_leaves_no_piece_and_no_guess_and_is_listed() {
-    const SECRET: &str = "HOLLOWAY";
-    const CLEAR: [&str; 21] = ["This", "agreement", "is", "made", "in", "Denver", "between", "the", "buyer", "and", "seller", "of", "land.", "Payment", "due", "on", "first", "day", "each", "month.", "Witness"];
     let _serial = crate::ocr_process::test_lock();
     let job = Job::new();
-    let page = |degrees: f64, only: bool| {
-        let (sin, cos) = degrees.to_radians().sin_cos();
-        let place = |x: f64, y: f64, text: &str| format!("BT /F1 14 Tf {cos:.6} {sin:.6} {:.6} {cos:.6} {:.3} {:.3} Tm ({text}) Tj ET ", -sin, 60.0 + x * cos - y * sin, 60.0 + x * sin + y * cos);
-        let secret = place(120.0, 170.0, SECRET);
-        let rest = [(0.0, 290.0, "This agreement is made in Denver between"), (0.0, 260.0, "the buyer and the seller of the land."), (0.0, 170.0, "Witness"), (0.0, 80.0, "Payment is due on the first day of each month."), (0.0, 50.0, "This agreement is made in Denver.")];
-        let content = if only { secret } else { rest.iter().map(|(x, y, text)| place(*x, *y, text)).collect::<String>() + &secret };
-        pdf("", &[("/MediaBox [0 0 420 432]".into(), content)], &[])
-    };
     let mut cases_run = 0;
     for degrees in [0.0, 1.0, -2.0, 3.0, -4.0, 5.0] {
-        // The page is a whole number of pixels, 0.48 pt each.
-        // Where the word's ink is, in pixels, from a copy of a page that holds nothing else.
-        let alone = job.open("alone.pdf", &page(degrees, true));
-        let picture = page_images(&job.copy(&alone, &[on(0, &[rect(0.0, 0.0, 1.0, 1.0)])], "alone-copy.pdf", reads(&[(200, 800, 40, 12, "word")])).0).remove(0);
-        for file in ["alone.pdf", "alone-copy.pdf"] { std::fs::remove_file(job.folder.path().join(file)).unwrap(); }
-        let ink = picture.2.chunks_exact(3).enumerate().filter(|(at, pixel)| pixel[0] < 200 && *at as u32 % picture.0 > 5).map(|(at, _)| (at as u32 % picture.0, at as u32 / picture.0)).collect::<Vec<_>>();
-        let (left, right) = (ink.iter().map(|at| at.0).min().unwrap(), ink.iter().map(|at| at.0).max().unwrap() + 1);
-        let (top, bottom) = (ink.iter().map(|at| at.1).min().unwrap(), ink.iter().map(|at| at.1).max().unwrap() + 1);
+        let [left, top, right, bottom] = covered_word_ink(&job, degrees, 0);
         let (width, height) = (right - left, bottom - top);
         let part = |of: u32, percent: u32| of * percent / 100;
         let cases = [
@@ -367,17 +447,15 @@ fn a_partly_covered_word_leaves_no_piece_and_no_guess_and_is_listed() {
             ("one pixel short on the left", [left + 1, top - 4, right + 4, bottom + 4]), ("one pixel short on the right", [left - 4, top - 4, right - 1, bottom + 4]),
             ("one pixel short at the top", [left - 4, top + 1, right + 4, bottom + 4]), ("one pixel short at the bottom", [left - 4, top - 4, right + 4, bottom - 1]),
         ];
-        let document = job.open("source.pdf", &page(degrees, false));
-        for (name, [x0, y0, x1, y1]) in cases {
+        let document = job.open("source.pdf", &covered_word_page(degrees, 0, false));
+        for (name, pixels) in cases {
             let name = format!("{degrees} degrees, {name}");
-            // A hair inside the pixels, so that rounding outwards gives exactly these.
-            let points = |pixel: u32| pixel as f32 * 0.48;
-            let marks = [on(0, &[rect(points(x0) + 0.01, points(y0) + 0.01, points(x1 - x0) - 0.02, points(y1 - y0) - 0.02)])];
+            let marks = exact_mark(pixels);
             assert_eq!(job.review(&document, &marks).edges.len(), 1, "{name}: no edge warning");
             let (_, text, left_out) = job.copy(&document, &marks, "copy.pdf", real_engine());
             std::fs::remove_file(job.folder.path().join("copy.pdf")).unwrap();
             eprintln!("{name}: left out {left_out}, kept {:?}", text[0]);
-            for word in text[0].split_whitespace() { assert!(CLEAR.contains(&word) || word == "land" || word == "month" || word == "Denver.", "{name}: {word:?} is not a word outside the mark, in {:?}", text[0]); }
+            assert!(pieces(&text[0]).is_empty(), "{name}: {:?} are not words outside the mark, in {:?}", pieces(&text[0]), text[0]);
             for word in ["buyer", "seller", "Payment"] { assert!(text[0].contains(word), "{name}: {word} is missing from {:?}", text[0]); }
             cases_run += 1;
         }

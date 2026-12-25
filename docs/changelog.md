@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Review fixes for searchable redacted copies (SM2 R2, SM7 conditions W1 to W3 and F1; source build).** The running app was not exercised.
+  - **Widely spaced words:** the ink on the line is followed from each side of a mark in blocks, parted by gaps wider than the sideways margin. A word that meets a followed block is left out. It stops at a gap over 1.5 times the size of the text, or at a block over 2 times as wide.
+  - **One addition to the condition:** a block over 2 times as wide is still followed when gaps over half the margin cut it into short pieces. Without it, one of 25 covers kept a piece: 4 pt between the letters, left 35% covered, "OWAY" kept, because the gaps after it were just under the margin. This can only leave out more words.
+  - **Cost:** short ordinary words beside a box are often left out too, one after another up to the first long word or wide gap. A long word one space from a box is kept.
+  - **Stated limit:** beside "Make the copy searchable" and in the guide. It replaces "Words close to a marked area are left out." and the "Not covered" line of the R2 entry below. The guide also says when the review lists nothing, that very faint text may not be listed, and which temporary files the OCR engine can leave. The image library's temporary file is described from its published source; it was not observed with this build.
+  - **Tests:** 25 covers of a word with 3 to 7 pt between its letters with the real engine, and the same on the left, right and middle with a made-up engine; they fail without the rule. Large text above and below a mark now has its own test, which fails when that margin is a fixed 3 pixels; before, nothing caught that.
+  - **Results:** `redaction_text` 25 of 25 with the real engine, including the release gate, the 66 covers at normal spacing and the 25 new ones, none of which kept a piece; 72 other native tests for redaction, the PDF helper and searchable copies, where the helper's hang test failed once under load (7.1 s) and passed alone; `redaction_adversarial` 42; 49 front-end and script tests; `npx tsc --noEmit` clean. Full suites were not run.
+
 - Merge of `sm0/integration-h` into `sm2/redact-searchable` (SM2; source build). Both sides are kept.
   - Both had given a new helper request number 22. Comparison text keeps 22; character boxes are now 23.
   - Results on the merge: 93 targeted native tests, 86 front-end and script tests, and `npx tsc --noEmit` clean. Two script tests timed out under load and passed when run again.
