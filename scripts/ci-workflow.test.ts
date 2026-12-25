@@ -185,6 +185,7 @@ const notProbes: string[] = [
   ...under('annotations::qpdf_check::tests', 'qpdf_reads_the_interchange_fixtures_when_provided'),
   ...under('comments::tests', 'write_dialog_annotation_fixture'),
   ...under('comments::lockdown_tests', 'annotation_census_real_files', 'ink_points_per_file_census_real_files', 'ink_highlight_render_comparison_real_files'),
+  ...under('form_shell::tests', 'form_shell_census_real_files'),
   ...under('forms::hardening', 'forms_hardening_probe_measures_scale', 'forms_hardening_probe_writes_load_fixtures', 'forms_hardening_probe_parses_one_file'),
   ...under('recovery_owner::tests', 'owner_child_holds_a_claim'),
   ...under('recovery_store::process_tests', 'store_process_child'),

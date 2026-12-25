@@ -2550,6 +2550,9 @@ mod structural_refs_tests;
 #[path = "object_numbers_service_tests.rs"]
 mod object_numbers_service_tests;
 #[cfg(test)]
+#[path = "form_shell_service_tests.rs"]
+mod form_shell_service_tests;
+#[cfg(test)]
 #[path = "recovery_tab_tests.rs"]
 mod recovery_tab_tests;
 
@@ -3458,6 +3461,7 @@ mod tests {
             match feature {
                 "Foreign" => { let page = pdf.get_pages()[&1]; let annotation = pdf.add_object(lopdf::dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => vec![40.into(), 60.into(), 70.into(), 90.into()] }); pdf.get_dictionary_mut(page).unwrap().set("Annots", vec![lopdf::Object::Reference(annotation)]); },
                 "Altered" => { let mut source = Vec::new(); pdf.save_to(&mut source).unwrap(); let mut session = EditSession::new(source, 6); let plan = session.proposed_comment(Some((0, CropBox { left: 40.0, bottom: 60.0, right: 70.0, top: 90.0 })), None, Some("Existing owned note")).unwrap(); session.commit_comments(plan); pdf = lopdf::Document::load_mem(&session.export(None).unwrap()).unwrap(); let page = pdf.get_pages()[&1]; let annotation = pdf.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap()[0].as_reference().unwrap(); pdf.get_dictionary_mut(annotation).unwrap().set("Popup", lopdf::Object::Null); },
+                "AcroForm" => { pdf.catalog_mut().unwrap().set("AcroForm", lopdf::dictionary! { "XFA" => lopdf::Object::string_literal("x") }); },
                 feature => { pdf.catalog_mut().unwrap().set(feature, lopdf::dictionary! {}); },
             }
             let path = folder.path().join(format!("protected-notes-{feature}.pdf")); pdf.save(&path).unwrap(); let source = std::fs::read(&path).unwrap(); let info = call(&service, |reply| Request::Open(path.clone(), reply)).unwrap();
@@ -6819,7 +6823,7 @@ mod tests {
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,None);
         let changes:[(&str,fn(&mut lopdf::Document));5]=[
             ("signed",|document|document.catalog_mut().unwrap().set("Perms",lopdf::dictionary!{"DocMDP"=>lopdf::Object::Reference((9999,0))})),
-            ("form",|document|document.catalog_mut().unwrap().set("AcroForm",lopdf::dictionary!{"Fields"=>Vec::<lopdf::Object>::new()})),
+            ("form",|document|document.catalog_mut().unwrap().set("AcroForm",lopdf::dictionary!{"Fields"=>vec![lopdf::Object::Null]})),
             ("tagged",|document|document.catalog_mut().unwrap().set("StructTreeRoot",lopdf::dictionary!{"Type"=>"StructTreeRoot"})),
             ("labels",|document|document.catalog_mut().unwrap().set("PageLabels",lopdf::dictionary!{"Nums"=>vec![lopdf::Object::Integer(0),lopdf::Object::Dictionary(lopdf::dictionary!{"S"=>"D"})]})),
             ("threads",|document|document.catalog_mut().unwrap().set("Threads",Vec::<lopdf::Object>::new())),

@@ -213,6 +213,17 @@ fn documents_the_released_build_refused_stay_refused() {
     assert!(listed_by_release(&altered(&base, |document, _| { document.add_object(dictionary! { "Type" => "Sig" }); })).is_none(), "a signature");
 }
 
+/// SM7 N1 (F0-6): this build comments on an empty form shell, but 0.3.1 did not and recorded no notes for one. Its
+/// rotation must not drop the saved note.
+#[test]
+fn a_released_record_for_a_form_shell_never_drops_a_saved_note() {
+    let source = altered(&released_form(&saved(vec![note(1)], Vec::new())), |document, _| { document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => Vec::<Object>::new() }); });
+    let (frame, record) = released_rotation(&source);
+    assert_eq!(EditSession::new(source.clone(), 6).plan[0].notes.len(), 1, "this build lists the note");
+    assert_eq!(restored(&source, &record).err().as_deref(), Some(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE));
+    assert_eq!(encode_recovery(&record).unwrap(), frame, "the record is kept byte for byte");
+}
+
 /// The frozen reader stands alone: calling any current code, or a changed copy, fails here.
 #[test]
 fn the_released_reader_is_frozen() {

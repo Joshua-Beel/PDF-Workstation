@@ -136,7 +136,7 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     effective_version(document)?;
     if crate::signed_guard::is_signed(document) { return Err("Signed or certified PDFs cannot be commented on in this build.".into()); }
     // Forms and the other structures are separate conditions, and a file must pass both (SM7 forms ruling, T-1).
-    if catalog.has(b"AcroForm") { return Err(STRUCTURE_REFUSAL.into()); }
+    if catalog.has(b"AcroForm") && !crate::form_shell::is_empty_shell(document) { return Err(STRUCTURE_REFUSAL.into()); }
     if [b"StructTreeRoot".as_slice(), b"PageLabels", b"Threads"].iter().any(|key| catalog.has(key)) { return Err(STRUCTURE_REFUSAL.into()); }
     let pages = document.get_pages().into_values().collect::<Vec<_>>();
     // (page index, annotation id, note, appearance id, indirect /Annots array it came from, popup)
@@ -785,7 +785,7 @@ mod tests {
 
 #[cfg(test)]
 #[path = "annotation_lockdown_tests.rs"]
-mod lockdown_tests;
+pub(crate) mod lockdown_tests;
 
 #[cfg(test)]
 #[path = "annotation_drawing_tests.rs"]

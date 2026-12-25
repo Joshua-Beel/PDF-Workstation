@@ -15,6 +15,7 @@ mod faithful_load;
 mod owner_unlock;
 mod editor;
 mod signed_guard;
+mod form_shell;
 // Fill & Sign's model and writer. No command or toolbar button reaches them yet.
 #[allow(dead_code)]
 mod fill_items;

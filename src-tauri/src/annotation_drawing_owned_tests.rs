@@ -209,7 +209,7 @@ fn candidates_over_the_caps_refuse_commenting() {
 #[test]
 fn document_level_refusals_are_unchanged() {
     let mut document = Document::load_mem(&saved(vec![drawing(1, 2)])).unwrap();
-    document.catalog_mut().unwrap().set("AcroForm", dictionary! {});
+    document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => vec![Object::Null] });
     assert!(read_owned(&document).err().unwrap().contains("forms"));
 }
 

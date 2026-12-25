@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Comments on PDFs with an empty form (SM3; branch `sm3/forms-f0`; `form_shell.rs`). Covered by automated tests, not tried in the running app.
+  - Many programs write a form dictionary into files that have no fields, and the app refused comments on all of them. Such a file now opens for comments when the form has only known, empty entries, nothing anywhere in the file is a field or a widget, and every page annotation can be read. Anything else with a form is refused as before.
+  - Signed, tagged, page-label and article-thread files are still refused, and so are moving, deleting, extracting, splitting and combining pages of a file with an empty form.
+  - The form dictionary is saved unchanged. **Fill forms** reports no fields for such a file instead of naming an unsupported feature; once it holds comments, the dialog asks for a fresh copy, as for any other file.
+  - A recovery record from 0.3.x for such a file never drops a saved note: the restore is refused and the record kept.
+
 - The check that keeps comments off forms stands apart from the one for tagged PDFs, page labels and article threads (SM3; branch `sm3/forms-f0`). Nothing changes for users: a file must still pass both, and the message is the same.
 
 - CI runs every native test file (SM4; branch `sm4/test-gap`; `ci.yml`, `ci-workflow.test.ts`, `tests/searchable_pdf.rs`).

@@ -278,9 +278,9 @@ fn quad_order(points: &[f32]) -> &'static str {
 }
 
 #[cfg(windows)]
-fn is_reparse_point(metadata: &std::fs::Metadata) -> bool { use std::os::windows::fs::MetadataExt; metadata.file_attributes() & 0x400 != 0 || metadata.file_type().is_symlink() }
+pub(crate) fn is_reparse_point(metadata: &std::fs::Metadata) -> bool { use std::os::windows::fs::MetadataExt; metadata.file_attributes() & 0x400 != 0 || metadata.file_type().is_symlink() }
 #[cfg(not(windows))]
-fn is_reparse_point(metadata: &std::fs::Metadata) -> bool { metadata.file_type().is_symlink() }
+pub(crate) fn is_reparse_point(metadata: &std::fs::Metadata) -> bool { metadata.file_type().is_symlink() }
 
 /// Removes a scratch folder when the test ends, passing or failing.
 struct RemoveOnDrop(PathBuf);
@@ -306,7 +306,7 @@ fn census_walk_skips_reparse_points() {
 }
 
 /// Reads at most `limit + 1` bytes, so a file that grew after its size was checked is still bounded.
-fn read_bounded(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: &Path, limit: u64) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
