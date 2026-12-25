@@ -37,7 +37,7 @@ export function ocrEngineRecords(root) {
 }
 
 const vendoredData = [
-  { name: 'Adobe Font Metrics (AFM) for PDF Core 14 Fonts', license: 'APAFML', source: 'https://github.com/apache/pdfbox/tree/trunk/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm', upstream: 'https://github.com/apache/pdfbox/blob/trunk/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/MustRead.html', file: 'adobe-core14-afm-NOTICE.txt', sha256: '4d81724be714ce238ed3293cc627dbabd3f593c20feaed0b49aedf77964063c4' },
+  { name: 'Adobe Font Metrics (AFM) for PDF Core 14 Fonts', license: 'APAFML', source: 'https://github.com/apache/pdfbox/tree/trunk/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm', upstream: 'https://github.com/apache/pdfbox/blob/trunk/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/MustRead.html', file: 'adobe-core14-afm-NOTICE.txt', sha256: 'cc4b684acc39c3e58542bb18d39e2a238fd038d0f3c88a065019af518223c86a' },
 ];
 
 export function vendoredDataRecords(root) {

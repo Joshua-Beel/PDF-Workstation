@@ -12,7 +12,7 @@ it("records Adobe's Core 14 AFM notice for the compiled-in font widths and refus
   const notice = record.files[0].text;
   expect(notice.match(/^[A-Za-z-]+\.afm: Copyright \(c\) .+ Adobe Systems Incorporated\./gm)).toHaveLength(14);
   expect(notice).toContain('and that this paragraph is not modified. Adobe Systems has no responsibility or obligation to support the use of the AFM files.');
-  expect(notice).toContain('only advance widths extracted');
+  expect(notice).toContain('only advance widths, glyph bounding boxes and ascenders extracted');
   const notices = readFileSync('src-tauri/resources/third-party-licenses/THIRD-PARTY-NOTICES.txt', 'utf8').replace(/\r\n/g, '\n');
   expect(notices).toContain('vendored-data: Adobe Font Metrics (AFM) for PDF Core 14 Fonts\nDeclared license: APAFML');
   expect(notices).toContain(notice);

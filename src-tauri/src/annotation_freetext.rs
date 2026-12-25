@@ -12,8 +12,10 @@
 //!   addendum). Text is written as hex strings of WinAnsi bytes. Text rendering mode stays 0. The content stays at
 //!   or below 256 KiB. Colours have 0, 1 or 3 components: `k` and `K` are not used (addendum).
 //! - `/DA` is read by a strict tokenizer (an optional `g` or `rg` and one `Tf`) and written from typed values only.
-//! - J3: text that does not fit is clipped to the text box, and the generator reports it as overflow so the caller
-//!   can show it. Nothing the user typed is hidden silently.
+//! - Layout uses the compiled-in AFM metrics: lines break and align by advance width, and each line's ink is known
+//!   from the glyph boxes. Text is clipped to the box inside the border.
+//! - J3: when the clip cuts any ink, the generator reports overflow so the caller can warn. The box is never resized
+//!   and the text never shrunk. Nothing the user typed is hidden silently.
 #![allow(dead_code, reason = "groundwork: wired to FreeText editing in a later P2-8 slice")]
 use crate::annotation_font_metrics::{standard_metrics, FontMetrics};
 use crate::editor::CropBox;
@@ -35,6 +37,8 @@ pub const TEXT_PADDING: f32 = 2.0;
 pub const LEADING: f32 = 1.2;
 /// How far a line may pass the text width before it counts as too wide (rounding only).
 const FIT_SLACK: f32 = 0.001;
+/// How far ink may pass the clip before it counts as cut, in points: rounding at page coordinates, never visible.
+const INK_SLACK: f32 = 0.05;
 
 /// The 14 standard fonts (ISO 32000-1 9.6.2.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +139,8 @@ pub struct FreeText {
     pub rotation: Rotation,
 }
 
-/// The generated appearance: the form dictionary, its content, and whether any text is clipped (J3).
+/// The generated appearance: the form dictionary, its content, and whether the clip cuts any text (J3: warn, keep
+/// the edit, never resize or shrink).
 #[derive(Debug)]
 pub struct FreeTextAppearance { pub form: Dictionary, pub content: Vec<u8>, pub overflow: bool }
 
@@ -215,9 +220,10 @@ fn matrix(freetext: &FreeText) -> [f32; 6] {
 }
 
 /// The boxes the appearance draws, in form space: `inner` is the box inside `/RD` (filled), `border` the path the
-/// border stroke runs along (half the width inside `inner`), and `text` the clip for the text (the full border
-/// width and the padding inside `inner`). For an unturned box form space is page space.
-struct Boxes { inner: CropBox, border: CropBox, text: CropBox }
+/// border stroke runs along (half the width inside `inner`), `clip` the clip for the text (the full border width
+/// inside `inner`), and `text` the area lines are laid out in (the padding inside `clip`; the ink of an italic or
+/// accented letter may reach into the padding). For an unturned box form space is page space.
+struct Boxes { inner: CropBox, border: CropBox, clip: CropBox, text: CropBox }
 
 fn boxes(freetext: &FreeText) -> Result<Boxes, String> {
     let (width, height) = form_size(freetext);
@@ -226,9 +232,9 @@ fn boxes(freetext: &FreeText) -> Result<Boxes, String> {
     let inner = CropBox { left: x + left, bottom: y + bottom, right: x + width - right, top: y + height - top };
     let shrink = |by: f32| CropBox { left: inner.left + by, bottom: inner.bottom + by, right: inner.right - by, top: inner.top - by };
     let drawn = if freetext.border_colour.is_empty() { 0.0 } else { freetext.border_width };
-    let (border, text) = (shrink(drawn / 2.0), shrink(drawn + TEXT_PADDING));
+    let (border, clip, text) = (shrink(drawn / 2.0), shrink(drawn), shrink(drawn + TEXT_PADDING));
     if text.right <= text.left || text.top <= text.bottom { return Err("The text box is too small for its border.".into()); }
-    Ok(Boxes { inner, border, text })
+    Ok(Boxes { inner, border, clip, text })
 }
 
 /// One laid-out line: its WinAnsi bytes and its width in points.
@@ -276,6 +282,22 @@ fn wrap(paragraphs: &[Vec<u8>], metrics: &FontMetrics, size: f32, available: f32
     Ok((lines, too_wide))
 }
 
+/// The box of a line's ink from the line's origin, in points, or `None` when the line draws nothing. A glyph whose
+/// AFM box is empty though it draws (the euro sign) counts as its advance by the ascender.
+fn line_ink(bytes: &[u8], metrics: &FontMetrics, size: f32) -> Option<CropBox> {
+    let (mut x, mut ink) = (0.0f32, None::<CropBox>);
+    for code in bytes {
+        let width = metrics.widths[usize::from(*code)];
+        if !matches!(*code, b' ' | 0xa0) {
+            let [left, bottom, right, top] = match metrics.boxes[usize::from(*code)] { [0, 0, 0, 0] => [0.0, 0.0, f32::from(width), f32::from(metrics.ascender)], glyph => glyph.map(f32::from) }.map(|value| value * size / 1000.0);
+            let glyph = CropBox { left: x + left, bottom, right: x + right, top };
+            ink = Some(ink.map_or(glyph, |ink| CropBox { left: ink.left.min(glyph.left), bottom: ink.bottom.min(glyph.bottom), right: ink.right.max(glyph.right), top: ink.top.max(glyph.top) }));
+        }
+        x += f32::from(width) * size / 1000.0;
+    }
+    ink
+}
+
 fn colour_operator(colour: &[f32], stroke: bool) -> Option<String> {
     let operator = match (colour.len(), stroke) { (1, true) => "G", (3, true) => "RG", (1, false) => "g", (3, false) => "rg", _ => return None };
     let mut text = String::new();
@@ -310,11 +332,13 @@ pub fn freetext_appearance_with(freetext: &FreeText, metrics: &FontMetrics) -> R
     let (lines, too_wide) = wrap(&paragraphs, metrics, freetext.size, available)?;
     let size = freetext.size;
     let leading = size * LEADING;
+    let (text, clip) = (&boxes.text, &boxes.clip);
+    // The first baseline sits one ascender below the text area, or lower when an accented capital on the first line
+    // would otherwise pass the clip.
     let ascent = f32::from(metrics.ascender) * size / 1000.0;
-    let descent = f32::from(metrics.descender) * size / 1000.0;
-    let first = boxes.text.top - ascent;
-    let last = first - leading * (lines.len().saturating_sub(1)) as f32;
-    let overflow = too_wide || last + descent < boxes.text.bottom - FIT_SLACK;
+    let tallest = lines.first().and_then(|(bytes, _)| line_ink(bytes, metrics, size)).map_or(0.0, |ink| ink.top);
+    let first = (text.top - ascent).min(clip.top - tallest);
+    let mut overflow = too_wide;
 
     let mut content = String::from("q\n");
     let translucent = freetext.opacity < 1.0;
@@ -329,14 +353,18 @@ pub fn freetext_appearance_with(freetext: &FreeText, metrics: &FontMetrics) -> R
             let _ = writeln!(content, "{operator}\n{:.6} w\n{:.6} {:.6} {:.6} {:.6} re\nS", freetext.border_width, border.left, border.bottom, border.right - border.left, border.top - border.bottom);
         }
     }
-    let text = &boxes.text;
-    let _ = writeln!(content, "{:.6} {:.6} {:.6} {:.6} re\nW\nn", text.left, text.bottom, text.right - text.left, text.top - text.bottom);
+    let _ = writeln!(content, "{:.6} {:.6} {:.6} {:.6} re\nW\nn", clip.left, clip.bottom, clip.right - clip.left, clip.top - clip.bottom);
     let _ = writeln!(content, "BT\n/F1 {size:.6} Tf");
     if let Some(operator) = colour_operator(&freetext.text_colour, false) { content.push_str(&operator); content.push('\n'); }
     let (mut x, mut y) = (0.0f32, 0.0f32);
     for (index, (bytes, width)) in lines.iter().enumerate() {
-        let left = match freetext.align { Align::Left => text.left, Align::Centre => text.left + (available - width) / 2.0, Align::Right => text.right - width };
+        let mut left = match freetext.align { Align::Left => text.left, Align::Centre => text.left + (available - width) / 2.0, Align::Right => text.right - width };
         let baseline = first - leading * index as f32;
+        if let Some(ink) = line_ink(bytes, metrics, size) {
+            // A line whose first or last letter leans past the clip shifts by just that much; the left edge wins.
+            left = left.min(clip.right - ink.right).max(clip.left - ink.left);
+            overflow |= left + ink.right > clip.right + INK_SLACK || baseline + ink.bottom < clip.bottom - INK_SLACK || baseline + ink.top > clip.top + INK_SLACK;
+        }
         let _ = writeln!(content, "{:.6} {:.6} Td", left - x, baseline - y);
         (x, y) = (left, baseline);
         let end = bytes.iter().rposition(|code| *code != b' ').map_or(0, |at| at + 1);
@@ -360,9 +388,9 @@ pub fn freetext_appearance_with(freetext: &FreeText, metrics: &FontMetrics) -> R
     Ok(FreeTextAppearance { form, content: content.into_bytes(), overflow })
 }
 
-/// The appearance with the compiled-in metrics of the box's font. Refused until the metric tables land (SM6).
+/// The appearance with the compiled-in metrics of the box's font. Refused for Symbol and ZapfDingbats.
 pub fn freetext_appearance(freetext: &FreeText) -> Result<FreeTextAppearance, String> {
-    let metrics = standard_metrics(freetext.font.font).ok_or("Text boxes can't be drawn yet: the font metrics are not included.")?;
+    let metrics = standard_metrics(freetext.font.font).ok_or("Symbol and ZapfDingbats text boxes can't be redrawn.")?;
     freetext_appearance_with(freetext, metrics)
 }
 
@@ -432,12 +460,13 @@ pub(crate) mod tests {
 
     /// Synthetic test metrics (not any real font's): every printable WinAnsi code is 500 units wide, a space 250,
     /// with no glyph at the control codes 0x00 to 0x1F, 0x7F, or at 0x81, 0x8D, 0x8F, 0x90 and 0x9D (unassigned in
-    /// WinAnsi).
+    /// WinAnsi). Each letter's ink is its advance wide, from 250 below the baseline to 750 above.
     pub(crate) fn metrics() -> FontMetrics {
         let mut widths = [500u16; 256];
         for code in (0..0x20).chain([0x7f, 0x81, 0x8d, 0x8f, 0x90, 0x9d]) { widths[code] = 0; }
         widths[usize::from(b' ')] = 250;
-        FontMetrics { widths, ascender: 750, descender: -250 }
+        let boxes = widths.map(|width| if width == 500 { [0, -250, 500, 750] } else { [0; 4] });
+        FontMetrics { widths, boxes, ascender: 750 }
     }
 
     pub(crate) fn sample() -> FreeText {
@@ -569,12 +598,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn overflow_is_reported_and_the_text_is_clipped_to_the_text_box() {
+    fn overflow_is_reported_and_the_text_is_clipped_inside_the_border() {
         let (appearance, content) = draw(&sample());
         assert!(!appearance.overflow);
-        assert!(content.contains("102.000000 502.000000 196.000000 56.000000 re\nW\nn\nBT"), "{content}");
-        let mut tall = sample(); tall.text = "line\n".repeat(5);
-        assert!(draw(&tall).0.overflow, "six lines of 12 points do not fit 56 points");
+        assert!(content.contains("100.000000 500.000000 200.000000 60.000000 re\nW\nn\nBT"), "{content}");
+        let mut tall = sample(); tall.text = "line\n".repeat(5) + "line";
+        assert!(draw(&tall).0.overflow, "six lines of 12 points do not fit 60 points");
+        tall.text = "line\n".repeat(5);
+        assert!(!draw(&tall).0.overflow, "five lines fit, and a blank sixth hides nothing");
         let mut wide = sample(); wide.size = 144.0; wide.text = "W".into(); wide.rect.right = 150.0;
         assert!(draw(&wide).0.overflow, "a glyph wider than the box");
         let mut narrow = sample(); narrow.rect.right = 106.0; narrow.text = "W".into();
@@ -592,7 +623,7 @@ pub(crate) mod tests {
         let mut freetext = sample();
         (freetext.fill, freetext.border_colour, freetext.border_width, freetext.text_colour) = (vec![0.9], vec![0.0, 0.0, 1.0], 2.0, vec![1.0, 0.0, 0.0]);
         let (_, content) = draw(&freetext);
-        assert!(content.starts_with("q\n0.900000 g\n100.000000 500.000000 200.000000 60.000000 re\nf\n0.000000 0.000000 1.000000 RG\n2.000000 w\n101.000000 501.000000 198.000000 58.000000 re\nS\n104.000000 504.000000 192.000000 52.000000 re\nW\nn\nBT\n/F1 10.000000 Tf\n1.000000 0.000000 0.000000 rg\n"), "{content}");
+        assert!(content.starts_with("q\n0.900000 g\n100.000000 500.000000 200.000000 60.000000 re\nf\n0.000000 0.000000 1.000000 RG\n2.000000 w\n101.000000 501.000000 198.000000 58.000000 re\nS\n102.000000 502.000000 196.000000 56.000000 re\nW\nn\nBT\n/F1 10.000000 Tf\n1.000000 0.000000 0.000000 rg\n"), "{content}");
         for colour in [vec![0.0, 0.0, 0.0, 1.0], vec![0.0, 0.0], vec![1.5], vec![f32::NAN]] {
             for field in 0..3 {
                 let mut bad = sample();
@@ -674,8 +705,104 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_appearance_refuses_until_the_metric_tables_land() {
-        assert!(freetext_appearance(&sample()).unwrap_err().contains("metrics"));
+    fn the_compiled_in_metrics_draw_the_12_latin_fonts_and_refuse_the_other_two() {
+        for font in StandardFont::ALL {
+            let mut freetext = sample(); freetext.font = DaFont { font, alias: false };
+            match freetext_appearance(&freetext) {
+                Ok(appearance) => { assert!(font.is_latin()); assert!(!appearance.overflow, "{}", font.name()); }
+                Err(error) => { assert!(!font.is_latin()); assert!(error.contains("Symbol"), "{error}"); }
+            }
+        }
+    }
+
+    /// The `Td` operands and the hex string of each drawn line, with the moves summed to absolute positions.
+    fn drawn_lines(content: &str) -> Vec<(f32, f32, String)> {
+        let (mut x, mut y, mut lines) = (0.0f32, 0.0f32, Vec::new());
+        for line in content.lines() {
+            if let Some(operands) = line.strip_suffix(" Td") {
+                let (dx, dy) = operands.split_once(' ').unwrap();
+                (x, y) = (x + dx.parse::<f32>().unwrap(), y + dy.parse::<f32>().unwrap());
+            } else if let Some(string) = line.strip_suffix(" Tj") {
+                let bytes = (1..string.len() - 1).step_by(2).map(|at| u8::from_str_radix(&string[at..at + 2], 16).unwrap()).collect::<Vec<_>>();
+                lines.push((x, y, bytes.iter().map(|byte| char::from(*byte)).collect()));
+            }
+        }
+        lines
+    }
+
+    fn real(freetext: &FreeText) -> (bool, Vec<(f32, f32, String)>) {
+        let appearance = freetext_appearance(freetext).unwrap();
+        (appearance.overflow, drawn_lines(std::str::from_utf8(&appearance.content).unwrap()))
+    }
+
+    fn near(actual: f32, expected: f32) { assert!((actual - expected).abs() < 0.01, "{actual} is not {expected}"); }
+
+    /// Hand-worked from the AFM widths: Helvetica W 944, i 222, space 278; Times-Roman W 944, i 278, space 250;
+    /// Courier 600 throughout.
+    #[test]
+    fn real_widths_decide_where_lines_break_and_where_they_start() {
+        // Text area 50 points at 10 pt: "iiiiiiiiii iiiiiiiiii" is 22.2 + 2.78 + 22.2 = 47.18 in Helvetica (one line),
+        // 27.8 + 2.5 + 27.8 = 58.1 in Times and 126 in Courier.
+        let mut freetext = sample();
+        freetext.rect.right = 154.0;
+        freetext.text = "iiiiiiiiii iiiiiiiiii".into();
+        for (font, lines) in [(StandardFont::Helvetica, vec!["iiiiiiiiii iiiiiiiiii"]), (StandardFont::TimesRoman, vec!["iiiiiiiiii", "iiiiiiiiii"]), (StandardFont::Courier, vec!["iiiiiiii", "ii", "iiiiiiii", "ii"])] {
+            freetext.font = DaFont { font, alias: false };
+            assert_eq!(real(&freetext).1.into_iter().map(|line| line.2).collect::<Vec<_>>(), lines, "{}", font.name());
+        }
+        freetext.font = DaFont { font: StandardFont::Helvetica, alias: false };
+        freetext.text = "WWW".into();
+        for (align, x) in [(Align::Left, 102.0), (Align::Centre, 102.0 + (50.0 - 28.32) / 2.0), (Align::Right, 152.0 - 28.32)] {
+            freetext.align = align;
+            let (overflow, lines) = real(&freetext);
+            assert!(!overflow);
+            near(lines[0].0, x);
+            near(lines[0].1, 558.0 - 7.18);
+        }
+    }
+
+    #[test]
+    fn a_letter_that_leans_or_rises_past_the_clip_moves_its_line_and_does_not_count_as_overflow() {
+        let mut freetext = sample();
+        (freetext.font, freetext.size) = (DaFont { font: StandardFont::TimesItalic, alias: false }, 20.0);
+        // Times-Italic f reaches 147 units left of its origin and 424 right of it (advance 278).
+        for (align, x) in [(Align::Left, 100.0 + 2.94), (Align::Right, 300.0 - 8.48)] {
+            (freetext.text, freetext.align) = ("f".into(), align);
+            let (overflow, lines) = real(&freetext);
+            near(lines[0].0, x);
+            assert!(!overflow, "{align:?}");
+        }
+        // Helvetica Eacute is 929 units tall against an ascender of 718: at 20 pt the baseline drops to 560 - 18.58.
+        (freetext.font, freetext.align) = (DaFont { font: StandardFont::Helvetica, alias: false }, Align::Left);
+        for (text, y) in [("E", 558.0 - 14.36), ("\u{c9}", 560.0 - 18.58), ("E\n\u{c9}", 558.0 - 14.36)] {
+            freetext.text = text.into();
+            let (overflow, lines) = real(&freetext);
+            near(lines[0].1, y);
+            assert!(!overflow, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn overflow_is_reported_exactly_when_the_clip_cuts_ink_and_never_changes_the_text_or_size() {
+        let mut freetext = sample();
+        // One 20-point Helvetica line in a box H points tall: the baseline is 16.36 below the top; g reaches 4.4 lower
+        // (its box ends at -220) and E ends on the baseline.
+        freetext.size = 20.0;
+        for (text, height, cut) in [("E", 16.5, false), ("E", 16.2, true), ("g", 20.9, false), ("g", 20.6, true), ("E\n\n\n", 16.5, false), ("E\n\nE", 60.0, true)] {
+            freetext.text = text.into();
+            freetext.rect.bottom = freetext.rect.top - height;
+            let appearance = freetext_appearance(&freetext).unwrap();
+            assert_eq!(appearance.overflow, cut, "{text:?} in {height}");
+            let content = String::from_utf8(appearance.content).unwrap();
+            assert!(content.contains("/F1 20.000000 Tf"), "the text is never shrunk");
+            assert_eq!(drawn_lines(&content).len(), text.split('\n').filter(|line| !line.is_empty()).count(), "every line is still written");
+            assert_eq!(appearance.form.get(b"BBox").unwrap().as_array().unwrap()[1].as_float().unwrap(), freetext.rect.bottom, "the box is never resized");
+        }
+        // The euro sign has no box in the AFM files; it counts as its advance by the ascender.
+        (freetext.text, freetext.rect.bottom) = ("\u{20ac}".into(), 550.0);
+        assert!(real(&freetext).0, "a 14-point euro in a 10-point box");
+        (freetext.text, freetext.rect.bottom) = ("\u{a0} ".into(), 550.0);
+        assert!(!real(&freetext).0, "spaces draw nothing");
     }
 
     #[test]

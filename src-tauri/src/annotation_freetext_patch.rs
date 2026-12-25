@@ -319,7 +319,7 @@ fn retext_with(document: &mut Document, id: ObjectId, text: &str, now: &str, met
     Ok(appearance.overflow)
 }
 
-/// The compiled-in metrics for the box's font, when the strict read gives one (none until SM6 clears the tables).
+/// The compiled-in metrics for the box's font, when the strict read gives one.
 fn metrics_for(document: &Document, id: ObjectId) -> Option<&'static FontMetrics> {
     let annotation = annotation(document, id).ok()?;
     standard_metrics(read_foreign_freetext(document, &annotation).ok()?.edit.ok()?.font.font)
@@ -644,9 +644,25 @@ pub(crate) mod tests {
             assert!(retext(&mut document, id, "New", now).is_err(), "{now:?}");
             assert!(move_foreign_freetext(&mut document, id, 1.0, 1.0, now).is_err(), "{now:?}");
         }
-        assert!(restyle_foreign_freetext(&mut document, id, &red_text(), NOW).unwrap_err().contains("metrics"), "no tables until SM6");
-        assert!(retext_foreign_freetext(&mut document, id, "New", NOW).unwrap_err().contains("metrics"));
+        assert!(restyle_with(&mut document, id, &red_text(), NOW, None).unwrap_err().contains("metrics"));
+        assert!(retext_with(&mut document, id, "New", NOW, None).unwrap_err().contains("metrics"));
         assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (before, objects));
+    }
+
+    /// J3 with the compiled-in metrics: an overflowing edit is kept and reported; `/Rect`, `/DA` and the text stay as
+    /// asked, and a shorter text clears the report.
+    #[test]
+    fn an_overflowing_edit_is_kept_and_reported_without_resizing_or_shrinking() {
+        let (mut document, id, _) = foreign_freetext(|_, _| {});
+        let before = get(&document, id);
+        let long = "Net mineral acres ".repeat(30);
+        assert!(retext_foreign_freetext(&mut document, id, &long, NOW).unwrap(), "30 repeats do not fit 200 by 60 points");
+        let after = get(&document, id);
+        assert_eq!(after.get(b"Contents").unwrap().as_str().unwrap(), long.as_bytes());
+        for key in [b"Rect".as_slice(), b"DA"] { same(&before, &after, key); }
+        assert!(new_content(&document, id).contains("/F1 10.000000 Tf"));
+        assert!(restyle_foreign_freetext(&mut document, id, &red_text(), NOW).unwrap(), "a colour change on a full box still reports it");
+        assert!(!retext_foreign_freetext(&mut document, id, "Short", NOW).unwrap());
     }
 
     #[test]
@@ -718,3 +734,7 @@ pub(crate) mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "annotation_freetext_fixture_tests.rs"]
+mod fixture_tests;
