@@ -21,12 +21,12 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 function mount(overrides: Record<string, unknown> = {}, count = 6) {
-  const box = { scrollTop: 0, scrollLeft: 0, captured: null as number | null };
+  const box = { scrollTop: 0, scrollLeft: 0, captured: null as number | null, focused: [] as number[] };
   const element = {
     get scrollTop() { return box.scrollTop; }, set scrollTop(value: number) { box.scrollTop = Math.max(0, Math.min(value, Math.ceil(count / COLUMNS) * ROW - VIEW)); }, scrollLeft: 0,
     contains: () => false,
     getBoundingClientRect: () => ({ left: 0, top: 0, right: COLUMNS * WIDTH, bottom: VIEW }),
-    children: new Proxy([], { get: (_, key) => { const index = Number(key), left = (index % COLUMNS) * WIDTH, top = Math.floor(index / COLUMNS) * ROW - box.scrollTop; return { getBoundingClientRect: () => ({ left, top, right: left + 180, bottom: top + 250, height: 250 }) }; } }),
+    children: new Proxy([], { get: (_, key) => { const index = Number(key), left = (index % COLUMNS) * WIDTH, top = Math.floor(index / COLUMNS) * ROW - box.scrollTop; return { focus: () => { box.focused.push(index); }, getBoundingClientRect: () => ({ left, top, right: left + 180, bottom: top + 250, height: 250 }) }; } }),
     setPointerCapture: (id: number) => { box.captured = id; }, hasPointerCapture: (id: number) => box.captured === id, releasePointerCapture: () => { box.captured = null; }
   };
   const props = { document: { ...base, pages: pages(count) } as DocumentInfo, busy: false, edit: vi.fn().mockResolvedValue(true), save: vi.fn(), split: vi.fn(), crop: vi.fn(), close: vi.fn(), ...overrides };
@@ -39,13 +39,16 @@ function mount(overrides: Record<string, unknown> = {}, count = 6) {
     ui, props, box, at,
     card: (page: number) => ui.root.findByProps({ 'aria-label': `Select page ${page}` }),
     selected: () => ui.root.findAll(node => node.type === 'button' && node.props['aria-pressed'] === true).map(node => node.props['data-page-index'] + 1),
-    status: () => ui.root.findByProps({ role: 'status' }).children.join(''),
+    status: () => ui.root.findByProps({ role: 'status' }).findByType('span').children.join(''),
+    statusKey: () => (ui.root.findByProps({ role: 'status' }).findByType('span') as any)._fiber.key,
+    scroll: () => act(() => grid().props.onScroll()),
     marks: () => ui.root.findAllByProps({ 'data-testid': 'drop-mark' }),
     update: (next: object) => act(() => ui.update(<Organizer {...props} {...next} />)),
     press: (page: number, extra: object = {}) => act(() => grid().props.onPointerDown(event(...at(page), { target: { closest: () => ({ getAttribute: () => String(page - 1) }) }, ...extra }))),
     move: (x: number, y: number, extra: object = {}) => act(() => grid().props.onPointerMove(event(x, y, extra))),
     drop: (x: number, y: number) => act(async () => { grid().props.onPointerUp(event(x, y, { buttons: 0 })); }),
-    lost: () => act(() => grid().props.onPointerCancel()),
+    interrupt: () => act(() => grid().props.onPointerCancel()),
+    loseCapture: () => act(() => grid().props.onLostPointerCapture()),
     click: (detail: number) => { const click = { detail, preventDefault: vi.fn(), stopPropagation: vi.fn() }; act(() => grid().props.onClickCapture(click)); return click.stopPropagation.mock.calls.length > 0; },
     frame: (time: number) => act(() => { now = time; const run = [...frames.values()]; frames.clear(); run.forEach(callback => callback(time)); })
   };
@@ -117,7 +120,7 @@ it('cancels on Escape before the app sees the key, on pointer cancel, and on a l
   expect(view.marks()).toHaveLength(0); expect(view.status()).toBe('Move canceled.');
   await view.drop(...view.at(6));
   expect(view.click(1)).toBe(true); expect(view.click(1)).toBe(false);
-  view.press(1); view.move(...view.at(6)); view.lost(); await view.drop(...view.at(6));
+  view.press(1); view.move(...view.at(6)); view.interrupt(); await view.drop(...view.at(6));
   view.press(1); view.move(...view.at(6)); view.move(...view.at(6), { buttons: 0 }); await view.drop(...view.at(6));
   expect(view.props.edit).not.toHaveBeenCalled(); expect(view.selected()).toEqual([1]); expect(keys.size).toBe(0); expect(frames.size).toBe(0);
   act(() => view.ui.unmount());
@@ -223,5 +226,132 @@ it('refuses a position the selection cannot fit, ignores a no-op, and needs a pa
 it('keeps the selection when a multi-page move to a position fails', async () => {
   const view = mount({ edit: vi.fn().mockResolvedValue(false) }); pick(view, [1, 2]); await moveToPage(view, '3');
   expect(view.selected()).toEqual([1, 2]); expect(view.status()).toContain('reported a problem');
+  act(() => view.ui.unmount());
+});
+
+it('does not scroll or move for a press that slips inside the edge zone', async () => {
+  for (const [y, slip] of [[20, [6, 0]], [VIEW - 20, [6, 0]], [20, [0, -8]], [VIEW - 20, [0, 8]], [20, [0, 8]]] as const) {
+    const view = mount({}, 200); view.box.scrollTop = 1530;
+    const page = Math.floor((1530 + y) / ROW) * COLUMNS + 1;
+    view.press(page, { clientX: 20, clientY: y }); view.move(20 + slip[0], y + slip[1]);
+    let time = now; for (let step = 0; step < 20; step++) view.frame(time += 50);
+    expect(view.box.scrollTop).toBe(1530);
+    await view.drop(20 + slip[0], y + slip[1]);
+    expect(view.props.edit).not.toHaveBeenCalled();
+    act(() => view.ui.unmount());
+  }
+});
+
+it('scrolls after a press in the edge zone once the pointer heads for the edge or has left the zone', () => {
+  const view = mount({}, 200); view.box.scrollTop = 1530; let time = now;
+  view.press(16, { clientX: 20, clientY: 50 }); view.move(20, 20); view.frame(time += 50); view.frame(time += 50);
+  expect(view.box.scrollTop).toBeLessThan(1530); escape();
+  view.box.scrollTop = 1530;
+  view.press(16, { clientX: 20, clientY: 20 }); view.move(20, 200); view.frame(time += 50); view.move(20, 20); view.frame(time += 50);
+  expect(view.box.scrollTop).toBeLessThan(1530); escape();
+  act(() => view.ui.unmount());
+});
+
+it('cancels a release outside the grid and hides the marker there', async () => {
+  for (const [x, y] of [[20, -10], [20, VIEW + 10], [-10, 100], [COLUMNS * WIDTH + 10, 100]] as const) {
+    const view = mount();
+    view.press(2); view.move(...view.at(6)); expect(view.marks()).toHaveLength(1);
+    view.move(x, y); expect(view.marks()).toHaveLength(0);
+    await view.drop(x, y);
+    expect(view.props.edit).not.toHaveBeenCalled(); expect(view.status()).toBe('Move canceled.'); expect(view.selected()).toEqual([1]);
+    act(() => view.ui.unmount());
+  }
+});
+
+it('takes the blank space below the last row as the end', async () => {
+  const view = mount({}, 3);
+  view.press(1); view.move(20, 400); await view.drop(20, 400);
+  expect(view.props.edit.mock.calls).toEqual([[{ kind: 'move', from: 0, to: 2 }]]);
+  act(() => view.ui.unmount());
+});
+
+it('turns the count badge inwards after the last column and keeps it in view', () => {
+  const view = mount({}, 60); pick(view, [1, 2]);
+  const badge = () => view.marks()[0].findByType('span').props;
+  view.press(1); view.move(...view.at(6)); const plain = badge().className;
+  view.move(...view.at(6, 'right')); expect(badge().className).not.toBe(plain);
+  view.box.scrollTop = 320; view.scroll(); view.move(20, 5); expect(badge().style.top).toBe(20);
+  escape(); act(() => view.ui.unmount());
+});
+
+it('cancels when pointer capture is lost, and follows a wheel scroll', async () => {
+  const view = mount({}, 60);
+  view.press(1); view.move(...view.at(5)); view.loseCapture();
+  expect(view.marks()).toHaveLength(0); expect(view.status()).toBe('Move canceled.');
+  await view.drop(...view.at(5)); expect(view.props.edit).not.toHaveBeenCalled();
+  view.press(1); view.move(220, 400); const before = view.marks()[0].props.style.top;
+  view.box.scrollTop = 150; view.scroll(); expect(view.marks()[0].props.style.top).toBe(before - 150);
+  view.box.scrollTop = 300; view.scroll(); await view.drop(220, 400);
+  expect(view.props.edit.mock.calls).toEqual([[{ kind: 'move', from: 0, to: 6 }]]);
+  act(() => view.ui.unmount());
+});
+
+it('focuses the moved page after a drop, but not when focus is elsewhere', async () => {
+  const body = {}; const page = { body, activeElement: body as unknown };
+  vi.stubGlobal('document', page);
+  const view = mount();
+  view.press(2); view.move(...view.at(5, 'right')); await view.drop(...view.at(5, 'right'));
+  expect(view.box.focused).toEqual([4]);
+  page.activeElement = { outside: true };
+  view.press(1); view.move(...view.at(5, 'right')); await view.drop(...view.at(5, 'right'));
+  expect(view.box.focused).toEqual([4]);
+  act(() => view.ui.unmount());
+});
+
+it('clears the selection when the document changes without this workspace asking', async () => {
+  const view = mount();
+  pick(view, [1, 2, 3]);
+  view.press(1); view.move(...view.at(6, 'right')); await view.drop(...view.at(6, 'right'));
+  view.update({ busy: true });
+  view.update({ document: { ...base, revision: 1, dirty: true, can_undo: true } });
+  expect(view.selected()).toEqual([4, 5, 6]);
+  view.update({ busy: true, document: { ...base, revision: 1, dirty: true, can_undo: true } });
+  view.update({ document: { ...base, revision: 2, can_redo: true } });
+  expect(view.selected()).toEqual([]);
+  expect(view.ui.root.findByProps({ 'aria-label': 'Page selection range' }).props.value).toBe('');
+  expect(view.status()).toBe('The document changed. No pages are selected.');
+  act(() => view.ui.unmount());
+});
+
+it('does not take a later undo for its own edit after an edit that changed nothing or failed', async () => {
+  for (const result of [true, false]) {
+    const view = mount({ edit: vi.fn().mockResolvedValue(result) });
+    await act(async () => view.ui.root.findByProps({ 'aria-label': 'Rotate selected pages clockwise' }).props.onClick());
+    view.update({ busy: true }); view.update({});
+    view.update({ document: { ...base, revision: 1 } });
+    expect(view.selected()).toEqual([]);
+    act(() => view.ui.unmount());
+  }
+});
+
+it('clears the selection when a move is applied but reports a failure', async () => {
+  let finish!: (done: boolean) => void;
+  const view = mount({ edit: vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; })) });
+  pick(view, [1, 2]); view.press(1); view.move(...view.at(6, 'right')); await view.drop(...view.at(6, 'right'));
+  view.update({ busy: true }); view.update({ document: { ...base, revision: 1, dirty: true, can_undo: true } });
+  await act(async () => finish(false));
+  expect(view.selected()).toEqual([]); expect(view.status()).toContain('reported a problem');
+  act(() => view.ui.unmount());
+});
+
+it('keeps the selection through its own rotation, and replaces the status text after its own undo', async () => {
+  const view = mount(); const press = (label: string) => act(async () => view.ui.root.findByProps({ 'aria-label': label }).props.onClick());
+  await press('Move selected page later'); view.update({ document: { ...base, revision: 1, can_undo: true } });
+  await press('Rotate selected pages clockwise'); view.update({ document: { ...base, revision: 2, can_undo: true } });
+  expect(view.selected()).toEqual([2]); expect(view.status()).toBe('');
+  await press('Undo page edit'); view.update({ document: { ...base, revision: 3, can_undo: true } });
+  expect(view.selected()).toEqual([]); expect(view.status()).toBe('Undid the last change. No pages are selected.');
+  act(() => view.ui.unmount());
+});
+
+it('renews the status element when the same message repeats', async () => {
+  const view = mount();
+  await moveToPage(view, '1'); const first = view.statusKey(); await moveToPage(view, '1');
+  expect(view.status()).toBe('The page order did not change.'); expect(view.statusKey()).not.toBe(first);
   act(() => view.ui.unmount());
 });

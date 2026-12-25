@@ -6230,6 +6230,28 @@ mod tests {
         crate::recovery_journal::RecoveryDrawing{id:id.into(),strokes:vec![crate::recovery_journal::PointBlob(vec![(100.0,600.0),(250.0,680.0),(400.0,620.0)]),crate::recovery_journal::PointBlob(vec![(120.0,560.0)])],width:6.0,color:[0.9,0.1,0.1],opacity:1.0,created:"D:20261206120000Z".into(),modified:"D:20261206120500Z".into()}
     }
 
+    /// A `move_pages` edit is replayed from its encoded recovery record: same order, with the turn, crop and drawing
+    /// still on the pages that carried them, at the same revision and as one undo step.
+    #[test]
+    fn move_pages_survives_a_recovery_replay() {
+        use crate::recovery_journal::*;
+        let source = std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf")).unwrap(); let identity = recovery_source_identity(&source).unwrap();
+        let mut session = EditSession::new(source.clone(), 6);
+        session.apply(PageEdit::Rotate { pages: vec![2], clockwise: true }).unwrap();
+        let mut next = session.plan.clone();
+        next[0].crop = Some(CropBox { left: 10.0, bottom: 10.0, right: 300.0, top: 300.0 }); next[2].drawings.push(crate::comments::drawing_tests::drawing(3, 5));
+        session.commit_comments(next);
+        session.apply(PageEdit::MovePages { pages: vec![0, 2], before: 5 }).unwrap();
+        let record = recovery_record(&session, identity, 1, 3, 6).unwrap();
+        assert_eq!(record.edit_state.pages.iter().map(|page| page.source).collect::<Vec<_>>(), [1, 3, 4, 0, 2, 5]);
+        let decoded = decode_recovery(&encode_recovery(&record).unwrap(), identity, None, 0).unwrap();
+        let mut fresh = EditSession::new(source, 6); let opened = fresh.plan.clone();
+        restore_recovery_session(&mut fresh, &decoded).unwrap();
+        assert_eq!(fresh.plan, session.plan); assert_eq!((fresh.revision, decoded.current_page), (session.revision, 3));
+        assert!(fresh.plan[3].crop.is_some()); assert_eq!((fresh.plan[4].turns, fresh.plan[4].drawings.len()), (1, 1));
+        assert_eq!(recovery_record(&fresh, identity, 1, 3, 6).unwrap(), record);
+        fresh.apply(PageEdit::Undo).unwrap(); assert_eq!(fresh.plan, opened); assert!(!fresh.can_undo());
+    }
     /// S2 (SM7 B8): app drawings map one for one into the journal, points bit for bit, the record version follows
     /// the content (4 with a drawing, back below 4 without), and restore maps them back and checks the whole plan.
     #[test]

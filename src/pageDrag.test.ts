@@ -30,9 +30,11 @@ describe('dropPosition', () => {
     expect(dropPosition(10, card, 790, 650)).toEqual({ before: 10, card: 9, after: true });
   });
 
-  it('clamps above the first row and below the last, and needs at least one page', () => {
+  it('clamps above the first row, takes blank space below the last row as the end, and needs at least one page', () => {
     expect(dropPosition(10, card, 10, -500)?.before).toBe(0);
-    expect(dropPosition(10, card, 10, 9999)?.before).toBe(8);
+    expect(dropPosition(10, card, 10, 9999)).toEqual({ before: 10, card: 9, after: true });
+    expect(dropPosition(3, card, 10, 270)?.before).toBe(3);
+    expect(dropPosition(10, card, 10, 290)?.before).toBe(0);
     expect(dropPosition(0, card, 0, 0)).toBeNull();
   });
 

@@ -31,6 +31,13 @@ export function dropPosition(count: number, rect: (index: number) => CardRect, x
   const below = first(index => rect(index).top > y);
   const rowTop = rect(Math.max(below - 1, 0)).top;
   const start = first(index => rect(index).top > rowTop - 1);
+  let bottom = rowTop;
+  for (let index = start; index < count; index++) {
+    const card = rect(index);
+    if (card.top > rowTop + 1) break;
+    bottom = Math.max(bottom, card.bottom);
+    if (index === count - 1 && y > bottom) return { before: count, card: index, after: true };
+  }
   for (let index = start; index < count; index++) {
     const card = rect(index);
     if (card.top > rowTop + 1) return { before: index, card: index - 1, after: true };
