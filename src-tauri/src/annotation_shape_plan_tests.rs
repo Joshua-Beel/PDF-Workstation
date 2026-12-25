@@ -343,7 +343,7 @@ fn every_kind_ending_and_subtype_round_trips_through_the_journal() {
     crate::comments::validate_plan(&plan).unwrap();
     let identity = SourceIdentity { bytes: 1, sha256: [7; 32] };
     let record = RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: identity,
-        edit_state: RecoveryEditState { pages: vec![RecoveryPage { source: 0, shapes: shapes.iter().map(journal::shape).collect(), patches: patches.iter().map(journal::patch).collect(), ..Default::default() }] } };
+        edit_state: RecoveryEditState { pages: vec![RecoveryPage { source: 0, shapes: shapes.iter().map(journal::shape).collect(), patches: patches.iter().map(journal::patch).collect(), ..Default::default() }], marks: None } };
     let decoded = decode_recovery(&encode_recovery(&record).unwrap(), identity, None, 0).unwrap();
     assert_eq!(decoded, record);
     let page = &decoded.edit_state.pages[0];

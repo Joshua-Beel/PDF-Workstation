@@ -23,7 +23,7 @@ fn shape_patch(number: u32) -> RecoveryPatch {
 }
 fn note(n: u64, contents: String) -> RecoveryAnnotation { RecoveryAnnotation { id: uuid(n), kind: RecoveryAnnotationKind::Note, rect: rect(1.0, 1.0, 2.0, 2.0), contents, quads: vec![], created: Some(DATE.into()), modified: Some(DATE.into()) } }
 fn page(source: u32) -> RecoveryPage { RecoveryPage { source, ..Default::default() } }
-fn record(pages: Vec<RecoveryPage>) -> RecoveryRecord { RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages: 3, source: identity(), edit_state: RecoveryEditState { pages } } }
+fn record(pages: Vec<RecoveryPage>) -> RecoveryRecord { RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages: 3, source: identity(), edit_state: RecoveryEditState { pages, marks: None } } }
 fn boxes(text_boxes: Vec<RecoveryTextBox>) -> RecoveryRecord { record(vec![RecoveryPage { text_boxes, ..page(0) }]) }
 fn patches(text_patches: Vec<RecoveryTextPatch>) -> RecoveryRecord { record(vec![RecoveryPage { text_patches, ..page(0) }]) }
 fn v5_record() -> RecoveryRecord {
@@ -64,17 +64,37 @@ fn refused(label: &str, hostile: &RecoveryRecord) {
 fn text_boxes_and_patches_round_trip_at_version_5() {
     let expected = v5_record();
     let bytes = encode_recovery(&expected).unwrap();
-    assert_eq!((version(&bytes), NEWEST_VERSION), (5, 5));
+    assert_eq!((version(&bytes), NEWEST_VERSION), (5, 6));
     assert_eq!(decode(&bytes).unwrap(), expected);
     let text = String::from_utf8(bytes[78..bytes.len() - 32].to_vec()).unwrap();
     for part in ["\"font\":\"Times-BoldItalic\"", "\"align\":\"centre\"", "\"rotation\":\"270\"", "\"source_text\":{\"bytes\":11,\"sha256\":\"0123"] { assert!(text.contains(part), "{part}"); }
 }
 
-/// The exact bytes, so a later build cannot change the format under the same number.
+/// The exact bytes, so a later build cannot change the format under the same number, and still reads them.
 #[test]
 fn the_version_5_payload_is_golden() {
     let small = record(vec![RecoveryPage { text_boxes: vec![text_box(2, "Hi")], text_patches: vec![recoloured(8, 11)], ..page(0) }]);
-    assert_eq!(json(&small), r#"{"pages":[{"source":0,"turns":0,"crop":null,"annotations":[],"text_boxes":[{"id":"00000000-0000-4000-8000-000000000002","rect":{"left":10.0,"bottom":10.0,"right":210.0,"top":60.0},"text":"Hi","font":"Helvetica","size":12.0,"text_colour":[0.0],"fill":[],"opacity":1.0,"align":"left","rotation":"0","created":"D:20261225120000Z","modified":"D:20261225120000Z"}],"text_patches":[{"number":8,"generation":0,"before":{"left":5.0,"bottom":5.0,"right":50.0,"top":40.0},"source_text":{"bytes":11,"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"dx":0.0,"dy":0.0,"text_colour":[1.0,0.0,0.0],"modified":"D:20261225120000Z"}]}]}"#);
+    let golden = r#"{"pages":[{"source":0,"turns":0,"crop":null,"annotations":[],"text_boxes":[{"id":"00000000-0000-4000-8000-000000000002","rect":{"left":10.0,"bottom":10.0,"right":210.0,"top":60.0},"text":"Hi","font":"Helvetica","size":12.0,"text_colour":[0.0],"fill":[],"opacity":1.0,"align":"left","rotation":"0","created":"D:20261225120000Z","modified":"D:20261225120000Z"}],"text_patches":[{"number":8,"generation":0,"before":{"left":5.0,"bottom":5.0,"right":50.0,"top":40.0},"source_text":{"bytes":11,"sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"dx":0.0,"dy":0.0,"text_colour":[1.0,0.0,0.0],"modified":"D:20261225120000Z"}]}]}"#;
+    assert_eq!(json(&small), golden);
+    assert_eq!(encode_recovery(&small).unwrap(), frame(golden.as_bytes(), 5));
+    assert_eq!(decode(&frame(golden.as_bytes(), 5)).unwrap(), small);
+}
+
+/// Marks beside text boxes make a record version 6, whatever else it holds; without the marks it is version 5 again.
+/// No ID is used by both, and no other stamp is accepted.
+#[test]
+fn marks_beside_text_boxes_make_a_version_6_record() {
+    let marks = |id: String| RecoveryMarks::seal(MarkContent {
+        pages: vec![MarkedPage { source: 2, items: vec![RecoveryMark { id, rect: rect(1.0, 1.0, 9.0, 9.0), turns: 0, color: [0.0; 3], kind: RecoveryMarkKind::Tick { width: 1.0 } }] }], ..Default::default()
+    }, identity()).unwrap();
+    let mut both = v5_record(); both.edit_state.marks = Some(marks(uuid(50)));
+    let bytes = encode_recovery(&both).unwrap();
+    assert_eq!((version(&bytes), MARKS_VERSION), (6, 6)); assert!(!released_content(&both.edit_state));
+    assert_eq!(decode(&bytes).unwrap(), both);
+    for stamped in [0, 1, 2, 3, 4, 5, 7] { assert!(decode(&frame(json(&both).as_bytes(), stamped)).is_err(), "marks and text boxes stamped {stamped}"); }
+    for used in [1, 2, 3, 90] { let mut twice = both.clone(); twice.edit_state.marks = Some(marks(uuid(used))); assert!(encode_recovery(&twice).is_err(), "ID {used} used twice"); assert!(decode(&frame(json(&twice).as_bytes(), 6)).is_err(), "ID {used} used twice"); }
+    both.edit_state.marks = None;
+    assert_eq!(encode_recovery(&both).unwrap(), encode_recovery(&v5_record()).unwrap());
 }
 
 /// W16: the version follows the content, and only that version is accepted for it.

@@ -10,7 +10,7 @@ const MISSING_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 /// A one-page source holding another app's text box at `/Rect` [100 500 300 560], "Hello world", and its id.
 pub(crate) fn source(extra: impl FnOnce(&mut Dictionary)) -> (Vec<u8>, ObjectId) { changed(extra, |_| ()) }
-fn changed(extra: impl FnOnce(&mut Dictionary), change: impl FnOnce(&mut lopdf::Document)) -> (Vec<u8>, ObjectId) {
+pub(crate) fn changed(extra: impl FnOnce(&mut Dictionary), change: impl FnOnce(&mut lopdf::Document)) -> (Vec<u8>, ObjectId) {
     let (mut document, id, _) = foreign_freetext(|freetext, _| extra(freetext));
     document.catalog_mut().unwrap().remove(b"AcroForm"); change(&mut document);
     let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap(); (bytes, id)

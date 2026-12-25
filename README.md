@@ -56,6 +56,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Comments and highlights: sticky notes and area highlights (in 0.3.1; installed check: add, save a copy, reopen); selected-text highlights (source build). [Guide](docs/tools/comments.md)
 - Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
 - Shapes (source build): rectangle, oval, line and arrow; not tried in the running app. [Guide](docs/tools/comments.md)
+- Text boxes (source build): click or drag, then type (**X**); Western European characters only. [Guide](docs/tools/comments.md)
 - Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
@@ -126,6 +127,9 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Fixed: F5 and Ctrl+R no longer reload the app and lose unsaved work; with Comment on, only the edge of a text box takes clicks (SM3; source build).
+- Text boxes and the unreachable page-marks groundwork are joined: one crash-recovery record holds and restores both (SM3; source build).
+- Text boxes: the tool itself (X): click or drag, type, edit, colour, size, move and delete; typed text counts as unsaved (SM3, P2-8; source build).
 - PDFs that carry an empty form with no fields can now be commented on; real forms are still refused (SM3; source build).
 - The commenting check for forms stands apart from the one for tagged PDFs; no change for users (SM3).
 - The document view keeps its scroll position, zoom and focus after a change, undo and redo (SM1; source build).
@@ -139,6 +143,9 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Fixed: a saved arrow can be picked by clicking it and made thicker; lines with a head are called arrows (SM3; source build).
 - A held Enter or Space no longer runs on from a Menu item into the dialog it opens, and a PDF that waits for crash recovery at start says so (SM1; source build).
 - Files the app cannot read completely are now view-only: editing, saving and unlocking refuse with a plain message, viewing is unaffected (SM5; source build).
+- The gaps list and changelog describe crash recovery of the unreachable page-marks groundwork correctly (SM3; text only).
+- The unreachable page-marks groundwork places marks faster on large files; saving still reads every marked page again (SM3; source build).
+- The unreachable page-marks groundwork is kept in crash recovery, encrypted for the Windows user, and what a killed process left there is cleared at the next start (SM3; source build).
 - The unreachable page-marks groundwork uses the shared object-number rule, and refuses a mark that could not be saved when it is placed (SM3; source build).
 - The unreachable page-marks groundwork limits memory and repeated reading, and drops colours hidden under transparent pixels (SM3; source build).
 - Groundwork for typing text, ticks and a signature onto a page: model and writer only, not reachable in the app yet (SM3; source build).

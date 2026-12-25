@@ -49,12 +49,13 @@ fn record(generation: u64, revision: u64) -> RecoveryRecord {
                 annotations: vec![],
                 ..Default::default()
             }],
+            ..Default::default()
         },
     }
 }
 
 fn tombstone(generation: u64, revision: u64) -> RecoveryRecord {
-    RecoveryRecord { active: false, generation, revision, current_page: 0, source_pages: 2, source: identity(), edit_state: RecoveryEditState { pages: Vec::new() } }
+    RecoveryRecord { active: false, generation, revision, current_page: 0, source_pages: 2, source: identity(), edit_state: RecoveryEditState::default() }
 }
 fn fresh_root(label: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -406,7 +407,6 @@ fn pruning_leaves_everything_that_is_not_an_old_finished_record() {
     keep.push(backup);
     let leftover = root.join(".smacrec-abc123.tmp");
     dated(&leftover, &encode_recovery(&finished(11)).unwrap(), old);
-    keep.push(leftover);
     let read_only = put(root, &finished(12), old);
     let set_read_only = |on: bool| { let mut permissions = fs::metadata(&read_only).unwrap().permissions(); permissions.set_readonly(on); fs::set_permissions(&read_only, permissions).unwrap(); };
     set_read_only(true);
@@ -419,6 +419,8 @@ fn pruning_leaves_everything_that_is_not_an_old_finished_record() {
     start_and_end(root);
     let read_only_stayed = read_only.exists();
     set_read_only(false);
+    // Not pruned but swept: a start clears what an interrupted write left (SM7 A-19).
+    assert!(!leftover.exists());
     assert!(read_only_stayed && in_use.exists() && folder_named_like_a_record.is_dir());
     drop(reader);
     assert!(candidates.iter().all(|path| !path.exists()), "the low mark was out of reach, and only these two could go");

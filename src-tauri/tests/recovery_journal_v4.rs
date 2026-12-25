@@ -25,7 +25,7 @@ fn patch(number: u32, subtype: RecoveryPatchSubtype) -> RecoveryPatch {
 fn page(source: u32) -> RecoveryPage { RecoveryPage { source, ..Default::default() } }
 fn record(pages: Vec<RecoveryPage>) -> RecoveryRecord {
     let source_pages = pages.iter().map(|page| page.source + 1).max().unwrap_or(1).max(3);
-    RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages, source: identity(), edit_state: RecoveryEditState { pages } }
+    RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages, source: identity(), edit_state: RecoveryEditState { pages, ..Default::default() } }
 }
 fn v4_record() -> RecoveryRecord {
     let mut first = page(0);
@@ -101,7 +101,7 @@ fn version_follows_content_and_v4_lists_are_omitted_when_empty() {
 #[test]
 fn stamped_version_must_equal_the_content_version() {
     let v4 = v4_record();
-    for stamped in [1, 2, 3, 5] { assert!(decode(&state_frame(&v4, stamped)).is_err(), "v4 content stamped {stamped}"); }
+    for stamped in [1, 2, 3, 5, NEWEST_VERSION, NEWEST_VERSION + 1] { assert!(decode(&state_frame(&v4, stamped)).is_err(), "v4 content stamped {stamped}"); }
     let mut plain = v4_record();
     for page in &mut plain.edit_state.pages { page.drawings.clear(); page.shapes.clear(); page.patches.clear(); }
     assert!(decode(&state_frame(&plain, 2)).is_ok());
