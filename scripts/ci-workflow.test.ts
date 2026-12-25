@@ -1,8 +1,8 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8').replace(/\r\n?/g, '\n');
@@ -170,7 +170,7 @@ describe('pinned Rust toolchain', () => {
 
 describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
   const helper = readFileSync('scripts/run-ignored-probes.ps1', 'utf8').replace(/\r\n?/g, '\n');
-  const listed = [...helper.matchAll(/^  '([a-z_:0-9]+)',?$/gm)].map((match) => match[1]);
+  const listed = listedProbes();
 
   it('lists the recovery, shape, drawing and unwired probes, each a full test path, once', () => {
     expect(listed.length).toBe(18);
@@ -199,14 +199,62 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
     expect(helper).not.toMatch(/continue-on-error|--include-ignored|--skip/);
   });
 
-  it('lists exactly the source probes that must run alone, plus the two multi-process parents', () => {
-    const fromSource = sourceProbeNames();
-    expect(fromSource.length).toBeGreaterThanOrEqual(15);
-    expect(compareWithList(fromSource)).toEqual({ missing: [], extra: [] });
-    const fake = '    #[test]\n    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]\n    fn a_future_probe_nobody_listed(){}\n';
-    expect(probeNamesIn(fake)).toEqual(['a_future_probe_nobody_listed']);
-    expect(compareWithList([...fromSource, ...probeNamesIn(fake)])).toEqual({ missing: ['a_future_probe_nobody_listed'], extra: [] });
-    expect(compareWithList(fromSource.filter((name) => name !== 'unreadable_recovery_opens_view_only_and_refuses_every_edit'))).toEqual({ missing: [], extra: ['unreadable_recovery_opens_view_only_and_refuses_every_edit'] });
+  it('lists exactly the source probes that must run alone, plus the two multi-process parents, at their real module paths', () => {
+    const found = ignoredTests(readIfPresent);
+    const alone = found.filter((test) => test.reason.includes(aloneReason));
+    expect(alone.length).toBeGreaterThanOrEqual(15);
+    const written = rustFiles('src-tauri/src').map((path) => readFileSync(path, 'utf8')).join('\n').replace(/\\\r?\n\s*/g, '');
+    expect(alone.length, 'every written reason must belong to a test that the module walk reaches').toBe(written.split(aloneReason).length - 1);
+    expect(compareWithList(found)).toEqual({ missing: [], extra: [] });
+
+    const moved = 'recovery_store::tests::cross_process_lock_serializes_admission_and_generations';
+    const real = 'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations';
+    expect(listed).toContain(real);
+    expect(compareWithList(found, listed.map((path) => (path === real ? moved : path)))).toEqual({ missing: [real], extra: [moved] });
+    expect(compareWithList([...found, { path: 'service::tests::a_future_probe_nobody_listed', reason: aloneReason }])).toEqual({ missing: ['service::tests::a_future_probe_nobody_listed'], extra: [] });
+  });
+
+  it('reads edge forms of an ignored test and resolves its module path', () => {
+    const ignore = `#[ignore = "x ${aloneReason}"]`;
+    const files: Record<string, string> = {
+      'src-tauri/src/main.rs': 'mod service;\n#[cfg(test)]\npub(crate) mod folder;\n',
+      'src-tauri/src/service.rs': [
+        '#[path = "elsewhere.rs"]',
+        'mod renamed;',
+        'mod tests {',
+        `  // ${ignore} fn in_a_line_comment() {}`,
+        `  /* /* nested */ ${ignore} fn in_a_block_comment() {} */`,
+        `  const TEXT: &str = r#"${ignore} fn in_a_string() {}"#;`,
+        "  fn braces<'a>(_: &'a str) { let _ = ('{', '}', '\\'', \"}\"); }",
+        `  #[test] ${ignore}`,
+        '  /// A doc comment between the attribute and the function.',
+        '  fn documented() {}',
+        `  ${ignore} async fn asynchronous() {}`,
+        `  ${ignore} pub(crate) unsafe fn not_safe() {}`,
+        `  ${ignore} #[should_panic(expected = "]")] #[allow(unused)] fn bracketed() {}`,
+        '  #[ignore = "uses a worker and must run alone because PDFium \\',
+        '              binding is process-global"]',
+        '  fn continued() {}',
+        '  #[ignore] fn bare() {}',
+        '}',
+        `${ignore} fn after_the_module() {}`,
+      ].join('\n'),
+      'src-tauri/src/elsewhere.rs': `${ignore} fn through_a_path_attribute() {}`,
+      'src-tauri/src/folder/mod.rs': 'mod child;',
+      'src-tauri/src/folder/child.rs': `mod inner { ${ignore} fn nested() {} }`,
+    };
+    const found = ignoredTests((path) => files[path]);
+    expect(found.filter((test) => test.reason.includes(aloneReason)).map((test) => test.path)).toEqual([
+      'service::renamed::through_a_path_attribute',
+      'service::tests::documented',
+      'service::tests::asynchronous',
+      'service::tests::not_safe',
+      'service::tests::bracketed',
+      'service::tests::continued',
+      'service::after_the_module',
+      'folder::child::inner::nested',
+    ]);
+    expect(found.filter((test) => test.reason === '').map((test) => test.path)).toEqual(['service::tests::bare']);
   });
 
   it('accepts only one exact passing receipt with exit 0 from a fake cargo', () => {
@@ -250,30 +298,110 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
 const aloneReason = 'must run alone because PDFium binding is process-global';
 const multiProcessParents = ['restart_recovery_survives_fresh_workers', 'cross_process_lock_serializes_admission_and_generations'];
 
-function probeNamesIn(source: string): string[] {
-  const pattern = /#\[ignore\s*=\s*"([^"]*)"\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?fn\s+([A-Za-z0-9_]+)/g;
-  return [...source.matchAll(pattern)].filter((match) => match[1].includes(aloneReason)).map((match) => match[2]);
+type Token = { kind: 'word' | 'string' | 'punct'; text: string };
+type IgnoredTest = { path: string; reason: string };
+
+function rustTokens(source: string): Token[] {
+  const pattern = /(?<space>\s+|\/\/[^\n]*)|(?<block>\/\*)|[bc]?r(?<hashes>#*)"(?<raw>[\s\S]*?)"\k<hashes>|[bc]?"(?<string>(?:\\[\s\S]|[^"\\])*)"|(?<char>b?'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|.)|[^'\\\n])')|(?<word>(?:r#)?[\p{L}\p{N}_]+)|(?<punct>[\s\S])/uy;
+  const tokens: Token[] = [];
+  for (let match = pattern.exec(source); match; match = pattern.exec(source)) {
+    const { block, raw, string, word, punct } = match.groups!;
+    if (block) {
+      const delimiter = /\/\*|\*\//g;
+      delimiter.lastIndex = pattern.lastIndex;
+      for (let depth = 1; depth > 0;) {
+        const next = delimiter.exec(source);
+        if (!next) throw new Error('Unterminated block comment');
+        depth += next[0] === '/*' ? 1 : -1;
+      }
+      pattern.lastIndex = delimiter.lastIndex;
+    } else if (raw !== undefined) tokens.push({ kind: 'string', text: raw });
+    else if (string !== undefined) tokens.push({ kind: 'string', text: string.replace(/\\\r?\n\s*/g, '') });
+    else if (word) tokens.push({ kind: 'word', text: word });
+    else if (punct) tokens.push({ kind: 'punct', text: punct });
+  }
+  return tokens;
 }
 
-function sourceProbeNames(): string[] {
-  const names: string[] = [];
-  const walk = (dir: string) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.name.endsWith('.rs')) names.push(...probeNamesIn(readFileSync(path, 'utf8')));
+function ignoredTests(read: (path: string) => string | undefined, file = 'src-tauri/src/main.rs', modules: string[] = [], ownsFolder = true): IgnoredTest[] {
+  const source = read(file);
+  if (source === undefined) throw new Error(`Module file not found: ${file}`);
+  const tokens = rustTokens(source);
+  const found: IgnoredTest[] = [];
+  const inline: { name: string; depth: number }[] = [];
+  const is = (index: number, text: string) => tokens[index]?.kind === 'punct' && tokens[index].text === text;
+  let depth = 0;
+  let reason: string | undefined;
+  let pathAttribute: string | undefined;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const { kind, text } = tokens[index];
+    const bracket = is(index + 1, '!') ? index + 2 : index + 1;
+    if (kind === 'punct' && text === '#' && is(bracket, '[')) {
+      let end = bracket;
+      for (let open = 0; end < tokens.length; end += 1) {
+        if (is(end, '[')) open += 1;
+        else if (is(end, ']') && --open === 0) break;
+      }
+      const attribute = tokens.slice(bracket + 1, end);
+      const ignore = attribute.findIndex((token) => token.kind === 'word' && token.text === 'ignore');
+      if (ignore === 0 || (ignore > 0 && attribute[0].text === 'cfg_attr')) reason = attribute[ignore + 1]?.text === '=' ? attribute[ignore + 2].text : '';
+      if (attribute[0]?.text === 'path' && attribute[1]?.text === '=') pathAttribute = attribute[2].text;
+      index = end;
+      continue;
     }
-  };
-  walk('src-tauri/src');
-  return names;
+    if (kind === 'word' && ['pub', 'async', 'unsafe', 'const', 'extern'].includes(text)) {
+      if (text === 'pub' && is(index + 1, '(')) while (index < tokens.length && !is(index, ')')) index += 1;
+      if (text === 'extern' && tokens[index + 1]?.kind === 'string') index += 1;
+      continue;
+    }
+    const name = tokens[index + 1];
+    const names = [...modules, ...inline.map((module) => module.name)];
+    if (kind === 'word' && text === 'fn' && name?.kind === 'word' && reason !== undefined) {
+      found.push({ path: [...names, name.text].join('::'), reason });
+    } else if (kind === 'word' && text === 'mod' && name?.kind === 'word' && is(index + 2, '{')) {
+      inline.push({ name: name.text, depth });
+    } else if (kind === 'word' && text === 'mod' && name?.kind === 'word' && is(index + 2, ';')) {
+      const folder = posix.dirname(file);
+      const owned = posix.join(ownsFolder ? folder : posix.join(folder, posix.basename(file, '.rs')), ...inline.map((module) => module.name));
+      const flat = posix.join(owned, `${name.text}.rs`);
+      const [child, childOwnsFolder] = pathAttribute !== undefined ? [posix.join(inline.length ? owned : folder, pathAttribute), true]
+        : read(flat) !== undefined ? [flat, false] : [posix.join(owned, name.text, 'mod.rs'), true];
+      found.push(...ignoredTests(read, child, [...names, name.text], childOwnsFolder));
+    } else if (kind === 'punct' && text === '{') {
+      depth += 1;
+    } else if (kind === 'punct' && text === '}') {
+      depth -= 1;
+      if (inline.at(-1)?.depth === depth) inline.pop();
+    }
+    reason = undefined;
+    pathAttribute = undefined;
+  }
+  return found;
 }
 
-function compareWithList(fromSource: string[]) {
-  const helper = readFileSync('scripts/run-ignored-probes.ps1', 'utf8').replace(/\r\n?/g, '\n');
-  const listed = [...helper.matchAll(/^  '([a-z_:0-9]+)',?$/gm)].map((match) => match[1].split('::').pop()!);
-  const expected = new Set([...fromSource, ...multiProcessParents]);
+function readIfPresent(path: string): string | undefined {
+  return existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+}
+
+function rustFiles(folder: string): string[] {
+  return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) return rustFiles(path);
+    return entry.name.endsWith('.rs') ? [path] : [];
+  });
+}
+
+function compareWithList(found: IgnoredTest[], list = listedProbes()) {
+  const expected = found
+    .filter((test) => test.reason.includes(aloneReason) || multiProcessParents.includes(test.path.split('::').pop()!))
+    .map((test) => test.path);
   return {
-    missing: [...expected].filter((name) => !listed.includes(name)).sort(),
-    extra: listed.filter((name) => !expected.has(name)).sort(),
+    missing: expected.filter((path) => !list.includes(path)).sort(),
+    extra: list.filter((path) => !expected.includes(path)).sort(),
   };
+}
+
+function listedProbes(): string[] {
+  const helper = readFileSync('scripts/run-ignored-probes.ps1', 'utf8').replace(/\r\n?/g, '\n');
+  return [...helper.matchAll(/^  '([A-Za-z_:0-9]+)',?$/gm)].map((match) => match[1]);
 }

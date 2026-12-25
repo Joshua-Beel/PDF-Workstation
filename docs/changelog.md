@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Test only: the ignored-probe contract test reads the Rust module tree (SM6; branch `sm6/followups-1224`). `scripts/ci-workflow.test.ts` compared only the last segment of each listed probe name, found by a regex over every `.rs` file.
+  - It now follows `mod` declarations (including `#[path]` and inline modules) from `main.rs` and compares full test paths, so a probe listed under the wrong module fails here and not only as "0 passed" in CI.
+  - It reads tokens, so a doc comment, `async` or `unsafe`, an attribute containing `]`, or a reason split with `\` no longer hides a probe, and text in comments or strings is not counted. The number of written "must run alone" reasons must equal the number of tests found.
+  - `scripts/run-ignored-probes.ps1` is unchanged. `ci-workflow.test.ts` 18/18 on the source tree.
+
 - Old project name removed from the code (Joshua's request; SM0; branch `sm0/rename`). The working name "Smacrobat" is now "PDF Workstation" in helper type names, temporary-folder prefixes, environment variables, example paths and test identities. The product name, app identifier, data folders, installer and update address already used PDF Workstation names and did not change. File formats and versions did not change either.
   - **Renamed environment variables:** every `SMACROBAT_*` variable is now `PDF_WORKSTATION_*`, including the debug-only `PDF_WORKSTATION_TEST_DATA_DIR` and `PDF_WORKSTATION_PDF_ENGINE_HELPER`. The old names are no longer read. Release builds read neither.
   - **Links:** workflow-run and commit links in the docs now use the current repository name; they open the same pages.
