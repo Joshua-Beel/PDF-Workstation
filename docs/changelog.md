@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- OCR docs name both reasons 0.3.1's searchable copy refuses real scans (code and SM7 review of `05b3007`; SM4; docs only).
+  - The parser figure (seven of ten) read as the whole refusal rate. The exact-text check also refused: it matched on at most one of the ten in source measurements. The docs now say to expect 0.3.1 to fail on most real scans.
+  - A pause during "Checking the copy…" is stated to take effect only when the check ends. Nothing was re-measured.
+
 - Large-document OCR: the Pause button shows that it was clicked (SM4; branch `sm4/timing-followups`; source build).
   - Pause returns only after the finished pages are saved, which a slow or busy disk can stretch to many seconds; the panel showed no change in that time. The button is now disabled and reads "Pausing…" until the job has stopped, and returns to "Pause" if the request fails.
   - The pause itself is no faster. `LargeOcrPanel.test.tsx`: 14 passed; `tsc --noEmit` clean. Not clicked in a running app.

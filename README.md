@@ -34,7 +34,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 
 **[OCR](docs/features.md#ocr)** (in the 0.3.1 installer; installed use checked only on the packaged sample, including on the published installer, run 40672496983)
 - Current-page OCR: recognize one page into a copyable dialog with a local English engine; accuracy and real-document use unverified.
-- Searchable OCR copy (up to 32 pages): save a new 150-DPI raster PDF with an invisible text layer. No installed build has created one in a check, 0.3.1 can refuse real scans without saving a file, and real-scan accuracy is unverified.
+- Searchable OCR copy (up to 32 pages): save a new 150-DPI raster PDF with an invisible text layer. No installed build has created one in a check, expect 0.3.1 to refuse most real scans without saving a file (source measurements), and real-scan accuracy is unverified.
 - In source only, not in any release: a [fix for those refusals and other OCR changes](docs/features.md#ocr), and large-document OCR.
 
 **[Printing](docs/features.md#printing)**
@@ -119,6 +119,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- OCR docs: 0.3.1's searchable copy refuses real scans for two reasons; both are now named (review P2-1; SM4; docs only).
 - Large-document OCR: Pause now shows "Pausing…" until the job has stopped, which can take many seconds on a slow disk (SM4; source build).
 - OCR docs match 0.3.1 and mark what is only in source, including that 0.3.1's searchable copy can refuse real scans (SM4; docs only).
 - OCR tests (SM4, test code only): the pause test's waits report instead of hanging, the stop wait and engine timeout are pinned, and fake-engine tests no longer depend on 30 s.
