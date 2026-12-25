@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Test only: `REAP_TIMEOUT` is now checked (SM5).
+  - `the_reap_timeout_is_long_enough_to_reap_and_short_enough_to_wait_for` keeps the value between 2 and 10 s and runs with the suite.
+  - `sm5_reap_probe` (ignored; run by name on an idle machine) drops and terminates 20 running children. Each must be gone on return, the slowest within a tenth of the timeout. Slowest here: 7.5 ms. It is not in CI's ignored-probe list.
+  - The probe was not run against a shortened timeout: the mutant build never got the shared cargo target.
+
 - Test only: the spawn-lock guard reads whole statements (SM5; branch `sm5/test-hygiene`). It flagged only `Command::new(..)` and `.spawn()`/`.output()`/`.status()` on one line, so a builder spread over lines or a stored command passed unseen.
   - With comments and string contents blanked, it flags every `.spawn()`, `.output()` and `.status()` call and every `Command::spawn(..)` form. The two `status()` calls that are not processes are listed by file and receiver.
   - A table test covers eight flagged and seven allowed layouts, and the scan fails if it reads fewer than 11 `Command::new(` sites. A temporary multi-line start added to a real file failed the guard. Source build.

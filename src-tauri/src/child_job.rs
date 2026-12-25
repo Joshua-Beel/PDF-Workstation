@@ -1449,6 +1449,40 @@ mod tests {
         assert_gone_within(pid, REAP_ALLOWANCE);
     }
 
+    /// `REAP_TIMEOUT` bounds every wait for a terminated child. Too short, and `drop` and
+    /// `terminate_job_and_reap` return while the child is still alive; too long, and a child that cannot exit
+    /// holds the PDF worker. Deterministic part: the value stays in its band.
+    #[test]
+    fn the_reap_timeout_is_long_enough_to_reap_and_short_enough_to_wait_for() {
+        assert!((Duration::from_secs(2)..=Duration::from_secs(10)).contains(&REAP_TIMEOUT), "{REAP_TIMEOUT:?}");
+    }
+
+    /// Idle-machine probe, not part of the suite (under load a terminated child can outlive `REAP_TIMEOUT`):
+    /// `cargo test --bins -- --ignored --exact child_job::tests::sm5_reap_probe --nocapture`. Both ways of
+    /// ending a running child must have reaped it by the time they return, with a tenfold margin.
+    #[test]
+    #[ignore = "timing probe for an idle machine"]
+    fn sm5_reap_probe() {
+        let mut slowest = Duration::ZERO;
+        for _ in 0..10 {
+            let dropped = spawn_test_child("sleep", JobLimits::single_process(TEST_CAP));
+            let pid = dropped.child.process_id();
+            assert!(process_is_alive(pid));
+            let started = Instant::now();
+            drop(dropped);
+            slowest = slowest.max(started.elapsed());
+            assert!(!process_is_alive(pid), "drop returned before the child had exited");
+
+            let mut ended = spawn_test_child("sleep", JobLimits::single_process(TEST_CAP));
+            let started = Instant::now();
+            ended.child.terminate_job_and_reap(EXIT_CANCELLED).unwrap();
+            slowest = slowest.max(started.elapsed());
+            assert!(!process_is_alive(ended.child.process_id()));
+        }
+        println!("slowest reap of 20: {slowest:?}; REAP_TIMEOUT {REAP_TIMEOUT:?}");
+        assert!(slowest * 10 <= REAP_TIMEOUT, "the slowest reap took {slowest:?}");
+    }
+
     #[test]
     fn the_child_dies_when_its_owner_exits_without_cleanup() {
         let output = test_output(std::process::Command::new(std::env::current_exe().unwrap())

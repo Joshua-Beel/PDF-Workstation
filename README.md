@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Test only: an idle-machine probe and a fixed 2 to 10 s band catch a wrong child reap timeout without a load-dependent assertion (SM5).
 - Test only: the guard against starting processes outside the spawn lock now catches multi-line and stored-command forms (SM5).
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
 - PDFium setup and draft reconstruction now run Windows' own `tar.exe` by full path, so a Git `tar` first on PATH no longer breaks extraction (SM6).
