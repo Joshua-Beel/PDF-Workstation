@@ -425,6 +425,23 @@ fn a_stream_the_pdf_library_would_wrongly_decrypt_stops_the_unlock() {
 }
 
 #[test]
+fn a_crypt_filter_behind_a_reference_stops_the_unlock() {
+    let build = |name: &str, whole: bool| {
+        let mut pdf = lopdf::Document::load_mem(&plain()).unwrap();
+        let filter: lopdf::Object = if whole { pdf.add_object(vec![name.into()]).into() } else { vec![pdf.add_object(lopdf::Object::from(name)).into()].into() };
+        let dictionary = lopdf::dictionary! { "Filter" => filter, "DecodeParms" => lopdf::dictionary! { "Name" => "Identity" } };
+        let stream = lopdf::Object::from(lopdf::Stream::new(dictionary, b"never encrypted".to_vec()).with_compression(false));
+        let id = pdf.add_object(stream.clone());
+        pdf.catalog_mut().unwrap().set("Custom", id);
+        aes_128("", Some("StdCF"), Some("StdCF"), pdf, |pdf| if name == "Crypt" { pdf.objects.insert(id, stream); })
+    };
+    for whole in [true, false] {
+        assert!(remove_security(&build("FlateDecode", whole), OWNER).is_ok(), "{whole}");
+        assert!(remove_security(&build("Crypt", whole), OWNER).is_err_and(|error| error.contains("would damage")), "{whole}");
+    }
+}
+
+#[test]
 fn a_pdf_whose_pages_were_never_encrypted_still_opens_and_stays_readable() {
     let _serial = serial(); let folder = tempfile::tempdir().unwrap();
     let service = PdfService::start(root().join("resources/pdfium/bin/pdfium.dll"));

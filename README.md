@@ -125,6 +125,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The owner-password unlock also refuses a `/Crypt` filter named through a reference, and tests now cover the attachment check on Combine, page insertion and replacement (SM1; source build).
 - Merged the object-numbering, OCR pause and recovery clean-up work with the Attachments panel and its copy checks (SM1; source build).
 - The owner-password unlock is refused when it would damage text the security left unencrypted; Fill forms joins the refused copies, which now name the attachments (SM1; source build).
 - After an owner-password unlock, Save a Copy is refused when an attachment may still be scrambled, because the copy would hide it (SM1; source build).

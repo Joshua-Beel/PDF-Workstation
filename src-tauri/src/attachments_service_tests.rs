@@ -154,7 +154,7 @@ fn an_attachment_that_was_not_decrypted_is_refused_before_the_dialog() {
 /// A copy is an ordinary PDF: nothing in it would show that one of its attachments is still scrambled.
 fn refuses_every_copy(service: &PdfService, info: &DocumentInfo, folder: &Path, names: &str) {
     let before = std::fs::read_dir(folder).unwrap().count();
-    let refused = |result: Result<(), String>, what: &str| { let error = result.expect_err(what); assert!(error.contains("could not confirm") && error.contains(names), "{what}: {error}"); };
+    let refused = |result: Result<(), String>, what: &str| { let error = result.expect_err(what).replace(['\u{2068}', '\u{2069}'], ""); assert!(error.contains("could not confirm") && error.contains(names), "{what}: {error}"); };
     refused(block_on(service.save_at(info.id, info.revision, None, folder.join("copy.pdf"))).map(drop), "Save a Copy");
     refused(block_on(service.split(info.id, info.revision, info.pages.len(), folder.join("split"))).map(drop), "Split");
     assert_eq!(std::fs::read_dir(folder).unwrap().count(), before, "no copy, folder or temporary file is left");
@@ -177,9 +177,39 @@ fn a_filled_form_copy_is_refused_when_an_attachment_may_be_scrambled() {
         let check = block_on(service.check_form_copy(info.id, info.revision, values()));
         let filled = block_on(service.fill_form_copy(info.id, info.revision, values(), output.clone())).map(drop);
         if scrambled {
-            for result in [check, filled] { assert!(result.unwrap_err().contains("decrypted: \"inside.txt\".")); }
+            for result in [check, filled] { assert!(result.unwrap_err().contains("decrypted: \"\u{2068}inside.txt\u{2069}\".")); }
             assert!(!output.exists());
         } else { check.unwrap(); filled.unwrap(); assert!(output.exists()); }
+    }
+}
+
+#[test]
+fn combined_inserted_and_replaced_copies_are_refused_when_an_attachment_may_be_scrambled() {
+    let folder = tempfile::tempdir().unwrap(); let service = service();
+    let welcome = || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf");
+    let other = open(&service, &welcome());
+    for scrambled in [false, true] {
+        let mut pdf = lopdf::Document::load(welcome()).unwrap();
+        let stream = pdf.add_object(lopdf::Stream::new(lopdf::dictionary! { "Params" => lopdf::dictionary! { "Size" => 5 } }, b"plain".to_vec()).with_compression(false));
+        // These copies already refuse a PDF whose catalog or pages hold attachments, so the information dictionary holds this one.
+        let information = pdf.add_object(lopdf::dictionary! { "Custom" => lopdf::dictionary! { "Type" => "Filespec", "EF" => lopdf::dictionary! { "F" => stream } } });
+        pdf.trailer.set("Info", information);
+        let path = encrypt(pdf, folder.path(), &format!("{scrambled}.pdf"), "", Permissions::all(), |pdf| if scrambled { pdf.get_object_mut(stream).unwrap().as_stream_mut().unwrap().set_content(vec![0xA5; 40]); });
+        let info = open(&service, &path);
+        block_on(service.owner_unlock(info.id, info.revision, "owner password".into())).unwrap();
+        let source = |info: &DocumentInfo| CombineSource { id: info.id, revision: info.revision };
+        for (order, first, second) in [("first", &info, &other), ("second", &other, &info)] {
+            let output = |kind: &str| folder.path().join(format!("{kind}-{order}-{scrambled}.pdf"));
+            let results = [
+                ("combine", block_on(service.combine(source(first), source(second), output("combine"))).map(drop)),
+                ("insert", block_on(service.insert_pages_copy(source(first), source(second), 0, output("insert"))).map(drop)),
+                ("replace", block_on(service.replace_pages_copy(source(first), source(second), 0, 1, output("replace"))).map(drop)),
+            ];
+            for (kind, result) in results {
+                assert_eq!(output(kind).exists(), !scrambled, "{kind} {order}: {result:?}");
+                assert_eq!(result.is_err_and(|error| error.contains("could not confirm were decrypted")), scrambled, "{kind} {order}");
+            }
+        }
     }
 }
 

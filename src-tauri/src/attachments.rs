@@ -94,7 +94,7 @@ pub struct AttachmentList { pub items: Vec<AttachmentInfo>, pub truncated: bool 
 struct Row { info: AttachmentInfo, stream: Option<ObjectId> }
 
 /// Follows references, returning the last object number on the way and the object.
-fn follow<'a>(document: &'a Document, mut object: &'a Object) -> Option<(Option<ObjectId>, &'a Object)> {
+pub(crate) fn follow<'a>(document: &'a Document, mut object: &'a Object) -> Option<(Option<ObjectId>, &'a Object)> {
     let mut last = None;
     for _ in 0..MAX_HOPS {
         match object { Object::Reference(id) => { last = Some(*id); object = document.objects.get(id)?; } other => return Some((last, other)) }
@@ -308,6 +308,8 @@ fn streams(document: &Document) -> HashSet<ObjectId> {
     let mut found: HashSet<ObjectId> = document.objects.iter().filter(|(_, object)| object.as_stream().is_ok_and(|stream| stream.dict.has_type(b"EmbeddedFile"))).map(|(id, _)| *id).collect();
     let stream = |object: &Object| match follow(document, object) { Some((Some(id), Object::Stream(_))) => Some(id), _ => None };
     let mut pending: Vec<&Object> = document.objects.values().collect();
+    // Many specifications can share one long `/RF` list. Each list is read once.
+    let mut lists: HashSet<*const Vec<Object>> = HashSet::new();
     while let Some(object) = pending.pop() {
         let dict = match object {
             Object::Array(values) => { pending.extend(values); continue; }
@@ -317,7 +319,7 @@ fn streams(document: &Document) -> HashSet<ObjectId> {
         };
         if let Some(files) = dictionary(document, dict, b"EF") { found.extend(FILE_KEYS.iter().filter_map(|key| stream(files.get(key).ok()?))); }
         if let Some(related) = dictionary(document, dict, b"RF") {
-            for key in FILE_KEYS { if let Some(files) = entry(document, related, key).and_then(|files| files.as_array().ok()) { found.extend(files.iter().filter_map(stream)); } }
+            for key in FILE_KEYS { if let Some(files) = entry(document, related, key).and_then(|files| files.as_array().ok()).filter(|files| lists.insert(std::ptr::from_ref(*files))) { found.extend(files.iter().filter_map(stream)); } }
         }
         pending.extend(dict.iter().map(|(_, value)| value));
     }
@@ -400,7 +402,8 @@ pub(crate) fn protection_for_copy(document: &Document, source: &[u8]) -> Protect
     }).collect();
     if unproven.is_empty() { return protection; }
     let count = unproven.len();
-    let names: Vec<String> = rows(document).0.into_iter().filter(|row| row.stream.is_some_and(|id| unproven.remove(&id))).take(MAX_NAMES_IN_REFUSAL).map(|row| format!("\"{}\"", row.info.name)).collect();
+    // Each name is isolated, so that right-to-left letters in it do not reorder the text around it.
+    let names: Vec<String> = rows(document).0.into_iter().filter(|row| row.stream.is_some_and(|id| unproven.remove(&id))).take(MAX_NAMES_IN_REFUSAL).map(|row| format!("\"\u{2068}{}\u{2069}\"", row.info.name)).collect();
     let which = match (names.len(), count - names.len()) {
         (0, more) => format!("{more} not listed in the Attachments panel"),
         (_, 0) => names.join(", "),

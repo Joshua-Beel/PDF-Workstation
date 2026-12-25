@@ -2,11 +2,17 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Owner unlock and attachments: last review notes (SM1; branch `sm1/attachments-save`; source build).
+  - The unlock also refuses a PDF with a stream whose `/Filter` names `/Crypt` through a reference, which the PDF library does not follow.
+  - Tests now cover the attachment check on Combine, page insertion and page replacement. Image and text replacement ask it too, without a test.
+  - A related-files list (`/RF`) that many file specifications share is read once. Names in the refusal are isolated, so right-to-left letters do not reorder the message.
+  - Three tests failed before the change. Native tests matching `attachments`, `owner_unlock`, `object_numbers` and `combine`: 89 passed, 2 ignored.
+
 - Merge of `sm0/integration-c` into `sm1/attachments-save` (SM1; source build). Object numbering, OCR pause, recovery clean-up and the text-box groundwork join the Attachments panel. The owner unlock reserves object numbers before it drops unused objects, checks the attachments on what is left, and saves through `object_numbers`.
 
-- Owner-password unlock: no damaged text, and no copy path left out (SM1; branch `sm1/attachments-save`; source build). Fixes from the second code and security reviews.
+- Owner-password unlock: refused when the security leaves text unencrypted, and no copy path left out (SM1; branch `sm1/attachments-save`; source build). Fixes from the second code and security reviews.
   - Some PDFs encrypt only their attachments, or nothing, and leave the pages plain (`/StmF` or `/StrF` is `/Identity` or missing). The PDF library "decrypted" those pages anyway, so the unlocked document and its copies silently lost their text. The unlock now refuses such a PDF and changes nothing; it still opens for viewing. It also refuses a PDF with a stream whose own `/Crypt` filter the library would misread.
-  - Fill forms wrote its copy without the attachment check. It now refuses like Save a Copy, Split, Combine, page insertion and replacement, and the image and text replacement copies. No test covers the check in the last five.
+  - Fill forms wrote its copy without the attachment check. It now refuses like Save a Copy, Split, Combine, page insertion and replacement, and the image and text replacement copies.
   - The refusal names up to five of the attachments, then "and N more".
   - The check now also finds files that only a page or another object refers to (`/EF` and `/RF`), and it covers more than the 1,000 files the panel lists. It looks at up to 64 KiB of output from each of at most 4,096 attachments; a PDF with more is refused.
   - Ten tests failed before the fix. Native tests matching `attachments`, `owner_unlock`, `pdf_load`, `open_path`, `split`, `combine` and `form`: 197 passed, 6 ignored.

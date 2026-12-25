@@ -92,11 +92,25 @@ fn ascii_user_password(recovered: &[u8]) -> Option<String> {
 
 /// Whether lopdf "decrypted" something that was never encrypted. It uses RC4 for a filter it cannot find in `/CF`, the
 /// standard name `/Identity` included, and the default filter for a stream with its own `/Crypt` filter unless
-/// `/DecodeParms` is a plain dictionary. Either silently scrambles readable text.
+/// `/Filter` holds no reference and `/DecodeParms` is a plain dictionary. Either silently scrambles readable text.
 fn decrypts_plain_parts(document: &Document) -> bool {
     let Some(state) = document.encryption_state.as_ref().filter(|state| state.version() >= 4) else { return false };
     [state.default_stream_filter(), state.default_string_filter()].iter().any(|name| !state.crypt_filters().contains_key(*name))
-        || document.objects.values().filter_map(|object| object.as_stream().ok()).any(|stream| stream.filters().is_ok_and(|filters| filters.contains(&&b"Crypt"[..])) && !stream.dict.get(b"DecodeParms").is_ok_and(|parameters| parameters.as_dict().is_ok()))
+        || document.objects.values().filter_map(|object| object.as_stream().ok()).any(|stream| {
+            let seen = stream.filters().is_ok_and(|filters| filters.contains(&&b"Crypt"[..])) && stream.dict.get(b"DecodeParms").is_ok_and(|parameters| parameters.as_dict().is_ok());
+            !seen && names_crypt_filter(document, stream)
+        })
+}
+
+/// Whether `/Filter` names `/Crypt`, with references followed, which lopdf does not do.
+fn names_crypt_filter(document: &Document, stream: &lopdf::Stream) -> bool {
+    let resolve = |object| crate::attachments::follow(document, object).map(|(_, object)| object);
+    let crypt = |object: &Object| object.as_name().is_ok_and(|name| name == b"Crypt");
+    match stream.dict.get(b"Filter").ok().and_then(resolve) {
+        Some(Object::Array(filters)) => filters.iter().filter_map(resolve).any(crypt),
+        Some(filter) => crypt(filter),
+        None => false,
+    }
 }
 
 enum Source { Locked, Opened }

@@ -411,14 +411,14 @@ fn a_copy_is_refused_only_when_an_attachment_in_it_may_be_scrambled() {
     let flate = || dictionary! { "Filter" => "FlateDecode" };
     let (packed, large) = (compress(b"packed"), compress(&vec![b' '; PROOF_BYTES as usize * 2]));
     let guard = |method: Option<&[u8]>, streams: Vec<(Dictionary, &[u8])>| guard(&encrypted(4, method, streams));
-    let refused = Err("This PDF has attachments that PDF Workstation could not confirm were decrypted: \"0.txt\". A copy could hold them scrambled with no sign of it, so no copy was made. The original PDF is unchanged.".to_owned());
+    let refused = Err("This PDF has attachments that PDF Workstation could not confirm were decrypted: \"\u{2068}0.txt\u{2069}\". A copy could hold them scrambled with no sign of it, so no copy was made. The original PDF is unchanged.".to_owned());
     assert_eq!(guard(Some(b"AESV2"), vec![(sized(5), b"plain"), (flate(), &packed), (flate(), &large)]), Ok(()));
     assert_eq!(guard(Some(b"AESV2"), vec![(dictionary! {}, b"no size"), (flate(), &packed)]), refused);
     assert_eq!(guard(Some(b"AESV2"), vec![(flate(), b"never compressed")]), refused, "a stream that says Flate must also decode");
     assert_eq!(guard(Some(b"AESV2"), vec![(dictionary! { "Filter" => "LZWDecode" }, b"unknown")]), refused);
     assert_eq!(guard(Some(b"AESV2"), vec![]), Ok(()));
     assert_eq!(SessionAttachments::default().copy_guard(), Ok(()));
-    let named = |count: usize| guard(Some(b"AESV2"), (0..count).map(|_| (dictionary! {}, b"no size".as_slice())).collect()).unwrap_err();
+    let named = |count: usize| guard(Some(b"AESV2"), (0..count).map(|_| (dictionary! {}, b"no size".as_slice())).collect()).unwrap_err().replace(['\u{2068}', '\u{2069}'], "");
     assert!(named(5).contains(": \"0.txt\", \"1.txt\", \"2.txt\", \"3.txt\", \"4.txt\". A copy"), "{}", named(5));
     assert!(named(8).contains("\"4.txt\" and 3 more. A copy"), "{}", named(8));
 }
@@ -435,6 +435,18 @@ fn a_file_only_a_page_names_is_checked_before_a_copy() {
         let result = guard(&encrypted_document(4, Some(b"AESV2"), pdf));
         assert_eq!(result.is_ok(), expected, "{result:?}");
         assert!(expected || result.unwrap_err().contains("1 not listed in the Attachments panel"));
+    }
+}
+
+#[test]
+fn a_related_file_is_checked_before_a_copy() {
+    for (size, expected) in [(5, true), (6, false)] {
+        let mut pdf = document(|_| dictionary! {});
+        let stream = embedded(&mut pdf, dictionary! { "Params" => dictionary! { "Size" => size } }, b"plain");
+        let related = pdf.add_object(dictionary! { "F" => vec![Object::string_literal("a.txt"), stream.into()] });
+        let specs: Vec<Object> = (0..3).map(|_| dictionary! { "Type" => "Filespec", "F" => Object::string_literal("a.txt"), "RF" => related }.into()).collect();
+        pdf.catalog_mut().unwrap().set("Custom", specs);
+        assert_eq!(guard(&encrypted_document(4, Some(b"AESV2"), pdf)).is_ok(), expected);
     }
 }
 
