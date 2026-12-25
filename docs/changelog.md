@@ -2,6 +2,32 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Review fixes (SM1; branch `sm1/ux-fixes`).
+  - Dark theme: filled buttons on the theme blue (Comments "Add…", "Create redacted copy", the comment and drawing dialogs) use the shared on-blue colour; a test refuses fixed white on that blue.
+  - Menu: Tab past either end closes it; page keys and zoom do nothing behind it; a held Enter cannot run its first item. An App-level test fails if the wiring is removed.
+  - Form names made only of blank-looking characters count as no name; validation messages give the readable and internal name.
+  - "Working now" says form filling covers supported fields only. Unit tested; the installed app was not exercised.
+
+- Readable form field names (SM1; branch `sm1/ux-fixes`). Fill existing fields now leads with a field's `/TU` name and keeps the internal name as secondary text.
+  - `/TU` is untrusted: the native side removes control, bidi and invisible format characters, collapses whitespace and cuts it to 200 characters. A missing, empty, non-string, over-4-KiB or unreadable value, or one equal to the internal name, gives no label and never refuses the form.
+  - When there is no label, the dialog and its accessible names are unchanged, so the installed verify scripts (whose reportlab fixtures repeat the name in `/TU`) still match.
+  - Rust tests in `forms_label_tests.rs` and a dialog test; the installed app was not exercised.
+
+- Close warning (SM1; branch `sm1/ux-fixes`). "Discard unsaved edits?" said only page and bookmark edits would be lost; comments, drawings and other edits are lost too, so it now says "Edits that are not in a saved copy will be lost." No ruling words this sentence; only the false part was removed.
+
+- Zoom keys (SM1; branch `sm1/ux-fixes`). Ctrl+plus (or Ctrl+=) and Ctrl+minus step zoom by 25% through the same action as the zoom buttons; Ctrl+0 still fits the page. They do nothing while a field or dialog has focus, or with AltGr. Unit tested; key delivery inside the installed WebView2 was not exercised.
+
+- One list of what works (SM1; branch `sm1/ux-fixes`). The home page, All tools (cards, intro and side panel), the ? button and About this build now come from `src/features.ts`: Comment shows as available, OCR is described by whether this build has it (0.3.1 does) instead of as an opt-in source build, and the two older lists are gone. `src/features.test.tsx` fails when that list and the feature bullets in `docs/features.md` disagree, and pins that the screens use it. Source build and a browser with a mocked bridge only.
+
+- Docs (SM1; branch `sm1/ux-fixes`): added the Draw tool (source build only) and Replace strict text (present at tag `v0.3.1`) to README "What works" and `docs/features.md`, and corrected the H shortcut: it selects the Hand tool, it does not toggle it.
+
+- Menu keyboard use (SM1; branch `sm1/ux-fixes`). Opening the Menu focuses its first enabled item; Up/Down (wrapping), Home and End move; Escape or a click outside closes it and focus returns to the Menu button. Those keys no longer turn pages behind the menu. Checked by `src/menuKeys.test.tsx` and in a browser with a mocked bridge, not in the installed app.
+
+- Readability and small-window fixes (SM1, front-end audit; branch `sm1/ux-fixes`). Checked in a browser with a mocked bridge at 900x600, not in the installed app.
+  - Disabled Menu items and a disabled "Clear file history" are now dimmed. The Menu scrolls when it is taller than the window, and the right rail tightens (and can scroll) below 700 px high, so "Zoom out" stays visible.
+  - Dark theme: error red is now a light red, dialogs without their own colours follow the theme (Fill existing fields no longer stays white), and white-on-light-blue confirm buttons use dark text. Light theme muted text is darker (5:1 on hover and selected backgrounds).
+  - 10 px labels and the status bar are now 12 px. `src/theme.test.ts` pins the contrast ratios and the 10 px / `#a33` removals.
+
 - Organize pages drag fixes after review (SM2; branch `sm2/drag-reorder`; source build). A press inside an edge zone no longer scrolls until the pointer leaves the zone or travels 24 px towards that edge, so a small slip there moves nothing. Releasing outside the grid cancels, and the marker hides there; blank space below the last row is the end. The page selection is cleared when the document changes other than by an edit made in Organize pages (Ctrl+Z, the main toolbar), and when a move is applied but reports a failure, so Delete and Extract cannot act on different pages. The count badge turns inwards after the last column and stays in view when its row is partly scrolled off. Status text is replaced after Undo, Redo and Delete, and repeated messages are announced again. New tests cover these, lost pointer capture, wheel scrolling and focus after a drop; native tests cover `move_pages` through a recovery record and show it is refused and allowed where `move` is. No native code change; the desktop app was not exercised.
 
 - Move to page takes a multi-page selection (SM2; branch `sm2/drag-reorder`; source build), so a multi-page move has a keyboard route. The first selected page lands at the entered position and the others follow, through the same `move_pages` edit, announcement and focus handling as a drop. The highest position is the page count less the other selected pages. It is off when every page is selected. One selected page behaves as before. Frontend tests only; no native change.

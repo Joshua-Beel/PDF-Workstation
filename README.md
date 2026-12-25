@@ -45,11 +45,13 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Saving: undo/redo, then **Save a Copy**; the original is never overwritten.
 - Create a PDF from one PNG/JPEG image (in 0.3.1) or up to 32 (source build; installed-app behaviour unverified). [Guide](docs/tools/create-pdf.md)
 - Replace a strict full-page image in a new copy (source build); installed-app behaviour unverified.
+- Replace strict text in a new copy (in the 0.3.1 installer): one Helvetica run in a very narrow file profile, same length and width; installed-app behaviour unverified.
 - Export the current page as PNG or JPEG at 72, 150 or 300 DPI (in 0.3.1; the installed check covered PNG at 150 DPI). [Guide](docs/tools/export-page-image.md)
 - Raster redaction of rectangles on one page into a fully rasterized new copy (source build). [Guide](docs/tools/redaction.md)
 
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
 - Comments and highlights: sticky notes and area highlights (in 0.3.1; installed check: add, save a copy, reopen); selected-text highlights (source build). [Guide](docs/tools/comments.md)
+- Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
 - Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
@@ -64,9 +66,10 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y |
 | Close a tab / switch tabs | Ctrl+W / Ctrl+Tab |
 | Actual size / fit width / fit page | Ctrl+1 / Ctrl+2 / Ctrl+0 |
+| Zoom in / zoom out (source build) | Ctrl+plus / Ctrl+minus |
 | Previous / next page; first / last page | Page Up / Page Down; Home / End |
 | Toggle page list / tools panel | F4 / Shift+F4 |
-| Toggle hand tool | H |
+| Select the hand tool | H |
 
 ## What's still missing
 
@@ -118,6 +121,14 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Review fixes: dark-theme buttons, Menu Tab and shortcuts, blank form names, form-filling wording (SM1; source build).
+- Fill existing fields shows a field's readable name (/TU), cleaned as untrusted text (SM1; source build).
+- The close warning no longer says that only page and bookmark edits are lost (SM1; source build).
+- Ctrl+plus and Ctrl+minus zoom like the zoom buttons; Ctrl+0 still fits the page (SM1; source build).
+- In-app feature texts now come from one list checked against docs/features.md: Comment and OCR are described correctly (SM1; source build).
+- Docs: list the Draw tool and Replace strict text; H selects the Hand tool rather than toggling it (SM1).
+- Menu keyboard use: focus moves in, arrows work, Escape and outside click close it and return focus (SM1; source build).
+- Disabled items now look disabled, the Menu and right rail fit 900x600, dark-theme colours and 10 px text are fixed (SM1; source build).
 - Organize pages: a slip near the grid edge or a release outside it no longer moves pages, and undo or any outside change clears the page selection (SM2; source build).
 - Organize pages: **Move to page** now takes several selected pages, so a multi-page move works from the keyboard (SM2; source build).
 - Organize pages: drag one page or the whole selection to a new place, with a marker, edge scrolling and Escape to cancel; one undo step per drop (SM2; source build).
