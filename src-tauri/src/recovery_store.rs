@@ -266,7 +266,8 @@ fn sweep_abandoned_temps(root: &Path) {
 
 /// Removes one temporary through a single exclusive handle, so the file checked is the file removed. It is left in
 /// place when anyone has it open, when it is a link, folder or other reparse point, or when it does not hold the
-/// start of a record. An interrupted write may leave it empty, cut short, or zero-filled.
+/// start of a record: its first 8 bytes are the record marker, a cut-short part of it, or all zero, as an interrupted
+/// write may leave them. Nothing after those bytes is checked.
 fn remove_abandoned_temp(path: &Path) -> bool {
     let Ok(mut file) = OpenOptions::new().access_mode(READ_AND_DELETE_ACCESS).share_mode(0).custom_flags(OPEN_REPARSE_POINT).open(path) else { return false };
     let Ok(metadata) = file.metadata() else { return false };

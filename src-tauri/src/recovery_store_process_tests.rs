@@ -18,6 +18,10 @@ const READY_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_READY";
 const RELEASE_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_RELEASE";
 const RESULT_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_RESULT";
 const MAX_RECEIPT_BYTES: u64 = 1024;
+/// How long a test waits for a child to be ready or to end. A child that holds the lock waits longer than that for
+/// its release, so it cannot give up while the test still waits for a contender.
+const CHILD_LIMIT: Duration = Duration::from_secs(180);
+const RELEASE_LIMIT: Duration = Duration::from_secs(240);
 pub(super) const EXIT_BEFORE_PUBLISH: i32 = 86;
 
 fn plain_directory(path: &Path) -> PathBuf {
@@ -108,8 +112,8 @@ fn record(seed: u8, generation: u64) -> RecoveryRecord {
     }
 }
 
-fn wait_for(path: &Path, root: &Path, label: &str) {
-    let deadline = Instant::now() + Duration::from_secs(180);
+fn wait_for(path: &Path, root: &Path, label: &str, limit: Duration) {
+    let deadline = Instant::now() + limit;
     loop {
         if path.exists() {
             plain_contained_file(path, root);
@@ -142,7 +146,7 @@ fn store_process_child() {
         assert_eq!(release.parent(), Some(root.as_path()));
         let guard = acquire_writer_lock(&root).expect("acquire held writer lock");
         create_receipt(&ready, b"ready");
-        wait_for(&release, &root, "owned release marker");
+        wait_for(&release, &root, "owned release marker", RELEASE_LIMIT);
         drop(guard);
     } else if mode == "live" {
         // A write in progress: the lock is held and the temporary is written, closed and not yet published.
@@ -153,7 +157,7 @@ fn store_process_child() {
         file.write_all(MAGIC).expect("write live temporary");
         drop(file);
         create_receipt(&ready, b"ready");
-        wait_for(&release, &root, "owned release marker");
+        wait_for(&release, &root, "owned release marker", RELEASE_LIMIT);
         assert_eq!(std::fs::read(&own.path).expect("live temporary is still there"), MAGIC);
         drop(own);
         drop(guard);
@@ -212,12 +216,15 @@ fn child(
     crate::child_job::test_spawn(&mut command).expect("spawn owned store-process child")
 }
 
-fn wait_child(mut child: Child, label: &str) {
-    let deadline = Instant::now() + Duration::from_secs(300);
+fn wait_child(child: Child, label: &str) {
+    assert!(wait_exit(child, label).success(), "store-process child {label} failed");
+}
+
+fn wait_exit(mut child: Child, label: &str) -> std::process::ExitStatus {
+    let deadline = Instant::now() + CHILD_LIMIT;
     loop {
         if let Some(status) = child.try_wait().expect("poll store-process child") {
-            assert!(status.success(), "store-process child {label} failed");
-            return;
+            return status;
         }
         if Instant::now() >= deadline {
             child.kill().expect("terminate timed-out owned child");
@@ -310,8 +317,8 @@ fn a_process_that_ends_before_publishing_leaves_one_temporary_that_the_next_writ
     write_recovery(&root, &record(0xd1, 1)).expect("seed record");
     let result = root.join("crash.result");
     for _ in 0..2 {
-        let mut crashed = child(&root, &nonce, "crash", 0xd1, 2, &result, None, None);
-        assert_eq!(crashed.wait().expect("wait for crashed child").code(), Some(EXIT_BEFORE_PUBLISH));
+        let crashed = child(&root, &nonce, "crash", 0xd1, 2, &result, None, None);
+        assert_eq!(wait_exit(crashed, "that ends early").code(), Some(EXIT_BEFORE_PUBLISH));
         assert_eq!(temporaries(&root).len(), 1, "the second child removed the first one's");
     }
     assert!(!result.exists());
@@ -328,7 +335,7 @@ fn another_process_never_removes_a_write_in_progress() {
     let root = owned_root(&plain_directory(folder.path()), &nonce, "live");
     let (ready, release, result) = (root.join("live.ready"), root.join("live.release"), root.join("live.result"));
     let mut writing = child(&root, &nonce, "live", 0xd3, 1, &result, Some(&ready), Some(&release));
-    wait_for(&ready, &root, "live writer readiness");
+    wait_for(&ready, &root, "live writer readiness", CHILD_LIMIT);
     let live = temporaries(&root);
     assert_eq!(live.len(), 1);
     // The contender is a process too: a write here would first queue on the lock this process's other tests share.
@@ -367,7 +374,7 @@ fn cross_process_lock_serializes_admission_and_generations() {
         Some(&ready),
         Some(&release),
     );
-    wait_for(&ready, &capped, "writer A readiness");
+    wait_for(&ready, &capped, "writer A readiness", CHILD_LIMIT);
     let busy = child(&capped, &nonce, "write", 0xe2, 1, &busy_result, None, None);
     wait_child(busy, "contending writer B");
     assert_eq!(
@@ -408,7 +415,7 @@ fn cross_process_lock_serializes_admission_and_generations() {
         Some(&ready),
         Some(&release),
     );
-    wait_for(&ready, &generations, "new generation readiness");
+    wait_for(&ready, &generations, "new generation readiness", CHILD_LIMIT);
     let busy = child(
         &generations,
         &nonce,

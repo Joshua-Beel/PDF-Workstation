@@ -296,6 +296,40 @@ fn a_leftover_in_use_does_not_block_writes_and_is_removed_later() {
     assert_eq!(temporaries(root), Vec::<PathBuf>::new());
 }
 
+/// A read-only leftover cannot be removed, so it stays and takes up space like any other file here.
+#[test]
+fn a_read_only_leftover_stays_and_is_counted() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let leftover = root.join(".smacrec-rdonly.tmp");
+    sparse_file(&leftover, MAX_RECORD_BYTES);
+    let set_read_only = |on: bool| { let mut permissions = fs::metadata(&leftover).unwrap().permissions(); permissions.set_readonly(on); fs::set_permissions(&leftover, permissions).unwrap(); };
+    set_read_only(true);
+    write_recovery(root, &record(1, 1)).unwrap();
+    for index in 0..3 { sparse_file(&owned_record_path(root, index), MAX_RECORD_BYTES); }
+    let refused = write_recovery(root, &record(2, 2));
+    let kept = fs::metadata(&leftover).map(|metadata| metadata.len());
+    set_read_only(false);
+    assert_eq!(refused.unwrap_err(), STORAGE_LIMIT_MESSAGE);
+    assert_eq!(kept.unwrap(), MAX_RECORD_BYTES);
+    write_recovery(root, &record(2, 2)).unwrap();
+    assert!(!leftover.exists());
+}
+
+/// Removing a leftover that is a hard link removes that name only; the data stays under its other name.
+#[test]
+fn a_hard_linked_leftover_loses_only_its_name_here() {
+    let folder = tempfile::tempdir().unwrap();
+    let (root, outside) = (folder.path().join("recovery"), folder.path().join("outside"));
+    fs::create_dir(&root).unwrap();
+    fs::write(&outside, b"SMACREC\0kept elsewhere").unwrap();
+    let leftover = root.join(".smacrec-linked.tmp");
+    fs::hard_link(&outside, &leftover).unwrap();
+    write_recovery(&root, &record(1, 1)).unwrap();
+    assert!(!leftover.exists());
+    assert_eq!(fs::read(&outside).unwrap(), b"SMACREC\0kept elsewhere");
+}
+
 #[test]
 fn concurrent_writers_cannot_replace_the_newest_generation_with_an_older_one() {
     let root = Arc::new(fresh_root("concurrent"));
