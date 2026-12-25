@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The installed reading check follows the text box tool (SM0; test only): page text can be selected when no text box is being placed or typed.
+
 - **Review fixes for the text box tool (SM3; source build)**, on top of the merge of `sm3/text-and-marks`.
   - **Reload:** F5, Ctrl+R and Ctrl+Shift+R are stopped before the app starts and everywhere in it (`src/reloadKeys.ts`). They reloaded the page and dropped typed text and drawings without a question. The page's right-click menu has the same Refresh entry, so it now opens only on a text field or on selected text.
   - **Comment on:** only the outline of a text box takes a press, as for shapes, so notes and highlights on it can be reached and a new note can be placed there. With the text box tool the whole box still does.
