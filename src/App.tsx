@@ -761,6 +761,7 @@ export default function App() {
       if (event.ctrlKey && event.key === '1') { event.preventDefault(); setFit('none'); setZoom(100); }
       if (event.ctrlKey && event.key === '0') { event.preventDefault(); selectPageFit(); }
       if (view !== 'document' || !doc) return;
+      if (event.ctrlKey && !event.altKey && ['+', '=', '-', '_'].includes(event.key)) { event.preventDefault(); changeZoom(event.key === '-' || event.key === '_' ? zoom - 25 : zoom + 25); return; }
       if (event.ctrlKey && event.key.toLowerCase() === 's') { event.preventDefault(); void save(); return; }
       if (event.ctrlKey && event.key.toLowerCase() === 'z') { event.preventDefault(); void edit({ kind: event.shiftKey ? 'redo' : 'undo' }); return; }
       if (event.ctrlKey && event.key.toLowerCase() === 'y') { event.preventDefault(); void edit({ kind: 'redo' }); return; }

@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Zoom keys (SM1; branch `sm1/ux-fixes`). Ctrl+plus (or Ctrl+=) and Ctrl+minus step zoom by 25% through the same action as the zoom buttons; Ctrl+0 still fits the page. They do nothing while a field or dialog has focus, or with AltGr. Unit tested; key delivery inside the installed WebView2 was not exercised.
+
 - One list of what works (SM1; branch `sm1/ux-fixes`). The home page, All tools (cards, intro and side panel), the ? button and About this build now come from `src/features.ts`: Comment shows as available, OCR is described by whether this build has it (0.3.1 does) instead of as an opt-in source build, and the two older lists are gone. `src/features.test.tsx` fails when that list and the feature bullets in `docs/features.md` disagree, and pins that the screens use it. Source build and a browser with a mocked bridge only.
 
 - Docs (SM1; branch `sm1/ux-fixes`): added the Draw tool (source build only) and Replace strict text (present at tag `v0.3.1`) to README "What works" and `docs/features.md`, and corrected the H shortcut: it selects the Hand tool, it does not toggle it.

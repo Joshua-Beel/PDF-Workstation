@@ -66,6 +66,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y |
 | Close a tab / switch tabs | Ctrl+W / Ctrl+Tab |
 | Actual size / fit width / fit page | Ctrl+1 / Ctrl+2 / Ctrl+0 |
+| Zoom in / zoom out (source build) | Ctrl+plus / Ctrl+minus |
 | Previous / next page; first / last page | Page Up / Page Down; Home / End |
 | Toggle page list / tools panel | F4 / Shift+F4 |
 | Select the hand tool | H |
@@ -120,6 +121,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Ctrl+plus and Ctrl+minus zoom like the zoom buttons; Ctrl+0 still fits the page (SM1; source build).
 - In-app feature texts now come from one list checked against docs/features.md: Comment and OCR are described correctly (SM1; source build).
 - Docs: list the Draw tool and Replace strict text; H selects the Hand tool rather than toggling it (SM1).
 - Menu keyboard use: focus moves in, arrows work, Escape and outside click close it and return focus (SM1; source build).

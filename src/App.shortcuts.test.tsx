@@ -85,3 +85,25 @@ it('keeps Ctrl+0 behind dialog guards and uses target page as the stable fit-pag
   expect(ui!.root.findByProps({ 'aria-label': 'Fit width' }).props.className).toMatch(/activeIcon/);
   expect(ui!.root.findByProps({ 'aria-label': 'Fit page' }).props.className).not.toMatch(/activeIcon/);
 });
+
+it('zooms with Ctrl+plus and Ctrl+minus, but not while typing in a field or with AltGr', async () => {
+  await act(async () => { ui = create(<App />); });
+  await act(async () => ui!.root.findAllByType('button').find(button => button.children.includes('Explore a sample PDF '))!.props.onClick());
+  const zoom = () => ui!.root.findByProps({ 'aria-label': 'Zoom' }).props.value;
+  const send = async (key: string, typing = false, altKey = false) => {
+    const preventDefault = vi.fn();
+    await act(async () => keydown({ key, ctrlKey: true, altKey, target: { closest: () => null, matches: () => typing }, preventDefault } as unknown as KeyboardEvent));
+    return preventDefault;
+  };
+  expect(await send('=', true)).not.toHaveBeenCalled();
+  expect(await send('-', false, true)).not.toHaveBeenCalled();
+  expect(zoom()).toBe('width');
+  expect(await send('=')).toHaveBeenCalledOnce();
+  expect(zoom()).toBe(125);
+  await send('+');
+  expect(zoom()).toBe(150);
+  await send('-');
+  expect(zoom()).toBe(125);
+  await send('0');
+  expect(zoom()).toBe('page');
+});
