@@ -27,7 +27,7 @@ const CASES: &[Case] = &[
 
 /// The fixture: one text box per case, made by another app (`foreign_freetext`) and then given its text by
 /// `retext_foreign_freetext` with the compiled-in metrics; then the overflowing box recoloured; then an untouched box
-/// moved down by 200, which keeps the other app's appearance. Not written by the editor: not wired yet.
+/// moved down by 200, which keeps the other app's appearance. Not written through the editor.
 fn freetext_fixture() -> (Document, Vec<ObjectId>) {
     let (mut document, base, _) = tests::foreign_freetext(|_, _| {});
     let page = document.get_pages()[&1];

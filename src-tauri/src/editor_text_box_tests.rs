@@ -122,22 +122,144 @@ fn a_text_box_the_app_cannot_change_refuses_each_edit_with_its_reason() {
     }
 }
 
-/// Removing pages with the app's own text boxes in the plan is refused with the reason, and works once they are gone.
-#[test]
-fn text_boxes_block_removing_pages_until_they_are_deleted() {
+/// Three blank pages; `change` may add to them.
+fn three_pages(change: impl FnOnce(&mut lopdf::Document, &[ObjectId])) -> Vec<u8> {
     let mut document = lopdf::Document::with_version("1.7");
-    let pages = document.new_object_id();
-    let kids = (0..2).map(|_| Object::Reference(document.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()] }))).collect::<Vec<_>>();
-    document.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 2 }));
-    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages }); document.trailer.set("Root", catalog);
-    let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
-    let mut session = EditSession::new(bytes, 2);
-    let next = session.proposed_text_box(0, plain("Kept")).unwrap(); session.commit_comments(next);
-    session.export(None).unwrap();
-    assert!(session.export(Some(&[0])).unwrap_err().contains("text boxes added in this app"));
-    let plan = session.plan.clone();
-    assert!(session.apply(PageEdit::Delete { pages: vec![1] }).unwrap_err().contains("text boxes added in this app"));
-    assert_eq!(session.plan, plan, "refused at the edit");
-    // The page that holds the box can go, and its box with it.
-    session.apply(PageEdit::Delete { pages: vec![0] }).unwrap(); session.export(None).unwrap();
+    let root = document.new_object_id();
+    let ids: Vec<ObjectId> = (0..3).map(|_| document.add_object(dictionary! { "Type" => "Page", "Parent" => root, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()] })).collect();
+    document.objects.insert(root, Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => 3, "Kids" => ids.iter().map(|id| Object::Reference(*id)).collect::<Vec<_>>() }));
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => root }); document.trailer.set("Root", catalog);
+    change(&mut document, &ids);
+    let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap(); bytes
+}
+/// Another app's text box, listed on `page`.
+fn foreign_box(document: &mut lopdf::Document, page: ObjectId) -> ObjectId {
+    let (other, id, _) = foreign_freetext(|_, _| ());
+    let mut freetext = other.get_dictionary(id).unwrap().clone(); freetext.remove(b"AP"); freetext.set("P", page);
+    let id = document.add_object(freetext);
+    document.get_dictionary_mut(page).unwrap().set("Annots", vec![Object::Reference(id)]); id
+}
+fn add(session: &mut EditSession, page: usize, text: &str) -> String { let next = session.proposed_text_box(page, plain(text)).unwrap_or_else(|error| panic!("{text}: {error}")); session.commit_comments(next); session.plan[page].text_boxes.last().unwrap().id.clone() }
+/// The text of the text boxes on each page of a saved copy, after checking that no other text box is left in the file.
+fn saved_texts(bytes: &[u8]) -> Vec<Vec<String>> {
+    let document = lopdf::Document::load_mem(bytes).unwrap();
+    let pages: Vec<Vec<String>> = document.get_pages().into_values().map(|page| crate::comments::page_annots(&document, page).unwrap().map_or_else(Vec::new, |(_, entries)| entries.iter()
+        .map(|entry| crate::annotation_freetext_patch::read_foreign_freetext(&document, document.get_dictionary(entry.as_reference().unwrap()).unwrap()).unwrap().edit.unwrap().text).collect())).collect();
+    let all = document.objects.values().filter(|object| object.as_dict().is_ok_and(|dict| dict.get(b"Subtype").and_then(Object::as_name).is_ok_and(|name| name == b"FreeText"))).count();
+    assert_eq!(all, pages.iter().map(Vec::len).sum::<usize>(), "a text box of a removed page is still in the file");
+    pages
+}
+fn texts(pages: &[&[&str]]) -> Vec<Vec<String>> { pages.iter().map(|page| page.iter().map(|text| text.to_string()).collect()).collect() }
+
+/// Text boxes added in this session count as the app's own, as its notes and shapes do: pages can be deleted, moved
+/// and extracted, before and after the boxes change, and a removed page takes its boxes out of the copy.
+#[test]
+fn text_boxes_of_this_session_do_not_block_page_edits() {
+    let build = || { let mut session = EditSession::new(three_pages(|_, _| ()), 3); let first = add(&mut session, 0, "First"); add(&mut session, 1, "Second"); (session, first) };
+    let (session, _) = build();
+    for (selection, expected) in [(0usize, &["First"][..]), (1, &["Second"]), (2, &[])] { assert_eq!(saved_texts(&session.export(Some(&[selection])).unwrap()), texts(&[expected]), "extract {selection}"); }
+    let (mut session, first) = build();
+    session.apply(PageEdit::Delete { pages: vec![1] }).unwrap();
+    assert_eq!(saved_texts(&session.export(None).unwrap()), texts(&[&["First"], &[]]));
+    // After the deletion: add, change and delete a box, then move the pages and extract one.
+    add(&mut session, 1, "Third");
+    let next = session.proposed_text_box_update(&first, plain("First again")).unwrap(); session.commit_comments(next);
+    assert_eq!(saved_texts(&session.export(None).unwrap()), texts(&[&["First again"], &["Third"]]));
+    session.apply(PageEdit::Move { from: 1, to: 0 }).unwrap();
+    assert_eq!(saved_texts(&session.export(None).unwrap()), texts(&[&["Third"], &["First again"]]));
+    assert_eq!(saved_texts(&session.export(Some(&[1])).unwrap()), texts(&[&["First again"]]));
+    let next = session.proposed_text_box_delete(&first).unwrap(); session.commit_comments(next);
+    assert_eq!(saved_texts(&session.export(None).unwrap()), texts(&[&["Third"], &[]]));
+    for _ in 0..5 { session.apply(PageEdit::Undo).unwrap(); }
+    assert_eq!(saved_texts(&session.export(None).unwrap()), texts(&[&["First"], &["Second"], &[]]), "the deleted page is back with its box");
+    for _ in 0..5 { session.apply(PageEdit::Redo).unwrap(); }
+    assert_eq!(saved_texts(&session.export(None).unwrap()), texts(&[&["Third"], &[]]));
+    // A move alone, and a deletion of the page that holds the box.
+    let (mut session, _) = build();
+    session.apply(PageEdit::MovePages { pages: vec![0, 1], before: 3 }).unwrap();
+    assert_eq!(saved_texts(&session.export(None).unwrap()), texts(&[&[], &["First"], &["Second"]]));
+    session.apply(PageEdit::Delete { pages: vec![1] }).unwrap();
+    assert_eq!(saved_texts(&session.export(None).unwrap()), texts(&[&[], &["Second"]]));
+}
+
+/// Only the boxes this session added are left out of the count. Another app's box, changed or not, and a link still
+/// refuse with the app's own notes, shapes and boxes beside them, and so does a box of the app's opened again (W12).
+#[test]
+fn text_boxes_of_other_apps_and_links_still_block_removing_pages() {
+    let refused = |mut session: EditSession, label: &str| {
+        for selection in [0, 2] { assert!(session.export(Some(&[selection])).unwrap_err().contains("made by other apps"), "{label}: extract {selection}"); }
+        let plan = session.plan.clone();
+        assert!(session.apply(PageEdit::Delete { pages: vec![2] }).unwrap_err().contains("made by other apps"), "{label}: delete");
+        assert_eq!(session.plan, plan, "{label}: refused at the edit");
+        session.apply(PageEdit::Move { from: 2, to: 0 }).unwrap(); session.export(None).unwrap_or_else(|error| panic!("{label}: a move removes nothing: {error}"));
+    };
+    let mut object = None;
+    let bytes = three_pages(|document, pages| object = Some(foreign_box(document, pages[1])));
+    let object = object.unwrap();
+    for (label, change) in [("untouched", None), ("moved", Some(TextBoxChange::Move(5.0, 0.0))), ("new text", Some(text("New")))] {
+        let mut session = EditSession::new(bytes.clone(), 3);
+        if let Some(change) = change { commit(&mut session, 1, object, change); }
+        for page in [0, 0, 1] { add(&mut session, page, "Own"); }
+        let next = session.proposed_shape(0, crate::annotation_shapes::tests::square()).unwrap(); session.commit_comments(next);
+        refused(session, label);
+    }
+    let link = three_pages(|document, pages| { let link = document.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()], "Dest" => vec![Object::Reference(pages[2]), "Fit".into()] }); document.get_dictionary_mut(pages[1]).unwrap().set("Annots", vec![Object::Reference(link)]); });
+    let mut session = EditSession::new(link, 3); add(&mut session, 0, "Own"); refused(session, "link");
+    let mut session = EditSession::new(three_pages(|_, _| ()), 3); add(&mut session, 0, "Own");
+    let mut reopened = EditSession::new(session.export(None).unwrap(), 3); add(&mut reopened, 0, "Another"); refused(reopened, "opened again");
+}
+
+/// Each change to another app's box is one step, back and forth, and the saved copy follows it.
+#[test]
+fn changes_to_other_apps_text_boxes_undo_and_redo_step_by_step() {
+    let (bytes, object) = source(|_| ());
+    let mut session = EditSession::new(bytes, 1);
+    let mut steps = vec![(session.plan.clone(), session.other_text_box(0, object).unwrap())];
+    for change in [TextBoxChange::Move(5.0, -10.0), colour(&[1.0, 0.0, 0.0]), text("Short"), TextBoxChange::Move(1.0, 0.0)] { commit(&mut session, 0, object, change); steps.push((session.plan.clone(), session.other_text_box(0, object).unwrap())); }
+    let check = |session: &EditSession, (plan, values): &(Vec<PageSpec>, FreeText)| { assert_eq!(&session.plan, plan); assert_eq!(&session.other_text_box(0, object).unwrap(), values); assert_eq!(&saved_box(session, object), values); };
+    for step in steps.iter().rev().skip(1) { session.apply(PageEdit::Undo).unwrap(); check(&session, step); }
+    assert!(session.plan[0].text_patches.is_empty() && !session.removes_saved_annotation() && session.apply(PageEdit::Undo).is_err());
+    for step in &steps[1..] { session.apply(PageEdit::Redo).unwrap(); check(&session, step); }
+    assert!(session.apply(PageEdit::Redo).is_err());
+}
+
+/// The undo history's size counts everything a text box and a text box patch hold, spare capacity included.
+#[test]
+fn snapshots_count_text_box_and_patch_capacity() {
+    let (bytes, object) = source(|_| ());
+    let mut session = EditSession::new(bytes, 1);
+    let empty = snapshot_bytes(&session.plan);
+    let mut own = plain("Own"); own.text.reserve(5_000); own.fill = Vec::with_capacity(64); own.fill.push(0.5);
+    let next = session.proposed_text_box(0, own).unwrap(); session.commit_comments(next);
+    commit(&mut session, 0, object, TextBoxChange::Edit { style: FreeTextStyle { text_colour: Some(vec![1.0, 0.0, 0.0]), fill: Some(vec![0.5]) }, text: Some("New".into()) });
+    let mut measured = session.plan.clone();
+    { let page = &mut measured[0]; page.text_boxes[0].freetext.text.reserve(5_000); page.text_boxes[0].freetext.fill.reserve(64); let patch = &mut page.text_patches[0]; patch.text.as_mut().unwrap().reserve(3_000); patch.style.fill.as_mut().unwrap().reserve(32); }
+    let (text_box, patch) = (&measured[0].text_boxes[0], &measured[0].text_patches[0]);
+    let freetext = &text_box.freetext;
+    let heap = text_box.id.capacity() + text_box.created.capacity() + text_box.modified.capacity() + freetext.text.capacity() + (freetext.text_colour.capacity() + freetext.fill.capacity() + freetext.border_colour.capacity()) * 4
+        + patch.modified.capacity() + patch.text.as_ref().unwrap().capacity() + (patch.style.fill.as_ref().unwrap().capacity() + patch.style.text_colour.as_ref().unwrap().capacity()) * 4;
+    assert!(heap >= 8_000 + 96 * 4);
+    let slots = measured[0].text_boxes.capacity() * std::mem::size_of::<crate::annotation_freetext_plan::AppTextBox>() + measured[0].text_patches.capacity() * std::mem::size_of::<crate::annotation_freetext_plan::TextBoxPatch>();
+    assert_eq!(snapshot_bytes(&measured) - empty, slots + heap);
+    // Long texts push the oldest steps out once the budget is reached.
+    session.history_budget = snapshot_bytes(&measured) * 2;
+    let id = session.plan[0].text_boxes[0].id.clone();
+    for index in 0..6 { let next = session.proposed_text_box_update(&id, plain(&format!("{index}{}", "a b ".repeat(1_000)))).unwrap(); session.commit_comments(next); }
+    let held = session.undo.iter().chain(session.redo.iter()).map(snapshot_bytes).sum::<usize>();
+    assert!(session.undo.len() < 6 && held == session.history_bytes && held <= session.history_budget, "{} steps, {held} bytes", session.undo.len());
+}
+
+/// Form filling works on the source bytes, so it refuses a plan with a text box or a text box change. Commands cannot
+/// make one on a form, so the plan is set here.
+#[test]
+fn form_filling_refuses_a_plan_with_text_boxes_or_text_box_changes() {
+    let mut session = EditSession::new(include_bytes!("../tests/fixtures/reportlab-choice-fields.pdf").to_vec(), 1);
+    crate::forms::FormDocument::parse(&session).unwrap();
+    let (other, object) = source(|_| ());
+    let mut other = EditSession::new(other, 1); add(&mut other, 0, "Own"); commit(&mut other, 0, object, TextBoxChange::Move(1.0, 0.0));
+    let original = session.plan.clone();
+    for (label, change) in [("text box", Box::new(|page: &mut PageSpec| page.text_boxes = other.plan[0].text_boxes.clone()) as Box<dyn Fn(&mut PageSpec)>), ("change", Box::new(|page: &mut PageSpec| page.text_patches = other.plan[0].text_patches.clone()))] {
+        session.plan = original.clone(); change(&mut session.plan[0]);
+        assert!(crate::forms::FormDocument::parse(&session).err().unwrap_or_else(|| panic!("{label}: must refuse")).contains("original page plan"), "{label}");
+    }
 }

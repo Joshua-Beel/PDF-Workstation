@@ -787,14 +787,12 @@ impl EditSession {
     /// `annotated` is the whole plan whose annotations are written; `plan` is the pages the output keeps.
     fn build(&self, annotated: &[PageSpec], plan: &[PageSpec], mut document: Document) -> Result<Document, String> {
         let numbered = self.source_has_page_numbers(&document);
-        let others = if self.notes_changed(annotated) { crate::comments::write(&mut document, annotated)? } else { HashSet::new() };
+        let written = if self.notes_changed(annotated) { crate::comments::write(&mut document, annotated)? } else { Default::default() };
         let original: Vec<_> = document.get_pages().values().copied().collect();
         if plan.iter().any(|p| p.source >= original.len()) { return Err("Source page mapping is invalid.".into()); }
         let structural = plan.len() != original.len() || plan.iter().enumerate().any(|(i, p)| p.source != i);
         let removal = plan.len() < original.len();
-        // A text box is another app's once the copy is opened again (W12), and those keep pages from being removed.
-        if removal && annotated.iter().any(|page| !page.text_boxes.is_empty()) { return Err("Deleting/extracting pages is not supported yet for PDFs with text boxes added in this app.".into()); }
-        check_written(&document, structural, removal, &others)?;
+        check_written(&document, structural, removal, &written)?;
         // A structural copy rewrites the source outline and named destinations too: entries whose target page
         // is not kept are dropped (bookmark children promoted), and page-number destinations (`[3 /Fit]`) are
         // turned into references to the page they named. The outline is read before the names are rewritten.
@@ -956,11 +954,11 @@ fn inherited(document: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option
 }
 
 fn check_supported(document: &Document, structural: bool, removal: bool) -> Result<(), String> {
-    check_written(document, structural, removal, &HashSet::new())
+    check_written(document, structural, removal, &Default::default())
 }
 
-/// `check_supported` on a document `comments::write` has changed; `others` are the patched objects it returned.
-fn check_written(document: &Document, structural: bool, removal: bool, others: &HashSet<ObjectId>) -> Result<(), String> {
+/// `check_supported` on a document `comments::write` has changed; `written` is what it returned.
+fn check_written(document: &Document, structural: bool, removal: bool, written: &crate::annotation_write::Written) -> Result<(), String> {
     if document.is_encrypted() { return Err("Encrypted PDFs cannot be edited in this build.".into()); }
     let catalog = document.catalog().map_err(|e| e.to_string())?;
     if crate::signed_guard::is_signed(document) {
@@ -981,10 +979,11 @@ fn check_written(document: &Document, structural: bool, removal: bool, others: &
         // removing pages under them stays refused until that cleanup exists; the app's own are page-local.
         match crate::comments::read_owned(document) {
             Err(reason) => return Err(format!("Deleting/extracting pages is not supported yet for this document's annotations: {reason}")),
-            // The app's own shapes, untouched and unreferenced, are page-local too (P2-10 8c).
-            Ok(owned) if owned.foreign > 0 => {
+            // The text boxes this write added are the app's own. Its saved shapes, untouched and unreferenced, are
+            // page-local too (P2-10 8c).
+            Ok(owned) if owned.foreign > written.text_boxes.len() => {
                 let own = crate::annotation_shape_owned::exact_app_shapes(document)?;
-                if owned.foreign > own.shapes.keys().filter(|id| !others.contains(id)).count() {
+                if owned.foreign > written.text_boxes.len() + own.shapes.keys().filter(|id| !written.others.contains(id)).count() {
                     return Err(if own.capped { "Deleting/extracting pages is not supported yet for PDFs with more than 1,000 shapes." }
                         else { "Deleting/extracting pages is not supported yet for PDFs with links or annotations made by other apps." }.into());
                 }

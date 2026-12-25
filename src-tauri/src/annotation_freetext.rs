@@ -1,4 +1,4 @@
-//! FreeText (SM3 P2-8 commit 1, groundwork; not wired to editing, the editing plan or the recovery journal): the
+//! FreeText (SM3 P2-8; `annotation_freetext_plan` wires it into the editing plan and recovery): the
 //! model of a text box, its limits, the strict `/DA` parser and builder, and the appearance generator, built to
 //! SM7's ruling `sm7-ruling-annot-p2-8-freetext` (2026-12-05). Latin text in the 12 Latin standard fonts only;
 //! everything that needs another script or an embedded font is held on Joshua's Q4.

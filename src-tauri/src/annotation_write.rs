@@ -144,6 +144,17 @@ pub(crate) fn new_annotation(document: &mut Document, page_id: ObjectId, note: &
     Ok([Some(id), popup].into_iter().flatten().map(Object::Reference).collect())
 }
 
+/// What `write` did that the page removal check needs.
+#[derive(Debug, Default)]
+pub struct Written {
+    /// The patched objects that were not the app's own shapes in the document as loaded (SM7 M2): page removal never
+    /// counts one of them as the app's, whatever the patch leaves it looking like.
+    pub others: HashSet<ObjectId>,
+    /// The app's text boxes this write added. `read_owned` counts them as another app's (W12), but nothing in the
+    /// document refers to a new object, so each goes with its page.
+    pub text_boxes: HashSet<ObjectId>,
+}
+
 /// Writes the planned app annotations. Only pages whose app annotations changed are touched. On such a
 /// page every other `/Annots` entry (other apps' annotations, links, widgets, inline or malformed entries)
 /// is kept, in order; each kept app annotation is regenerated in its place, deleted ones are dropped with
@@ -163,9 +174,8 @@ pub(crate) fn new_annotation(document: &mut Document, page_id: ObjectId, note: &
 /// and for a redrawn text box the same text). No object has both (W3). No other code here replaces a foreign
 /// dictionary, and Ink patches are not covered. A refused patch fails
 /// the whole write; the caller discards the document. Old appearance objects are never removed here (S10).
-/// Returns the patched objects that were not the app's own shapes in the document as loaded (SM7 M2): page removal
-/// never counts one of them as the app's, whatever the patch leaves it looking like.
-pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<HashSet<ObjectId>, String> {
+/// Returns what page removal needs to tell the app's annotations from other apps' (`Written`).
+pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<Written, String> {
     let owned = read_owned(document)?; validate_plan(plan)?;
     let page_ids = document.get_pages().into_values().collect::<Vec<ObjectId>>();
     let mut planned: std::collections::HashMap<usize, &PageSpec> = std::collections::HashMap::new();
@@ -182,7 +192,7 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<HashSet<Objec
         drawings.insert(spec.source, spec.drawings.iter().map(|drawing| prepare_ink(&drawing.id, &drawing.ink, Some(&drawing.created), Some(&drawing.modified)).map(|prepared| (drawing.id.clone(), prepared))).collect::<Result<_, _>>()?);
         shapes.insert(spec.source, spec.shapes.iter().map(|shape| crate::annotation_shapes::prepare_shape(&shape.id, &shape.shape, Some(&shape.created), Some(&shape.modified))).collect::<Result<_, _>>()?);
     }
-    let mut others = HashSet::new();
+    let mut written = Written::default();
     // S8, S13: patches replay in plan order (ascending object id per page; shapes, then text boxes), each checked
     // against the document as it was read, before any page's `/Annots` changes.
     if plan.iter().any(|spec| !spec.shape_patches.is_empty() || !spec.text_patches.is_empty()) {
@@ -195,12 +205,12 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<HashSet<Objec
                 crate::annotation_shape_plan::replay(document, page_id, patch, &targets)?;
                 match own.get(&patch.object) {
                     Some(shape) => crate::annotation_shape_owned::rewrite(document, page_id, shape, patch)?,
-                    None => { others.insert(patch.object); }
+                    None => { written.others.insert(patch.object); }
                 }
             }
             for patch in &spec.text_patches {
                 crate::annotation_freetext_plan::replay(document, page_ids[spec.source], patch, &targets)?;
-                others.insert(patch.object);
+                written.others.insert(patch.object);
             }
         }
     }
@@ -231,9 +241,12 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<HashSet<Objec
         for note in notes.iter().filter(|note| !emitted.contains(&note.id)) { output.extend(new_annotation(document, page_id, note)?); }
         for (_, drawing) in prepared { output.push(Object::Reference(add_ink(document, page_id, drawing))); }
         for shape in shapes.remove(&index).unwrap_or_default() { output.push(Object::Reference(crate::annotation_shapes::add_shape(document, page_id, shape))); }
-        for text_box in text_boxes.remove(&index).unwrap_or_default() { output.push(Object::Reference(crate::annotation_freetext_plan::add_text_box(document, page_id, text_box))); }
+        for text_box in text_boxes.remove(&index).unwrap_or_default() {
+            let id = crate::annotation_freetext_plan::add_text_box(document, page_id, text_box);
+            written.text_boxes.insert(id); output.push(Object::Reference(id));
+        }
         let page = document.get_dictionary_mut(page_id).map_err(|error| error.to_string())?;
         if output.is_empty() { page.remove(b"Annots"); } else { page.set("Annots", output); }
     }
-    Ok(others)
+    Ok(written)
 }
