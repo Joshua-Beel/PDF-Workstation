@@ -102,10 +102,24 @@ pub(crate) struct JobControl {
     cancellation: OcrCancellation,
     request: Arc<AtomicU8>,
     in_parts: Arc<AtomicBool>,
+    #[cfg(test)]
+    probe: Arc<Probe>,
+}
+
+/// What tests watch and steer on the coordinator thread.
+#[cfg(test)]
+#[derive(Default)]
+struct Probe {
+    /// `next_page` after the last append.
+    written: std::sync::atomic::AtomicU32,
+    /// Stop when this page is next to be written and the queue is full; true cancels.
+    stop_at: Mutex<Option<(u32, bool)>>,
+    /// Finished pages that were queued when that stop was requested.
+    queued: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for JobControl {
-    fn default() -> Self { Self { cancellation: OcrCancellation::default(), request: Arc::new(AtomicU8::new(REQUEST_RUN)), in_parts: Arc::new(AtomicBool::new(false)) } }
+    fn default() -> Self { Self { cancellation: OcrCancellation::default(), request: Arc::new(AtomicU8::new(REQUEST_RUN)), in_parts: Arc::new(AtomicBool::new(false)), #[cfg(test)] probe: Default::default() } }
 }
 
 impl JobControl {
@@ -124,6 +138,19 @@ impl JobControl {
         self.cancellation.cancel();
     }
     fn requested(&self) -> u8 { self.request.load(Ordering::Acquire) }
+
+    #[cfg(test)]
+    fn stop_with_pages_queued<'a>(&self, mut state: std::sync::MutexGuard<'a, Shared>, signal: &Condvar, next: u32, window: usize) -> std::sync::MutexGuard<'a, Shared> {
+        let Some((at, cancel)) = *self.probe.stop_at.lock().unwrap() else { return state; };
+        if next != at { return state; }
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while state.finished.len() < window && Instant::now() < deadline {
+            state = signal.wait_timeout(state, Duration::from_millis(20)).unwrap().0;
+        }
+        self.probe.queued.store(state.finished.len(), Ordering::Release);
+        if cancel { self.cancel() } else { self.pause() }
+        state
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -382,9 +409,14 @@ pub(crate) fn run_job(
     while writer.next_page() < page_count && stop_reason.is_none() {
         let result = {
             let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            #[cfg(test)]
+            { state = control.stop_with_pages_queued(state, signal, writer.next_page(), window as usize); }
             loop {
+                // A pause or cancel is looked at before a queued page, so that
+                // stopping writes no more of them; resume does them again.
+                if control.requested() != REQUEST_RUN { break None; }
                 if let Some(result) = state.finished.remove(&writer.next_page()) { break Some(result); }
-                if state.workers_running == 0 || control.requested() != REQUEST_RUN { break None; }
+                if state.workers_running == 0 { break None; }
                 state = signal.wait_timeout(state, Duration::from_millis(100)).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
             }
         };
@@ -400,6 +432,8 @@ pub(crate) fn run_job(
                     break;
                 }
                 drop(live);
+                #[cfg(test)]
+                control.probe.written.store(writer.next_page(), Ordering::Release);
                 consecutive_failures = if failed { consecutive_failures + 1 } else { 0 };
                 {
                     let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -963,9 +997,7 @@ pub(crate) mod tests {
         // page before the first hung one has come back from the engine. With a
         // window of workers + 1 pages, a lone hung page can hold the other
         // worker back, so a second hung call is not guaranteed. The 300 ms
-        // settle lets finished pages reach the writer; it only has to be
-        // long enough, never exact. It covers only the step from
-        // an engine call returning to its page being queued for the writer.
+        // settle gives the other worker time to reach a hung call.
         let deadline = Instant::now() + Duration::from_secs(120);
         let mut quiet_since = None::<(Instant, u32)>;
         loop {
@@ -974,7 +1006,9 @@ pub(crate) mod tests {
             let in_flight = engine.calls.load(Ordering::Acquire) - engine.ended.load(Ordering::Acquire);
             let first_hung = engine.hung_pages.lock().unwrap().iter().copied().min();
             let all_earlier_returned = first_hung.is_some_and(|first| { let returned = engine.returned_pages.lock().unwrap(); (0..first).all(|page| returned.contains(&page)) });
-            if hung >= 1 && in_flight == hung && all_earlier_returned {
+            // A pause drops queued pages, so they must also be in the writer.
+            let all_earlier_written = first_hung.is_some_and(|first| control.probe.written.load(Ordering::Acquire) >= first);
+            if hung >= 1 && in_flight == hung && all_earlier_returned && all_earlier_written {
                 match quiet_since {
                     Some((since, seen)) if seen == hung => { if hung == 2 || since.elapsed() >= Duration::from_millis(300) { break; } }
                     _ => quiet_since = Some((Instant::now(), hung)),
@@ -1077,13 +1111,13 @@ pub(crate) mod tests {
                 let _ = sender.send(outcome);
             })
         };
-        // Pages 0 to 5 are in the writer's queue before the one worker claims
-        // page 6, and the worker then sticks in a render that ignores cancellation.
+        // The one worker sticks in a render of page 6 that ignores cancellation.
+        // Pages 0 to 5 are waited for: a pause drops the ones still queued.
         // Getting there writes the job folder and six pages to disk, so how
         // long it takes is the disk's business: the deadline is only there so
         // that a job which never gets there reports instead of hanging.
         let deadline = Instant::now() + Duration::from_secs(600);
-        while !source.hang_entered.load(Ordering::Acquire) {
+        while !source.hang_entered.load(Ordering::Acquire) || control.probe.written.load(Ordering::Acquire) < 6 {
             match receiver.try_recv() {
                 Err(TryRecvError::Empty) => {}
                 ended => panic!("the job ended before the render of page 7 was reached: {ended:?}"),
@@ -1093,8 +1127,8 @@ pub(crate) mod tests {
         }
         let paused_at = Instant::now();
         control.pause();
-        // Pages still queued for the writer are drained first, with their disk
-        // flushes, so the stop begins at a disk-dependent time. Its own wait
+        // An append already under way finishes first, with its disk flushes,
+        // so the stop begins at a disk-dependent time. Its own wait
         // for the workers touches no disk and is timed from where it begins.
         let deadline = Instant::now() + Duration::from_secs(600);
         // A slow test thread can see the finished job here; it is kept for the
@@ -1135,6 +1169,44 @@ pub(crate) mod tests {
         runner.join().unwrap();
         assert!(matches!(outcome, JobOutcome::Paused { reason: PauseReason::User, next_page: 6, .. }), "{outcome:?}");
         eprintln!("pause to released {:?}, stop wait {waited:?}", released.saturating_duration_since(paused_at));
+    }
+
+    fn stop_at(page: u32, cancel: bool) -> JobControl {
+        let control = JobControl::default();
+        *control.probe.stop_at.lock().unwrap() = Some((page, cancel));
+        control
+    }
+
+    #[test]
+    fn a_pause_writes_no_queued_page_and_resume_gives_the_clean_output() {
+        let _serial = JOB_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let folder = tempfile::tempdir().unwrap();
+        let clean = folder.path().join("clean.pdf");
+        assert!(matches!(run(&folder.path().join("clean-job"), 40, &clean, 2, FakeSource::new(), FakeEngine::new()), JobOutcome::Published { .. }));
+        let destination = folder.path().join("out.pdf");
+        let directory = folder.path().join("job");
+        let control = stop_at(10, false);
+        let outcome = run_job(settings(&directory, 40, &destination, 2, false), Arc::new(FakeSource::new()), Arc::new(FakeEngine::new()), control.clone(), silent());
+        assert_eq!(control.probe.queued.load(Ordering::Acquire), 3, "workers + 1 finished pages were waiting");
+        assert!(matches!(outcome, JobOutcome::Paused { reason: PauseReason::User, next_page: 10, .. }), "{outcome:?}");
+        assert!(!destination.exists());
+        let resumed = run_job(settings(&directory, 40, &destination, 2, true), Arc::new(FakeSource::new()), Arc::new(FakeEngine::new()), JobControl::default(), silent());
+        assert!(matches!(resumed, JobOutcome::Published { .. }), "{resumed:?}");
+        assert!(std::fs::read(&destination).unwrap() == std::fs::read(&clean).unwrap());
+    }
+
+    #[test]
+    fn a_cancel_writes_no_queued_page_and_leaves_nothing() {
+        let _serial = JOB_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let folder = tempfile::tempdir().unwrap();
+        let destination = folder.path().join("out.pdf");
+        let directory = folder.path().join("job");
+        let control = stop_at(10, true);
+        let outcome = run_job(settings(&directory, 40, &destination, 2, false), Arc::new(FakeSource::new()), Arc::new(FakeEngine::new()), control.clone(), silent());
+        assert_eq!(control.probe.queued.load(Ordering::Acquire), 3);
+        assert_eq!(control.probe.written.load(Ordering::Acquire), 10);
+        assert!(matches!(outcome, JobOutcome::Cancelled), "{outcome:?}");
+        assert!(!directory.exists() && !destination.exists());
     }
 
     const SPLIT_PAGES: u32 = 60;

@@ -119,6 +119,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Large-document OCR: a pause or cancel no longer writes the finished pages still waiting; up to 5 are redone on resume (SM4; source build).
 - Large-document OCR: screen readers hear "Pausing…" when Pause is clicked (SM4; source build).
 - OCR tests (SM4, test code only): the cancel, unwind and host-exit tests now fail if the engine is not killed.
 - OCR docs: 0.3.1's searchable copy refuses real scans for two reasons; both are now named (review P2-1; SM4; docs only).

@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Large-document OCR: a pause or cancel stops writing queued pages (SM4; branch `sm4/pause-drain`; `large_ocr_job.rs`; source build).
+  - The coordinator now looks at the request before it takes the next finished page. A page already being appended finishes or rolls back as before, the final checkpoint and its disk-error reason are unchanged, and a job whose pages are all written still goes to finalising, where a pause is refused at commit.
+  - Cost: up to workers + 1 recognised pages (at most 5) are done again on resume. A pause waits for the append in progress, up to 2 s for the workers and the final checkpoint; on a slow disk there is still no upper bound, and no new timing was measured.
+  - Tests: with workers + 1 pages queued, a pause leaves exactly the pages already written and resume gives output identical to an uninterrupted run; a cancel writes none of them and leaves nothing. The old order, as a temporary mutant, failed both. Three pause tests now wait until the pages they expect are written.
+
 - Large-document OCR: "Pausing…" is announced in the panel's status region (review P3; SM4; source build). `LargeOcrPanel.test.tsx`: 14 passed; `tsc --noEmit` clean. Not tried with a screen reader.
 
 - The OCR reap tests fail when the engine process is not killed (review P3; SM4; test code only, `ocr_process.rs`).
