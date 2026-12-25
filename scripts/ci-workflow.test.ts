@@ -171,6 +171,7 @@ describe('pinned Rust toolchain', () => {
 
 const notProbes: string[] = [
   ...under('service::recovery_restart_tests', 'restart_child_a_persists_without_close', 'restart_child_b_keeps_and_undoes', 'restart_child_c_observes_tombstone', 'restart_child_marks_are_placed', 'restart_child_marks_are_restored'),
+  ...under('fill_speed_tests', 'time_to_place_marks'),
   ...under('service::structural_refs_tests', 'timing_move_and_delete_on_a_large_file'),
   ...under('service::tests', 'worker_backlog_probe_measures_close_release_and_live_reply_retention', 'export_controlled_cross_viewer_outputs', 'engine_render_timing_probe'),
   ...under('pdf_helper::tests', 't15_real_files_open_and_render_identically', 't16_helper_performance_budget', 'sm5_t12_idle_probe'),

@@ -26,6 +26,10 @@ mod fill_journal;
 mod fill_journal_tests;
 #[cfg(test)]
 mod fill_tests;
+#[cfg(test)]
+mod fill_cache_tests;
+#[cfg(test)]
+mod fill_speed_tests;
 mod printing;
 mod print_commands;
 mod document_properties;

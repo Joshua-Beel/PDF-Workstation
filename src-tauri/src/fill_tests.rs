@@ -166,7 +166,7 @@ fn balanced_content_is_accepted_and_inline_data_is_not_mistaken_for_operators() 
     let inline = "q BI /W 8 /H 1 /BPC 8 /CS /DeviceGray ID x EI Q q\nEI Q";
     check_content(inline.as_bytes()).unwrap();
     assert!(check_content(format!("{inline} Q").as_bytes()).unwrap_err().contains("never saved"));
-    let drawn = check_content(b"/A Do q /PdfWorkstationMarks7 Do Q").unwrap(); assert!(drawn.len() == 1 && drawn.contains(b"PdfWorkstationMarks7".as_slice()));
+    let drawn = check_content(b"/A Do q /PdfWorkstationMarks7 Do Q").unwrap(); assert!(drawn.len() == 1 && drawn.contains(&7));
 }
 
 fn flate(plain: &[u8]) -> Vec<u8> { let mut stream = Stream::new(Dictionary::new(), plain.to_vec()); stream.compress().unwrap(); assert!(stream.dict.has(b"Filter")); stream.content }
@@ -235,11 +235,11 @@ fn a_stream_used_again_and_again_is_refused() {
     // The reading stops at the limit, and all marked pages share one more.
     let (mut document, pages) = plain_pages();
     let plan = [spec(0, vec![item(tick())]), spec(1, vec![item(tick())])];
-    let mut work = Work::new(); fill_write::write_within(&mut document.clone(), &plan, &pages, &mut work).unwrap();
+    let mut work = Work::new(); fill_write::write_within(&mut document.clone(), &plan, &pages, &mut work, None).unwrap();
     let both = work.total(); assert!(both > 2 * PLAIN.len());
-    fill_write::write_within(&mut document.clone(), &plan, &pages, &mut Work::limited(both)).unwrap();
-    fill_write::write_within(&mut document.clone(), &plan[..1], &pages, &mut Work::limited(both - 1)).unwrap();
-    assert!(fill_write::write_within(&mut document, &plan, &pages, &mut Work::limited(both - 1)).unwrap_err().contains("together"));
+    fill_write::write_within(&mut document.clone(), &plan, &pages, &mut Work::limited(both), None).unwrap();
+    fill_write::write_within(&mut document.clone(), &plan[..1], &pages, &mut Work::limited(both - 1), None).unwrap();
+    assert!(fill_write::write_within(&mut document, &plan, &pages, &mut Work::limited(both - 1), None).unwrap_err().contains("together"));
 }
 
 /// `/Resources null` means the entry is absent, so the parent's resources apply. Viewers differ, so the page is refused

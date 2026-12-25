@@ -24,14 +24,17 @@ const MAX_IMAGE_HEADER: usize = 4_096;
 /// Bytes that may be read and decoded for one page, and for all pages of one write. A page's decoded content has a
 /// limit of its own, but a stream may be named again and again, and may decode to nothing.
 const MAX_PAGE_WORK: usize = 64 * 1024 * 1024;
-const MAX_WORK: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_WORK: usize = 256 * 1024 * 1024;
 /// How the writer's own names begin.
 pub(crate) const MARKS: &str = "PdfWorkstationMarks";
 const MAX_DEPTH: usize = 512;
+/// The most names like the writer's own that one page's content may draw (SM7 N6).
+pub(crate) const MAX_DRAWN_MARKS: usize = 1_000;
 
 const UNREADABLE: &str = "This page's content could not be read with certainty, so marks cannot be added to it.";
 const TOO_LARGE: &str = "This page's content is too large for adding marks.";
 const TOO_LARGE_TOGETHER: &str = "The pages with marks have too much content together for adding another mark.";
+const TOO_MANY_NAMES: &str = "This page's content draws too many objects named like this app's own marks, so marks cannot be added to it.";
 const FILTER: &str = "This page's content uses a compression method that marks cannot be added to yet.";
 
 /// What the writer needs to know about a page's existing content.
@@ -39,9 +42,19 @@ const FILTER: &str = "This page's content uses a compression method that marks c
 pub(crate) struct PageContent {
     /// References to the existing content streams, in order.
     pub parts: Vec<ObjectId>,
-    /// The names beginning like the writer's own that the content draws with `Do`, defined or not.
-    pub drawn_names: HashSet<Vec<u8>>,
+    /// The numbers of the writer's own names that the content draws with `Do`, whether the page defines them or not.
+    pub drawn_marks: HashSet<u32>,
 }
+
+/// What stays known about a page that passed the strict read, for as long as the source is the same bytes: what the
+/// read cost, and `PageContent::drawn_marks`. No content is kept.
+pub(crate) struct KnownPage { pub cost: usize, pub drawn_marks: HashSet<u32> }
+
+#[cfg(test)]
+thread_local! { static PAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+/// The strict reads this thread has done.
+#[cfg(test)]
+pub(crate) fn pages_read() -> usize { PAGES_READ.with(std::cell::Cell::get) }
 
 /// Bytes read and decoded so far, for the current page and in total.
 pub(crate) struct Work { page: usize, total: usize, limit: usize }
@@ -49,6 +62,8 @@ pub(crate) struct Work { page: usize, total: usize, limit: usize }
 impl Work {
     pub(crate) fn new() -> Self { Self::limited(MAX_WORK) }
     pub(crate) fn limited(limit: usize) -> Self { Self { page: 0, total: 0, limit } }
+    /// What the page read last cost.
+    pub(crate) fn page_cost(&self) -> usize { self.page }
     #[cfg(test)]
     pub(crate) fn total(&self) -> usize { self.total }
     fn spend(&mut self, bytes: usize) -> Result<(), String> {
@@ -61,6 +76,8 @@ impl Work {
 
 /// Reads the content of `page` and refuses it unless marks drawn afterwards would be unaffected by it.
 pub(crate) fn read_page(document: &Document, page: &Dictionary, work: &mut Work) -> Result<PageContent, String> {
+    #[cfg(test)]
+    PAGES_READ.with(|count| count.set(count.get() + 1));
     work.page = 0;
     let parts = content_parts(document, page)?;
     let mut joined = Vec::new();
@@ -72,15 +89,30 @@ pub(crate) fn read_page(document: &Document, page: &Dictionary, work: &mut Work)
         joins.push(joined.len());
         joined.push(b'\n');
     }
-    let mut drawn_names = check_content(&joined)?;
+    let mut drawn_marks = check_content(&joined)?;
     // Some viewers join the parts with a space, which would carry a comment at the end of one part into the next.
     // Such a page must be safe read either way. The last part does not matter: the writer's own begins on a new line.
     joins.pop();
     if joins.iter().any(|end| joined[..*end].iter().rev().take_while(|byte| !matches!(byte, b'\r' | b'\n')).any(|byte| *byte == b'%')) {
         for end in joins { joined[end] = b' '; }
-        drawn_names.extend(check_content(&joined)?);
+        drawn_marks.extend(check_content(&joined)?);
+        if drawn_marks.len() > MAX_DRAWN_MARKS { return Err(TOO_MANY_NAMES.into()); }
     }
-    Ok(PageContent { parts, drawn_names })
+    Ok(PageContent { parts, drawn_marks })
+}
+
+/// `read_page` for a page that passed it before, from the same source: only the list of its streams is read. Its cost
+/// counts toward the limit for all pages as if it had been read.
+pub(crate) fn recall_page(document: &Document, page: &Dictionary, known: &KnownPage, work: &mut Work) -> Result<PageContent, String> {
+    work.page = 0;
+    work.spend(known.cost)?;
+    Ok(PageContent { parts: content_parts(document, page)?, drawn_marks: known.drawn_marks.clone() })
+}
+
+/// The number in a name the writer could have made: its prefix and a number written the plain way.
+fn mark_number(name: &[u8]) -> Option<u32> {
+    let digits = std::str::from_utf8(name.strip_prefix(MARKS.as_bytes())?).ok()?;
+    digits.parse::<u32>().ok().filter(|number| number.to_string() == digits)
 }
 
 /// The page's content streams: none, one reference, or an array of references (the array may be its own object).
@@ -193,9 +225,9 @@ fn is_space(byte: u8) -> bool { matches!(byte, 0 | b'\t' | b'\n' | 12 | b'\r' | 
 fn is_delimiter(byte: u8) -> bool { matches!(byte, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%') }
 fn is_regular(byte: u8) -> bool { !is_space(byte) && !is_delimiter(byte) }
 
-/// Both readers and the state check over a page's joined content. Returns the names in `PageContent::drawn_names`.
-pub(crate) fn check_content(data: &[u8]) -> Result<HashSet<Vec<u8>>, String> {
-    let (mut state, mut names) = (State::default(), HashSet::new());
+/// Both readers and the state check over a page's joined content. Returns `PageContent::drawn_marks`.
+pub(crate) fn check_content(data: &[u8]) -> Result<HashSet<u32>, String> {
+    let (mut state, mut marks) = (State::default(), HashSet::new());
     let mut start = 0;
     loop {
         let (words, end) = scan(data, start)?;
@@ -209,13 +241,14 @@ pub(crate) fn check_content(data: &[u8]) -> Result<HashSet<Vec<u8>>, String> {
             };
             if !agree { return Err(UNREADABLE.into()); }
             state.step(&operation.operator);
-            if operation.operator == "Do" { if let Some(Object::Name(name)) = operation.operands.last() { if name.starts_with(MARKS.as_bytes()) { names.insert(name.clone()); } } }
+            if operation.operator == "Do" { if let Some(Object::Name(name)) = operation.operands.last() { marks.extend(mark_number(name)); } }
+            if marks.len() > MAX_DRAWN_MARKS { return Err(TOO_MANY_NAMES.into()); }
         }
         if end == data.len() { break; }
         start = end;
     }
     state.finish()?;
-    Ok(names)
+    Ok(marks)
 }
 
 /// The byte length of an inline image's data, when both its form and its size are certain. Only unfiltered images

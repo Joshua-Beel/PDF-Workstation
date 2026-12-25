@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Placing marks with the page-marks groundwork is faster (SM3; branch `sm3/fill-sign-a2-recovery`; source build). Still no button or command reaches it.
+  - A page that took a mark is not read again for its next mark or preview. Only the cost of its reading and the numbers of a few names are remembered, for that open document, and never on disk.
+  - Saving, extracting and restoring still load the file and read every marked page. If one of them refuses a page, what was remembered is dropped, nothing is written and the marks stay.
+  - A placement and its preview load the file once and not twice.
+  - Release build, a mark with its preview, on a busy computer (one run before, three after): a file of 300,000 objects 1.7 to 1.8 s before and 0.9 to 1.3 s after; a page with 10 MB of vector content 1.0 to 2.2 s before, then 0.4 to 0.8 s for its first mark and under 0.05 s for the next.
+  - A page that draws more than 1,000 names like the writer's own is refused.
+  - Tests: counts of loads and reads for placing, preview, save, extract and restore; the limit for all marked pages; reorder, crop, equal preview bytes with a note and a shape, and a file with no object number left. Five of them were seen to fail with the rule they test removed.
+
 - The page-marks groundwork is kept in crash recovery (SM3; branch `sm3/fill-sign-a2-recovery`; source build). Still no button or command reaches it.
   - A recovery record with marks has version 6 (`MARKS_VERSION`, one constant; 5 is for text boxes, and the final number is set when this reaches master). Records without marks keep their lower versions. A lower version stamped on a record with marks is refused.
   - The texts, drawings and pictures are encrypted for the Windows user and tied to that PDF, and nothing about them is readable in the record. This does not protect them from other programs the same user runs.
@@ -13,7 +21,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
 
 - The page-marks groundwork meets the other branches (SM3; merge of `sm0/integration-c` into `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
   - Marks are numbered and saved by the shared rule in `object_numbers.rs`, so a broken reference in the source never ends up pointing at a mark.
-  - A mark that would not fit in the object numbers left is refused when it is placed, not when the copy is saved (`object_numbers::check`).
+  - A mark that would not fit in the object numbers left is refused when it is placed. Saving can need a few more numbers than that, for example for page changes, and then refuses before anything is written.
   - Tests: broken references with a cross-reference table and a cross-reference stream, a file with no number left, and marks together with a shape and a removed page.
 
 - The page-marks groundwork has tighter limits (SM3; branch `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.

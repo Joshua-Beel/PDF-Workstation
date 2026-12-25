@@ -125,6 +125,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The unreachable page-marks groundwork places marks faster on large files; saving still reads every marked page again (SM3; source build).
 - The unreachable page-marks groundwork is kept in crash recovery, encrypted for the Windows user, and what a killed process left there is cleared at the next start (SM3; source build).
 - The unreachable page-marks groundwork uses the shared object-number rule, and refuses a mark that could not be saved when it is placed (SM3; source build).
 - The unreachable page-marks groundwork limits memory and repeated reading, and drops colours hidden under transparent pixels (SM3; source build).

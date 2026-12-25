@@ -181,7 +181,21 @@ pub struct EditSession {
     original_size: usize,
     owner_unlocked: bool,
     pub(crate) attachments: crate::attachments::SessionAttachments,
+    /// What placing and previewing marks need not read again. Saving reads everything again.
+    fill_pages: std::sync::Mutex<crate::fill_write::KnownPages>,
+    /// The document that the last placement wrote and serialized, until its preview takes it.
+    placed: std::sync::Mutex<Option<Placed>>,
 }
+/// A serialized copy with exactly `plan`'s annotations and marks, made at `revision`.
+struct Placed { revision: u64, plan: Vec<PageSpec>, bytes: Vec<u8> }
+/// Locks a value that is changed in one step, so one left by a panic is still whole.
+fn locked<T>(value: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> { value.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+
+#[cfg(test)]
+thread_local! { static LOADED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+/// How often this thread has loaded a session's source.
+#[cfg(test)]
+pub(crate) fn pages_loaded() -> usize { LOADED.with(std::cell::Cell::get) }
 
 pub(crate) struct EditSessionSnapshot {
     plan: Vec<PageSpec>, undo: VecDeque<Vec<PageSpec>>, redo: VecDeque<Vec<PageSpec>>,
@@ -196,6 +210,7 @@ impl EditSession {
         self.plan = snapshot.plan; self.undo = snapshot.undo; self.redo = snapshot.redo;
         self.history_bytes = snapshot.history_bytes; self.saved = snapshot.saved;
         self.revision = snapshot.revision; self.next_note = snapshot.next_note;
+        locked(&self.placed).take();
     }
     pub fn new(source: impl Into<SourceBytes>, count: usize) -> Self {
         let source = source.into();
@@ -225,7 +240,7 @@ impl EditSession {
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
         let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() }).collect();
         let original_size = source.len();
-        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default() }
+        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), placed: Default::default() }
     }
     /// Marks a session built from the decrypted copy a correct owner password produced. Its `source` no longer matches the file on disk.
     pub(crate) fn mark_owner_unlocked(&mut self, original_size: usize) { self.original_size = original_size; self.owner_unlocked = true; }
@@ -519,34 +534,45 @@ impl EditSession {
             .find_map(|(page, spec)| spec.fills.iter().position(|item| item.id == id).map(|position| (page, position)))
             .ok_or_else(|| "The mark no longer exists.".into())
     }
-    /// Checks `plan` and writes its marks into a copy of the source that is thrown away. `placed` is a mark that was
-    /// just placed or moved, which must lie on the visible page.
+    /// Checks `plan` by making the document that shows it, which is kept for the preview. `placed` is a mark that was
+    /// just placed or moved, which must lie on the visible page. Pages that took a mark before are not read again.
     fn check_fills(&self, plan: &[PageSpec], placed: Option<(usize, CropBox)>) -> Result<(), String> {
+        locked(&self.placed).take();
         crate::fill_items::validate_plan(plan)?;
-        let (mut document, numbers) = self.load_numbered()?;
+        let (document, numbers) = self.load_numbered()?;
         check_supported(&document, false, false)?;
         if let Some((page, rect)) = placed {
             let visible = match plan[page].crop { Some(crop) => crop, None => source_visible_box(&document, &plan[page])? };
             if !visible.contains(rect) { return Err("Place the mark on the visible part of the page.".into()); }
         }
-        self.write_overlays(&mut document, plan)?;
-        crate::object_numbers::check(&mut document, &numbers)
+        let bytes = self.preview(document, &numbers, plan)?;
+        *locked(&self.placed) = Some(Placed { revision: self.revision, plan: plan.to_vec(), bytes });
+        Ok(())
     }
+    #[cfg(test)]
+    pub(crate) fn fill_pages_for_test<T>(&self, work: impl FnOnce(&mut crate::fill_write::KnownPages) -> T) -> T { work(&mut locked(&self.fill_pages)) }
     /// Marks of the current plan the user should be told about before saving: hidden by a crop, or under a form field
     /// or annotation.
     #[allow(dead_code)]
     pub(crate) fn fill_notices(&self) -> Result<Vec<crate::fill_write::FillNotice>, String> {
         let mut document = self.load_source()?;
-        self.write_overlays(&mut document, &self.plan)?;
+        self.write_overlays(&mut document, &self.plan, true)?;
         let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
         crate::fill_write::notices(&document, &self.plan, &pages)
     }
     /// Writes the plan's annotations, then its marks. A plan with marks only leaves the annotation writer out: it
-    /// refuses forms and tagged files, which marks do not change.
-    fn write_overlays(&self, document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
+    /// refuses forms and tagged files, which marks do not change. `known` leaves out reading pages that took a mark
+    /// before; it is only for documents that are shown, never for one that is saved.
+    fn write_overlays(&self, document: &mut Document, plan: &[PageSpec], known: bool) -> Result<(), String> {
         if self.notes_changed(plan) || !crate::fill_write::has_items(plan) { crate::comments::write(document, plan)?; }
         let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
-        crate::fill_write::write(document, plan, &pages)
+        if known { locked(&self.fill_pages).write(document, plan, &pages) } else { crate::fill_write::write(document, plan, &pages) }
+    }
+    /// The bytes that show `plan`: every page of the source, with the plan's annotations and marks.
+    fn preview(&self, mut document: Document, numbers: &crate::object_numbers::ObjectNumbers, plan: &[PageSpec]) -> Result<Vec<u8>, String> {
+        self.write_overlays(&mut document, plan, true)?;
+        crate::pdf_load::prune_unreachable(&mut document);
+        crate::object_numbers::save(&mut document, numbers)
     }
     /// A new random annotation ID (`/NM`, UUID v4) used by none of the app's own notes in the source, the plan
     /// or the undo and redo history. Other apps' `/NM` values are not checked: a clash is astronomically
@@ -585,7 +611,7 @@ impl EditSession {
     /// Writes `plan` onto a fresh copy of the source and discards it: every write-time check (SM7 S8) without a save.
     pub fn verify_plan(&self, plan: &[PageSpec]) -> Result<(), String> {
         let mut document = self.load_source()?;
-        self.write_overlays(&mut document, plan)
+        self.write_overlays(&mut document, plan, false)
     }
     /// SM7 F1: with pages removed, a plan that holds shapes or shape patches is built in full before it is committed,
     /// so anything Save a Copy would refuse is refused at the edit.
@@ -598,9 +624,10 @@ impl EditSession {
     }
     pub fn note_source(&self, plan: &[PageSpec]) -> Result<Option<Vec<u8>>, String> {
         if !self.notes_changed(plan) && !crate::fill_write::has_items(plan) { return Ok(None); }
-        let (mut document, numbers) = self.load_numbered()?; self.write_overlays(&mut document, plan)?;
-        crate::pdf_load::prune_unreachable(&mut document);
-        crate::object_numbers::save(&mut document, &numbers).map(Some)
+        // The document of the placement that made this plan, used once.
+        if let Some(placed) = locked(&self.placed).take().filter(|placed| placed.revision == self.revision && placed.plan == plan) { return Ok(Some(placed.bytes)); }
+        let (document, numbers) = self.load_numbered()?;
+        self.preview(document, &numbers, plan).map(Some)
     }
     pub fn commit_comments(&mut self, next: Vec<PageSpec>) {
         if next == self.plan { return; }
@@ -608,6 +635,7 @@ impl EditSession {
         self.commit_plan(next);
     }
     fn commit_plan(&mut self, next: Vec<PageSpec>) {
+        locked(&self.placed).take();
         let previous = std::mem::replace(&mut self.plan, next);
         self.history_bytes += snapshot_bytes(&previous); self.undo.push_back(previous);
         self.history_bytes -= self.redo.drain(..).map(|snapshot| snapshot_bytes(&snapshot)).sum::<usize>();
@@ -622,6 +650,8 @@ impl EditSession {
     fn load_source(&self) -> Result<Document, String> { self.load_numbered().map(|(document, _)| document) }
     /// The source as loaded, for work that copies none of its objects. Anything that edits or saves uses `load_numbered`.
     fn load_checked(&self) -> Result<Document, String> {
+        #[cfg(test)]
+        LOADED.with(|count| count.set(count.get() + 1));
         let document = crate::pdf_load::load(&self.source).map_err(|e| e.to_string())?;
         if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be edited in this build.".into()); }
         let pages = document.get_pages();
@@ -770,7 +800,8 @@ impl EditSession {
         let removal = plan.len() < original.len();
         check_written(&document, structural, removal, &others)?;
         // Only the marks of the pages that are kept, so no other page's text or picture reaches the copy.
-        crate::fill_write::write(&mut document, plan, &original)?;
+        // This reads every marked page, whatever is known about it. If that refuses a page, nothing known is trusted.
+        crate::fill_write::write(&mut document, plan, &original).inspect_err(|_| locked(&self.fill_pages).forget())?;
         // A structural copy rewrites the source outline and named destinations too: entries whose target page
         // is not kept are dropped (bookmark children promoted), and page-number destinations (`[3 /Fit]`) are
         // turned into references to the page they named. The outline is read before the names are rewritten.
