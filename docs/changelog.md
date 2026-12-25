@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Merge of `sm0/integration-i` into `sm3/delete-after-reopen` (SM3; source build). Conflicts in the README and this file only; both sides kept.
+  - **Results:** 283 targeted native tests, `--test recovery_store` 34, 321 interface tests in 40 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
 - Review follow-up on delete-after-reopen and the "No crash recovery" mark (SM3; source build).
   - **A copy that leaves a bookmark out:** when a page is deleted, a full copy has no bookmark to it, but Undo in the tab would bring the bookmark back. Such a copy no longer ends the mark (SM7 T1).
   - **Replies out of order:** a bookmark or label edit made while a copy is written could have its reply overtaken by the copy's, which would hide the mark. Replies now carry a count of these edits, and the window ignores an older one (SM7 T2).
@@ -46,6 +49,32 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **Comments list:** "Your shape" is now "Shape", because an exact copy cannot be told apart, and the note above other annotations no longer guesses where they came from (draft wording).
   - **Tests:** each kind, plain and styled, through save, reopen, delete and save; one deviation at a time for every key and value; forgeries; sixteen kinds of sharing or reference; order of other entries; Undo before and after Save a Copy; each limit and one over; refused documents; recovery with released and current records.
   - **Results:** 403 targeted native tests, `--test recovery_store` 34, three service probes each run alone, 44 interface tests, and `npx tsc --noEmit` clean. The full suites were not run.
+
+- Script tests no longer fail on short hang limits on a busy PC (SM1; branch `sm4/test-time-limits`; tests only).
+  - **Shared limits:** `scripts/test-limits.ts` gives each PowerShell start 3 minutes and each script test or hook 10 minutes. No product script and no assertion changed.
+  - **Outer waits loosened:** the structural proof that should succeed (5 to 60 s), the two process receipts in the orphan launch test (5 to 60 s), and the fake-provider print dialog waits in one test (2 to 30 s).
+  - **Left as they were, because the short time is what is tested or bounds it:** kill deadlines and stopwatch checks in the image page tools, structural proof, app launch, signed OCR upgrade, draft verification, default step 2 and print dialog tests.
+  - **PowerShell starts:** not reduced. Each start is its own test case or its own script run, so sharing one would join cases.
+  - **Measured, full run with 3 workers:** before 589 s with 22 failures, after 795 s with 2 failures (both outer waits above; those files then passed alone, 57/57). Times depend on what else the PC is doing.
+
+- Starred files survive the 50-file limit, and an unsaved history clear says so (SM1; branch `sm1/decided-ux`; source build; interface only).
+  - **Limit:** older code kept the newest 50, starred or not. Now only files without a star make room. When stars fill the list, the newest other file is still listed, so the list can then exceed 50.
+  - **Failed save:** if clearing cannot be saved, the message says the removed files will be listed again, not that the change lasts for this session.
+  - **Checks:** automated tests only, not tried in the running app.
+  - **Test fix:** the reading-tools script test still expected the text layer rule from before the text box tool, and failed after the merge.
+
+- Select tool at start, a Planned group, and a safer Clear file history (SM1; branch `sm1/decided-ux`; source build; interface only).
+  - **Start tool:** the app now starts with Select. All preferences are saved together, so a stored Hand from before this change was usually just the old default; it is ignored once and every other preference is kept. A Hand chosen from now on is remembered.
+  - **Planned:** tools that are not built are plain text under a Planned heading on the All tools page and in the side panel, not buttons. OCR in a build without it is not listed as planned.
+  - **Clear file history:** asks first, removes only files without a star, and is disabled when there are none.
+  - **Move to page:** no change. The number already was where the first selected page lands; a test now checks every position.
+  - **Tried in the debug build:** an old stored Hand starts as Select, a Hand chosen afterwards survives a restart, the Planned lists, and the Clear file history question by Escape, Cancel and confirm. No screen reader was used; the accessibility tree was read. **Not tried:** an installed build. The installed persistence check (`scripts/installed-persistence.ps1`) now unstars the sample, cancels the question once and then confirms it; it has not been run whole against any build (only its answer-the-question step, in the debug build) and no longer fits 0.3.1.
+
+- PDF helper reaping, after one failure of test `t14` ("the helper was kept") under very heavy load (SM3; branch `sm3/helper-reap`; source build).
+  - `discard` records why ending the job and waiting for the helper failed (`last_reap_error` in the supervisor's counters). It dropped the error.
+  - `t14` opens a handle to the helper while it is alive and asserts on that handle. It reopened the process by id, which Windows may have given to another process. The assertion is as strict as before.
+  - The cause of the one failure is not known: a slow exit, a failed termination and a reused id are all possible in the code. The log of that run shows the failure but no times.
+- The installed reading check follows the text box tool (SM0; test only): page text can be selected when no text box is being placed or typed.
 
 - **Review fixes for the text box tool (SM3; source build)**, on top of the merge of `sm3/text-and-marks`.
   - **Reload:** F5, Ctrl+R and Ctrl+Shift+R are stopped before the app starts and everywhere in it (`src/reloadKeys.ts`). They reloaded the page and dropped typed text and drawings without a question. The page's right-click menu has the same Refresh entry, so it now opens only on a text field or on selected text.

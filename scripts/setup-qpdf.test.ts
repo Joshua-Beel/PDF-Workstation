@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const script = join(import.meta.dirname, 'setup-qpdf.ps1');
 const folders: string[] = [];
@@ -27,7 +28,7 @@ function zip(folder: string, entries: string[]): string {
   const path = join(folder, 'qpdf.zip');
   const list = entries.map(entry => `'${entry.replaceAll("'", "''")}'`).join(',');
   const command = `Add-Type -AssemblyName System.IO.Compression; $s=[IO.File]::Create('${path}'); $z=New-Object IO.Compression.ZipArchive($s,[IO.Compression.ZipArchiveMode]::Create); foreach($n in @(${list})){ $w=New-Object IO.StreamWriter($z.CreateEntry($n).Open()); $w.Write($n); $w.Dispose() }; $z.Dispose(); $s.Dispose()`;
-  const made = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', timeout: 60_000 });
+  const made = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
   expect(made.status, made.stderr).toBe(0);
   return path;
 }
@@ -40,7 +41,7 @@ function pins(folder: string, zipPath: string, files: Record<string, string> | n
 }
 
 function run(args: string[], env: Record<string, string | undefined> = {}) {
-  const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', script, ...args], { encoding: 'utf8', timeout: 90_000, env: { ...process.env, RUNNER_TEMP: undefined, ...env } });
+  const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', script, ...args], { encoding: 'utf8', timeout: SPAWN_HANG_MS, env: { ...process.env, RUNNER_TEMP: undefined, ...env } });
   return { status: result.status, out: result.stdout, err: result.stderr };
 }
 
@@ -48,7 +49,7 @@ const binHashes = (folder: string, names: string[]) => Object.fromEntries(names.
 
 /** cmd's `%~sI` short form of an existing folder, read only. */
 function shortName(folder: string): string {
-  const probe = spawnSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${folder}") do @echo %~sI"`], { encoding: 'utf8', timeout: 60_000, windowsVerbatimArguments: true });
+  const probe = spawnSync('cmd.exe', ['/d', '/s', '/c', `"for %I in ("${folder}") do @echo %~sI"`], { encoding: 'utf8', timeout: SPAWN_HANG_MS, windowsVerbatimArguments: true });
   return probe.status === 0 ? probe.stdout.trim() : '';
 }
 
@@ -91,7 +92,7 @@ describe('path comparison used by these tests', () => {
   });
 });
 
-describe('setup-qpdf.ps1', { timeout: 240_000 }, () => {
+describe('setup-qpdf.ps1', () => {
   it('verifies the zip and every pinned binary, then names qpdf.exe in a fresh extract', () => {
     const folder = scratch();
     const names = ['qpdf-test/bin/qpdf.exe', 'qpdf-test/bin/qpdf30.dll', 'qpdf-test/README.txt'];

@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { REV_NEW, guarded, preamble, psRoot, runBlocks, runPwsh, signedInputsSnippet } from './signed-check-test-support';
 import { testRunRoot } from './vitest-run-root';
+import './test-limits';
 
 const workflows = [
   'expanded-page-tools-verification',
@@ -87,7 +88,7 @@ describe('signed installed checks take the artifact from dispatch inputs', () =>
       if ($inputs.ArtifactId -ne [uint64]12510717103 -or $inputs.InstallerBytes -ne [uint64]11201296) { throw 'Typed values changed.' }
     `);
     expect(valid.status, valid.stderr).toBe(0);
-  }, 120_000);
+  });
 
   it('derives the base resource targets from the tagged tauri.conf.json and refuses a different checkout', () => {
     const root = resolve(`${testRunRoot()}/signed-inputs-base-${randomUUID()}`);
@@ -133,7 +134,7 @@ describe('signed installed checks take the artifact from dispatch inputs', () =>
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 120_000);
+  });
 
   it('adds the same pin fields every verifier reads, including run-time leak ids', () => {
     const result = runPwsh(String.raw`${preamble}

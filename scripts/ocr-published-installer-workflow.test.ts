@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const readText = (path: string) => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
 const workflowPath = '.github/workflows/ocr-published-installer-verification.yml';
@@ -20,7 +21,7 @@ function runPwsh(source: string, env: NodeJS.ProcessEnv = process.env) {
   writeFileSync(path, source, 'utf8');
   return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], {
     encoding: 'utf8',
-    timeout: 60_000,
+    timeout: SPAWN_HANG_MS,
     env,
   });
 }
@@ -111,7 +112,7 @@ describe('manual published installer OCR verification workflow', () => {
     expect(upload).toContain('${{ env.PUBLISHED_OUTPUT_ROOT }}/published-ocr-verification.json');
     expect(upload).not.toMatch(/\.exe|PUBLISHED_ROOT\b|PUBLISHED_WORK_ROOT/);
     expect(workflow.indexOf('Verify the exact clean published source')).toBeLessThan(workflow.indexOf('Prepare exact pinned PDFium resources in the published source'));
-  }, 15_000);
+  });
 
   it('executes the exact path initialization block under PowerShell 7', () => {
     const block = workflowRunBlock(readText(workflowPath), 'Initialize fresh runner paths');
@@ -121,7 +122,7 @@ describe('manual published installer OCR verification workflow', () => {
     mkdirSync(runnerTemp, { recursive: true });
     const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(block, 'utf16le').toString('base64')], {
       encoding: 'utf8',
-      timeout: 30_000,
+      timeout: SPAWN_HANG_MS,
       env: { ...process.env, RUNNER_TEMP: runnerTemp, GITHUB_ENV: githubEnv },
     });
     expect(result.status, result.stderr || result.stdout).toBe(0);
@@ -134,7 +135,7 @@ describe('manual published installer OCR verification workflow', () => {
       `WEBDRIVER_ROOT=${runnerTemp}\\pdf-workstation-webdriver`,
       `WEBVIEW_PROFILE_ROOT=${runnerTemp}\\pdf-workstation-webview-profile`,
     ]);
-  }, 40_000);
+  });
 
   it('downloads only an exact published stable release asset and rejects metadata drift', () => {
     const block = workflowRunBlock(readText(workflowPath), 'Download the exact published release installer');
@@ -185,7 +186,7 @@ describe('manual published installer OCR verification workflow', () => {
     writeFileSync(resolve(root, 'block.ps1'), block, 'utf8');
     const result = runPwsh(harness);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('binds the existing upgrade invocation and the published invocation to separate parameter sets', () => {
     const result = runPwsh(String.raw`
@@ -209,7 +210,7 @@ describe('manual published installer OCR verification workflow', () => {
     expect(dispatch).toBeLessThan(verifier.indexOf('$signedInputs = Get-SignedCheckInputs'));
     expect(verifier.match(/'[a-f0-9]{40}'/g)).toBeNull();
     expect(verifier).not.toMatch(/^\s*\$(matches|home)\s*=/im);
-  }, 40_000);
+  });
 
   it('accepts the exact published 0.3.1 inputs and rejects malformed ones', () => {
     const result = runPwsh(verifierHarness(['Assert-PublishedInstallerInputs'], String.raw`
@@ -227,7 +228,7 @@ describe('manual published installer OCR verification workflow', () => {
       }
     `));
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('derives receipts from the tagged source, OCR pins and engine identity, then passes the shared inventory check', () => {
     const root = resolve(`${testRunRoot()}/ocr-published-receipts-${randomUUID()}`).replaceAll("'", "''");
@@ -296,7 +297,7 @@ describe('manual published installer OCR verification workflow', () => {
       Assert-Rejected { Get-PublishedReceiptSets -Files $good.Files -ExtractionRoot $good.Extract -BaseEntries $good.Base -OcrPins $badPins -SignatureProvider $signature -PdfiumEquivalenceProvider $pdfiumProvider } 'pins'
     `));
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('writes one sanitized published record without recognized text and with explicit non-claims', () => {
     const root = resolve(`${testRunRoot()}/ocr-published-record-${randomUUID()}`).replaceAll("'", "''");
@@ -336,5 +337,5 @@ describe('manual published installer OCR verification workflow', () => {
       Assert-Rejected { Write-SanitizedPublishedRecord -OutputRoot (Join-Path $root 'identity') @badIdentity } 'identity'
     `));
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 });

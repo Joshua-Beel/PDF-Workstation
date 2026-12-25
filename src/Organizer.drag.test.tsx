@@ -214,6 +214,21 @@ it('moves a multi-page selection from the keyboard, landing its first page at th
   }
 });
 
+it('puts the first selected page at the typed position, for every position, also moving forward past itself', async () => {
+  for (const chosen of [[1, 2], [1, 3, 6]]) for (let position = 1; position <= 8 - chosen.length; position++) {
+    const view = mount({}, 7); pick(view, chosen);
+    await moveToPage(view, String(position));
+    const pages = chosen.map(page => page - 1), call = view.props.edit.mock.calls[0]?.[0];
+    const order = [0, 1, 2, 3, 4, 5, 6];
+    if (call) {
+      const rest = (page: number) => !pages.includes(page);
+      order.splice(0, 7, ...order.slice(0, call.before).filter(rest), ...pages, ...order.slice(call.before).filter(rest));
+    }
+    expect(order.indexOf(pages[0])).toBe(position - 1);
+    act(() => view.ui.unmount());
+  }
+});
+
 it('refuses a position the selection cannot fit, ignores a no-op, and needs a page left to move past', async () => {
   const view = mount(); pick(view, [2, 3]);
   for (const value of ['', '0', '6', '1.5']) { await moveToPage(view, value); expect(view.ui.root.findByProps({ role: 'alert' }).children.join('')).toContain('between 1 and 5'); }
