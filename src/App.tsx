@@ -469,7 +469,7 @@ export default function App() {
       const receipt = await checkpointRecovery(captured.id, captured.revision, captured.currentPage);
       if (receipt.documentId !== captured.id || receipt.revision !== captured.revision || receipt.currentPage !== captured.currentPage) throw new Error('Recovery checkpoint acknowledgement did not match this document revision.');
       if (mounted.current) setUnprotectedDocs(current => withoutUnprotected(current, [captured.id]));
-      if (mounted.current) setNotice('Recovery point saved for this revision. It holds page edits only; any bookmark or page-label edits are not included, so save a copy to keep them. Recovery is manual, not automatic; full power-loss durability is not proven.');
+      if (mounted.current) setNotice('Recovery point saved for this revision. Recovery is manual, not automatic; full power-loss durability is not proven.');
     } catch (e) {
       if (!await handleCommittedRecoveryFailure(captured.id, captured.revision, e) && mounted.current) setError(String(e));
     } finally { if (mounted.current) setBusy(false); }

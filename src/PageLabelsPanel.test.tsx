@@ -38,7 +38,7 @@ it('loads the ranges without changing anything and offers the current page as th
   expect(text(ui)).toContain('Pages 1 to 4: labels i to iv');
   expect(text(ui)).toContain('Pages 5 to 8: labels 1 to 4');
   expect(ui.root.findAllByType('input')[0].props.value).toBe('3');
-  expect(ui.root.findByProps({ role: 'note' }).children.join('')).toContain('not part of recovery points');
+  expect(ui.root.findByProps({ role: 'note' }).children.join('')).toBe('Label changes stay in this open document until you save a copy. The original file is never changed. Navigation still uses the physical page numbers.');
   expect(button(ui, 'Undo page label change').props.disabled).toBe(true);
   expect(buttons(ui).find(item => item.children.includes('Add range'))).toBeTruthy();
 });

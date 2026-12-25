@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Texts match the crash recovery of bookmark and page-label edits (slice 3 of 3, SM7 ruling B17 to B19; SM3; source build).
+  - **On the screen:** the notes in the Bookmarks and Page labels panels no longer say these edits are left out, nor does the notice after a manual recovery point. All wording is a draft for the owner.
+  - **What is stored:** the decisions page, the features page and the page-label guide say that typed bookmark titles and page-label prefixes are kept as plain text on this PC, that the PDF's own are not copied, and that saving a copy does not remove the record.
+  - **Tab mark:** no code change. A tab is unmarked only while a record or a full copy holds its bookmark and label edits.
+  - **Tried in a debug build, with made-up files:** bookmark edits only, label edits only, and both with a page rotation. The app was force-stopped, restarted and told to keep the edits. Each copy saved after the restore was byte for byte the copy saved before the stop. No tab was marked, and undoing the restored bookmark edits took the typed titles out of the record.
+  - **An older build:** a debug build that reads up to version 6 opened two of those PDFs for viewing only, refused a page rotation, and left the version 7 records unchanged byte for byte.
+  - **Tests:** 79 interface tests in 9 files and `npx tsc --noEmit` pass. No native code changed, so native tests were not run again. Not tried: the installed 0.3.1, a size refusal or an owner-password unlock in the running app, and the full suites.
+
 - Bookmark and page-label edits have crash recovery (slice 2 of 3, SM7 ruling B1 to B16; SM3; source build). Not for release alone: the panels' notes, the save notice, the README feature list and the page-label guide still say these edits are not covered. Slice 3 changes those texts.
   - **Each edit is recorded first:** a bookmark or page-label edit, its Undo and its Redo are written to the recovery record and read back like a page edit. When that fails, the lists, their steps and the revision go back to what they were. When the write cannot be confirmed, the tab locks, as for a page edit.
   - **New refusals:** a new edit is refused when the PDF changed on disk, another tab or window owns its recovery data, or recovered edits still wait for an answer. Undo and Redo still work after a change on disk.

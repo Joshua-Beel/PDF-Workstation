@@ -24,7 +24,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Pages sidebar (source build): renders only nearby rows, with keyboard navigation.
 - Page labels (source build): PDF page labels beside physical page numbers. [Guide](docs/tools/page-labels.md)
 - Attachments (source build): list files stored in a PDF and save them one at a time; never opened or previewed. [Guide](docs/tools/attachments.md)
-- Bookmarks (source build): up to 1,000 nested bookmarks with destination zoom; add, rename, delete, move, indent and outdent save into a new copy (not in recovery points; no installed-app check); scroll and zoom feel in the running app unverified.
+- Bookmarks (source build): up to 1,000 nested bookmarks with destination zoom; add, rename, delete, move, indent and outdent save into a new copy (kept for crash recovery; no installed-app check); scroll and zoom feel in the running app unverified.
 - Passwords (in 0.3.1): open, retry or cancel; passwords aren't saved and encrypted PDFs stay read-only until Document properties > Security > "Unlock with owner password..." accepts the owner password (source build only; that action is not installed-app verified). Open, retry and cancel were verified in the signed installed app on controlled fixtures.
 - Document properties (source build): Ctrl+D shows metadata, sizes, permissions and signature count; signatures aren't validated.
 
@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Panel notes, the recovery-point notice and the guides now say that bookmark and page-label edits are kept for crash recovery, and that typed text is stored plain (SM3; source build).
 - Bookmark and page-label edits are kept for crash recovery like page edits; panel texts and guides still say otherwise until the next slice (SM3; source build).
 - Tests now hold the exact bytes of crash-recovery versions 4 and 5, taken from the code before version 7 (SM3; tests only).
 - The crash-recovery file has a format for edited bookmarks and page labels (version 7); the app does not write or read it yet (SM3; source build).

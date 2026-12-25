@@ -140,7 +140,7 @@ export default function BookmarksPanel({ document, page = 0, go, close, onDocume
     <div className={s.heading}><h2>Bookmarks</h2><button aria-label="Close bookmarks" onClick={close}>×</button></div>
     {error && <p role="alert">{error}</p>}
     {edit ? <>
-      <p role="note">Bookmark changes stay in this open document until you save a copy. They are not part of recovery points, and the original file is never changed.</p>
+      <p role="note">Bookmark changes stay in this open document until you save a copy. The original file is never changed.</p>
       <div className={e.toolbar} role="toolbar" aria-label="Bookmark editing">
         {toolbarButton('Add bookmark at current page', 'Add', false, () => setForm({ kind: 'add', title: `Page ${page + 1}` }))}
         {toolbarButton('Rename bookmark', 'Rename', !current, () => current && setForm({ kind: 'rename', title: current.title }))}

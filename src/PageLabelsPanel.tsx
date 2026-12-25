@@ -92,7 +92,7 @@ export default function PageLabelsPanel({ document, page = 0, close, onDocument,
     {error && <p role="alert">{error}</p>}
     {!edit && !error && <p role="status">Loading page labels…</p>}
     {editable && <>
-      <p className={e.note} role="note">Label changes stay in this open document until you save a copy. They are not part of recovery points, and the original file is never changed. Navigation still uses the physical page numbers.</p>
+      <p className={e.note} role="note">Label changes stay in this open document until you save a copy. The original file is never changed. Navigation still uses the physical page numbers.</p>
       {!ranges.length && <p>This document has no page labels. Pages are labelled 1, 2, 3 and so on.</p>}
       <ul ref={rangeList} className={e.ranges} aria-label="Page label ranges">{ranges.map(range => <li key={range.start_page}>
         <p>{describeRange(range)}</p>
