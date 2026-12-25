@@ -114,3 +114,15 @@ it('previews an arrow head at the size the writer draws', () => {
   expect([tip[0] - x1, y1 - tip[1]]).toEqual([expect.closeTo(3 * Math.cos(Math.PI / 6)), expect.closeTo(1.5)]);
   act(() => ui.unmount());
 });
+
+// Trial of 2026-12-25: a saved line is listed with its ends, so a press on its middle picks it, not only its box.
+it('takes presses along a listed line, and calls an arrow an arrow', () => {
+  const rect = { x: .2, y: .2, width: .4, height: .4 };
+  const other = { key: 'other:7.0', page: 0, kind: 'line' as const, object: { number: 7, generation: 0 }, rect, line: [[.2, .6], [.6, .2]] as [[number, number], [number, number]], arrow: true, move: offer, style: offer, unseen: false };
+  const ui = render(view({ active: false, selectable: true, others: [other] }));
+  expect(ui.root.findAllByProps({ 'data-hit': '' }).map(node => node.type)).toEqual(['line']);
+  const hit = ui.root.findByType('line').props;
+  expect([hit.x1, hit.y1, hit.x2, hit.y2].map(value => Math.round(parseFloat(value)))).toEqual([0, 100, 100, 0]);
+  expect(ui.root.findByType('button').props['aria-label']).toMatch(/^Edit arrow on page 1\./);
+  act(() => ui.unmount());
+});

@@ -125,6 +125,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Fixed: a saved arrow can be picked by clicking it and made thicker; lines with a head are called arrows (SM3; source build).
 - The unreachable page-marks groundwork uses the shared object-number rule, and refuses a mark that could not be saved when it is placed (SM3; source build).
 - The unreachable page-marks groundwork limits memory and repeated reading, and drops colours hidden under transparent pixels (SM3; source build).
 - Groundwork for typing text, ticks and a signature onto a page: model and writer only, not reachable in the app yet (SM3; source build).

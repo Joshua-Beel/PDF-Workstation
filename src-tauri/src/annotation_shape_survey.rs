@@ -18,7 +18,7 @@
 //! run, reasons from `INK_REASONS`, and a separate budget of `MAX_SURVEY_INK_POINTS`. No appearance stream is read.
 use crate::annotation_patch::{drawing_lock_refusal, ink_style_refusal, read_foreign_ink};
 use crate::annotation_shape_patch::{annotation_flags, read_foreign_shape, shape_lock_refusal, style_refusal};
-use crate::annotation_shapes::ShapeKind;
+use crate::annotation_shapes::{LineEnding, ShapeKind};
 use crate::annotations::{MAX_ENTRIES_PER_PAGE, MAX_ENTRIES_TOTAL};
 use crate::editor::CropBox;
 use lopdf::{Document, Object, ObjectId};
@@ -190,9 +190,9 @@ impl Access {
 /// What the survey found for one listed shape. `rect` is the typed, normalised `/Rect` in source space, present when
 /// the strict read passed.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ShapeAccess { pub object: Option<AnnotationRef>, pub rect: Option<CropBox>, pub moving: Access, pub styling: Access, pub unseen: bool }
+pub struct ShapeAccess { pub object: Option<AnnotationRef>, pub rect: Option<CropBox>, pub moving: Access, pub styling: Access, pub unseen: bool, pub line: Option<[(f32, f32); 2]>, pub arrow: bool }
 impl ShapeAccess {
-    fn refused(object: Option<AnnotationRef>, reason: ShapeReason) -> Self { Self { object, rect: None, moving: Access::refused(reason), styling: Access::refused(reason), unseen: false } }
+    fn refused(object: Option<AnnotationRef>, reason: ShapeReason) -> Self { Self { object, rect: None, moving: Access::refused(reason), styling: Access::refused(reason), unseen: false, line: None, arrow: false } }
     /// Refuses both kinds of edit with `reason` (a document-level refusal the survey itself does not see).
     pub fn refuse_all(&mut self, reason: ShapeReason) { self.moving = Access::refused(reason); self.styling = Access::refused(reason); }
 }
@@ -200,7 +200,11 @@ impl ShapeAccess {
 /// What the annotation list sends for a shape: its object, its rectangle as fractions of the displayed page (`None`
 /// where it is not visible, or when nothing is offered), and the two offers.
 #[derive(Clone, Debug, Serialize)]
-pub struct ShapeView { pub object: Option<AnnotationRef>, pub rect: Option<crate::annotation_model::DisplayRect>, #[serde(rename = "move")] pub moving: Access, #[serde(rename = "style")] pub styling: Access, #[serde(skip_serializing_if = "std::ops::Not::not")] pub unseen: bool }
+pub struct ShapeView { pub object: Option<AnnotationRef>, pub rect: Option<crate::annotation_model::DisplayRect>, #[serde(rename = "move")] pub moving: Access, #[serde(rename = "style")] pub styling: Access, #[serde(skip_serializing_if = "std::ops::Not::not")] pub unseen: bool,
+    /// A line's two ends as fractions of the displayed page, set with `rect`, so that it is picked along itself.
+    #[serde(skip_serializing_if = "Option::is_none")] pub line: Option<[[f64; 2]; 2]>,
+    /// A line with a head at either end.
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub arrow: bool }
 
 /// The list form of `access`, without its displayed rectangle, and the source `/Rect` to display when something is
 /// offered. `refused` is a document-level refusal the survey does not see (commenting refused), which refuses both
@@ -209,7 +213,7 @@ fn view_without_rect(access: &ShapeAccess, refused: Option<ShapeReason>) -> (Sha
     let mut access = access.clone();
     if let Some(reason) = refused { access.refuse_all(reason); }
     let offered = access.moving.allowed || access.styling.allowed;
-    (ShapeView { object: access.object, rect: None, moving: access.moving, styling: access.styling, unseen: access.unseen }, access.rect.filter(|_| offered))
+    (ShapeView { object: access.object, rect: None, moving: access.moving, styling: access.styling, unseen: access.unseen, line: None, arrow: access.arrow }, access.rect.filter(|_| offered))
 }
 
 /// The list form of one page's entries (`None` where an entry is not a shape). `display` maps every offered shape's
@@ -347,7 +351,7 @@ pub fn ink_access(document: &Document, entry: &Object, counts: &ReferenceCounts,
     let ink = match read_foreign_ink(document, annotation) { Ok(ink) => ink, Err(message) => return ShapeAccess::refused(object, reason_for(&message)) };
     let moving = match drawing_lock_refusal(document, annotation, false) { Some(message) => Access::refused(reason_for(message)), None if annotation.has(b"Path") => Access::refused(reason_for(INK_PATH_MOVE)), None => Access::ALLOWED };
     let styling = match drawing_lock_refusal(document, annotation, true).map_or_else(|| ink_style_refusal(document, annotation, &ink).map(|_| ()), Err) { Ok(()) => Access::ALLOWED, Err(message) => Access::refused(reason_for(message)) };
-    ShapeAccess { object, rect: Some(ink.rect), moving, styling, unseen: unseen(document, annotation) }
+    ShapeAccess { object, rect: Some(ink.rect), moving, styling, unseen: unseen(document, annotation), line: None, arrow: false }
 }
 
 /// What may be offered for the listed shape behind `entry` (an `/Annots` entry). `app_owned` are the app's own
@@ -364,7 +368,9 @@ pub fn shape_access(document: &Document, entry: &Object, counts: &ReferenceCount
         Some(message) => Access::refused(reason_for(message)),
         None => match style_refusal(document, annotation, &foreign) { Ok(None) => Access::ALLOWED, Ok(Some(message)) | Err(message) => Access::refused(reason_for(&message)) },
     };
-    ShapeAccess { object, rect: Some(foreign.shape.rect), moving, styling, unseen: unseen(document, annotation) }
+    let line = match (foreign.shape.kind, foreign.shape.points.as_slice()) { (ShapeKind::Line, &[from, to]) => Some([from, to]), _ => None };
+    let arrow = line.is_some() && foreign.shape.endings != [LineEnding::None; 2];
+    ShapeAccess { object, rect: Some(foreign.shape.rect), moving, styling, unseen: unseen(document, annotation), line, arrow }
 }
 
 /// Hidden (2) or NoView (32): the page does not show it, so it gets no on-page target (SM7 N1 on 7e71faa).
