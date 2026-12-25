@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 function runPowerShell(source: string) {
   return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')], {
     encoding: 'utf8',
-    timeout: 30_000,
+    timeout: SPAWN_HANG_MS,
   });
 }
 
@@ -139,5 +140,5 @@ describe('opt-in OCR installer packaging', () => {
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 35_000);
+  });
 });

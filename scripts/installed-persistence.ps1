@@ -239,7 +239,7 @@ const i=document.querySelector('img[alt="Page 1"]');return !!i&&i.complete&&i.na
 function Invoke-PersistenceUiFlow {
     param([string]$SessionId,[datetime]$Deadline,[ValidateSet('write','verify-and-clear','verify-cleared')][string]$Mode)
     if ($Mode -ceq 'verify-and-clear') {
-        $recent = Wait-PersistenceUi -SessionId $SessionId -Deadline $Deadline -Stage 'recent-restart-observe' -Script (Get-PersistenceRecentStateScript) -Predicate { param($v) [int]$v.rows -eq 1 -and [int]$v.pages -eq $script:PersistencePins.SamplePages -and [bool]$v.starred -and [bool]$v.clearEnabled }
+        $recent = Wait-PersistenceUi -SessionId $SessionId -Deadline $Deadline -Stage 'recent-restart-observe' -Script (Get-PersistenceRecentStateScript) -Predicate { param($v) [int]$v.rows -eq 1 -and [int]$v.pages -eq $script:PersistencePins.SamplePages -and [bool]$v.starred -and -not [bool]$v.clearEnabled }
     } else {
         $homeOracle = Wait-PersistenceUi -SessionId $SessionId -Deadline $Deadline -Stage 'home-ready' -Script (Get-PersistenceHomeScript) -Predicate { param($v) [bool]$v.ready -and [string]$v.title -ceq 'PDF Workstation' -and [int]$v.sample -eq 1 }
     }
@@ -260,7 +260,7 @@ function Invoke-PersistenceUiFlow {
         $null = Wait-PersistenceUi -SessionId $SessionId -Deadline $Deadline -Stage 'recent-write-ready' -Script (Get-PersistenceRecentStateScript) -Predicate { param($v) [int]$v.rows -eq 1 -and [int]$v.pages -eq $script:PersistencePins.SamplePages -and -not [bool]$v.starred -and [bool]$v.clearEnabled }
         $starred = Invoke-PersistenceUiScript -SessionId $SessionId -Deadline $Deadline -Stage 'star-write' -Script "const b=[...document.querySelectorAll('button')].filter(x=>x.getAttribute('aria-label')==='Star welcome.pdf');if(b.length===1)b[0].click();return b.length===1;"
         if ($starred -isnot [bool] -or -not $starred) { throw 'The exact sample star UI control was unavailable.' }
-        $recent = Wait-PersistenceUi -SessionId $SessionId -Deadline $Deadline -Stage 'star-write-observe' -Script (Get-PersistenceRecentStateScript) -Predicate { param($v) [int]$v.rows -eq 1 -and [int]$v.pages -eq $script:PersistencePins.SamplePages -and [bool]$v.starred -and [bool]$v.clearEnabled }
+        $recent = Wait-PersistenceUi -SessionId $SessionId -Deadline $Deadline -Stage 'star-write-observe' -Script (Get-PersistenceRecentStateScript) -Predicate { param($v) [int]$v.rows -eq 1 -and [int]$v.pages -eq $script:PersistencePins.SamplePages -and [bool]$v.starred -and -not [bool]$v.clearEnabled }
         return [pscustomobject]@{ preferences = $documentState; recentPresent = $true; starred = $true; clearPersisted = $false }
     }
 
@@ -276,8 +276,15 @@ function Invoke-PersistenceUiFlow {
         if ($homeClick -isnot [bool] -or -not $homeClick) { throw 'The exact Home UI control was unavailable before clearing history.' }
         $recentSection = Invoke-PersistenceUiScript -SessionId $SessionId -Deadline $Deadline -Stage 'recent-section' -Script "const b=[...document.querySelectorAll('button')].filter(x=>x.textContent.trim()==='Recent');if(b.length===1)b[0].click();return b.length===1;"
         if ($recentSection -isnot [bool] -or -not $recentSection) { throw 'The exact Recent UI control was unavailable.' }
-        $cleared = Invoke-PersistenceUiScript -SessionId $SessionId -Deadline $Deadline -Stage 'clear-history' -Script "const b=[...document.querySelectorAll('button')].filter(x=>x.textContent.trim()==='Clear file history'&&!x.disabled);if(b.length===1)b[0].click();return b.length===1;"
-        if ($cleared -isnot [bool] -or -not $cleared) { throw 'The exact Clear file history UI control was unavailable.' }
+        # Clear file history keeps starred files, so the sample is unstarred before it can be cleared.
+        $unstarred = Invoke-PersistenceUiScript -SessionId $SessionId -Deadline $Deadline -Stage 'unstar-write' -Script "const b=[...document.querySelectorAll('button')].filter(x=>x.getAttribute('aria-label')==='Unstar welcome.pdf');if(b.length===1)b[0].click();return b.length===1;"
+        if ($unstarred -isnot [bool] -or -not $unstarred) { throw 'The exact sample unstar UI control was unavailable.' }
+        foreach ($answer in @('Cancel','Clear history')) {
+            $null = Wait-PersistenceUi -SessionId $SessionId -Deadline $Deadline -Stage 'clear-history-ready' -Script (Get-PersistenceRecentStateScript) -Predicate { param($v) [int]$v.rows -eq 1 -and -not [bool]$v.starred -and [bool]$v.clearEnabled }
+            $cleared = Invoke-PersistenceUiScript -SessionId $SessionId -Deadline $Deadline -Stage 'clear-history' -Script "const b=[...document.querySelectorAll('button')].filter(x=>x.textContent.trim()==='Clear file history'&&!x.disabled);if(b.length===1)b[0].click();return b.length===1;"
+            if ($cleared -isnot [bool] -or -not $cleared) { throw 'The exact Clear file history UI control was unavailable.' }
+            $null = Wait-PersistenceUi -SessionId $SessionId -Deadline $Deadline -Stage 'clear-history-answer' -Script "const d=document.querySelectorAll('dialog[open]'),b=d.length===1&&d[0].querySelector('h2')?.textContent.trim()==='Clear file history?'?[...d[0].querySelectorAll('button')].filter(x=>x.textContent.trim()==='$answer'):[];if(b.length===1)b[0].click();return b.length===1;" -Predicate { param($v) $v -is [bool] -and $v }
+        }
         $null = Wait-PersistenceUi -SessionId $SessionId -Deadline $Deadline -Stage 'clear-history-observe' -Script (Get-PersistenceRecentStateScript) -Predicate { param($v) [int]$v.rows -eq 0 -and [int]$v.pages -eq 0 -and -not [bool]$v.starred -and -not [bool]$v.clearEnabled }
         return [pscustomobject]@{ preferences = $documentState; recentPresent = $true; starred = $true; clearPersisted = $false }
     }

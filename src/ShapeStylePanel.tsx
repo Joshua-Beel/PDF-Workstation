@@ -102,6 +102,7 @@ export default function ShapeStylePanel({ shapes, pageSize }: { shapes: ShapeToo
     <h2 id="shape-title">{shapeName(shape.kind, mine ? hasHead(mine.endings) : !!other?.arrow)} on page {shape.page + 1}</h2>
     {!shape.rect && <p>This shape is outside the visible page area.</p>}
     {reasons.map(reason => <p key={reason}>{reason}</p>)}
+    {other?.held && <p>{other.held.text}</p>}
     {mine && partlyOffPage(mine) && <p>Part of this shape is outside the visible page. Its style can be changed; a move works only if it brings the whole shape onto the page.</p>}
     {canStyle && <fieldset><legend>Style</legend>
       {other && <p>{REDRAW_NOTICE}</p>}

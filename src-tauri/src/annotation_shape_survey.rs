@@ -60,6 +60,10 @@ pub const UNREADABLE: ShapeReason = reason("unreadable", "The app cannot read th
 pub const DOCUMENT: ShapeReason = reason("document", "Shapes in this PDF cannot be edited, because the app cannot comment on it.");
 pub const NOT_A_DRAWING: ShapeReason = reason("not_a_drawing", "This annotation is not a drawing (Ink).");
 
+/// SM7 delete-after-reopen R4; the wording is Joshua's to change.
+pub const HELD: ShapeReason = reason("held", "Another comment or part of this PDF refers to this shape, so it cannot be deleted here.");
+pub const TEXT_BOX_HELD: ShapeReason = reason("text_box_held", "Another comment or part of this PDF refers to this text box, so it cannot be deleted here.");
+
 pub const TEXT_BOX_INLINE: ShapeReason = reason("text_box_inline", "This text box is written inside the page's annotation list, so the app cannot address it.");
 pub const TEXT_BOX_LISTED_MORE_THAN_ONCE: ShapeReason = reason("text_box_listed_more_than_once", "This text box is listed more than once in the document, so the app cannot edit it.");
 pub const TEXT_BOX_NOT_COUNTED: ShapeReason = reason("text_box_not_counted", "This document has too many annotations for the app to check this text box.");
@@ -72,7 +76,7 @@ pub const TEXT_BOX_DOCUMENT: ShapeReason = reason("text_box_document", "Text box
 
 /// The survey's own reasons, for the closed-set test.
 #[cfg(test)]
-pub const SURVEY_REASONS: &[ShapeReason] = &[INLINE, LISTED_MORE_THAN_ONCE, NOT_COUNTED, BUDGET, MISSING, NOT_A_SHAPE, APP_OWNED, NOT_ON_PAGE, UNREADABLE, DOCUMENT, NOT_A_DRAWING, TEXT_BOX_INLINE, TEXT_BOX_LISTED_MORE_THAN_ONCE, TEXT_BOX_NOT_COUNTED, TEXT_BOX_BUDGET, TEXT_BOX_MISSING, NOT_A_TEXT_BOX, TEXT_BOX_NOT_ON_PAGE, TEXT_BOX_UNREADABLE, TEXT_BOX_DOCUMENT];
+pub const SURVEY_REASONS: &[ShapeReason] = &[INLINE, LISTED_MORE_THAN_ONCE, NOT_COUNTED, BUDGET, MISSING, NOT_A_SHAPE, APP_OWNED, NOT_ON_PAGE, UNREADABLE, DOCUMENT, NOT_A_DRAWING, HELD, TEXT_BOX_HELD, TEXT_BOX_INLINE, TEXT_BOX_LISTED_MORE_THAN_ONCE, TEXT_BOX_NOT_COUNTED, TEXT_BOX_BUDGET, TEXT_BOX_MISSING, NOT_A_TEXT_BOX, TEXT_BOX_NOT_ON_PAGE, TEXT_BOX_UNREADABLE, TEXT_BOX_DOCUMENT];
 
 /// Every message `read_foreign_shape`, `style_refusal` and the move check can give, with a code. The formatted ones
 /// are listed once per key of the constant lists they take their key from. A test reads `annotation_shape_patch.rs`
@@ -272,11 +276,12 @@ impl Access {
 }
 
 /// What the survey found for one listed shape. `rect` is the typed, normalised `/Rect` in source space, present when
-/// the strict read passed.
+/// the strict read passed. `held`: the shape is in the app's own form, but something else in the file refers to it, so
+/// the app does not delete it (SM7 delete-after-reopen R4). The session sets it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ShapeAccess { pub object: Option<AnnotationRef>, pub rect: Option<CropBox>, pub moving: Access, pub styling: Access, pub unseen: bool, pub line: Option<[(f32, f32); 2]>, pub arrow: bool }
+pub struct ShapeAccess { pub object: Option<AnnotationRef>, pub rect: Option<CropBox>, pub moving: Access, pub styling: Access, pub unseen: bool, pub line: Option<[(f32, f32); 2]>, pub arrow: bool, pub held: bool }
 impl ShapeAccess {
-    fn refused(object: Option<AnnotationRef>, reason: ShapeReason) -> Self { Self { object, rect: None, moving: Access::refused(reason), styling: Access::refused(reason), unseen: false, line: None, arrow: false } }
+    fn refused(object: Option<AnnotationRef>, reason: ShapeReason) -> Self { Self { object, rect: None, moving: Access::refused(reason), styling: Access::refused(reason), unseen: false, line: None, arrow: false, held: false } }
     /// Refuses both kinds of edit with `reason` (a document-level refusal the survey itself does not see).
     pub fn refuse_all(&mut self, reason: ShapeReason) { self.moving = Access::refused(reason); self.styling = Access::refused(reason); }
 }
@@ -288,7 +293,9 @@ pub struct ShapeView { pub object: Option<AnnotationRef>, pub rect: Option<crate
     /// A line's two ends as fractions of the displayed page, set with `rect`, so that it is picked along itself.
     #[serde(skip_serializing_if = "Option::is_none")] pub line: Option<[[f64; 2]; 2]>,
     /// A line with a head at either end.
-    #[serde(skip_serializing_if = "std::ops::Not::not")] pub arrow: bool }
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub arrow: bool,
+    /// Why a shape in the app's own form cannot be deleted.
+    #[serde(skip_serializing_if = "Option::is_none")] pub held: Option<ShapeReason> }
 
 /// The list form of `access`, without its displayed rectangle, and the source `/Rect` to display when something is
 /// offered. `refused` is a document-level refusal the survey does not see (commenting refused), which refuses both
@@ -297,7 +304,7 @@ fn view_without_rect(access: &ShapeAccess, refused: Option<ShapeReason>) -> (Sha
     let mut access = access.clone();
     if let Some(reason) = refused { access.refuse_all(reason); }
     let offered = access.moving.allowed || access.styling.allowed;
-    (ShapeView { object: access.object, rect: None, moving: access.moving, styling: access.styling, unseen: access.unseen, line: None, arrow: access.arrow }, access.rect.filter(|_| offered))
+    (ShapeView { object: access.object, rect: None, moving: access.moving, styling: access.styling, unseen: access.unseen, line: None, arrow: access.arrow, held: (access.held && refused.is_none()).then_some(HELD) }, access.rect.filter(|_| offered))
 }
 
 /// The list form of one page's entries (`None` where an entry is not a shape). `display` maps every offered shape's
@@ -448,7 +455,7 @@ pub fn ink_access(document: &Document, entry: &Object, counts: &ReferenceCounts,
     let ink = match read_foreign_ink(document, annotation) { Ok(ink) => ink, Err(message) => return ShapeAccess::refused(object, reason_for(&message)) };
     let moving = match drawing_lock_refusal(document, annotation, false) { Some(message) => Access::refused(reason_for(message)), None if annotation.has(b"Path") => Access::refused(reason_for(INK_PATH_MOVE)), None => Access::ALLOWED };
     let styling = match drawing_lock_refusal(document, annotation, true).map_or_else(|| ink_style_refusal(document, annotation, &ink).map(|_| ()), Err) { Ok(()) => Access::ALLOWED, Err(message) => Access::refused(reason_for(message)) };
-    ShapeAccess { object, rect: Some(ink.rect), moving, styling, unseen: unseen(document, annotation), line: None, arrow: false }
+    ShapeAccess { object, rect: Some(ink.rect), moving, styling, unseen: unseen(document, annotation), line: None, arrow: false, held: false }
 }
 
 /// What may be offered for another app's text box: `base` holds its object, `/Rect` and move, with `styling` the
@@ -461,17 +468,18 @@ impl TextBoxAccess {
 
 /// What the annotation list sends for another app's text box: its object, its displayed rectangle (`None` where it is
 /// not visible, or when nothing is offered), and whether it can be moved, have its text and fill changed, and have its
-/// text colour changed.
+/// text colour changed. `held` says why one in the app's own form cannot be deleted, as for a shape.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TextBoxView { pub object: Option<AnnotationRef>, pub rect: Option<crate::annotation_model::DisplayRect>, #[serde(rename = "move")] pub moving: Access, #[serde(rename = "edit")] pub editing: Access, pub text_colour: Access, #[serde(skip_serializing_if = "std::ops::Not::not")] pub unseen: bool }
+pub struct TextBoxView { pub object: Option<AnnotationRef>, pub rect: Option<crate::annotation_model::DisplayRect>, #[serde(rename = "move")] pub moving: Access, #[serde(rename = "edit")] pub editing: Access, pub text_colour: Access, #[serde(skip_serializing_if = "std::ops::Not::not")] pub unseen: bool,
+    #[serde(skip_serializing_if = "Option::is_none")] pub held: Option<ShapeReason> }
 
 /// The list form of one page's text boxes, as `page_shape_views` for shapes.
 pub fn page_text_box_views<'a>(accesses: impl IntoIterator<Item = Option<&'a TextBoxAccess>>, refused: Option<ShapeReason>, display: impl FnOnce(&[CropBox]) -> Result<Vec<Option<crate::annotation_model::DisplayRect>>, String>) -> Vec<Option<TextBoxView>> {
     let accesses = accesses.into_iter().collect::<Vec<_>>();
     let views = page_shape_views(accesses.iter().map(|access| access.map(|access| &access.base)), refused, display);
     views.into_iter().zip(accesses).map(|(view, access)| view.zip(access).map(|(view, access)| TextBoxView {
-        object: view.object, rect: view.rect, moving: view.moving, editing: view.styling, text_colour: refused.map_or(access.text_colour, Access::refused), unseen: view.unseen,
+        object: view.object, rect: view.rect, moving: view.moving, editing: view.styling, text_colour: refused.map_or(access.text_colour, Access::refused), unseen: view.unseen, held: view.held.map(|_| TEXT_BOX_HELD),
     })).collect()
 }
 
@@ -489,7 +497,7 @@ pub fn text_box_access(document: &Document, entry: &Object, counts: &ReferenceCo
     let moving = access(freetext_lock_refusal(document, annotation, false));
     let styling = access(freetext_lock_refusal(document, annotation, true).or(foreign.edit.as_ref().err().map(String::as_str)));
     let text_colour = if styling.allowed && foreign.rich_text { access(Some(RICH_TEXT_COLOUR)) } else { styling };
-    TextBoxAccess { base: ShapeAccess { object, rect: Some(foreign.rect), moving, styling, unseen: unseen(document, annotation), line: None, arrow: false }, text_colour }
+    TextBoxAccess { base: ShapeAccess { object, rect: Some(foreign.rect), moving, styling, unseen: unseen(document, annotation), line: None, arrow: false, held: false }, text_colour }
 }
 
 /// What may be offered for the listed shape behind `entry` (an `/Annots` entry). `app_owned` are the app's own
@@ -508,7 +516,7 @@ pub fn shape_access(document: &Document, entry: &Object, counts: &ReferenceCount
     };
     let line = match (foreign.shape.kind, foreign.shape.points.as_slice()) { (ShapeKind::Line, &[from, to]) => Some([from, to]), _ => None };
     let arrow = line.is_some() && foreign.shape.endings != [LineEnding::None; 2];
-    ShapeAccess { object, rect: Some(foreign.shape.rect), moving, styling, unseen: unseen(document, annotation), line, arrow }
+    ShapeAccess { object, rect: Some(foreign.shape.rect), moving, styling, unseen: unseen(document, annotation), line, arrow, held: false }
 }
 
 /// Hidden (2) or NoView (32): the page does not show it, so it gets no on-page target (SM7 N1 on 7e71faa).
@@ -630,7 +638,7 @@ mod tests {
             if message && piece.ends_with('.') { messages.push(piece.to_owned()); }
         }
         assert!(messages.len() >= 30, "{messages:?}");
-        let patch_time = ["A shape patch changed a key outside its allow-list. Nothing was changed.", "A shape patch changed the border style beyond its width. Nothing was changed.", "The shape is not an annotation dictionary.", "The move distance is invalid.", "The moved shape would leave the allowed coordinate range.", "The annotation has an invalid date.", "Only lines and polylines have line endings."];
+        let patch_time = [crate::annotation_shape_patch::OTHER_NOT_FIT, "A shape patch changed a key outside its allow-list. Nothing was changed.", "A shape patch changed the border style beyond its width. Nothing was changed.", "The shape is not an annotation dictionary.", "The move distance is invalid.", "The moved shape would leave the allowed coordinate range.", "The annotation has an invalid date.", "Only lines and polylines have line endings."];
         for message in messages {
             if patch_time.contains(&message.as_str()) { continue; }
             if message.contains("{}") {

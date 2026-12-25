@@ -2,13 +2,14 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { REV_NEW, REV_PREFS_OLD, guarded, importFunctions, preamble, runBlocks, runPwsh, signedInputsSnippet } from './signed-check-test-support';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const workflow = readFileSync('.github/workflows/persistence-verification.yml', 'utf8');
 const verifier = readFileSync('scripts/verify-signed-persistence.ps1', 'utf8');
 
 function runPowerShell(script: string) {
   return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    cwd: process.cwd(), encoding: 'utf8', timeout: 20_000,
+    cwd: process.cwd(), encoding: 'utf8', timeout: SPAWN_HANG_MS,
   });
 }
 
@@ -65,7 +66,7 @@ describe('signed installed persistence workflow', () => {
     const drifted = run(REV_PREFS_OLD);
     expect(drifted.status).toBe(1);
     expect(drifted.stderr).toContain('Workflow persistence storage source does not match the signed application: src/preferences.ts');
-  }, 60_000);
+  });
 
   it('keeps download credentials out of the installer and persistence verifier step', () => {
     const verifierStep = workflow.slice(workflow.indexOf('- name: Verify signed installed persistence across restarts'), workflow.indexOf('- name: Upload only sanitized persistence verification'));

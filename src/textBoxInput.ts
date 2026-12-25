@@ -1,4 +1,4 @@
-import type { AnnotationRef, AppTextBox, CommentRect, ShapeOffer, ShapePoint, TextBoxInput, ViewOnlyAnnotation } from './bridge';
+import type { AnnotationRef, AppTextBox, CommentRect, ShapeOffer, ShapePoint, ShapeReason, TextBoxInput, ViewOnlyAnnotation } from './bridge';
 import { snappedBox } from './shapeInput';
 
 export type TextBoxStyle = { size: number; textColour: number[] };
@@ -40,14 +40,14 @@ export function textBoxUpdate(box: AppTextBox, change: { dx?: number; dy?: numbe
 }
 
 /** Another app's text box as the annotation list offers it. */
-export type OtherTextBox = { key: string; page: number; object: AnnotationRef; rect: CommentRect | null; move: ShapeOffer; edit: ShapeOffer; textColour: ShapeOffer; unseen: boolean };
+export type OtherTextBox = { key: string; page: number; object: AnnotationRef; rect: CommentRect | null; move: ShapeOffer; edit: ShapeOffer; textColour: ShapeOffer; unseen: boolean; held?: ShapeReason };
 
 export const textBoxKey = (id: string) => `text:${id}`;
 
 export function otherTextBoxOf(item: ViewOnlyAnnotation): OtherTextBox | null {
   const box = item.textBox;
   if (!box?.object) return null;
-  return { key: `other-text:${box.object.number}.${box.object.generation}`, page: item.page, object: box.object, rect: box.rect, move: box.move, edit: box.edit, textColour: box.textColour, unseen: !!box.unseen };
+  return { key: `other-text:${box.object.number}.${box.object.generation}`, page: item.page, object: box.object, rect: box.rect, move: box.move, edit: box.edit, textColour: box.textColour, unseen: !!box.unseen, held: box.held };
 }
 
 export const canChange = (box: OtherTextBox) => box.move.allowed || box.edit.allowed || box.textColour.allowed;

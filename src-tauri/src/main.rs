@@ -5,6 +5,7 @@ mod pdf_engine;
 mod test_cpu;
 mod pdf_helper;
 mod open_path;
+mod no_autofill;
 mod open_limits;
 mod pdf_load;
 mod object_numbers;
@@ -53,6 +54,7 @@ mod annotation_shape_patch;
 mod annotation_shape_survey;
 mod annotation_shape_plan;
 mod annotation_freetext;
+mod annotation_freetext_owned;
 mod annotation_freetext_patch;
 mod annotation_freetext_plan;
 mod annotation_font_metrics;
@@ -538,7 +540,7 @@ fn main() {
     let test_dirs = data_dirs::test_override().unwrap_or_else(|error| { eprintln!("{error}"); std::process::exit(2) });
     #[cfg(debug_assertions)]
     if test_dirs.is_some() { data_dirs::defer_configured_windows(&mut context); }
-    tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).manage(update_commands::PendingUpdate::default()).setup(move |app| {
+    tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(no_autofill::plugin()).manage(update_commands::PendingUpdate::default()).setup(move |app| {
         #[cfg(debug_assertions)]
         if let Some(dirs) = &test_dirs { data_dirs::create_windows(app, dirs)?; }
         let library = app.path().resource_dir()?.join("resources/pdfium/bin/pdfium.dll");
@@ -584,6 +586,6 @@ fn main() {
         app.manage(text_edit_commands::TextReplacementSelections::default());
         app.manage(recovery_commands::RecoveryCommands::default());
         Ok(())
-    }).invoke_handler(tauri::generate_handler![recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment, compare::compare_documents, compare::comparison_progress, compare::cancel_comparison])
+    }).invoke_handler(tauri::generate_handler![no_autofill::autofill_off_failed, recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment, compare::compare_documents, compare::comparison_progress, compare::cancel_comparison])
       .run(context).expect("Desktop application failed");
 }

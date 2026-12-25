@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const workflow = readFileSync('.github/workflows/default-rehearsal-verification.yml', 'utf8').replace(/\r\n?/g, '\n');
 const expanded = readFileSync('scripts/verify-default-expanded-page-tools.ps1', 'utf8').replace(/\r\n?/g, '\n');
@@ -11,7 +12,7 @@ const recovery = readFileSync('scripts/verify-default-recovery.ps1', 'utf8').rep
 const extraction = readFileSync('scripts/verify-default-artifact.ps1', 'utf8').replace(/\r\n?/g, '\n');
 const cwd = process.cwd().replaceAll("'", "''");
 
-function runPowerShell(source: string, timeout = 60_000) {
+function runPowerShell(source: string, timeout = SPAWN_HANG_MS) {
   const root = `${testRunRoot()}/default-rehearsal-test-${randomUUID()}`; mkdirSync(root, { recursive: true });
   const path = `${root}/run.ps1`; writeFileSync(path, source, 'utf8');
   try { return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout }); }
@@ -102,14 +103,14 @@ describe('pre-tag default rehearsal workflow', () => {
   it('stops each real verifier before any download, install or launch when a rehearsal carries draft inputs', () => {
     const common = "-ProjectRoot x -TargetSourceRoot x -DraftProofRoot x -WorkRoot x -OutputRoot x -WebDriverRoot x -WorkflowSourceRevision x -TargetVersion 0.3.1 -TargetSourceRevision x -InstallerName x -InstallerBytes 1 -InstallerSha256 x -ExpectedPublisher x -ProofSource artifact -ArtifactRoot x -ArtifactRunId 1 -ArtifactId 1 -ArtifactName x -ArtifactBytes 1 -ArtifactDigest x";
     for (const script of ['verify-default-expanded-page-tools.ps1', 'verify-default-comments-forms.ps1', 'verify-default-recovery.ps1']) {
-      const mixed = runPowerShell(`$ErrorActionPreference='Stop';Set-Location -LiteralPath '${cwd}';$env:RUNNER_TEMP=$null;./scripts/${script} ${common} -TargetTag v0.3.1`, 120_000);
+      const mixed = runPowerShell(`$ErrorActionPreference='Stop';Set-Location -LiteralPath '${cwd}';$env:RUNNER_TEMP=$null;./scripts/${script} ${common} -TargetTag v0.3.1`);
       expect(mixed.status, script).not.toBe(0);
       expect((mixed.stderr + mixed.stdout).replace(/\s+/g, ' '), script).toContain('Parameter TargetTag is required for draft verification and forbidden for the pre-tag artifact rehearsal.');
-      const draftWithArtifact = runPowerShell(`$ErrorActionPreference='Stop';Set-Location -LiteralPath '${cwd}';./scripts/${script} ${common.replace('-ProofSource artifact', '-ProofSource draft')}`, 120_000);
+      const draftWithArtifact = runPowerShell(`$ErrorActionPreference='Stop';Set-Location -LiteralPath '${cwd}';./scripts/${script} ${common.replace('-ProofSource artifact', '-ProofSource draft')}`);
       expect(draftWithArtifact.status, script).not.toBe(0);
       expect((draftWithArtifact.stderr + draftWithArtifact.stdout).replace(/\s+/g, ' '), script).toMatch(/Parameter \w+ is required for draft verification and forbidden for the pre-tag artifact rehearsal\./);
     }
-  }, 400_000);
+  });
 
   it('accepts only an artifact extraction receipt bound to the pinned artifact, installer and candidate', () => {
     const check = String.raw`
@@ -209,5 +210,5 @@ describe('pre-tag default rehearsal workflow', () => {
     }
     const noToken = runPowerShell(`$ErrorActionPreference='Stop';Set-Location -LiteralPath '${cwd}';$env:GITHUB_TOKEN=$null;./scripts/assert-signed-artifact-metadata.ps1 -TargetSourceRevision ('2'*40) -ArtifactRunId 31 -ArtifactId 32 -ArtifactName x -ArtifactBytes 33 -ArtifactDigest x`);
     expect(noToken.status).not.toBe(0); expect(noToken.stderr + noToken.stdout).toContain('GitHub token is unavailable');
-  }, 240_000);
+  });
 });

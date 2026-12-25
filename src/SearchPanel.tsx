@@ -64,7 +64,7 @@ export default function SearchPanel({ document, go, close, onHighlights }: { doc
   return <aside className={s.panel} aria-label="Find in document">
     <div className={s.heading}><h2>Find text</h2><button aria-label="Close search" onClick={close}>×</button></div>
     <form onSubmit={event => { event.preventDefault(); void search(); }}>
-      <input autoFocus aria-label="Find in document" value={query} maxLength={500} onChange={event => { cancel(); onHighlights?.(null); setQuery(event.target.value); setHits([]); setSelected(-1); setError(''); setStatus('Press Enter to search.'); }} />
+      <input autoComplete="off" autoFocus aria-label="Find in document" value={query} maxLength={500} onChange={event => { cancel(); onHighlights?.(null); setQuery(event.target.value); setHits([]); setSelected(-1); setError(''); setStatus('Press Enter to search.'); }} />
       <label><input type="checkbox" checked={matchCase} onChange={event => { cancel(); onHighlights?.(null); setMatchCase(event.target.checked); setHits([]); setSelected(-1); setError(''); setStatus('Press Enter to search.'); }} /> Match case</label>
       <div className={s.actions}><button type="submit" disabled={!query.trim()}>Search</button>{running && <button type="button" onClick={cancel}>Stop</button>}</div>
     </form>

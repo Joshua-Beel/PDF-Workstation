@@ -8,7 +8,7 @@ export const native = isTauri();
 export type RecoveryOffer = { revision: number; currentPage: number };
 export type PasswordChallenge = { status: 'password_required'; request_id: number; name: string; incorrect: boolean };
 export type RecoveryBlocked = { kind: 'newer' | 'damaged' | 'unrestorable' | 'unlisted' | 'protected'; notice: string };
-export type OpenResult = { status: 'opened'; document: DocumentInfo; recovery?: RecoveryOffer | null; blocked?: RecoveryBlocked | null; notice?: string | null } | PasswordChallenge;
+export type OpenResult = { status: 'opened'; document: DocumentInfo; recovery?: RecoveryOffer | null; blocked?: RecoveryBlocked | null; notice?: string | null; view_only?: string | null } | PasswordChallenge;
 export async function openDocument(example = false): Promise<OpenResult | null> {
   if (!native) throw new Error('Open the Windows desktop application to load a PDF. This browser view previews the workspace only.');
   return example ? { status: 'opened', document: await invoke<DocumentInfo>('open_example') } : invoke<OpenResult | null>('open_document');
@@ -157,10 +157,10 @@ export type Annotation = { id: string; kind: 'note' | 'highlight'; page: number;
 export type ShapeReason = { code: string; text: string };
 export type ShapeOffer = { allowed: boolean; reason: ShapeReason | null };
 export type AnnotationRef = { number: number; generation: number };
-export type ShapeAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen?: boolean; line?: [ShapePoint, ShapePoint]; arrow?: boolean };
+export type ShapeAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen?: boolean; line?: [ShapePoint, ShapePoint]; arrow?: boolean; held?: ShapeReason };
 export type ViewOnlyAnnotation = { page: number; subtype: string; author: string | null; subject: string | null; contents: string | null; modified: string | null; reply: boolean; shape?: ShapeAccess; textBox?: TextBoxAccess };
 /** What may be changed in another app's text box: its place, its text and fill (`edit`), and its text colour. */
-export type TextBoxAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; edit: ShapeOffer; textColour: ShapeOffer; unseen?: boolean };
+export type TextBoxAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; edit: ShapeOffer; textColour: ShapeOffer; unseen?: boolean; held?: ShapeReason };
 /** A text box's values. `overflow` says this app's layout of the text is cut by the box. */
 export type TextBoxValues = { text: string; font: string; size: number; textColour: number[]; fill: number[]; opacity: number; align: 'left' | 'centre' | 'right'; rotation: number; overflow: boolean };
 /** One of the app's own text boxes, in displayed fractions of the shown page. */

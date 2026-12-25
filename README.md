@@ -55,7 +55,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
 - Comments and highlights: sticky notes and area highlights (in 0.3.1; installed check: add, save a copy, reopen); selected-text highlights (source build). [Guide](docs/tools/comments.md)
 - Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
-- Shapes (source build): rectangle, oval, line and arrow; not tried in the running app. [Guide](docs/tools/comments.md)
+- Shapes (source build): rectangle, oval, line and arrow; tried once in the running app. [Guide](docs/tools/comments.md)
 - Text boxes (source build): click or drag, then type (**X**); Western European characters only. [Guide](docs/tools/comments.md)
 - Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
@@ -133,6 +133,20 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Compare marks only differences near an unread character as uncertain, and never says "no differences" while there is one (SM1; source build).
 - Comparing long files needs much less memory, except for files that ask for a password, because pages are read through a short-lived second document (SM1; source build).
 - Moving a shape with the arrow keys no longer scrolls the page between two moves (SM1; source build).
+- "About this build" warns if autofill could not be switched off; Fill forms choice fields tried in a debug build (SM3; source build).
+- The app no longer lets WebView2 keep typed text: autofill and password saving are off (SM3; source build).
+- The mark for unsaved bookmark edits stays when a copy left such a bookmark out, or when replies arrive out of order (SM3; source build).
+- Three refusals about saved shapes and comments no longer blame other apps wrongly or leave comments out of a count (SM3; source build).
+- A tab with unsaved bookmark or page-label edits is marked as without crash recovery until a full copy is saved (SM3; source build).
+- Shapes and text boxes the app saved can be deleted after reopening, from the list or the page, also in PDFs with an empty form; the list says when a reply prevents it (SM3; source build).
+- The app's own text boxes can be edited and deleted after a saved copy is reopened, under the same rule as shapes; no text box button on this branch (SM3; source build).
+- The app's own shapes can be moved, restyled and deleted after a saved copy is reopened, while they are still exactly as the app wrote them (SM3; source build).
+- Trial fixes, review follow-up: view-only reason stays with its PDF; unlock and restore messages corrected (SM3; source build).
+- Trial fixes: text works right after an owner unlock, Restore says when nothing is stored, unreadable and view-only files are explained plainly (SM3; source build).
+- Script tests no longer fail on short hang limits on a busy PC; limits that a test proves are unchanged (SM1; tests only).
+- The 50-file limit never drops a starred file, and a history clear that cannot be saved says so (SM1; source build).
+- Starts with Select, unbuilt tools listed under Planned, Clear file history asks and keeps starred files (SM1; source build).
+- PDF helper: a failure to end a discarded helper is now recorded, and its test watches a held handle, not a process id (SM3; source build).
 - The installed reading check follows the text box tool (SM0; test only)
 - Fixed: F5 and Ctrl+R no longer reload the app and lose unsaved work; with Comment on, only the edge of a text box takes clicks (SM3; source build).
 - Text boxes and the unreachable page-marks groundwork are joined: one crash-recovery record holds and restores both (SM3; source build).

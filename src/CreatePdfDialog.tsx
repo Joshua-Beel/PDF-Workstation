@@ -41,7 +41,7 @@ export default function CreatePdfDialog({ busy, create, close }: { busy: boolean
     <p>Choose one PNG or JPEG image. Windows will ask you to choose the image, then where to save the new one-page PDF.</p>
     <label>Page size <select aria-label="Page size" value={pageSize} disabled={working} onChange={event => changed(() => setPageSize(event.target.value as CreatePdfOptions['pageSize']))}><option value="letter">Letter</option><option value="a4">A4</option></select></label>
     <label>Orientation <select aria-label="Orientation" value={orientation} disabled={working} onChange={event => changed(() => setOrientation(event.target.value as CreatePdfOptions['orientation']))}><option value="auto">Auto (match image)</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
-    <label>Margin <span><input aria-label="Margin in points" type="number" min="0" max="72" step="0.01" value={margin} disabled={working} onChange={event => changed(() => setMargin(event.target.value))} /> pt</span></label>
+    <label>Margin <span><input autoComplete="off" aria-label="Margin in points" type="number" min="0" max="72" step="0.01" value={margin} disabled={working} onChange={event => changed(() => setMargin(event.target.value))} /> pt</span></label>
     <p className={s.preview}>The image is contained and centered with upscaling allowed; it is never cropped. Output colors are 8-bit RGB, transparency is composited on white, and ICC color profiles and image metadata are not retained.</p>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}

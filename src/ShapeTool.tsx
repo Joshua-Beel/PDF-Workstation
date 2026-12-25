@@ -12,7 +12,7 @@ export type ShapeToolState = ReturnType<typeof useShapeTool>;
 
 /**
  * The shape tools' state (P2-10 8c, Joshua 168): rectangle, oval, line and arrow drawn by dragging; the app's own
- * shapes of this session move, restyle and delete through `update_shape` and `delete_shape`; other apps' shapes move
+ * shapes, saved ones included, move, restyle and delete through `update_shape` and `delete_shape`; other apps' shapes move
  * and restyle only, as far as the list offers it.
  */
 export function useShapeTool({ doc, busy, annotations, active, setActive, otherToolActive, selecting, loadError = '', mutate, report }: { doc: DocumentInfo | undefined; busy: boolean; annotations: DocumentAnnotations | null; active: boolean; setActive: (active: boolean) => void; otherToolActive: boolean; selecting: boolean; loadError?: string; mutate: Mutate; report: (message: string) => void }) {

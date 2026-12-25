@@ -5,6 +5,7 @@ import { createServer, type Server } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { SPAWN_HANG_MS } from './test-limits';
 
 function functionsPreamble(names: string[]) {
   return String.raw`
@@ -28,7 +29,7 @@ function runPowerShellAsync(source: string): Promise<{ status: number | null; st
     let stdout = ''; let stderr = '';
     child.stdout.on('data', chunk => { stdout += String(chunk); });
     child.stderr.on('data', chunk => { stderr += String(chunk); });
-    const timer = setTimeout(() => child.kill(), 60_000);
+    const timer = setTimeout(() => child.kill(), SPAWN_HANG_MS);
     child.on('close', status => { clearTimeout(timer); rmSync(root, { recursive: true, force: true }); resolve({ status, stdout, stderr }); });
   });
 }
@@ -76,7 +77,7 @@ describe('WebDriver error diagnostics', () => {
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 60_000);
+  });
 
   it('logs and throws the sanitized error for a real HTTP 500 WebDriver response instead of an opaque status', async () => {
     let server: Server | null = null;
@@ -101,7 +102,7 @@ describe('WebDriver error diagnostics', () => {
     } finally {
       await new Promise<void>(resolve => (server ? server.close(() => resolve()) : resolve()));
     }
-  }, 60_000);
+  });
 
   const backslashQuoteScan = String.raw`
     function Find-BackslashQuoteStrings([string]$Directory){
@@ -124,7 +125,7 @@ describe('WebDriver error diagnostics', () => {
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 120_000);
+  });
 
   it('the backslash-quote scan detects a planted offender and ignores a planted clean string', async () => {
     const result = await runPowerShellAsync(String.raw`
@@ -142,7 +143,7 @@ describe('WebDriver error diagnostics', () => {
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 60_000);
+  });
 
   it('never builds a double-quoted PowerShell argument that ends in a backslash before its closing quote', () => {
     const source = readFileSync('scripts/installed-structural-page-tools.ps1', 'utf8');
