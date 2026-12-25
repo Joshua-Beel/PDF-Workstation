@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Starred files survive the 50-file limit, and an unsaved history clear says so (SM1; branch `sm1/decided-ux`; source build; interface only).
+  - **Limit:** older code kept the newest 50, starred or not. Now only files without a star make room. When stars fill the list, the newest other file is still listed, so the list can then exceed 50.
+  - **Failed save:** if clearing cannot be saved, the message says the removed files will be listed again, not that the change lasts for this session.
+  - **Checks:** automated tests only, not tried in the running app.
+  - **Test fix:** the reading-tools script test still expected the text layer rule from before the text box tool, and failed after the merge.
+
 - Select tool at start, a Planned group, and a safer Clear file history (SM1; branch `sm1/decided-ux`; source build; interface only).
   - **Start tool:** the app now starts with Select. All preferences are saved together, so a stored Hand from before this change was usually just the old default; it is ignored once and every other preference is kept. A Hand chosen from now on is remembered.
   - **Planned:** tools that are not built are plain text under a Planned heading on the All tools page and in the side panel, not buttons. OCR in a build without it is not listed as planned.

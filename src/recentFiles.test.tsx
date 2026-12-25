@@ -115,3 +115,45 @@ it('counts the clear question as a dialog of the app, so focus returns to where 
   expect(opener.focus).toHaveBeenCalledOnce();
   act(() => ui.unmount());
 });
+it('never drops a starred file to make room, on remembering, saving or reading', () => {
+  const star: RecentFile = { ...file, path: 'C:/docs/star.pdf', starred: true };
+  const opened = (i: number) => ({ ...document, path: `C:/docs/${i}.pdf` });
+  let list: RecentFile[] = [star];
+  for (let i = 0; i < 60; i++) list = rememberFile(list, opened(i));
+  expect(list).toHaveLength(50);
+  expect(list[49]).toEqual(star);
+  expect(list[0].path).toBe('C:/docs/59.pdf');
+  expect(list[48].path).toBe('C:/docs/11.pdf');
+  const many = [...Array.from({ length: 55 }, (_, i) => ({ ...file, path: `C:/docs/new${i}.pdf` })), star];
+  storage.set('pdf-workstation.recent-files.v1', JSON.stringify(many));
+  expect(readRecentFiles()).toHaveLength(50);
+  expect(readRecentFiles()[49]).toEqual(star);
+  expect(saveRecentFiles(many)).toBe(true);
+  expect(readRecentFiles()[49]).toEqual(star);
+});
+it('keeps every starred file when they fill the list, and still lists the file just opened', () => {
+  const stars = Array.from({ length: 50 }, (_, i) => ({ ...file, path: `C:/docs/star${i}.pdf`, starred: true }));
+  const list = rememberFile(rememberFile(stars, { ...document, path: 'C:/docs/older.pdf' }), { ...document, path: 'C:/docs/newest.pdf' });
+  expect(list.map(item => item.path)).toEqual(['C:/docs/newest.pdf', ...stars.map(item => item.path)]);
+  expect(saveRecentFiles(list)).toBe(true);
+  expect(readRecentFiles()).toEqual(list);
+});
+it('says the removed files will be back when clearing the history cannot be saved', async () => {
+  saveRecentFiles([file, { ...file, path: 'C:/docs/kept.pdf', name: 'kept.pdf', starred: true }]);
+  let ui!: ReactTestRenderer;
+  await act(async () => { ui = create(<App />, { createNodeMock: () => ({ showModal: vi.fn() }) }); });
+  const named = (label: string) => ui.root.findAllByType('button').find(button => button.children.includes(label))!;
+  const full = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => { throw new Error('full'); });
+  act(() => named('Clear file history').props.onClick());
+  act(() => named('Clear history').props.onClick());
+  const text = () => JSON.stringify(ui.toJSON());
+  expect(text()).toContain('The file history could not be cleared. The removed files will be listed again the next time the app opens.');
+  expect(text()).not.toContain('one.pdf');
+  expect(text()).not.toContain('will last for this session only');
+  act(() => ui.root.findByProps({ 'aria-label': 'Unstar kept.pdf' }).props.onClick());
+  expect(text()).toContain('could not be cleared');
+  full.mockRestore();
+  act(() => ui.root.findByProps({ 'aria-label': 'Star kept.pdf' }).props.onClick());
+  expect(readRecentFiles().map(item => item.name)).toEqual(['kept.pdf']);
+  act(() => ui.unmount());
+});

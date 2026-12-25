@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The 50-file limit never drops a starred file, and a history clear that cannot be saved says so (SM1; source build).
 - Starts with Select, unbuilt tools listed under Planned, Clear file history asks and keeps starred files (SM1; source build).
 - Fixed: F5 and Ctrl+R no longer reload the app and lose unsaved work; with Comment on, only the edge of a text box takes clicks (SM3; source build).
 - Text boxes and the unreachable page-marks groundwork are joined: one crash-recovery record holds and restores both (SM3; source build).
