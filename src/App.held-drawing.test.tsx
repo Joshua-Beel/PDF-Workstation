@@ -2,7 +2,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import Viewer from './Viewer';
-import { closeDocument, createDrawing, documentAnnotations, documentBookmarks, editBookmarks, editPageLabels, openDocument } from './bridge';
+import { closeDocument, createDrawing, documentAnnotations, documentBookmarks, editBookmarks, editPageLabels, openDocument, saveCopy } from './bridge';
 import type { PenView } from './PenLayer';
 import type { DocumentInfo } from './model';
 
@@ -121,7 +121,31 @@ it('warns before the window closes over unapplied redaction marks', async () => 
   await act(async () => ui.root.findByProps({ title: 'Permanently blank marked areas in a rasterized copy' }).props.onClick());
   act(() => viewer(ui).props.onRedactionCreate(0, { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }));
   expect(await closeWindow()).toBe(true);
-  expect(shown(ui)).toContain('Finish the current operation or dialog before closing.');
+  expect(shown(ui)).toContain('Unapplied redaction marks would be lost.');
+  expect(ui.root.findAllByType('button').find(item => item.children.includes('View all tools '))!.props.disabled).toBe(true);
+  act(() => ui.unmount());
+});
+
+it('lets the quarantine button in the error banner through while a drawing is refused', async () => {
+  const ui = await start(); await refused(ui);
+  expect(ui.root.findByProps({ role: 'alert' }).props['data-pen-passthrough']).toBe('');
+  act(() => ui.unmount());
+});
+
+it('says that unfinished drawings are lost too when asking to discard', async () => {
+  const ui = await start(); await refused(ui);
+  await stroke(ui, 1, 0.3);
+  await act(async () => button(ui, 'Close drawn.pdf').props.onClick());
+  expect(shown(ui)).toContain('including any you have not finished');
+  act(() => ui.unmount());
+});
+
+it('saves a copy past a refused drawing and says it is left out', async () => {
+  vi.mocked(saveCopy).mockResolvedValue({ document: document(), path: 'C:/copy.pdf' });
+  const ui = await start(); await refused(ui);
+  expect(await click(['[data-pen-saves]'])).toBe(false);
+  await act(async () => button(ui, 'Save a copy').props.onClick());
+  expect(shown(ui)).toContain('The drawing that has not been saved is not in it.');
   act(() => ui.unmount());
 });
 
@@ -176,7 +200,7 @@ async function lockWithQueuedDrawing() {
 it('keeps the reopen instruction when a queued drawing is dropped with the locked tab', async () => {
   const ui = await lockWithQueuedDrawing();
   expect(shown(ui)).toContain('Reopen this PDF and choose Keep recovered edits or Open original.');
-  expect(shown(ui)).toContain('The unfinished drawing was not added because the document changed.');
+  expect(shown(ui)).toContain('The unfinished drawing was not added because the PDF was closed. Draw it again after reopening.');
   expect(createDrawing).toHaveBeenCalledOnce();
   act(() => ui.unmount());
 });

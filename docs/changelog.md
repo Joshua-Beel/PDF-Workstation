@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Second review round for unsaved drawings and closing (SM1, branch `sm1/ui-loss-fixes`; source build).
+  - "View all tools" is disabled during redaction, and the refused window close names the unapplied marks and how to get out.
+  - The error banner's buttons work while a drawing is refused. The discard prompt says unfinished drawings are lost too, and the message for a drawing dropped with a locked PDF says to draw it again.
+  - Save a copy (button and Ctrl+S) works past a refused drawing and says the drawing is not in the copy. Switching tabs still waits.
+  - Four new tests in `App.held-drawing.test.tsx` fail without the changes. That file with the PenTool, pen and redaction tests: 42/42; `tsc` clean. Not exercised in the running app.
+
 - Review fixes for unsaved drawings and closing (SM1, branch `sm1/ui-loss-fixes`; source build).
   - While a drawing is refused, dialogs, the recovery banner and the close buttons stay clickable. Closing the tab or window asks before discarding it.
   - A refused drawing no longer holds back the others. Nothing is sent to a recovery-locked PDF, and the message about a dropped drawing is shown beside the recovery instruction, not instead of it.

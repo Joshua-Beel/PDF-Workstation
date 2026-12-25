@@ -12,6 +12,8 @@ export type PenTool = ReturnType<typeof usePenTool>;
 const near = (first: number, second: number, tolerance: number) => Math.abs(first - second) <= tolerance;
 /** Equal within the native f32 round trip: half an 8-bit colour step, and 1e-4 for width and opacity. */
 export const sameStyle = (first: DrawingStyle, second: DrawingStyle) => near(first.width, second.width, 1e-4) && near(first.opacity, second.opacity, 1e-4) && first.color.every((value, index) => near(value, second.color[index], 1 / 510));
+// A held drawing's PDF can only close under it when recovery locks it.
+const CLOSED = 'The unfinished drawing was not added because the PDF was closed. Draw it again after reopening.';
 const MODIFIER_KEYS = new Set(['Control', 'Meta', 'Alt', 'Shift', 'AltGraph', 'OS']);
 const TEXT_EDIT_KEYS = new Set(['a', 'c', 'v', 'x', 'y', 'z']);
 const TEXT_FIELD = 'textarea,input:not([type]),input[type=text],input[type=search],input[type=url],input[type=tel],input[type=email],input[type=password],input[type=number]';
@@ -38,8 +40,8 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
   const sending = useRef<Group | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const pendingRef = useRef<Group | null>(null);
-  const latest = useRef({ doc, mutate, report, lost: lost ?? report, style, setActive });
-  latest.current = { doc, mutate, report, lost: lost ?? report, style, setActive };
+  const latest = useRef({ doc, mutate, report, lost: lost ?? report, style, setActive, openDocuments });
+  latest.current = { doc, mutate, report, lost: lost ?? report, style, setActive, openDocuments };
   const supported = annotations?.status === 'supported';
   const drawings = useMemo(() => supported ? annotations?.drawings ?? [] : [], [annotations, supported]);
   const selectedRef = useRef<Drawing | null>(null);
@@ -49,10 +51,10 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
   const hold = (group: Group | null) => { pendingRef.current = group; setPending(group); };
   const keep = (next: Group[]) => { queueRef.current = next; setQueue(next); };
   const commit = useCallback(async (group: Group) => {
-    const { doc: current, mutate: run, report: tell, lost: drop } = latest.current;
+    const { doc: current, mutate: run, report: tell, lost: drop, openDocuments: open } = latest.current;
     const page = current?.pages[group.page];
     const done = () => keep(queueRef.current.filter(item => item !== group));
-    if (!current || current.id !== group.docId || !page || page.width !== group.size.width || page.height !== group.size.height) { done(); drop('The unfinished drawing was not added because the document changed.'); return; }
+    if (!current || current.id !== group.docId || !page || page.width !== group.size.width || page.height !== group.size.height) { done(); drop(open && !open.some(item => item.id === group.docId) ? CLOSED : 'The unfinished drawing was not added because the document changed.'); return; }
     sending.current = group;
     try {
       await run((document, currentPage) => createDrawing(document.id, document.revision, group.page, group.strokes, group.style, currentPage));
@@ -71,7 +73,7 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
     if (!waiting && !queueRef.current.some(gone)) return;
     if (waiting) hold(null);
     keep(queueRef.current.filter(group => !gone(group)));
-    latest.current.lost('The unfinished drawing was not added because the document changed.');
+    latest.current.lost(CLOSED);
   }, [openDocuments, queue]);
   const flush = useCallback(() => {
     const group = pendingRef.current;
@@ -117,18 +119,21 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
   useEffect(() => { if (!active && pendingRef.current && !busy) flush(); }, [active, busy, flush]);
   const unsaved = pending ?? queue.filter(group => group !== sending.current).at(-1) ?? null;
   const held = unsaved !== null;
+  // Saving a copy leaves refused drawings out and says so; a drawing not yet tried still holds it back.
+  const onlyRefused = failed && !pending && queue.every(group => group.refused);
   useEffect(() => {
     if (!held || typeof document === 'undefined') return;
     const within = (target: EventTarget | null, selector: string) => !!(target as Element | null)?.closest?.(selector);
     const inside = (target: EventTarget | null) => within(target, '[data-pen-surface]');
     // While a drawing is refused, closing must reach the app so that it can offer to discard the drawing.
-    const passes = (target: EventTarget | null) => !!document.querySelector?.('dialog[open]') || within(target, 'dialog,[data-pen-passthrough]') || (failed && within(target, '[data-pen-close]'));
+    const passes = (target: EventTarget | null) => !!document.querySelector?.('dialog[open]') || within(target, 'dialog,[data-pen-passthrough]') || (failed && within(target, '[data-pen-close]')) || (onlyRefused && within(target, '[data-pen-saves]'));
     const click = (event: MouseEvent) => { if (inside(event.target) || passes(event.target)) return; event.preventDefault(); event.stopPropagation(); flush(); };
     const key = (event: KeyboardEvent) => {
       if (MODIFIER_KEYS.has(event.key) || passes(event.target)) return;
       if (altGraph(event) && (event.key.length === 1 || event.key === 'Dead') && textField(event.target)) return;
       const command = event.ctrlKey || event.metaKey;
       if (failed && command && event.key.toLowerCase() === 'w') return;
+      if (onlyRefused && command && event.key.toLowerCase() === 's') return;
       if (command && !event.altKey && TEXT_EDIT_KEYS.has(event.key.toLowerCase()) && textField(event.target)) return;
       if (command && !event.shiftKey && event.key.toLowerCase() === 'z') { event.preventDefault(); event.stopPropagation(); undoStroke(); return; }
       if (event.key === 'Escape' || command || event.altKey || ((event.key === 'Enter' || event.key === ' ') && !inside(event.target))) { event.preventDefault(); event.stopPropagation(); flush(); }
@@ -136,7 +141,7 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
     document.addEventListener('click', click, true);
     document.addEventListener('keydown', key, true);
     return () => { document.removeEventListener('click', click, true); document.removeEventListener('keydown', key, true); };
-  }, [held, failed, flush, undoStroke]);
+  }, [held, failed, onlyRefused, flush, undoStroke]);
 
   const available = active && !!doc && supported;
   const view = useMemo<PenView | undefined>(() => !doc || (!supported && !pending && !queue.length) ? undefined : { active: available && !busy, style, pending: pending ?? queue.at(-1) ?? null, queued: pending ? queue : queue.slice(0, -1), drawings, selectable: selecting && !busy, onStroke, onSelect: select, onMove: move }, [doc, supported, available, busy, style, pending, queue, drawings, selecting, onStroke, select, move]);
