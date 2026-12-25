@@ -2,6 +2,26 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The page-marks groundwork meets the other branches (SM3; merge of `sm0/integration-c` into `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
+  - Marks are numbered and saved by the shared rule in `object_numbers.rs`, so a broken reference in the source never ends up pointing at a mark.
+  - A mark that would not fit in the object numbers left is refused when it is placed, not when the copy is saved (`object_numbers::check`).
+  - Tests: broken references with a cross-reference table and a cross-reference stream, a file with no number left, and marks together with a shape and a removed page.
+
+- The page-marks groundwork has tighter limits (SM3; branch `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
+  - A page's content is parsed in parts, and one operator may follow at most 65,536 values, so a small file can no longer make the reader use gigabytes of memory.
+  - Bytes read and decoded are counted for each page (64 MiB) and for all marked pages of one write (256 MiB), so naming one stream thousands of times is refused.
+  - The colour under a fully transparent pixel of a signature picture is no longer kept. It does not show, but could have been read from the saved file.
+  - A page whose own `/Resources` is null while a parent has some is refused, because viewers differ on what it shows and the copy would have lost them.
+  - Tests: one for each of these, failing before the change, and two for rules that had none: a mark must be on the visible page, and comments next to marks appear in what preview, print, page images and OCR render.
+
+- Groundwork for typed text, marks and a signature picture on a page (SM3; branch `sm3/fill-sign-a1`; source build). Nothing in the app reaches it yet: there is no button and no command, and unsaved marks cannot be recovered after a crash, so a recovery record that would leave them out is refused.
+  - `fill_items.rs` is the model: one line of Latin text, tick, cross, dot, line, box, and a signature that is drawn, typed or a picture, each with fixed limits. Marks are part of the page plan, so undo, crop, rotation and page moves cover them. A picture is held once however many undo steps use it.
+  - `fill_write.rs` writes them into the page content of the saved copy, in one Form XObject for each page. Only new objects are written: shared content, resources and picture lists of the source are not changed, and forms, tags, page labels and annotations stay as they were.
+  - `fill_content.rs` reads the page's existing content strictly before that, and refuses the page if any of it is damaged, unbalanced, too large, or uses a compression method it does not read.
+  - Signed, encrypted and XFA files, and files that say they follow PDF/A, are refused when the mark is placed. Marks hidden by a later crop, or under a form field or annotation, are reported for a warning before saving.
+  - Every command that works on the page plan either carries the marks into its result or refuses. Fill forms says to fill the form first. A new field in the plan now fails to compile until the shared "has overlays" test handles it.
+  - Tests: `fill_tests.rs`, including PDFium renders of four page rotations by four turns, with and without a crop, on a page with a `/UserUnit` and a media box away from zero. The saved files have not been opened in Acrobat.
+
 - Old records of finished PDFs are cleared at startup when crash-recovery storage is filling up (SM5; branches `sm5/tombstone-pruning` and `sm5/tombstone-pruning-2`; `recovery_store.rs`, `recovery_journal.rs`, `service.rs`, tests). Source build only; nothing was exercised in the running app.
   - **Why:** each edited PDF leaves one small inactive record (a tombstone) after its edits are saved, discarded or undone. Nothing removed them, so at 512 files the first edit of every new PDF was refused.
   - **Policy changed:** earlier entries say records are kept "without deleting or evicting" and are "tombstoned rather than deleted". That still holds for every record with edits. Inactive records may now be deleted, under SM7's conditions of 2026-12-25.

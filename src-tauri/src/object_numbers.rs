@@ -83,8 +83,22 @@ pub(crate) fn reserve(document: &mut Document) -> ObjectNumbers {
     ObjectNumbers::choose(document, used)
 }
 
+/// Whether `save` would accept the numbers of a trial copy that is then thrown away.
+pub(crate) fn check(document: &mut Document, numbers: &ObjectNumbers) -> Result<(), String> {
+    // An object above the new ones may be unused, and a real copy is pruned before it is saved.
+    if document.objects.keys().next_back().is_some_and(|(number, _)| *number > document.max_id) { crate::pdf_load::prune_unreachable(document); }
+    settle(document, numbers)
+}
+
 /// Serializes a document numbered by `reserve`, or refuses it before anything is written.
 pub(crate) fn save(document: &mut Document, numbers: &ObjectNumbers) -> Result<Vec<u8>, String> {
+    settle(document, numbers)?;
+    let mut bytes = Vec::new();
+    document.save_to(&mut bytes).map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+fn settle(document: &mut Document, numbers: &ObjectNumbers) -> Result<(), String> {
     let highest = document.objects.keys().next_back().map_or(0, |(number, _)| *number);
     if document.max_id > numbers.last { return Err(NO_ROOM.into()); }
     if highest > CEILING { return Err(TOO_HIGH.into()); }
@@ -94,7 +108,5 @@ pub(crate) fn save(document: &mut Document, numbers: &ObjectNumbers) -> Result<V
         // lopdf numbers the cross-reference stream it adds `max_id + 1`.
         document.max_id = (document.max_id + 1..=CEILING).find(|number| !numbers.used.contains(*number)).ok_or(NO_ROOM)? - 1;
     }
-    let mut bytes = Vec::new();
-    document.save_to(&mut bytes).map_err(|error| error.to_string())?;
-    Ok(bytes)
+    Ok(())
 }

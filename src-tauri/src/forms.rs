@@ -358,16 +358,16 @@ fn field_label(doc: &Document, field: &Dictionary, name: &str) -> Option<String>
     clean_label(&text(value).ok()?).filter(|label| label != name)
 }
 fn ascii(value: &str) -> Result<(), String> { if value.len() > MAX_VALUE { return Err("Each form value is limited to 4 KiB.".into()); } if !value.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) { return Err("This form tool accepts printable ASCII text only, without tabs or newlines.".into()); } Ok(()) }
-fn latin_char(character: char) -> bool { matches!(character as u32, 0x20..=0x7e | 0xa1..=0xff) && character != '\u{ad}' }
+pub(crate) fn latin_char(character: char) -> bool { matches!(character as u32, 0x20..=0x7e | 0xa1..=0xff) && character != '\u{ad}' }
 // Text values: printable ASCII plus the Latin-1 Supplement from U+00A1 (the same code points in WinAnsi; U+00A0 is refused because a font may remap code 160 to the euro sign), at most 4 KiB, no tabs or newlines.
 fn latin(value: &str) -> Result<(), String> { if value.len() > MAX_VALUE { return Err("Each form value is limited to 4 KiB.".into()); } if !value.chars().all(latin_char) { return Err("This form tool accepts printable ASCII and Latin-1 characters only (no tabs, newlines, or other scripts).".into()); } Ok(()) }
-fn win_bytes(value: &str) -> Vec<u8> { value.chars().map(|character| character as u32 as u8).collect() }
+pub(crate) fn win_bytes(value: &str) -> Vec<u8> { value.chars().map(|character| character as u32 as u8).collect() }
 fn pdf_text(value: &str) -> Object { if value.is_ascii() { Object::string_literal(value.as_bytes().to_vec()) } else { let mut bytes = vec![0xfe, 0xff]; for unit in value.encode_utf16() { bytes.extend(unit.to_be_bytes()); } Object::string_literal(bytes) } }
 // Helvetica advance widths (1/1000 em) for 0xA0..=0xFF (WinAnsi Latin-1 Supplement), from Adobe's Core 14 AFM file Helvetica.afm.
 // Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
 // Widths extracted from the AFM file, values unchanged; the notice is in THIRD-PARTY-NOTICES.txt.
 const LATIN1_WIDTHS: [u16; 96] = [278,333,556,556,556,556,260,556,333,737,370,556,584,333,737,333, 400,584,333,333,333,556,537,278,333,333,365,556,834,834,834,611, 667,667,667,667,667,667,1000,722,667,667,667,667,278,278,278,278, 722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611, 556,556,556,556,556,556,889,500,556,556,556,556,278,278,278,278, 556,556,556,556,556,556,556,584,611,556,556,556,556,500,556,500];
-fn advance(character: char) -> f32 { let code = character as u32; if code >= 0xa0 { LATIN1_WIDTHS[(code - 0xa0) as usize] as f32 } else { WIDTHS[(code - 32) as usize] as f32 } }
+pub(crate) fn advance(character: char) -> f32 { let code = character as u32; if code >= 0xa0 { LATIN1_WIDTHS[(code - 0xa0) as usize] as f32 } else { WIDTHS[(code - 32) as usize] as f32 } }
 fn full_winansi(doc: &Document, value: &Object) -> bool {
     let Ok(font) = dict(doc, value) else { return false };
     let Some(encoding) = font.get(b"Encoding").ok().and_then(|value| object(doc, value).ok()) else { return false };
@@ -654,7 +654,8 @@ impl FormDocument {
     pub fn parse(session: &EditSession) -> Result<Self, String> {
         if session.source.len() > MAX_SOURCE { return Err("Form filling is limited to source PDFs of 64 MiB.".into()); }
         session.overlay_guard()?;
-        if session.plan.iter().enumerate().any(|(index, page)| page.source != index || page.turns != 0 || page.crop.is_some() || !page.notes.is_empty() || !page.drawings.is_empty() || !page.shapes.is_empty() || !page.shape_patches.is_empty()) { return Err("Form filling requires the original page plan. Open a fresh copy before filling fields.".into()); }
+        if session.plan.iter().any(|page| !page.fills.is_empty()) { return Err("Fill the form first and save the copy, then add text, marks or a signature to that copy.".into()); }
+        if session.plan.iter().enumerate().any(|(index, page)| !page.is_untouched(index)) { return Err("Form filling requires the original page plan. Open a fresh copy before filling fields.".into()); }
         let document = Document::load_mem_with_options(&session.source, LoadOptions::with_max_decompressed_size(MAX_TEXT)).map_err(|_| "The PDF cannot be parsed within the form-loading limits.")?;
         if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be filled in this build.".into()); }
         if document.objects.len() > 50000 { return Err("This PDF exceeds the form object-count limit.".into()); }

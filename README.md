@@ -125,6 +125,9 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The unreachable page-marks groundwork uses the shared object-number rule, and refuses a mark that could not be saved when it is placed (SM3; source build).
+- The unreachable page-marks groundwork limits memory and repeated reading, and drops colours hidden under transparent pixels (SM3; source build).
+- Groundwork for typing text, ticks and a signature onto a page: model and writer only, not reachable in the app yet (SM3; source build).
 - When crash-recovery storage is filling up, the app now clears old records of finished PDFs at startup; records that hold unsaved edits are never removed (SM5; source build).
 - Crash recovery now removes its own leftover temporary files; saved recovery data is not touched (SM5; source build).
 - Restore reads crash-recovery data again once it owns it, and bookmark-only tabs are no longer marked as without crash recovery (SM5; source build).

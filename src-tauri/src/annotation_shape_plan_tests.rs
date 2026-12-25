@@ -9,7 +9,7 @@ const DATE: &str = "D:20261207120000Z";
 const LATER: &str = "D:20261207120500Z";
 
 fn uuid(index: u32) -> String { format!("00000000-0000-4000-8000-{index:012x}") }
-fn page(source: usize) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new() } }
+fn page(source: usize) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() } }
 fn app(index: u32, shape: Shape) -> AppShape {
     let mut shape = shape;
     shape.rect = fitted_rect(&shape).unwrap();
