@@ -137,7 +137,7 @@ it('disables reset crop for no selection and suppresses duplicate requests while
   act(() => ui.unmount());
 });
 
-it('starts on the current page, preserves later user selection, and clamps it when pages disappear', async () => {
+it('starts on the current page, preserves later user selection, and clears it when the document changes elsewhere', async () => {
   const crop = vi.fn().mockResolvedValue(undefined);
   const pages = document.pages.map((page, index) => index === 5 ? { width: 792, height: 612 } : page);
   const props = { busy: false, edit: vi.fn(), save: vi.fn(), split: vi.fn(), crop, close: vi.fn() };
@@ -153,9 +153,10 @@ it('starts on the current page, preserves later user selection, and clamps it wh
   act(() => pageButton(ui, 2).props.onClick({ shiftKey: false, ctrlKey: false, metaKey: false }));
   act(() => ui.update(<Organizer {...props} document={{ ...document, pages }} currentPage={0} />));
   expect(pageButton(ui, 2).props['aria-pressed']).toBe(true);
+  for (const busy of [true, false]) act(() => ui.update(<Organizer {...props} busy={busy} document={{ ...document, pages }} currentPage={0} />));
   act(() => ui.update(<Organizer {...props} document={{ ...document, pages: pages.slice(0, 1), revision: 1 }} currentPage={0} />));
-  expect(ui.root.findByProps({ 'aria-label': 'Page selection range' }).props.value).toBe('1');
-  expect(pageButton(ui, 1).props['aria-pressed']).toBe(true);
+  expect(ui.root.findByProps({ 'aria-label': 'Page selection range' }).props.value).toBe('');
+  expect(pageButton(ui, 1).props['aria-pressed']).toBe(false);
   act(() => ui.unmount());
 });
 

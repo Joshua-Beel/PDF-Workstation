@@ -1,6 +1,6 @@
 # Export page as image
 
-The source build can export one current edited PDF page as PNG or JPEG. Open a PDF, choose **Export page as image** from Menu or All tools, select PNG or JPEG and 72, 150, or 300 DPI, then choose a new location in Windows. PNG is the initial format and 150 DPI is the initial resolution. Canceling the save picker creates no file and leaves the dialog available for another attempt.
+0.3.1 can export one current edited PDF page as PNG or JPEG (its installed check covered PNG at 150 DPI). Open a PDF, choose **Export page as image** from Menu or All tools, select PNG or JPEG and 72, 150, or 300 DPI, then choose a new location in Windows. PNG is the initial format and 150 DPI is the initial resolution. Canceling the save picker creates no file and leaves the dialog available for another attempt.
 
 The request is `export_page_image({id, revision, page, dpi, format})`. `format` is lowercase `png` or `jpeg`; omitting it remains compatible with PNG, while the interface sends its explicit selected format. It captures the active document ID and revision with the current zero-based physical page; page labels remain display-only and never select the exported page. Native code revalidates the exact revision after the picker before rendering. A successful receipt must repeat the same document ID, revision, physical page, DPI, derived pixel dimensions, and format before the UI reports success.
 

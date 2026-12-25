@@ -22,7 +22,7 @@ export function subtreeEnd(entries: BookmarkEditEntry[], index: number): number 
 }
 const pageText = (page: number | null) => page === null ? 'No page' : `Page ${page + 1}`;
 
-export default function BookmarksPanel({ document, page = 0, go, close, onDocument }: { document: DocumentInfo; page?: number; go: (page: number, destination?: BookmarkDestination | null) => void; close: () => void; onDocument?: (info: DocumentInfo) => void }) {
+export default function BookmarksPanel({ document, page = 0, go, close, onDocument, onSending }: { document: DocumentInfo; page?: number; go: (page: number, destination?: BookmarkDestination | null) => void; close: () => void; onDocument?: (info: DocumentInfo) => void; onSending?: (sending: boolean) => void }) {
   const [bookmarks, setBookmarks] = useState<BookmarkList | null>(null);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -62,12 +62,14 @@ export default function BookmarksPanel({ document, page = 0, go, close, onDocume
   const run = async (op: BookmarkOp, done?: (previous: BookmarkEditResult, next: BookmarkEditResult) => void) => {
     if (!edit || working.current) return;
     working.current = true; setBusy(true); setStatus(''); setError('');
+    onSending?.(true);
     try {
       const result = await editBookmarks(document.id, document.revision, { version: edit.view.version, op });
+      onDocument?.(result.document);
       if (!mounted.current) return;
-      setEdit(result); onDocument?.(result.document); done?.(edit, result);
+      setEdit(result); done?.(edit, result);
     } catch (reason) { if (mounted.current) setError(String(reason)); }
-    finally { working.current = false; if (mounted.current) setBusy(false); }
+    finally { onSending?.(false); working.current = false; if (mounted.current) setBusy(false); }
   };
 
   useEffect(() => {

@@ -86,6 +86,9 @@ pub enum PageEdit {
     Rotate { pages: Vec<usize>, clockwise: bool },
     Delete { pages: Vec<usize> },
     Move { from: usize, to: usize },
+    /// Gathers `pages` (ascending, no duplicates) in their current order at the boundary `before` (0 to the page
+    /// count, counted in the order before the move), as one history step.
+    MovePages { pages: Vec<usize>, before: usize },
     #[serde(skip_deserializing)]
     Crop { page: usize, crop: CropBox },
     #[serde(skip_deserializing)]
@@ -588,6 +591,18 @@ impl EditSession {
                     PageEdit::Move { from, to } => {
                         if from >= next.len() || to >= next.len() { return Err("Page position is out of range.".into()); }
                         let page = next.remove(from); next.insert(to, page);
+                    }
+                    PageEdit::MovePages { pages, before } => {
+                        if pages.is_empty() || pages.windows(2).any(|pair| pair[0] >= pair[1]) {
+                            return Err("Select one or more pages in ascending order without duplicates.".into());
+                        }
+                        if before > next.len() || pages.iter().any(|&page| page >= next.len()) { return Err("Page position is out of range.".into()); }
+                        let mut picked = pages.into_iter().peekable();
+                        let (mut head, mut moved, mut tail) = (Vec::with_capacity(next.len()), Vec::new(), Vec::new());
+                        for (index, page) in next.into_iter().enumerate() {
+                            if picked.next_if_eq(&index).is_some() { moved.push(page); } else if index < before { head.push(page); } else { tail.push(page); }
+                        }
+                        head.append(&mut moved); head.append(&mut tail); next = head;
                     }
                     PageEdit::Crop { page, crop } => {
                         let spec = next.get_mut(page).ok_or("Page is out of range")?;
@@ -1305,6 +1320,42 @@ mod tests {
         assert!(!session.can_redo()); assert_eq!(session.source, bytes);
         assert!(session.apply(PageEdit::Delete { pages: (0..6).collect() }).is_err());
         assert!(session.apply(PageEdit::Rotate { pages: vec![99], clockwise: true }).is_err());
+    }
+    #[test]
+    fn move_pages_gathers_a_selection_at_one_boundary_as_one_history_step() {
+        let order = |session: &EditSession| session.plan.iter().map(|page| page.source).collect::<Vec<_>>();
+        for (pages, before, expected) in [
+            (vec![0, 1], 6, vec![2, 3, 4, 5, 0, 1]),
+            (vec![4, 5], 0, vec![4, 5, 0, 1, 2, 3]),
+            (vec![0, 2, 5], 4, vec![1, 3, 0, 2, 5, 4]),
+            (vec![1, 4], 2, vec![0, 1, 4, 2, 3, 5]),
+            (vec![3], 1, vec![0, 3, 1, 2, 4, 5]),
+        ] {
+            let bytes = sample(); let mut session = EditSession::new(bytes.clone(), 6);
+            session.apply(PageEdit::MovePages { pages: pages.clone(), before }).unwrap();
+            assert_eq!(order(&session), expected, "{pages:?} before {before}"); assert_eq!(session.revision, 1);
+            session.apply(PageEdit::Undo).unwrap(); assert_eq!(order(&session), vec![0, 1, 2, 3, 4, 5]); assert!(!session.can_undo() && session.can_redo());
+            session.apply(PageEdit::Redo).unwrap(); assert_eq!(order(&session), expected); assert_eq!(session.source, bytes);
+        }
+        let mut session = EditSession::new(sample(), 6);
+        session.apply(PageEdit::Rotate { pages: vec![2], clockwise: true }).unwrap();
+        session.apply(PageEdit::MovePages { pages: vec![0, 2], before: 6 }).unwrap();
+        assert_eq!(session.plan[5].turns, 1, "a page keeps its own edits");
+        let output = Document::load_mem(&session.export(None).unwrap()).unwrap(); let source = Document::load_mem(&sample()).unwrap();
+        for (index, page) in session.plan.iter().enumerate() { assert_eq!(output.extract_text(&[index as u32 + 1]).unwrap(), source.extract_text(&[page.source as u32 + 1]).unwrap()); }
+    }
+    #[test]
+    fn move_pages_refuses_bad_requests_and_ignores_no_ops() {
+        let mut session = EditSession::new(sample(), 6);
+        for (pages, before) in [(vec![], 0), (vec![1, 1], 0), (vec![2, 1], 0), (vec![5, 6], 0), (vec![usize::MAX], 0), (vec![0], 7), (vec![0], usize::MAX)] {
+            assert!(session.apply(PageEdit::MovePages { pages: pages.clone(), before }).is_err(), "{pages:?} before {before}");
+        }
+        for (pages, before) in [(vec![1, 2], 1), (vec![1, 2], 2), (vec![1, 2], 3), ((0..6).collect(), 4), (vec![5], 6)] {
+            session.apply(PageEdit::MovePages { pages, before }).unwrap();
+        }
+        assert_eq!(session.revision, 0); assert!(!session.dirty() && !session.can_undo());
+        assert!(matches!(serde_json::from_str::<PageEdit>(r#"{"kind":"move_pages","pages":[0,2],"before":4}"#), Ok(PageEdit::MovePages { before: 4, .. })));
+        for bad in [r#"{"kind":"move_pages","pages":[-1],"before":0}"#, r#"{"kind":"move_pages","pages":[0.5],"before":0}"#, r#"{"kind":"move_pages","pages":[0]}"#] { assert!(serde_json::from_str::<PageEdit>(bad).is_err()); }
     }
     #[test]
     fn output_preserves_order_rotation_text_and_safe_save() {

@@ -10,6 +10,11 @@ function Get-VerifiedMarker([string]$Root) {
     $dll = Join-Path $Root 'bin\pdfium.dll'
     "archive-sha256=$archiveSha256`npdfium.dll-sha256=$((Get-FileHash -Algorithm SHA256 -LiteralPath $dll).Hash)`n"
 }
+function Get-WindowsTar([string]$SystemDirectory = [Environment]::SystemDirectory) {
+    $path = Join-Path $SystemDirectory 'tar.exe'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Windows tar.exe was not found at $path. It ships with Windows 10 version 1803 and later; another tar on PATH is not used. Nothing was downloaded." }
+    $path
+}
 function Remove-TreeNoFollow([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -37,6 +42,7 @@ if ($SkipIfCurrent) {
         }
     }
 }
+$tar = Get-WindowsTar
 New-Item -ItemType Directory -Path $resourceRoot -Force | Out-Null
 try {
     Invoke-WebRequest -Uri $ArchiveUri -OutFile $archivePath
@@ -55,7 +61,7 @@ $backupRoot = Join-Path $resourceRoot ".pdfium-backup-$swapId"
 $swapped = $false
 try {
     New-Item -ItemType Directory -Path $stagingRoot | Out-Null
-    tar -xzf $archivePath -C $stagingRoot
+    & $tar -xzf $archivePath -C $stagingRoot
     if ($LASTEXITCODE -ne 0) { throw 'PDFium extraction failed. The existing pdfium folder was left unchanged.' }
     if (-not (Test-Path -LiteralPath (Join-Path $stagingRoot 'bin\pdfium.dll') -PathType Leaf)) { throw 'PDFium archive has no bin/pdfium.dll. The existing pdfium folder was left unchanged.' }
     [IO.File]::WriteAllText((Join-Path $stagingRoot $markerName), (Get-VerifiedMarker $stagingRoot))

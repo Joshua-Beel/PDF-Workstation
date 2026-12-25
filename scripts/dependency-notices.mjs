@@ -36,6 +36,18 @@ export function ocrEngineRecords(root) {
   });
 }
 
+const vendoredData = [
+  { name: 'Adobe Font Metrics (AFM) for PDF Core 14 Fonts', license: 'APAFML', source: 'https://github.com/apache/pdfbox/tree/trunk/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm', upstream: 'https://github.com/apache/pdfbox/blob/trunk/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/MustRead.html', file: 'adobe-core14-afm-NOTICE.txt', sha256: '4d81724be714ce238ed3293cc627dbabd3f593c20feaed0b49aedf77964063c4' },
+];
+
+export function vendoredDataRecords(root) {
+  return vendoredData.map(data => {
+    const bytes = readFileSync(join(root, 'scripts/notice-supplements', data.file));
+    if (hash(bytes) !== data.sha256) throw new Error(`Vendored data notice does not match its pinned hash: ${data.file}`);
+    return { ecosystem: 'vendored-data', name: data.name, version: null, license: data.license, source: data.source, scope: 'data-compiled-into-application', files: [{ path: `upstream-supplement/${data.file}`, sha256: data.sha256, provenance: { url: data.upstream }, text: bytes.toString('utf8') }] };
+  });
+}
+
 export function noticeFiles(root) {
   const found = [];
   function visit(folder) {
@@ -108,7 +120,7 @@ export function collectInventory(root) {
     const files = noticeFiles(folder);
     records.push({ ecosystem: 'npm', name: pkg.name, version: pkg.version, license: entry.license ?? pkg.license ?? null, source: entry.resolved ?? null, scope: 'production-lock-entry', files });
   }
-  records.push(...ocrEngineRecords(root));
+  records.push(...ocrEngineRecords(root), ...vendoredDataRecords(root));
   records.sort((a, b) => `${a.ecosystem}/${a.name}/${a.version}`.localeCompare(`${b.ecosystem}/${b.name}/${b.version}`, 'en'));
   const issues = records.flatMap(record => {
     const packageName = `${record.ecosystem}:${record.name}@${record.version}`;
@@ -121,15 +133,15 @@ export function collectInventory(root) {
   const inventory = {
     schema: 1,
     target: 'x86_64-pc-windows-msvc',
-    coverage: 'Conservative resolved Cargo Windows graph, including build/auxiliary packages, plus non-development npm lock entries. Runtime-candidate is not proof of linked code. PDFium notices are packaged separately. Five exact MPL-2.0 crate source archives are packaged with verified locations and hashes. PDF Workstation itself is MIT-licensed; this collection records third-party notices and is not a legal licensing review. The ocr-engine records cover the Tesseract engine, Leptonica and the English model packaged under resources/ocr/ by an installer built with an OCR setup root; their license texts are checked against scripts/ocr/pins.json.',
+    coverage: 'Conservative resolved Cargo Windows graph, including build/auxiliary packages, plus non-development npm lock entries. Runtime-candidate is not proof of linked code. PDFium notices are packaged separately. Five exact MPL-2.0 crate source archives are packaged with verified locations and hashes. PDF Workstation itself is MIT-licensed; this collection records third-party notices and is not a legal licensing review. The ocr-engine records cover the Tesseract engine, Leptonica and the English model packaged under resources/ocr/ by an installer built with an OCR setup root; their license texts are checked against scripts/ocr/pins.json. The vendored-data record covers data taken from outside any package and compiled into the application; its notice text is checked against a hash pinned in scripts/dependency-notices.mjs.',
     inputHashes: Object.fromEntries(['src-tauri/Cargo.lock', 'src-tauri/Cargo.toml', 'package-lock.json', 'package.json', 'scripts/notice-supplements/manifest.json', 'scripts/mpl-source-archives.manifest.json', 'scripts/ocr/pins.json'].map(path => [path, hash(normalizeLines(readFileSync(join(root, path), 'utf8')))])),
     issues,
     packages: records.map(({ files, ...record }) => ({ ...record, notices: files.map(({ text, ...file }) => file) })),
   };
   const text = ['THIRD-PARTY DEPENDENCY NOTICES', '', inventory.coverage, '', 'Unresolved collection/review items:', ...(issues.length ? issues.map(issue => `- ${issue.package}: ${issue.issue}`) : ['- None recorded by this notice collection.']), '', ...records.flatMap(record => [
-    '='.repeat(78), `${record.ecosystem}: ${record.name} ${record.version}`, `Declared license: ${record.license ?? 'UNKNOWN'}`, `Scope: ${record.scope}`, `Source: ${record.source ?? 'UNKNOWN'}`, '',
+    '='.repeat(78), `${record.ecosystem}: ${record.name}${record.version ? ` ${record.version}` : ''}`, `Declared license: ${record.license ?? 'UNKNOWN'}`, `Scope: ${record.scope}`, `Source: ${record.source ?? 'UNKNOWN'}`, '',
     ...(record.sourceArchive ? [`Packaged source archive: ${record.sourceArchive.installedResourcePath} (relative to the application's resource directory)`, `Packaged source repository path: ${record.sourceArchive.repositoryPath}`, `Official source archive: ${record.sourceArchive.url}`, `Source archive SHA-256: ${record.sourceArchive.sha256}`, ''] : []),
-    ...(record.files.length ? record.files.flatMap(file => [`--- ${file.path} (SHA-256 ${file.sha256}) ---`, ...(file.provenance?.sourceCommit ? [`Upstream: ${file.provenance.url}`, `Upstream source commit: ${file.provenance.sourceCommit}`] : file.provenance ? [`Upstream: ${file.provenance.url}`, `Published crate commit: ${file.provenance.crateCommit}`, `Source evidence: ${file.provenance.evidence}`] : []), file.text, '']) : ['No standalone license/notice file was found in the installed package.', '']),
+    ...(record.files.length ? record.files.flatMap(file => [`--- ${file.path} (SHA-256 ${file.sha256}) ---`, ...(file.provenance?.sourceCommit ? [`Upstream: ${file.provenance.url}`, `Upstream source commit: ${file.provenance.sourceCommit}`] : file.provenance?.crateCommit ? [`Upstream: ${file.provenance.url}`, `Published crate commit: ${file.provenance.crateCommit}`, `Source evidence: ${file.provenance.evidence}`] : file.provenance ? [`Upstream: ${file.provenance.url}`] : []), file.text, '']) : ['No standalone license/notice file was found in the installed package.', '']),
   ])].join('\n');
   return { inventory, text };
 }

@@ -693,7 +693,7 @@ fn reply_decoders_reject_inconsistent_content() {
     assert!(decode(&rects(inside), |reader| get_display_rects(reader, 3)).is_err());
     assert!(decode(&rects(crate::comments::DisplayRect { x: 0.8, y: 0.1, width: 0.5, height: 0.5 }), |reader| get_display_rects(reader, 2)).is_err());
 
-    let field = |name: &str| crate::forms::FormField { field_id: String::new(), name: name.into(), page: 0, value: String::new(), max_length: None, checked: None, on_state: None, radio: None, choice: None };
+    let field = |name: &str| crate::forms::FormField { field_id: String::new(), name: name.into(), label: None, page: 0, value: String::new(), max_length: None, checked: None, on_state: None, radio: None, choice: None };
     let fields = [field("a"), field("b")];
     let values = |entries: &[(&str, Option<&str>)]| {
         let mut writer = FrameWriter::new(kind::FORM_VALUES, 1);

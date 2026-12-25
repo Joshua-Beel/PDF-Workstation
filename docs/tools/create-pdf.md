@@ -1,6 +1,6 @@
 # Create a PDF from an image
 
-The source build can create one new PDF from one PNG or JPEG image. Choose **Create** in the header or **Create a PDF** in All tools. The native flow asks for the source image, then asks where to save the new PDF. Canceling either picker leaves the source file, open tabs, recent files, and existing edits unchanged.
+0.3.1 can create one new PDF from one PNG or JPEG image. Choose **Create** in the header or **Create a PDF** in All tools. The native flow asks for the source image, then asks where to save the new PDF. Canceling either picker leaves the source file, open tabs, recent files, and existing edits unchanged.
 
 The initial policy is **Letter**, **Auto**, and a **36 point** margin. You can choose Letter or A4, Auto/portrait/landscape orientation, and a finite margin from 0 through 72 points. Auto chooses landscape only when the image is wider than it is tall; a square image is portrait. The image is contained and centered inside the page, with upscaling allowed and no cropping. The native conversion also requires at least one point of image area after margins.
 

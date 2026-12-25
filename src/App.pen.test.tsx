@@ -186,3 +186,53 @@ it('takes back the last held stroke with the toolbar Undo, as Ctrl+Z does, witho
   expect(createDrawing).not.toHaveBeenCalled();
   act(() => ui.unmount());
 });
+
+const later = () => { let resolve!: (value: DocumentInfo) => void, reject!: (reason: unknown) => void; const promise = new Promise<DocumentInfo>((done, fail) => { resolve = done; reject = fail; }); return { promise, resolve, reject }; };
+const finish = (ui: ReactTestRenderer) => act(async () => ui.root.findAllByType('button').find(item => item.children.join('') === 'Finish drawing')!.props.onClick());
+
+it('queues a drawing finished while the previous one is still saving, and saves it afterwards', async () => {
+  const first = later();
+  vi.mocked(createDrawing).mockReturnValueOnce(first.promise).mockResolvedValueOnce(document(2));
+  let capture: ((event: KeyboardEvent) => void) | undefined;
+  vi.stubGlobal('document', { addEventListener: (type: string, listener: (event: KeyboardEvent) => void) => { if (type === 'keydown') capture = listener; }, removeEventListener: (type: string) => { if (type === 'keydown') capture = undefined; } });
+  const ui = await start();
+  await stroke(ui, 0, [[0.1, 0.1], [0.2, 0.2]]);
+  await stroke(ui, 1, [[0.3, 0.3], [0.4, 0.4]]);
+  await act(async () => capture!({ key: 'Escape', ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, target: null, preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as KeyboardEvent));
+  expect(createDrawing).toHaveBeenCalledOnce();
+  await act(async () => first.resolve(document(1)));
+  expect(createDrawing).toHaveBeenCalledTimes(2);
+  expect(createDrawing).toHaveBeenLastCalledWith(1, 1, 1, [[[0.3, 0.3], [0.4, 0.4]]], expect.anything(), 0);
+  expect(pen(ui)!.pending).toBeNull();
+  act(() => ui.unmount());
+});
+
+it('keeps the strokes on screen when the save fails, and saves them on retry', async () => {
+  vi.mocked(createDrawing).mockRejectedValueOnce('Disk is full.').mockResolvedValueOnce(document(1));
+  const ui = await start();
+  await stroke(ui, 0, [[0.1, 0.1], [0.2, 0.2]]);
+  key('Escape');
+  await act(async () => {});
+  expect(createDrawing).toHaveBeenCalledOnce();
+  expect(pen(ui)!.pending?.strokes).toEqual([[[0.1, 0.1], [0.2, 0.2]]]);
+  expect(JSON.stringify(ui.toJSON())).toContain('Not saved yet');
+  await finish(ui);
+  expect(createDrawing).toHaveBeenCalledTimes(2);
+  expect(createDrawing).toHaveBeenLastCalledWith(1, 0, 0, [[[0.1, 0.1], [0.2, 0.2]]], expect.anything(), 0);
+  expect(pen(ui)?.pending ?? null).toBeNull();
+  act(() => ui.unmount());
+});
+
+it('lets Undo remove strokes that could not be saved, even after leaving the pen', async () => {
+  vi.mocked(createDrawing).mockRejectedValue('Refused.');
+  const ui = await start();
+  await stroke(ui, 0, [[0.1, 0.1], [0.2, 0.2]]);
+  await act(async () => button(ui, 'Draw (D)').props.onClick());
+  expect(createDrawing).toHaveBeenCalledOnce();
+  expect(ui.root.findAllByProps({ 'aria-label': 'Pen options' }).length).toBeGreaterThan(0);
+  await act(async () => button(ui, 'Undo').props.onClick());
+  expect(pen(ui)?.pending ?? null).toBeNull();
+  expect(ui.root.findAllByProps({ 'aria-label': 'Pen options' })).toHaveLength(0);
+  expect(createDrawing).toHaveBeenCalledOnce();
+  act(() => ui.unmount());
+});
