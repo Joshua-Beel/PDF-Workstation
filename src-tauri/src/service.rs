@@ -2085,7 +2085,7 @@ fn recovery_record(session: &EditSession, source: crate::recovery_journal::Sourc
         // S3 (P2-10 8b): app shapes and shape patches, one for one.
         let shapes = page.shapes.iter().map(crate::annotation_shape_plan::journal::shape).collect();
         let patches = page.shape_patches.iter().map(crate::annotation_shape_plan::journal::patch).collect();
-        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, deleted, drawings, shapes, patches })
+        Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, deleted, drawings, shapes, patches, text_boxes: Vec::new(), text_patches: Vec::new() })
     }).collect::<Result<Vec<_>, String>>()?;
     Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages } })
 }

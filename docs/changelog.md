@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Recovery record version 5: text boxes (SM3 P2-8 wiring, SM7 W14 to W17; branch `sm3/freetext-wiring`; source build). The record format only: no command makes text boxes yet.
+  - **New content:** a page can hold the app's own text boxes (`text_boxes`) and changes to other apps' text boxes (`text_patches`). A change holds the source `/Rect`, and for a colour or text change the length and SHA-256 of the source text.
+  - **Version:** any record with either list is version 5. Every other record keeps its version and its exact bytes. A version 4 stamp on text box content refuses, and so does version 5 without it. The next format change takes version 6.
+  - **Limits while reading:** 4,096 characters and 8 KiB per text, 1 MiB of text in the record, 1 MiB of redrawn text, 4,096 changes together with shape changes, and 1,000 app objects. Fonts, alignments and rotations are fixed names; any other refuses.
+  - **Restore:** a record with text boxes is kept, not offered and never replaced until text boxes are wired (`restorable_here`).
+  - **Tests:** `recovery_journal_v5.rs` (8 tests), one store test, and the limit equalities. The mutation loop ran 1,002,000 frames over three seeds with no panic and no invalid record. The 0.3.1 reader and the version 4 reader, compiled from their own source, both refused a version 5 record and left it unchanged; the version 4 one shows the "newer version" notice. Those two checks were one-off and are not in the tree.
+
 - Recovery ownership and the check for unlisted notes and drawings now work together (SM5; merge of `sm5/restore-missing` into `sm5/tab-recovery`; source build).
   - Opening a PDF settles who owns its recovery data first, then reads the data again and decides from that read only. Data in use by another tab or copy is never reported as unusable, and data that changed in between gets every check.
   - Set aside refuses data that can be read when another open tab owns it. Data that cannot be read can still be set aside from a blocked tab, because it no longer protects the tab that wrote it.
