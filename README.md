@@ -125,11 +125,14 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Merged the object-numbering, OCR pause and recovery clean-up work with the Attachments panel and its copy checks (SM1; source build).
 - The owner-password unlock is refused when it would damage text the security left unencrypted; Fill forms joins the refused copies, which now name the attachments (SM1; source build).
 - After an owner-password unlock, Save a Copy is refused when an attachment may still be scrambled, because the copy would hide it (SM1; source build).
 - Merged the redaction, shape, drag-reorder and usability work with the Attachments panel; a running attachment save now holds closing and updating (SM1; source build).
 - Attachments: refuses any file whose decryption cannot be proven, checks size and damage before the save dialog, and refreshes after an owner unlock (SM1; source build).
 - Attachments panel: lists files stored in a PDF and saves one at a time with a cleaned name and the Mark of the Web; never opens them (SM1; source build).
+- Large-document OCR: a pause or cancel no longer writes the finished pages still waiting; up to 5 are redone on resume (SM4; source build).
+- A saved copy no longer gives a new object a number that a broken reference in the file already names, and object numbers above 8,388,607 are refused (SM5; source build).
 - Closing the window, closing a tab and installing an update now share one check, which covers shapes and pen strokes under the pointer (SM2; source build).
 - Escape now asks before dropping redaction marks; the same key press used to cancel its own question (SM2; source build).
 - Installing an update is refused, with the reason, whenever closing the window would be refused or asked about (SM2; source build).
@@ -137,13 +140,16 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Redaction: marks work on every page on screen, are never dropped without a question, and a failed save no longer names the folder (SM2; source build).
 - Redaction memory measured: private bytes stay flat over 98 and 1,500 synthetic pages (SM2; release test build, documentation only).
 - Redaction marks on many pages, saved as an image-only new copy that is checked from disk before it gets its name (SM2; source build, not exercised in the running app).
+- Crash recovery now removes its own leftover temporary files; saved recovery data is not touched (SM5; source build).
+- Text boxes (groundwork, not wired): review fixes. Text with no colour of its own is black over a fill; spaces no longer add, indent or split lines (SM3; source and tests).
+- Text boxes (groundwork, not wired): real Adobe widths for the 12 Latin standard fonts now drive line breaks, alignment and overflow detection (SM3; source and tests).
 - Fixed: closing a tab during the first pen stroke no longer loses the stroke (SM3, P2-10 8c; source build).
 - Merged the SM1 unsaved-drawing, drag-reorder and usability work with the shape tools (SM3, P2-10 8c; source build).
 - Fixed: moving or restyling a shape in a reopened copy no longer stops Save or recovery after a page is deleted (SM3, P2-10 8c; source build).
 - Fixed: adding a shape no longer stops Save after deleting or extracting pages, also after reopening the copy (SM3, P2-10 8c; source build).
 - Shape review fixes: clicks inside a shape reach the page; locked and read-only annotations are not moved or restyled (SM3, P2-10 8c; source build).
 - Shape tools: draw rectangles, ovals, lines and arrows; move and restyle them and other apps' shapes; a drawing in progress blocks closing (SM3, P2-10 8c; source build, not tried in the app).
-- The signed-file check that runs on open stops, and refuses the file, after a fixed amount of work (SM3; source build).
+- The signed-file check that runs stops after a fixed amount of work, and the file then opens read-only (SM3; source build).
 - Signed files are recognised in more forms, so page tools, comments, saving and form filling refuse them (SM3; source build).
 - Large-document OCR: screen readers hear "Pausing…" when Pause is clicked (SM4; source build).
 - OCR tests (SM4, test code only): the cancel, unwind and host-exit tests now fail if the engine is not killed.

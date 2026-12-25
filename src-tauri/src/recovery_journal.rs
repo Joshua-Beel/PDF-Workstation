@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::marker::PhantomData;
 
-const MAGIC: &[u8; 8] = b"SMACREC\0";
+pub(crate) const MAGIC: &[u8; 8] = b"SMACREC\0";
 /// The newest record version this build reads. A record is written at the lowest version that can hold its
 /// content (`record_version`): 2 for plain page edits and numbered notes, 3 when an annotation carries dates or a
 /// UUID ID, 4 when a page holds an app drawing, an app shape or a patch to another app's object.

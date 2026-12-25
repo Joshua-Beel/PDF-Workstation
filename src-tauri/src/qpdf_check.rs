@@ -542,7 +542,7 @@ mod tests {
     #[ignore = "E2: needs QPDF_EXE from scripts/setup-qpdf.ps1; ci.yml runs it with --ignored --exact"]
     fn qpdf_reads_the_interchange_fixtures_when_provided() {
         let qpdf = std::env::var_os("QPDF_EXE").expect("E2 not run: qpdf missing (set QPDF_EXE from scripts/setup-qpdf.ps1)");
-        for name in ["app-annotations.pdf", "foreign-plus-app.pdf", "ink.pdf", "shapes.pdf"] {
+        for name in ["app-annotations.pdf", "foreign-plus-app.pdf", "ink.pdf", "shapes.pdf", "freetext.pdf"] {
             let json = qpdf_json(Path::new(&qpdf), &fixture(name)).unwrap_or_else(|error| panic!("{name}: {error:?}"));
             let value: serde_json::Value = serde_json::from_slice(&json).unwrap();
             assert_eq!(value["version"], 2, "{name}");
@@ -558,6 +558,14 @@ mod tests {
                 let mut seen = std::collections::BTreeMap::new();
                 count_entries(&value["qpdf"], &mut |key, value| if key == "/Subtype" || key == "/IT" { *seen.entry(format!("{key} {value}")).or_insert(0) += 1; });
                 for (entry, count) in [("/Subtype /Square", 1), ("/Subtype /Circle", 1), ("/Subtype /Line", 2), ("/Subtype /Polygon", 2), ("/Subtype /PolyLine", 1), ("/IT /LineArrow", 1)] { assert_eq!(seen.get(entry), Some(&count), "{name}: {entry}"); }
+            }
+            if name == "freetext.pdf" {
+                // P2-8: qpdf reads all nine text boxes and one constant font resource per redrawn appearance.
+                let (mut boxes, mut fonts) = (0, std::collections::BTreeMap::new());
+                count_entries(&value["qpdf"], &mut |key, value| match (key, value) { ("/Subtype", "/FreeText") => boxes += 1, ("/BaseFont", font) => *fonts.entry(font.to_owned()).or_insert(0) += 1, _ => () });
+                assert_eq!(boxes, 9, "{name}");
+                // Helvetica: two appearances and the form's own `/DR` entry.
+                assert_eq!(fonts.into_iter().collect::<Vec<_>>(), [("/Courier", 1), ("/Helvetica", 3), ("/Helvetica-Bold", 3), ("/Times-Italic", 1), ("/Times-Roman", 1)].map(|(font, count)| (font.to_owned(), count)), "{name}");
             }
         }
     }

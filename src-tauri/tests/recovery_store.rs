@@ -178,20 +178,156 @@ fn refuses_non_file_destination_without_clobbering_it() {
     assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
 }
 
+/// Files in the temporary form that the store did not make are never removed. They do not block writes by themselves,
+/// but they use up the storage totals, and the refusal is then the limit message with its folder button.
 #[test]
-fn bounds_retained_temporary_artifacts_before_writing() {
-    let root = fresh_root("temps");
-    for index in 0..4 {
-        fs::write(
-            root.join(format!(".smacrec-owned-{index}.tmp")),
-            b"sentinel",
-        )
-        .unwrap();
+fn unknown_temporaries_are_kept_and_count_against_the_storage_limit() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    for index in 0..6 { fs::write(root.join(format!(".smacrec-owned-{index}.tmp")), b"sentinel").unwrap(); }
+    write_recovery(root, &record(1, 1)).unwrap();
+    assert_eq!(temporaries(root).len(), 6);
+    assert!(temporaries(root).iter().all(|path| fs::read(path).unwrap() == b"sentinel"));
+    for index in 0..4 { sparse_file(&root.join(format!(".smacrec-large-{index}.tmp")), MAX_RECORD_BYTES); }
+    assert_eq!(write_recovery(root, &record(2, 2)).unwrap_err(), STORAGE_LIMIT_MESSAGE);
+    assert_eq!(read_recovery(root, identity(), None, 0).unwrap().unwrap(), record(1, 1));
+    assert_eq!(temporaries(root).len(), 10);
+    fs::remove_file(root.join(".smacrec-large-0.tmp")).unwrap();
+    write_recovery(root, &record(2, 2)).unwrap();
+}
+
+fn temporaries(root: &std::path::Path) -> Vec<PathBuf> {
+    fs::read_dir(root).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.file_name().unwrap().to_str().unwrap().ends_with(".tmp")).collect()
+}
+/// Opens a file so that others may read it but not replace, rename or delete it, as a scanner or backup tool can.
+fn held_open(path: &std::path::Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    OpenOptions::new().read(true).share_mode(1).open(path).unwrap()
+}
+
+/// A record that cannot be replaced fails each write and leaves nothing behind.
+#[test]
+fn failed_publications_leave_no_temporary_and_do_not_block_later_writes() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let path = write_recovery(root, &record(1, 1)).unwrap();
+    let holder = held_open(&path);
+    for attempt in 0..6 {
+        let error = write_recovery_detailed(root, &record(2, 2)).err().unwrap();
+        assert_eq!((error.message.as_str(), error.published), ("Recovery record could not be published.", false), "attempt {attempt}");
+        assert_eq!(temporaries(root), Vec::<PathBuf>::new(), "attempt {attempt}");
     }
-    assert!(write_recovery(&root, &record(1, 1))
-        .unwrap_err()
-        .contains("temporary record limit"));
-    assert_eq!(fs::read_dir(&root).unwrap().count(), 5);
+    assert_eq!(read_recovery(root, identity(), None, 0).unwrap().unwrap(), record(1, 1));
+    drop(holder);
+    write_recovery(root, &record(2, 2)).unwrap();
+    assert_eq!(read_recovery(root, identity(), None, 0).unwrap().unwrap(), record(2, 2));
+}
+
+/// What a crashed write may leave (nothing, a part, zeros or a whole record) goes with the next write of any PDF,
+/// a Discard's tombstone included, so no note text stays behind.
+#[test]
+fn abandoned_temporaries_are_removed_by_the_next_write() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let path = write_recovery(root, &record(1, 1)).unwrap();
+    let whole = fs::read(&path).unwrap();
+    let leave = || for (name, bytes) in [("aaaaaa", &[][..]), ("AAAAAB", &whole[..5]), ("012345", &whole[..40]), ("aB3dE9", &whole[..]), ("zzzzzz", &[0; 4096][..])] {
+        fs::write(root.join(format!(".smacrec-{name}.tmp")), bytes).unwrap();
+    };
+    leave();
+    write_recovery(root, &tombstone(2, 1)).unwrap();
+    assert_eq!(temporaries(root), Vec::<PathBuf>::new());
+    leave();
+    assert!(write_recovery(root, &record(1, 1)).unwrap_err().contains("stale"));
+    assert_eq!(temporaries(root), Vec::<PathBuf>::new(), "a refused write cleans up too");
+    assert_eq!(read_recovery(root, identity(), None, 0).unwrap().unwrap(), tombstone(2, 1));
+}
+
+/// Nothing but a plain file with the store's own name and content is removed, and none of these stops a write.
+#[test]
+fn cleanup_leaves_everything_that_is_not_an_abandoned_temporary() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let path = write_recovery(root, &record(1, 1)).unwrap();
+    let whole = fs::read(&path).unwrap();
+    let other = owned_record_path(root, 7);
+    let quarantine = root.join(QUARANTINE_DIR);
+    fs::create_dir(&quarantine).unwrap();
+    let kept = [
+        root.join(".smacrec-abcde.tmp"), root.join(".smacrec-abcdefg.tmp"), root.join(".smacrec-abc-ef.tmp"), root.join("smacrec-abcdef.tmp"), root.join(".smacrec-abcdef.tmp.bak"),
+        other, quarantine.join(".smacrec-abcdef.tmp"), quarantine.join(format!("{}.smacrec.1", "5a".repeat(32))),
+    ];
+    for path in &kept { fs::write(path, &whole).unwrap(); }
+    let foreign = root.join(".smacrec-foreig.tmp");
+    fs::write(&foreign, b"someone else's file").unwrap();
+    let nested = root.join(".smacrec-folder.tmp");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("inside"), b"inside").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("target");
+    fs::write(&target, &whole).unwrap();
+    let link = root.join(".smacrec-linked.tmp");
+    let linked = std::os::windows::fs::symlink_file(&target, &link).is_ok();
+    let junction = root.join(".smacrec-joined.tmp");
+    let joined = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&junction).arg(outside.path()).output().unwrap().status.success();
+    assert!(joined, "a junction needs no privilege");
+    for generation in 2..8 { write_recovery(root, &record(generation, generation)).unwrap(); }
+    for path in &kept { assert_eq!(fs::read(path).unwrap(), whole, "{}", path.display()); }
+    assert_eq!(fs::read(&foreign).unwrap(), b"someone else's file");
+    assert_eq!(fs::read(nested.join("inside")).unwrap(), b"inside");
+    assert_eq!(fs::read(&target).unwrap(), whole);
+    assert!(!linked || fs::symlink_metadata(&link).is_ok());
+    assert!(fs::symlink_metadata(&junction).is_ok());
+    fs::remove_dir(&junction).unwrap();
+}
+
+/// A leftover another program holds open is left alone and does not block edits; it goes once it is free.
+#[test]
+fn a_leftover_in_use_does_not_block_writes_and_is_removed_later() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let leftovers: Vec<PathBuf> = (0..5).map(|index| root.join(format!(".smacrec-inuse{index}.tmp"))).collect();
+    for path in &leftovers { fs::write(path, b"SMACREC\0part").unwrap(); }
+    let holders: Vec<fs::File> = leftovers.iter().map(|path| held_open(path)).collect();
+    for generation in 1..4 { write_recovery(root, &record(generation, generation)).unwrap(); }
+    assert_eq!(temporaries(root).len(), 5);
+    drop(holders);
+    write_recovery(root, &record(4, 4)).unwrap();
+    assert_eq!(temporaries(root), Vec::<PathBuf>::new());
+}
+
+/// A read-only leftover cannot be removed, so it stays and takes up space like any other file here.
+#[test]
+fn a_read_only_leftover_stays_and_is_counted() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let leftover = root.join(".smacrec-rdonly.tmp");
+    sparse_file(&leftover, MAX_RECORD_BYTES);
+    let set_read_only = |on: bool| { let mut permissions = fs::metadata(&leftover).unwrap().permissions(); permissions.set_readonly(on); fs::set_permissions(&leftover, permissions).unwrap(); };
+    set_read_only(true);
+    write_recovery(root, &record(1, 1)).unwrap();
+    for index in 0..3 { sparse_file(&owned_record_path(root, index), MAX_RECORD_BYTES); }
+    let refused = write_recovery(root, &record(2, 2));
+    let kept = fs::metadata(&leftover).map(|metadata| metadata.len());
+    set_read_only(false);
+    assert_eq!(refused.unwrap_err(), STORAGE_LIMIT_MESSAGE);
+    assert_eq!(kept.unwrap(), MAX_RECORD_BYTES);
+    write_recovery(root, &record(2, 2)).unwrap();
+    assert!(!leftover.exists());
+}
+
+/// Removing a leftover that is a hard link removes that name only; the data stays under its other name.
+#[test]
+fn a_hard_linked_leftover_loses_only_its_name_here() {
+    let folder = tempfile::tempdir().unwrap();
+    let (root, outside) = (folder.path().join("recovery"), folder.path().join("outside"));
+    fs::create_dir(&root).unwrap();
+    fs::write(&outside, b"SMACREC\0kept elsewhere").unwrap();
+    let leftover = root.join(".smacrec-linked.tmp");
+    fs::hard_link(&outside, &leftover).unwrap();
+    write_recovery(&root, &record(1, 1)).unwrap();
+    assert!(!leftover.exists());
+    assert_eq!(fs::read(&outside).unwrap(), b"SMACREC\0kept elsewhere");
 }
 
 #[test]
