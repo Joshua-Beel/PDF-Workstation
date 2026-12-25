@@ -1,4 +1,4 @@
-use std::{collections::{HashMap, HashSet, VecDeque}, io::Write, path::PathBuf, sync::{Arc, Mutex, mpsc, OnceLock}};
+use std::{collections::{HashMap, VecDeque}, io::Write, path::PathBuf, sync::{Arc, Mutex, mpsc, OnceLock}};
 use crate::pdf_engine::{EngineDocument, PageSize, PageTarget, PdfEngine, ProbeError, RenderError, RenderMode, TextError};
 type Engine = crate::pdf_helper::SelectedEngine;
 type EngineDoc<'a> = <Engine as PdfEngine>::Document<'a>;
@@ -2245,7 +2245,7 @@ pub(crate) fn recovery_record(session: &EditSession, source: crate::recovery_jou
             Ok(crate::recovery_journal::RecoveryAnnotation { id: note.id.clone(), kind, rect: recovery_rect(note.rect), contents: note.contents.clone(), quads: note.quads.as_deref().unwrap_or(&[]).iter().copied().map(recovery_rect).collect(), created: note.created.clone(), modified: note.modified.clone() })
         }).collect::<Result<Vec<_>, String>>()?;
         let drawings = page.drawings.iter().map(recovery_drawing).collect();
-        let deleted = crate::recovery_absence::missing(session, page.source, |id| page.notes.iter().any(|note| note.id == id) || page.drawings.iter().any(|drawing| drawing.id == id)).map(str::to_owned).collect();
+        let deleted = crate::recovery_absence::missing(session, page.source, |id| page.notes.iter().any(|note| note.id == id) || page.drawings.iter().any(|drawing| drawing.id == id) || page.shapes.iter().any(|shape| shape.id == id)).map(str::to_owned).collect();
         // S3 (P2-10 8b): app shapes and shape patches, one for one.
         let shapes = page.shapes.iter().map(crate::annotation_shape_plan::journal::shape).collect();
         let patches = page.shape_patches.iter().map(crate::annotation_shape_plan::journal::patch).collect();
@@ -2363,7 +2363,7 @@ pub(crate) fn restore_recovery_session(session: &mut EditSession, record: &crate
     // Patches to other apps' drawings wait for P2-7c (SM7 J6); such a record refuses the whole restore and stays on
     // disk; it is never ignored.
     if !crate::recovery_store::restorable_here(record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
-    // SM7 N5: a saved note or drawing the record does not list is dropped only when the user deleted it.
+    // SM7 N5, R8: a saved note, drawing or shape the record does not list is dropped only when the user deleted it.
     if crate::recovery_absence::unexplained(session, record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
     let mut marks = crate::fill_journal::restored(record.edit_state.marks.as_ref())?;
     let plan = record.edit_state.pages.iter().map(|page| {
@@ -2646,6 +2646,7 @@ mod fill_service_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use image::ImageDecoder;
     // Print admission is a process-wide four-job resource; isolate only its tests, not the PDF worker or the full suite.
     static PRINT_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -6553,8 +6554,6 @@ mod tests {
     /// deleted, in either order, restores from the recovery journal and saves.
     #[test]
     fn a_changed_reopened_shape_with_a_deleted_page_restores_from_the_journal(){
-        use crate::annotation_shape_patch::ShapeStyle;
-        use crate::annotation_shape_plan::PatchChange;
         use crate::recovery_journal::{decode_recovery,encode_recovery};
         let mut document=lopdf::Document::with_version("1.7");let root=document.new_object_id();
         let kids:Vec<lopdf::Object>=(0..3).map(|_|lopdf::Object::Reference(document.add_object(lopdf::dictionary!{"Type"=>"Page","Parent"=>root,"MediaBox"=>vec![0.into(),0.into(),612.into(),792.into()]}))).collect();
@@ -6563,13 +6562,11 @@ mod tests {
         let mut blank=Vec::new();document.save_to(&mut blank).unwrap();
         let mut first=EditSession::new(blank,3);let next=first.proposed_shape(0,crate::annotation_shapes::tests::square()).unwrap();first.commit_comments(next);
         let source=first.export(None).unwrap();let identity=recovery_source_identity(&source).unwrap();
-        let saved=lopdf::Document::load_mem(&source).unwrap();
-        let object=crate::comments::page_annots(&saved,saved.get_pages()[&1]).unwrap().unwrap().1[0].as_reference().unwrap();
-        let restyle=||PatchChange::Style(ShapeStyle{stroke:Some(vec![0.0,1.0,0.0]),..ShapeStyle::default()});
-        for (change,delete_first) in [(PatchChange::Move(5.0,-10.0),false),(PatchChange::Move(5.0,-10.0),true),(restyle(),false),(restyle(),true)]{
+        for (change,delete_first) in [("move",false),("move",true),("restyle",false),("restyle",true),("delete",false),("delete",true)]{
             let mut session=EditSession::new(source.clone(),3);
             if delete_first{session.apply(PageEdit::Delete{pages:vec![1]}).unwrap();}
-            let next=session.proposed_shape_patch(0,object,change.clone()).unwrap();session.commit_comments(next);
+            let mut shape=session.plan[0].shapes[0].clone();
+            let next=match change{"delete"=>session.proposed_shape_delete(&shape.id),"move"=>{shape.shape.rect=CropBox{left:105.0,bottom:90.0,right:205.0,top:150.0};session.proposed_shape_update(&shape.id,shape.shape)}_=>{shape.shape.stroke=vec![0.0,1.0,0.0];session.proposed_shape_update(&shape.id,shape.shape)}}.unwrap();session.commit_comments(next);
             if !delete_first{session.apply(PageEdit::Delete{pages:vec![1]}).unwrap();}
             let record=recovery_record(&session,identity,1,0,3).unwrap();
             let decoded=decode_recovery(&encode_recovery(&record).unwrap(),identity,None,0).unwrap();
@@ -6896,6 +6893,25 @@ mod tests {
         assert_eq!(render(restored.document.id),kept,"render after restore equals render before the crash");
         call(&service,|reply|Request::Close(restored.document.id,reply)).unwrap();
         assert_eq!(std::fs::read(&source_path).unwrap(),source);
+        // SM7 delete-after-reopen R5, R8: a shape saved in the file is listed as the app's, deleted durably by UUID, rolled
+        // back when the journal fails, and still deleted after a crash and a restore.
+        let mut first=EditSession::new(source,1);let next=first.proposed_shape(0,crate::annotation_shapes::tests::square()).unwrap();first.commit_comments(next);
+        let saved=first.export(None).unwrap();let saved_path=folder.path().join("saved.pdf");std::fs::write(&saved_path,&saved).unwrap();let identity=recovery_source_identity(&saved).unwrap();
+        let opened=call(&service,|reply|Request::Open(saved_path.clone(),reply)).unwrap();assert!(!opened.dirty);let shown=render(opened.id);
+        let list=call(&service,|reply|Request::Annotations(opened.id,opened.revision,reply)).unwrap();assert_eq!((list.shapes.len(),list.view_only.len()),(1,1));let saved_id=list.shapes[0].id.clone();
+        std::fs::write(&saved_path,b"changed").unwrap();
+        assert!(call(&service,|reply|Request::DurableComment(opened.id,opened.revision,CommentMutation::DeleteShape(saved_id.clone()),0,reply)).is_err());
+        std::fs::write(&saved_path,&saved).unwrap();
+        assert_eq!(render(opened.id),shown);assert_eq!(call(&service,|reply|Request::Annotations(opened.id,opened.revision,reply)).unwrap().shapes.len(),1,"rolled back");
+        let deleted=call(&service,|reply|Request::DurableComment(opened.id,opened.revision,CommentMutation::DeleteShape(saved_id.clone()),0,reply)).unwrap();assert!(deleted.dirty);
+        let gone=render(deleted.id);assert_ne!(gone,shown);
+        let record=crate::recovery_store::read_recovery(&recovery,identity,None,deleted.revision).unwrap().unwrap();assert_eq!(record.edit_state.pages[0].deleted,vec![saved_id.clone()]);
+        call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),saved_path.clone(),tx)).unwrap();let restored=rx.blocking_recv().unwrap().unwrap().unwrap().accept();
+        assert_eq!(render(restored.document.id),gone,"still deleted after the restore, and the same render");
+        assert!(call(&service,|reply|Request::Annotations(restored.document.id,restored.document.revision,reply)).unwrap().shapes.is_empty());
+        call(&service,|reply|Request::Close(restored.document.id,reply)).unwrap();
+        assert_eq!(std::fs::read(&saved_path).unwrap(),saved);
     }
 
     /// P2-8 wiring (SM7 W5, W14, W18): app text boxes and text box patches map into a version 5 record and back one for

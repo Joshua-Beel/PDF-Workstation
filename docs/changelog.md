@@ -2,6 +2,16 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The app's own shapes stay editable and can be deleted after a saved copy is reopened (SM3; source build). SM7 ruling on deleting after a reopen, conditions R1 to R12. The running app was not exercised.
+  - **Whose shape it is:** a saved shape is the app's only when it is, key for key and byte for byte, what the app writes for the values read back from it. There is no marker or signature, so a copy that is exact in every byte counts as the app's. Any other shape is another app's: it is never deleted, and it is moved or restyled as before. Shapes, drawings and notes now share one check for listing, unique IDs, references, and the limits of 1,000 annotations and 2,097,152 points.
+  - **Contract:** `shape_annotation`, `shape_appearance`, the subjects, `fitted_rect` and the number format decide this. A change to what any of them writes makes every shape saved before it another app's, so it needs a note here.
+  - **Editing:** saved shapes are moved, restyled and deleted by ID like new ones, one Undo step each. A changed one keeps its place, ID and creation date. A deleted one and its appearance are not in the saved copy. The older way of rewriting one of the app's own shapes through a patch is gone.
+  - **Replies and other references:** a shape that a reply, a group or another part of the file refers to cannot be deleted, nothing is removed from it, and the list says why (draft wording).
+  - **Crash recovery:** the record names each deleted saved shape. A record that leaves one out without naming it, or that holds a patch to a shape that is now the app's, is refused whole and kept. The notice for older records mentions shapes too.
+  - **Comments list:** "Your shape" is now "Shape", because an exact copy cannot be told apart, and the note above other annotations no longer guesses where they came from (draft wording).
+  - **Tests:** each kind, plain and styled, through save, reopen, delete and save; one deviation at a time for every key and value; forgeries; sixteen kinds of sharing or reference; order of other entries; Undo before and after Save a Copy; each limit and one over; refused documents; recovery with released and current records.
+  - **Results:** 403 targeted native tests, `--test recovery_store` 34, three service probes each run alone, 44 interface tests, and `npx tsc --noEmit` clean. The full suites were not run.
+
 - Merge of `sm3/fill-sign-a2-recovery` into `sm0/integration-g` on `sm3/text-and-marks` (SM3; source build). Text boxes and page marks are kept together from here on. Still no button or command reaches the marks, and the running app was not exercised.
   - **Recovery versions:** a record with marks is version 6, whatever else it holds; with text boxes or text box changes but no marks it is version 5. Records without either keep their version and bytes. This build reads all of them, and any other version number on the same content is refused.
   - **Restore:** marks, text boxes, changed text boxes, shapes and changed shapes come back together after one check through the writer, or not at all.

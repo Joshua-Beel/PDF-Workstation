@@ -186,13 +186,13 @@ fn candidates_over_the_caps_refuse_commenting() {
     let owned = read_owned(&document).unwrap();
     assert_eq!(owned.foreign, 16, "exactly 2,097,152 points pass the cap; the shared appearance keeps them foreign");
     clone_onto(&mut document, id, 1);
-    assert_eq!(read_owned(&document).err().unwrap(), OWNED_DRAWINGS_LIMIT);
+    assert_eq!(read_owned(&document).err().unwrap(), OWNED_LIMIT);
     let mut document = Document::load_mem(&saved(vec![drawing(1, 1)])).unwrap();
     let (_, id, _) = ink(&document);
     clone_onto(&mut document, id, MAX_NOTES - 1);
     assert!(read_owned(&document).is_ok());
     clone_onto(&mut document, id, 1);
-    assert_eq!(read_owned(&document).err().unwrap(), OWNED_DRAWINGS_LIMIT);
+    assert_eq!(read_owned(&document).err().unwrap(), OWNED_LIMIT);
     // Owned notes and drawings together are limited to 1,000 too.
     let mut session = EditSession::new(sample(), 6);
     let mut next = session.plan.clone(); next[0].drawings = (0..MAX_NOTES).map(|_| drawing(1, 1)).collect(); session.commit_comments(next);

@@ -1,4 +1,4 @@
-import type { AppShape, CommentRect, ShapeInput, ShapeKind, ShapePoint, ViewOnlyAnnotation, AnnotationRef, ShapeOffer } from './bridge';
+import type { AppShape, CommentRect, ShapeInput, ShapeKind, ShapePoint, ViewOnlyAnnotation, AnnotationRef, ShapeOffer, ShapeReason } from './bridge';
 
 export type ShapeTool = 'rectangle' | 'oval' | 'line' | 'arrow';
 export const SHAPE_TOOLS: readonly { tool: ShapeTool; name: string }[] = [
@@ -88,7 +88,7 @@ export function partlyOffPage(shape: AppShape): boolean {
 }
 
 /** Another app's shape as the annotation list offers it. */
-export type OtherShape = { key: string; page: number; kind: ShapeKind; object: AnnotationRef; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen: boolean; line?: ShapePoint[]; arrow?: boolean };
+export type OtherShape = { key: string; page: number; kind: ShapeKind; object: AnnotationRef; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen: boolean; line?: ShapePoint[]; arrow?: boolean; held?: ShapeReason };
 
 export const appKey = (id: string) => `app:${id}`;
 export const otherKey = (object: AnnotationRef) => `other:${object.number}.${object.generation}`;
@@ -97,5 +97,5 @@ export function otherShape(item: ViewOnlyAnnotation): OtherShape | null {
   const kind = SUBTYPE_KINDS[item.subtype];
   const object = item.shape?.object;
   if (!kind || !item.shape || !object) return null;
-  return { key: otherKey(object), page: item.page, kind, object, rect: item.shape.rect, move: item.shape.move, style: item.shape.style, unseen: !!item.shape.unseen, line: item.shape.line, arrow: !!item.shape.arrow };
+  return { key: otherKey(object), page: item.page, kind, object, rect: item.shape.rect, move: item.shape.move, style: item.shape.style, unseen: !!item.shape.unseen, line: item.shape.line, arrow: !!item.shape.arrow, held: item.shape.held };
 }

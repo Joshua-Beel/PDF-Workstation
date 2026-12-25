@@ -144,11 +144,19 @@ pub(crate) fn new_annotation(document: &mut Document, page_id: ObjectId, note: &
     Ok([Some(id), popup].into_iter().flatten().map(Object::Reference).collect())
 }
 
+/// A drawing or shape checked and built but not yet in the document.
+enum Prepared { Drawing(PreparedInk), Shape(crate::annotation_shapes::PreparedShape) }
+impl Prepared {
+    fn add(self, document: &mut Document, page_id: ObjectId) -> ObjectId {
+        match self { Self::Drawing(drawing) => add_ink(document, page_id, drawing), Self::Shape(shape) => crate::annotation_shapes::add_shape(document, page_id, shape) }
+    }
+}
+
 /// What `write` did that the page removal check needs.
 #[derive(Debug, Default)]
 pub struct Written {
-    /// The patched objects that were not the app's own shapes in the document as loaded (SM7 M2): page removal never
-    /// counts one of them as the app's, whatever the patch leaves it looking like.
+    /// The patched objects, all other apps' in the document as loaded (SM7 M2): page removal never counts one of them as
+    /// the app's, whatever the patch leaves it looking like.
     pub others: HashSet<ObjectId>,
     /// The app's text boxes this write added. `read_owned` counts them as another app's (W12), but nothing in the
     /// document refers to a new object, so each goes with its page.
@@ -162,8 +170,8 @@ pub struct Written {
 /// indirect `/Annots` array is replaced by a direct one on a touched page; the old array object is left for
 /// `prune_unreachable`. The app's drawings (P2-7b): a saved one the plan keeps is regenerated in its place, like a
 /// note (SM7 D6 O7); new ones follow the page's notes, in plan order; a page whose only change is a drawing is
-/// touched too (SM7 B7). The app's shapes (P2-10 8b) follow the drawings, in plan order; a page whose only change is
-/// a shape or a shape patch is touched too (SM7 S9). The app's text boxes follow the shapes, in plan order, and touch
+/// touched too (SM7 B7). The app's shapes (P2-10 8b) work the same way (SM7 delete-after-reopen R6) and new ones
+/// follow the drawings; a page whose only change is a shape or a shape patch is touched too (SM7 S9). The app's text boxes follow the shapes, in plan order, and touch
 /// their page in the same way, as a text box patch does (SM7 W2). Every drawing, shape and text box of a touched page is
 /// checked and built before the document is changed at all.
 ///
@@ -183,28 +191,25 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<Written, Stri
         if spec.source >= page_ids.len() { return Err("Source page mapping is invalid.".into()); }
         if planned.insert(spec.source, spec).is_some() { return Err("Source page mapping is invalid.".into()); }
     }
-    let touched = |spec: &PageSpec| spec.notes != owned.notes[spec.source] || spec.drawings != owned.drawings[spec.source] || !spec.shapes.is_empty() || !spec.shape_patches.is_empty() || !spec.text_boxes.is_empty() || !spec.text_patches.is_empty();
-    let mut drawings: std::collections::HashMap<usize, Vec<(String, PreparedInk)>> = std::collections::HashMap::new();
-    let mut shapes: std::collections::HashMap<usize, Vec<crate::annotation_shapes::PreparedShape>> = std::collections::HashMap::new();
+    let touched = |spec: &PageSpec| spec.notes != owned.notes[spec.source] || spec.drawings != owned.drawings[spec.source] || spec.shapes != owned.shapes[spec.source] || !spec.shape_patches.is_empty() || !spec.text_boxes.is_empty() || !spec.text_patches.is_empty();
+    // Each touched page's drawings, then its shapes, by UUID.
+    let mut items: std::collections::HashMap<usize, Vec<(String, Prepared)>> = std::collections::HashMap::new();
     let mut text_boxes: std::collections::HashMap<usize, Vec<crate::annotation_freetext_plan::PreparedTextBox>> = std::collections::HashMap::new();
     for spec in plan.iter().filter(|spec| touched(spec)) {
         text_boxes.insert(spec.source, spec.text_boxes.iter().map(crate::annotation_freetext_plan::prepare_freetext).collect::<Result<_, _>>()?);
-        drawings.insert(spec.source, spec.drawings.iter().map(|drawing| prepare_ink(&drawing.id, &drawing.ink, Some(&drawing.created), Some(&drawing.modified)).map(|prepared| (drawing.id.clone(), prepared))).collect::<Result<_, _>>()?);
-        shapes.insert(spec.source, spec.shapes.iter().map(|shape| crate::annotation_shapes::prepare_shape(&shape.id, &shape.shape, Some(&shape.created), Some(&shape.modified))).collect::<Result<_, _>>()?);
+        let drawings = spec.drawings.iter().map(|drawing| Ok((drawing.id.clone(), Prepared::Drawing(prepare_ink(&drawing.id, &drawing.ink, Some(&drawing.created), Some(&drawing.modified))?))));
+        let shapes = spec.shapes.iter().map(|shape| Ok((shape.id.clone(), Prepared::Shape(crate::annotation_shapes::prepare_shape(&shape.id, &shape.shape, Some(&shape.created), Some(&shape.modified))?))));
+        items.insert(spec.source, drawings.chain(shapes).collect::<Result<_, String>>()?);
     }
     let mut written = Written::default();
     // S8, S13: patches replay in plan order (ascending object id per page; shapes, then text boxes), each checked
     // against the document as it was read, before any page's `/Annots` changes.
     if plan.iter().any(|spec| !spec.shape_patches.is_empty() || !spec.text_patches.is_empty()) {
         let targets = crate::annotation_shape_plan::PatchTargets::of(document, &owned);
-        // SM7 M1: the app's own shapes are recognised before any patch changes one; M4 then writes it in that form again.
-        let own = crate::annotation_shape_owned::exact_app_shapes(document)?.shapes;
         for spec in plan {
             for patch in &spec.shape_patches {
-                let page_id = page_ids[spec.source];
-                let shape = own.get(&patch.object);
-                crate::annotation_shape_plan::replay(document, page_id, patch, &targets, shape)?;
-                if shape.is_none() { written.others.insert(patch.object); }
+                crate::annotation_shape_plan::replay(document, page_ids[spec.source], patch, &targets)?;
+                written.others.insert(patch.object);
             }
             for patch in &spec.text_patches {
                 crate::annotation_freetext_plan::replay(document, page_ids[spec.source], patch, &targets)?;
@@ -217,7 +222,7 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<Written, Stri
         let Some(spec) = planned.get(&index).copied() else { continue };
         if !touched(spec) { continue; }
         let notes = spec.notes.as_slice();
-        let mut prepared = drawings.remove(&index).unwrap_or_default();
+        let mut prepared = items.remove(&index).unwrap_or_default();
         let entries = page_annots(document, page_id)?.map(|(_, entries)| entries.to_vec()).unwrap_or_default();
         let mut emitted = HashSet::new();
         let mut output = Vec::with_capacity(entries.len() + 2 * notes.len());
@@ -233,12 +238,11 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<Written, Stri
                 output.extend(new_annotation(document, page_id, note)?);
                 emitted.insert(note_id);
             } else if let Some(position) = prepared.iter().position(|(id, _)| *id == note_id) {
-                output.push(Object::Reference(add_ink(document, page_id, prepared.remove(position).1)));
+                output.push(Object::Reference(prepared.remove(position).1.add(document, page_id)));
             }
         }
         for note in notes.iter().filter(|note| !emitted.contains(&note.id)) { output.extend(new_annotation(document, page_id, note)?); }
-        for (_, drawing) in prepared { output.push(Object::Reference(add_ink(document, page_id, drawing))); }
-        for shape in shapes.remove(&index).unwrap_or_default() { output.push(Object::Reference(crate::annotation_shapes::add_shape(document, page_id, shape))); }
+        for (_, item) in prepared { output.push(Object::Reference(item.add(document, page_id))); }
         for text_box in text_boxes.remove(&index).unwrap_or_default() {
             let id = crate::annotation_freetext_plan::add_text_box(document, page_id, text_box);
             written.text_boxes.insert(id); output.push(Object::Reference(id));

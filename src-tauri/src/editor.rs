@@ -60,10 +60,9 @@ pub struct PageSpec {
     pub turns: i32,
     pub crop: Option<CropBox>,
     pub notes: Vec<crate::comments::Note>,
-    /// The app's own drawings on this page (P2-7b), written after the notes in this order. A source never
-    /// contributes any until the app recognises its saved drawings (7b-2), so they are all added in this session.
+    /// The app's own drawings on this page (P2-7b), the saved ones first. New ones are written after the notes.
     pub drawings: Vec<crate::comments::AppDrawing>,
-    /// The app's own shapes on this page (P2-10 8b), all made in this session, written after the drawings in this
+    /// The app's own shapes on this page (P2-10 8b), the saved ones first. New ones are written after the drawings in this
     /// order.
     pub shapes: Vec<crate::annotation_shape_plan::AppShape>,
     /// Net patches to other apps' shapes on this source page (P2-10 8b, SM7 S11), ascending by object id.
@@ -188,6 +187,8 @@ pub struct EditSession {
     source_notes: Vec<Vec<crate::comments::Note>>,
     /// The app's own saved drawings in the source (SM7 D6), by source page.
     source_drawings: Vec<Vec<crate::comments::AppDrawing>>,
+    /// The app's own saved shapes in the source (SM7 delete-after-reopen R6), by source page.
+    source_shapes: Vec<Vec<crate::annotation_shape_plan::AppShape>>,
     comments_reason: Option<String>,
     load_error: Option<String>,
     /// Read-only survey of the source's annotations other than the app's editable ones, by source page.
@@ -251,18 +252,23 @@ impl EditSession {
         };
         let load_error = parsed.as_ref().err().cloned();
         let imported = parsed.as_ref().map_err(Clone::clone).and_then(crate::comments::read_owned);
-        let (source_notes, source_drawings, comments_reason, app_objects, max_number) = match imported {
-            Ok(owned) if owned.notes.len() == count && owned.drawings.len() == count => (owned.notes, owned.drawings, None, owned.app.keys().copied().collect(), owned.max_number),
-            Ok(_) => (vec![Vec::new(); count], vec![Vec::new(); count], Some("The PDF engines disagree about the page count.".into()), HashSet::new(), 0),
-            Err(reason) => (vec![Vec::new(); count], vec![Vec::new(); count], Some(reason), HashSet::new(), 0),
+        let (owned, comments_reason) = match imported {
+            Ok(owned) if owned.notes.len() == count => (owned, None),
+            Ok(_) => (crate::comments::Owned::none(count), Some("The PDF engines disagree about the page count.".into())),
+            Err(reason) => (crate::comments::Owned::none(count), Some(reason)),
         };
+        let app_objects = owned.app.keys().copied().collect();
         // Every annotation that is not the app's own editable one is listed read-only (all of them when
         // commenting is refused); the survey must see the same pages.
-        let view_only = parsed.as_ref().ok().map(|document| crate::annotations::survey(document, &app_objects)).filter(|survey| survey.pages.len() == count);
+        let mut view_only = parsed.as_ref().ok().map(|document| crate::annotations::survey(document, &app_objects)).filter(|survey| survey.pages.len() == count);
+        for shape in view_only.iter_mut().flat_map(|survey| survey.pages.iter_mut().flatten()).filter_map(|entry| entry.shape.as_mut()) {
+            shape.held = shape.object.is_some_and(|object| owned.held.contains(&object.object_id()));
+        }
+        let crate::comments::Owned { notes: source_notes, drawings: source_drawings, shapes: source_shapes, max_number, .. } = owned;
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
-        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() }).collect();
+        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: source_shapes[source].clone(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() }).collect();
         let original_size = source.len();
-        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), placed: Default::default() }
+        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, source_shapes, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), placed: Default::default() }
     }
     /// Marks a session built from the decrypted copy a correct owner password produced. Its `source` no longer matches the file on disk.
     pub(crate) fn mark_owner_unlocked(&mut self, original_size: usize) { self.original_size = original_size; self.owner_unlocked = true; }
@@ -311,8 +317,12 @@ impl EditSession {
     pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
     pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
     pub fn mark_saved(&mut self) { self.saved = self.plan.clone(); }
-    /// The notes and drawings this build owns in the source, by source page; empty when it cannot read them.
-    pub(crate) fn saved_annotations(&self) -> (&[Vec<crate::comments::Note>], &[Vec<crate::comments::AppDrawing>]) { (&self.source_notes, &self.source_drawings) }
+    /// The IDs of the notes, drawings and shapes this build owns on source page `page`; none when it cannot read them.
+    pub(crate) fn saved_ids(&self, page: usize) -> impl Iterator<Item = &str> {
+        self.source_notes.get(page).into_iter().flatten().map(|note| note.id.as_str())
+            .chain(self.source_drawings.get(page).into_iter().flatten().map(|drawing| drawing.id.as_str()))
+            .chain(self.source_shapes.get(page).into_iter().flatten().map(|shape| shape.id.as_str()))
+    }
     pub fn comments_reason(&self) -> Option<&str> { self.comments_reason.as_deref() }
     /// Why the whole PDF is open for viewing only: it did not load for editing.
     pub(crate) fn view_only_reason(&self) -> Option<&str> { self.load_error.as_deref() }
@@ -467,7 +477,7 @@ impl EditSession {
     }
     /// The plan page holding the app shape `id`, so the caller can map new geometry through that page's frame.
     pub fn shape_page(&self, id: &str) -> Result<usize, String> { self.find_shape(id).map(|(page, _)| page) }
-    /// The plan with the app shape `id` replaced by `shape` (a move or restyle of a shape made in this session). The
+    /// The plan with the app shape `id` replaced by `shape` (a move or restyle, also of a saved shape). The
     /// ID and `created` are kept and `modified` is a new service date; an unchanged shape is a no-op that returns the
     /// current plan. Only shapes in the plan are addressable, by UUID (S4 of the ruling's §4). Refused while
     /// commenting is unavailable (C6).
@@ -518,10 +528,7 @@ impl EditSession {
         let patch = net_patch(current, object, &original.shape, &change, &now)?;
         if let (Some(current), Some(patch)) = (current, &patch) { if same_change(current, patch) { return Ok(self.plan.clone()); } }
         if current.is_none() && patch.is_none() { return Ok(self.plan.clone()); }
-        if let Some(patch) = &patch {
-            let own = crate::annotation_shape_owned::exact_app_shapes(&document)?.shapes;
-            replay(&mut document, page_id, patch, &targets, own.get(&object))?;
-        }
+        if let Some(patch) = &patch { replay(&mut document, page_id, patch, &targets)?; }
         let mut next = self.plan.clone();
         let patches = &mut next[page].shape_patches;
         if let Some(position) = position { patches.remove(position); }
@@ -693,17 +700,16 @@ impl EditSession {
         let plans = || std::iter::once(&self.plan).chain(self.undo.iter()).chain(self.redo.iter()).flatten();
         let used = |id: &str| self.source_notes.iter().chain(plans().map(|spec| &spec.notes)).flatten().any(|note| note.id == id)
             || self.source_drawings.iter().flatten().chain(plans().flat_map(|spec| &spec.drawings)).any(|drawing| drawing.id == id)
-            || plans().flat_map(|spec| &spec.shapes).any(|shape| shape.id == id)
+            || self.source_shapes.iter().flatten().chain(plans().flat_map(|spec| &spec.shapes)).any(|shape| shape.id == id)
             || plans().flat_map(|spec| &spec.text_boxes).any(|text_box| text_box.id == id)
             || plans().flat_map(|spec| &spec.fills).any(|item| item.id == id);
         for _ in 0..8 { let id = crate::comments::new_id()?; if !used(&id) { return Ok(id); } }
         Err("No unused annotation ID could be made. Nothing was changed.".into())
     }
-    /// Whether `plan` changes the app's annotations: notes or drawings (SM7 B7), each compared with what the
-    /// source holds on that page (its saved drawings since D6), or any app shape, text box or patch (P2-10 8b, S9: the
-    /// source contributes none).
+    /// Whether `plan` changes the app's annotations: notes, drawings or shapes (SM7 B7, D6, R6), each compared with
+    /// what the source holds on that page, or any app text box or patch, of which the source contributes none.
     fn notes_changed(&self, plan: &[PageSpec]) -> bool {
-        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes) || self.source_drawings.get(spec.source) != Some(&spec.drawings) || !spec.shapes.is_empty() || !spec.shape_patches.is_empty() || !spec.text_boxes.is_empty() || !spec.text_patches.is_empty())
+        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes) || self.source_drawings.get(spec.source) != Some(&spec.drawings) || self.source_shapes.get(spec.source) != Some(&spec.shapes) || !spec.shape_patches.is_empty() || !spec.text_boxes.is_empty() || !spec.text_patches.is_empty())
     }
     /// Whether the current plan deletes or replaces an annotation that is in the file on disk. SM2's
     /// save-in-place design (`_log/sm2-save-in-place-design-2026-11-06.md` §11.2) makes such a save a full
@@ -713,11 +719,12 @@ impl EditSession {
     #[allow(dead_code)]
     pub(crate) fn removes_saved_annotation(&self) -> bool {
         let kept: Vec<&crate::comments::Note> = self.plan.iter().flat_map(|spec| &spec.notes).collect();
-        // SM7 D6 O7: deleting, moving or restyling a saved drawing replaces a saved object too.
+        // SM7 D6 O7, R6: deleting, moving or restyling a saved drawing or shape replaces a saved object too.
         let drawings: Vec<&crate::comments::AppDrawing> = self.plan.iter().flat_map(|spec| &spec.drawings).collect();
+        let shapes: Vec<&crate::annotation_shape_plan::AppShape> = self.plan.iter().flat_map(|spec| &spec.shapes).collect();
         // SM7 C7, S18, W4: any patch to another app's shape or text box (a move too) replaces that saved dictionary, so
-        // the old one must not stay in an earlier revision. App shapes and text boxes alone only add objects.
-        self.source_notes.iter().flatten().any(|note| !kept.contains(&note)) || self.source_drawings.iter().flatten().any(|drawing| !drawings.contains(&drawing))
+        // the old one must not stay in an earlier revision. New shapes and text boxes alone only add objects.
+        self.source_notes.iter().flatten().any(|note| !kept.contains(&note)) || self.source_drawings.iter().flatten().any(|drawing| !drawings.contains(&drawing)) || self.source_shapes.iter().flatten().any(|shape| !shapes.contains(&shape))
             || self.plan.iter().any(|spec| !spec.shape_patches.is_empty() || !spec.text_patches.is_empty())
     }
     /// Writes `plan` onto a fresh copy of the source and discards it: every write-time check (SM7 S8) without a save.
@@ -725,10 +732,10 @@ impl EditSession {
         let mut document = self.load_source()?;
         self.write_overlays(&mut document, plan, false)
     }
-    /// SM7 F1: with pages removed, a plan that holds shapes, text boxes or their patches is built in full before it is committed,
-    /// so anything Save a Copy would refuse is refused at the edit.
+    /// SM7 F1: with pages removed, a plan that holds or deletes shapes, or holds text boxes or patches, is built in full
+    /// before it is committed, so anything Save a Copy would refuse is refused at the edit.
     fn removes_pages_with_shapes(&self, plan: &[PageSpec]) -> bool {
-        plan.len() < self.source_page_count && plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty() || !page.text_boxes.is_empty() || !page.text_patches.is_empty())
+        plan.len() < self.source_page_count && plan.iter().any(|page| !page.shapes.is_empty() || self.source_shapes.get(page.source) != Some(&page.shapes) || !page.shape_patches.is_empty() || !page.text_boxes.is_empty() || !page.text_patches.is_empty())
     }
     fn check_shape_removal(&self, plan: &[PageSpec]) -> Result<(), String> {
         if self.removes_pages_with_shapes(plan) { self.build(plan, plan, self.load_source()?)?; }
@@ -1103,14 +1110,10 @@ fn check_written(document: &Document, structural: bool, removal: bool, written: 
         // removing pages under them stays refused until that cleanup exists; the app's own are page-local.
         match crate::comments::read_owned(document) {
             Err(reason) => return Err(format!("Deleting/extracting pages is not supported yet for this document's annotations: {reason}")),
-            // The text boxes this write added are the app's own. Its saved shapes, untouched and unreferenced, are
-            // page-local too (P2-10 8c).
-            Ok(owned) if owned.foreign > written.text_boxes.len() => {
-                let own = crate::annotation_shape_owned::exact_app_shapes(document)?;
-                if owned.foreign > written.text_boxes.len() + own.shapes.keys().filter(|id| !written.others.contains(id)).count() {
-                    return Err(if own.capped { "Deleting/extracting pages is not supported yet for PDFs with more than 1,000 shapes." }
-                        else { "Deleting/extracting pages is not supported yet for PDFs with links or annotations made by other apps." }.into());
-                }
+            // The text boxes this write added are the app's own. Another app's shape that a patch left looking like
+            // the app's still counts as another app's (SM7 M2).
+            Ok(owned) if owned.foreign + written.others.iter().filter(|id| owned.app.contains_key(id)).count() > written.text_boxes.len() => {
+                return Err("Deleting/extracting pages is not supported yet for PDFs with links or annotations made by other apps.".into());
             }
             Ok(_) => {}
         }

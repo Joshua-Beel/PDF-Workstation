@@ -69,7 +69,7 @@ function targetsOn(page: number, view: ShapeView): Target[] {
 }
 
 /** What a press can hit: a band along the outline only, so a click inside a shape reaches the page underneath. A
- * line, polygon or polyline of this session follows its points, and a saved line its listed ends; other shapes follow their box. */
+ * line, polygon or polyline of the app follows its points, and another app's line its listed ends; other shapes follow their box. */
 function HitArea({ selection, rect }: { selection: ShapeSelection; rect: CommentRect }) {
   const { shape } = selection;
   const points = selection.type === 'app' ? selection.shape.points : selection.shape.line ?? [];
