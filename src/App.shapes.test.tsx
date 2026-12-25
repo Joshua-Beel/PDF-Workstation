@@ -81,6 +81,36 @@ it('refuses to close the window or the tab with the ruled text while a shape is 
   act(() => ui.unmount());
 });
 
+const closeRefusedText = 'Finish or undo the drawing in progress before closing.';
+const closeWindow = async () => {
+  const preventDefault = vi.fn();
+  await act(async () => closing.handler!({ preventDefault }));
+  return preventDefault.mock.calls.length > 0;
+};
+
+it('keeps a tab and window open over the first pen stroke while it is still under the pointer', async () => {
+  const ui = await open();
+  await act(async () => labelled(ui, 'Draw (D)').props.onClick());
+  await act(async () => ui.root.findByType(Viewer).props.pen.onStroking(true));
+  await key('w', { ctrlKey: true });
+  expect(ui.root.findByType(Viewer).props.document.id).toBe(1);
+  expect(JSON.stringify(ui.toJSON())).toContain(closeRefusedText);
+  expect(await closeWindow()).toBe(true);
+  act(() => ui.unmount());
+});
+
+it('stops the window and asks before closing the tab while pen strokes are held', async () => {
+  const ui = await open();
+  await act(async () => labelled(ui, 'Draw (D)').props.onClick());
+  await act(async () => ui.root.findByType(Viewer).props.pen.onStroke(0, [[.1, .1], [.2, .2]], 612, 792));
+  expect(await closeWindow()).toBe(true);
+  expect(JSON.stringify(ui.toJSON())).toContain(closeRefusedText);
+  await key('w', { ctrlKey: true });
+  expect(ui.root.findByType(Viewer).props.document.id).toBe(1);
+  expect(JSON.stringify(ui.toJSON())).toContain('Discard unsaved edits?');
+  act(() => ui.unmount());
+});
+
 it('moves, restyles and deletes the app\u2019s own shape, with no redraw notice', async () => {
   vi.mocked(updateShape).mockResolvedValueOnce(document(1)).mockResolvedValueOnce(document(2));
   vi.mocked(deleteShape).mockResolvedValue(document(3));
@@ -127,7 +157,7 @@ it('refuses to close the window while a pen stroke is still under the pointer, a
   const preventDefault = vi.fn();
   await act(async () => closing.handler!({ preventDefault }));
   expect(preventDefault).toHaveBeenCalledOnce();
-  expect(JSON.stringify(ui.toJSON())).toContain('Finish the current operation or dialog before closing.');
+  expect(JSON.stringify(ui.toJSON())).toContain('Finish or undo the drawing in progress before closing.');
   act(() => ui.unmount());
   vi.mocked(documentAnnotations).mockRejectedValue('The list could not be read.');
   const failed = await open();

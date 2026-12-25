@@ -123,6 +123,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Fixed: closing a tab during the first pen stroke no longer loses the stroke (SM3, P2-10 8c; source build).
 - Merged the SM1 unsaved-drawing, drag-reorder and usability work with the shape tools (SM3, P2-10 8c; source build).
 - Fixed: moving or restyling a shape in a reopened copy no longer stops Save or recovery after a page is deleted (SM3, P2-10 8c; source build).
 - Fixed: adding a shape no longer stops Save after deleting or extracting pages, also after reopening the copy (SM3, P2-10 8c; source build).

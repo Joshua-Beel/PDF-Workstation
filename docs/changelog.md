@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- P2-10 8c, closing during a first pen stroke (SM3; branch `sm3/annot-p2-10-8c`): Ctrl+W while the first stroke was still under the pointer closed a clean tab and lost it (the new test failed before the change). Tab and window close now refuse with "Finish or undo the drawing in progress before closing." for a pen stroke or shape under the pointer. A test also pins that held strokes stop the window and ask before the tab closes. A stale sentence in the Comments guide about shapes and page removal is gone. Source build and tests only.
+
 - Merge of `sm1/ui-loss-fixes` (`1b420be`: unsaved drawings and closing, drag to reorder, usability fixes) into `sm3/annot-p2-10-8c` (SM3). Held or refused pen drawings follow the incoming close handling; a shape under the pointer refuses tab and window close. Source build and tests only; the app was not run.
 
 - P2-10 8c, shapes changed after reopening (SM3; branch `sm3/annot-p2-10-8c`): both reviews of `b2b3d84`, under SM7 conditions M1 to M4. Source build and targeted tests only; the app was not run.

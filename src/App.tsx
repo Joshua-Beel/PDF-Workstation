@@ -192,9 +192,9 @@ export default function App() {
     }).catch(() => { if (!disposed) setOcr(unavailableOcr('OCR is unavailable in this build.')); });
     return () => { disposed = true; };
   }, []);
-  const latest = useRef({ documents, busy, active, dialogOpen: false, recoveryLocked: false, unsavedMarks: false, drawing: null as 'held' | 'refused' | null, shapeDrawing: false });
+  const latest = useRef({ documents, busy, active, dialogOpen: false, recoveryLocked: false, unsavedMarks: false, drawing: null as 'held' | 'refused' | null, liveDrawing: false });
   latest.current = {
-    documents, busy, active, shapeDrawing: false,
+    documents, busy, active, liveDrawing: false,
     dialogOpen: modalOpen,
     recoveryLocked: recoveryLocked.size > 0,
     unsavedMarks: !!redactionDraft?.rectangles.length,
@@ -203,7 +203,7 @@ export default function App() {
   useEffect(() => {
     if (!native) return;
     const unlisten = getCurrentWindow().onCloseRequested(event => {
-      if (latest.current.shapeDrawing && !latest.current.recoveryLocked) { event.preventDefault(); setNotice(DRAWING_CLOSE_REFUSED); }
+      if (latest.current.liveDrawing && !latest.current.recoveryLocked) { event.preventDefault(); setNotice(DRAWING_CLOSE_REFUSED); }
       else if (latest.current.busy || closingDocument.current !== null || latest.current.dialogOpen || dialogOnScreen() || latest.current.recoveryLocked) { event.preventDefault(); setNotice(latest.current.recoveryLocked ? 'Close the recovery-locked PDF before closing the window.' : 'Finish the current operation or dialog before closing.'); }
       else if (latest.current.drawing === 'refused') { event.preventDefault(); setDiscardDrawing('window'); }
       else if (latest.current.drawing) { event.preventDefault(); setNotice('Finish or undo the drawing in progress before closing.'); }
@@ -238,7 +238,7 @@ export default function App() {
   if (pen.selected || shapes.selected) latest.current.dialogOpen = true;
   // A stroke or shape under the pointer only: held and failed pen drawings are handled below.
   if (pen.stroking || shapes.drawing) latest.current.dialogOpen = true;
-  latest.current.shapeDrawing = shapes.drawing;
+  latest.current.liveDrawing = shapes.drawing || pen.stroking;
   latest.current.drawing =!pen.pending ? null : pen.failed ? 'refused' : 'held';
   const formsRequest = doc ? `${doc.id}:${doc.revision}` : '';
   useEffect(() => {
@@ -401,7 +401,7 @@ export default function App() {
   }
   const close = async (id: number, discard = false) => {
     const locked = recoveryLocked.has(id);
-    if (!locked && latest.current.shapeDrawing) { setNotice(DRAWING_CLOSE_REFUSED); return; }
+    if (!locked && latest.current.liveDrawing) { setNotice(DRAWING_CLOSE_REFUSED); return; }
     if (busy || recoveryOffer && (!locked || recoveryOffer.document.id !== id) || redactionDraft || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
     if (!locked && overlayEdits.current.has(id)) { setNotice('Finish the current operation or dialog before closing.'); return; }
     if (!locked && pen.holds(id)) { setDiscardDrawing(id); return; }
