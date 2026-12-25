@@ -3,7 +3,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { noticeFiles, ocrEngineRecords, runtimeCandidates, supplementalFiles } from './dependency-notices.mjs';
+import { noticeFiles, ocrEngineRecords, runtimeCandidates, supplementalFiles, vendoredDataRecords } from './dependency-notices.mjs';
+
+it("records Adobe's Core 14 AFM notice for the compiled-in font widths and refuses a changed text", () => {
+  const [record, ...others] = vendoredDataRecords('.');
+  expect(others).toEqual([]);
+  expect(`${record.ecosystem}:${record.name}:${record.license}`).toBe('vendored-data:Adobe Font Metrics (AFM) for PDF Core 14 Fonts:APAFML');
+  const notice = record.files[0].text;
+  expect(notice.match(/^[A-Za-z-]+\.afm: Copyright \(c\) .+ Adobe Systems Incorporated\./gm)).toHaveLength(14);
+  expect(notice).toContain('and that this paragraph is not modified. Adobe Systems has no responsibility or obligation to support the use of the AFM files.');
+  expect(notice).toContain('only advance widths extracted');
+  const notices = readFileSync('src-tauri/resources/third-party-licenses/THIRD-PARTY-NOTICES.txt', 'utf8').replace(/\r\n/g, '\n');
+  expect(notices).toContain('vendored-data: Adobe Font Metrics (AFM) for PDF Core 14 Fonts\nDeclared license: APAFML');
+  expect(notices).toContain(notice);
+  const root = mkdtempSync(join(tmpdir(), 'pdf-vendored-notices-'));
+  mkdirSync(join(root, 'scripts', 'notice-supplements'), { recursive: true });
+  writeFileSync(join(root, 'scripts', 'notice-supplements', 'adobe-core14-afm-NOTICE.txt'), notice.replace('not modified', 'modified'), 'utf8');
+  expect(() => vendoredDataRecords(root)).toThrow('pinned hash');
+});
 
 it('records the OCR engine, Leptonica and English model with license texts bound to the OCR pins', () => {
   const pins = JSON.parse(readFileSync('scripts/ocr/pins.json', 'utf8'));

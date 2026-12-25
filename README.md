@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
 - PDFium setup and draft reconstruction now run Windows' own `tar.exe` by full path, so a Git `tar` first on PATH no longer breaks extraction (SM6).
 - Test only: the ignored-probe test keeps its local scratch off drive C: when the checkout is on another drive; CI is unchanged (SM6).
 - Test only: the ignored-probe contract test now reads the Rust module tree, checking full test paths and forms the old scan missed (SM6).

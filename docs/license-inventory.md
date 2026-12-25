@@ -82,6 +82,10 @@ Twelve missing local notices were resolved using published crate commits and off
 
 The generated files are included in Tauri resources and available through **Menu > Third-party notices** in the source build. The installer script checks freshness before building. Existing PDFium notices remain separately packaged.
 
+## Vendored data
+
+One `vendored-data` record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (SPDX `APAFML`), covers font advance widths compiled into the application from Adobe's Core 14 AFM files. Today these are Helvetica widths, in `src-tauri/src/forms.rs` and `src-tauri/src/text_edit.rs`; the AFM files are not in the repository or the installer. Its text is `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt`: the copyright line of each of the 14 AFM files, Adobe's notice paragraph unchanged, and a statement that only extracted widths are included. The source is the copy of the AFM set and its `MustRead.html` in Apache PDFBox, read 2026-12-24; the paragraph matches the SPDX `APAFML` text. `scripts/dependency-notices.mjs` pins the file's SHA-256 and refuses a changed text.
+
 ## OCR engine notices
 
 The maintainer ruled on 2026-10-14 that every installer includes the OCR engine, from version 0.3.0. Since 2026-10-16 the generated collection above carries three `ocr-engine` records, so **Menu > Third-party notices** shows their texts in every build, with or without the engine:

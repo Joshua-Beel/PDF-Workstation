@@ -344,7 +344,9 @@ fn latin_char(character: char) -> bool { matches!(character as u32, 0x20..=0x7e 
 fn latin(value: &str) -> Result<(), String> { if value.len() > MAX_VALUE { return Err("Each form value is limited to 4 KiB.".into()); } if !value.chars().all(latin_char) { return Err("This form tool accepts printable ASCII and Latin-1 characters only (no tabs, newlines, or other scripts).".into()); } Ok(()) }
 fn win_bytes(value: &str) -> Vec<u8> { value.chars().map(|character| character as u32 as u8).collect() }
 fn pdf_text(value: &str) -> Object { if value.is_ascii() { Object::string_literal(value.as_bytes().to_vec()) } else { let mut bytes = vec![0xfe, 0xff]; for unit in value.encode_utf16() { bytes.extend(unit.to_be_bytes()); } Object::string_literal(bytes) } }
-// Helvetica advance widths (1/1000 em) for 0xA0..=0xFF, Adobe's Helvetica metrics for the WinAnsi Latin-1 Supplement.
+// Helvetica advance widths (1/1000 em) for 0xA0..=0xFF (WinAnsi Latin-1 Supplement), from Adobe's Core 14 AFM file Helvetica.afm.
+// Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+// Widths extracted from the AFM file, values unchanged; the notice is in THIRD-PARTY-NOTICES.txt.
 const LATIN1_WIDTHS: [u16; 96] = [278,333,556,556,556,556,260,556,333,737,370,556,584,333,737,333, 400,584,333,333,333,556,537,278,333,333,365,556,834,834,834,611, 667,667,667,667,667,667,1000,722,667,667,667,667,278,278,278,278, 722,722,778,778,778,778,778,584,778,722,722,722,722,667,667,611, 556,556,556,556,556,556,889,500,556,556,556,556,278,278,278,278, 556,556,556,556,556,556,556,584,611,556,556,556,556,500,556,500];
 fn advance(character: char) -> f32 { let code = character as u32; if code >= 0xa0 { LATIN1_WIDTHS[(code - 0xa0) as usize] as f32 } else { WIDTHS[(code - 32) as usize] as f32 } }
 fn full_winansi(doc: &Document, value: &Object) -> bool {
@@ -574,7 +576,9 @@ fn style(doc: &Document, form: &Dictionary, field: &Dictionary) -> Result<Style,
     Ok(Style { width, height, border, background, border_color, text_color, font: String::from_utf8(name.to_vec()).map_err(|_| "Invalid form font name.")?, size, winansi: full_winansi(doc, &font_object), top: 0, font_object })
 }
 
-// Standard Helvetica ASCII advance widths, matching ReportLab's standard-font metrics (1/1000 em).
+// Helvetica ASCII advance widths (1/1000 em), from Adobe's Core 14 AFM file Helvetica.afm, cross-checked against ReportLab.
+// Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+// Widths extracted from the AFM file, values unchanged; the notice is in THIRD-PARTY-NOTICES.txt.
 const WIDTHS: [u16; 95] = [278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584];
 fn fits(field: &ParsedField, value: &str) -> Result<(), String> {
     if field.dto.choice.is_some(){return Err("The submitted form patch has the wrong field kind.".into());}

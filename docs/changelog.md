@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
+  - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.
+  - The text is the copyright line of each of the 14 AFM files, Adobe's paragraph unchanged, and a line saying only extracted advance widths are included. It was copied from Apache PDFBox's copy of the AFM set and `MustRead.html`; the paragraph matches PDFBox's `LICENSE.txt` and SPDX `APAFML`.
+  - `THIRD-PARTY-NOTICES.txt` and `inventory.json` were regenerated with `node scripts/dependency-notices.mjs`; `--check` passes with 369 records.
+  - The width comments in `src-tauri/src/forms.rs` now name `Helvetica.afm` as the source (comments only). All 191 values there, and the 95 ASCII values in `text_edit.rs`, match that file.
+
 - PDFium extraction uses Windows' own `tar.exe` (SM6; branch `sm6/followups-1224`). `scripts/setup-pdfium.ps1` ran bare `tar`; with Git's `tar` first on `PATH` it read the `E:` of the archive path as a network host and extraction failed.
   - The script now runs `tar.exe` from the Windows system folder. If it is missing, the script says so and stops before it downloads anything. A current, verified `pdfium` folder with `-SkipIfCurrent` still needs no `tar`.
   - `scripts/prepare-default-draft-pdfium.ps1` passes the same full path to its bounded runner. The other scripts that unpack archives already used the full path (`setup-installed-app-webdriver.ps1`) or CMake's `tar` (`setup-ocr.ps1`).
