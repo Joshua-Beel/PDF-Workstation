@@ -11,6 +11,7 @@ mod object_numbers;
 #[cfg(test)]
 mod object_numbers_tests;
 mod xref_resolve;
+mod faithful_load;
 mod owner_unlock;
 mod editor;
 mod signed_guard;

@@ -122,7 +122,12 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
     if password.is_empty() { return Err(EMPTY.into()); }
     if password.len() > MAX_PASSWORD_BYTES { return Err("Passwords cannot be longer than 1 KiB.".into()); }
     if password.contains('\0') { return Err("Passwords cannot contain a null character.".into()); }
-    let probe = crate::pdf_load::load(source).map_err(|error| error.to_string())?;
+    let probe = crate::pdf_load::load(source).map_err(|error| {
+        let error = error.to_string();
+        // lopdf reads no object of a PDF whose security dictionary is written directly in the trailer.
+        let direct = || crate::pdf_load::load_unreconciled(source).is_ok_and(|document| document.trailer.get(b"Encrypt").is_ok_and(|value| value.as_dict().is_ok()));
+        if error == crate::faithful_load::INCOMPLETE && direct() { UNREADABLE.to_owned() } else { error }
+    })?;
     let kind = if probe.is_encrypted() { Source::Locked } else if probe.encryption_state.is_some() { Source::Opened } else { return Err(NOT_PROTECTED.into()); };
 
     // The /Encrypt values to check against. A file lopdf already decrypted (empty user password) no longer holds its
@@ -169,6 +174,7 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
         }
     };
     if decrypts_plain_parts(&document) { return Err(PARTLY_PLAIN.into()); }
+    crate::faithful_load::check_decrypted(&mut document, source)?;
     document.trailer.remove(b"Encrypt");
     let numbers = crate::object_numbers::reserve(&mut document);
     crate::pdf_load::prune_unreachable(&mut document);
@@ -176,10 +182,11 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
     document.encryption_state = None;
     let page_count = document.get_pages().len();
     if page_count == 0 { return Err(UNREADABLE.into()); }
+    let content = |document: &Document| document.get_pages().into_values().map(|id| crate::faithful_load::page_content_bytes(document, id)).collect::<Vec<_>>();
 
     let bytes = crate::object_numbers::save(&mut document, &numbers).map_err(|error| format!("The unlocked copy could not be written: {error}"))?;
     let check = crate::pdf_load::load(&bytes).map_err(|error| error.to_string())?;
-    if check.is_encrypted() || check.encryption_state.is_some() || check.get_pages().len() != page_count {
+    if check.is_encrypted() || check.encryption_state.is_some() || check.get_pages().len() != page_count || content(&check) != content(&document) {
         return Err("The unlocked copy did not pass its own check, so nothing was changed.".into());
     }
     Ok((bytes, attachments))

@@ -326,6 +326,40 @@ fn streams(document: &Document) -> HashSet<ObjectId> {
     found
 }
 
+/// The attachment streams that only the `/EF` or `/RF` of a file specification refers to. A stream that anything else
+/// uses as well, such as a page as its content, is left out.
+pub(crate) fn only_attached(document: &Document) -> HashSet<ObjectId> {
+    let mut attached = streams(document);
+    if attached.is_empty() { return attached; }
+    let is_stream = |object: &Object| matches!(follow(document, object), Some((Some(_), Object::Stream(_))));
+    let mut pending: Vec<&Object> = document.trailer.iter().map(|(_, value)| value).collect();
+    let (mut seen, mut read, mut lists) = (HashSet::new(), HashSet::new(), HashSet::new());
+    while let Some(object) = pending.pop() {
+        let dict = match object {
+            Object::Reference(id) => { if seen.insert(*id) { attached.remove(id); pending.extend(document.objects.get(id)); } continue; }
+            Object::Array(values) => { pending.extend(values); continue; }
+            Object::Dictionary(dict) => dict,
+            Object::Stream(stream) => &stream.dict,
+            _ => continue,
+        };
+        for (key, value) in dict {
+            let related = key == b"RF";
+            let Some(files) = (related || key == b"EF").then(|| follow(document, value)?.1.as_dict().ok()).flatten() else { pending.push(value); continue };
+            // Many specifications can share one dictionary or list. Each is read once.
+            if !read.insert((std::ptr::from_ref(files), related)) { continue; }
+            for (name, file) in files {
+                match follow(document, file) {
+                    _ if !FILE_KEYS.contains(&name.as_slice()) => pending.push(file),
+                    Some((_, Object::Array(files))) if related => if lists.insert(std::ptr::from_ref(files)) { pending.extend(files.iter().filter(|file| !is_stream(file))); },
+                    _ if !related && is_stream(file) => {}
+                    _ => pending.push(file),
+                }
+            }
+        }
+    }
+    attached
+}
+
 /// The PDF name at the start of `bytes`, with its `#xx` escapes decoded, and what follows it.
 fn name_at(bytes: &[u8]) -> Option<(Vec<u8>, &[u8])> {
     let bytes = bytes.strip_prefix(b"/")?;

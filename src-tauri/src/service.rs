@@ -738,7 +738,10 @@ impl PdfService {
                                 use crate::recovery_store::{read_recovery_classified, StoredRecovery, Unreadable};
                                 // Without the lifetime lock nothing is read, remembered or claimed, and edits are refused (SM7, 2026-12-25).
                                 recovery_sessions.join(root)?;
-                                match read_recovery_classified(root, source)? {
+                                let stored = read_recovery_classified(root, source)?;
+                                // A view-only PDF cannot take the edits back, so there is nothing to choose or set aside: they stay where they are.
+                                if session.view_only_reason().is_some() && !matches!(&stored, StoredRecovery::Missing | StoredRecovery::Readable(crate::recovery_journal::RecoveryRecord { active: false, .. })) { notice = Some(crate::recovery_owner::VIEW_ONLY_NOTICE); return Ok(None); }
+                                match stored {
                                     StoredRecovery::Readable(record) if record.active => {}
                                     StoredRecovery::Readable(_) | StoredRecovery::Missing => return Ok(None),
                                     StoredRecovery::Unreadable(kind) => { blocked = Some(kind); return Ok(None); }
@@ -855,6 +858,7 @@ impl PdfService {
                             if !document.is_unprotected() { return Err("Encrypted or restricted PDFs cannot be restored from recovery.".into()); }
                             let pages = document.page_sizes()?;
                             let mut session = EditSession::opened(bytes, parsed, pages.len(), None);
+                            if session.view_only_reason().is_some() { return Err(crate::recovery_owner::VIEW_ONLY_NOTICE.into()); }
                             restore_recovery_session(&mut session, &record)?;
                             session.export(None)?;
                             let id = next_id; next_id += 1;
@@ -874,6 +878,7 @@ impl PdfService {
                     Request::KeepRecoveredEdits(id, revision, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
+                            if sessions.get(&id).is_some_and(|(session, _)| session.view_only_reason().is_some()) { return Err(crate::recovery_owner::VIEW_ONLY_NOTICE.into()); }
                             let record = recovery_offers.get(&id).ok_or("Recovery choice is no longer available.")?.clone();
                             let (session, original) = sessions.get_mut(&id).ok_or("Document is closed")?;
                             if session.revision != revision || revision != 0 { return Err("Document changed. Reopen it to choose recovery.".into()); }
@@ -898,6 +903,7 @@ impl PdfService {
                     Request::OpenOriginal(id, revision, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
+                            if sessions.get(&id).is_some_and(|(session, _)| session.view_only_reason().is_some()) { return Err(crate::recovery_owner::VIEW_ONLY_NOTICE.into()); }
                             let record = recovery_offers.get(&id).ok_or("Recovery choice is no longer available.")?.clone();
                             let (session, original) = sessions.get(&id).ok_or("Document is closed")?;
                             if session.revision != revision || revision != 0 { return Err("Document changed. Reopen it to choose recovery.".into()); }
@@ -2235,6 +2241,8 @@ fn recovery_owned_by_other(heads: &HashMap<u64, (crate::recovery_journal::Source
 }
 fn ensure_recovery_owner(root: Option<&std::path::Path>, sessions: &mut crate::recovery_store::StoreSessions, heads: &HashMap<u64, (crate::recovery_journal::SourceIdentity, u64)>, locks: &HashMap<u64, RecoveryLock>, discarded: &HashMap<u64, crate::recovery_journal::SourceIdentity>, claims: &mut crate::recovery_owner::RecoveryClaims, floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, id: u64, session: &EditSession) -> Result<(), String> {
     if session.owner_unlocked() { return Ok(()); }
+    // Nothing can be edited, so say why instead of asking about stored edits.
+    if let Some(reason) = session.view_only_reason() { return Err(reason.into()); }
     if let Some(root) = root { sessions.join_soon(root)?; }
     let source = recovery_source_identity(&session.source)?;
     if recovery_owned_by_other(heads, locks, discarded, Some(id), source) { return Err(crate::recovery_owner::EDIT_OWNED_BY_TAB.into()); }

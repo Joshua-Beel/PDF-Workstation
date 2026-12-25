@@ -31,6 +31,7 @@ $probes = @(
   'service::recovery_tab_tests::refused_recovery_data_is_blocked_or_set_aside_only_when_nobody_else_owns_it',
   'service::recovery_tab_tests::without_the_lifetime_lock_pdfs_open_and_edits_wait_until_it_is_held',
   'service::recovery_tab_tests::a_later_try_for_the_lifetime_lock_prunes_nothing_and_no_one_prunes_beside_it',
+  'service::recovery_tab_tests::a_view_only_pdf_keeps_its_stored_edits_and_can_be_viewed_and_closed',
   'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations'
 )
 

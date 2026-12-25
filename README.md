@@ -125,6 +125,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Files the app cannot read completely are now view-only: editing, saving and unlocking refuse with a plain message, viewing is unaffected (SM5; source build).
 - The unreachable page-marks groundwork uses the shared object-number rule, and refuses a mark that could not be saved when it is placed (SM3; source build).
 - The unreachable page-marks groundwork limits memory and repeated reading, and drops colours hidden under transparent pixels (SM3; source build).
 - Groundwork for typing text, ticks and a signature onto a page: model and writer only, not reachable in the app yet (SM3; source build).

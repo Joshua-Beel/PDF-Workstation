@@ -409,3 +409,43 @@ fn a_later_try_for_the_lifetime_lock_prunes_nothing_and_no_one_prunes_beside_it(
     drop(crate::recovery_store::start_session(&fixture.recovery, std::time::Duration::ZERO).unwrap());
     assert_eq!(records(), 401);
 }
+
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn a_view_only_pdf_keeps_its_stored_edits_and_can_be_viewed_and_closed() {
+    let notice = crate::recovery_owner::VIEW_ONLY_NOTICE;
+    let mut fixture = fixture();
+    for (source, reason) in crate::faithful_load::tests::view_only_files() {
+        std::fs::write(&fixture.path, &source).unwrap();
+        fixture.identity = recovery_source_identity(&source).unwrap();
+        fixture.source = source;
+        let fixture = &fixture;
+        let service = &fixture.service;
+        let page = crate::recovery_journal::RecoveryPage { source: 1, turns: 1, ..Default::default() };
+        let pages = vec![crate::recovery_journal::RecoveryPage { source: 0, ..Default::default() }, page];
+        let record = crate::recovery_journal::RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 2, source: fixture.identity, edit_state: crate::recovery_journal::RecoveryEditState { pages } };
+        crate::recovery_store::write_recovery(&fixture.recovery, &record).unwrap();
+        let valid = fixture.record_bytes();
+        for stored in [valid.clone(), valid[..valid.len() - 1].to_vec()] {
+            std::fs::write(fixture.record_path(), &stored).unwrap();
+            let kept = || assert_eq!(fixture.record_bytes(), stored, "{reason}: the stored edits are untouched");
+            let (tab, offered, shown) = open_explained(service, &fixture.path);
+            assert!(!offered, "{reason}: nothing to choose, so no dialog");
+            assert_eq!(shown, notice);
+            kept();
+            for page in 0..2 { assert!(direct(service, |reply| Request::Render(tab, page, 240, reply)).is_ok(), "{reason}: viewable"); }
+            assert_eq!(rotate(service, tab).err().unwrap(), reason);
+            assert_eq!(direct(service, |reply| Request::OpenOriginal(tab, 0, reply)).err().unwrap(), notice);
+            assert_eq!(direct(service, |reply| Request::KeepRecoveredEdits(tab, 0, reply)).err().unwrap(), notice);
+            assert!(direct(service, |reply| Request::SetAsideRecovery(tab, reply)).is_err());
+            let _ = direct(service, |reply| Request::DiscardRecovery(tab, 0, reply));
+            kept();
+            if stored == valid { assert_eq!(direct(service, |reply| Request::RestoreRecovery(fixture.recovery.clone(), fixture.path.clone(), reply)).err().unwrap(), notice); }
+            direct(service, |reply| Request::Close(tab, reply)).unwrap();
+            fixture.settle();
+            kept();
+        }
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), fixture.source);
+        std::fs::remove_file(fixture.record_path()).unwrap();
+    }
+}

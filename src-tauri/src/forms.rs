@@ -660,6 +660,7 @@ impl FormDocument {
         if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be filled in this build.".into()); }
         if document.objects.len() > 50000 { return Err("This PDF exceeds the form object-count limit.".into()); }
         check_faithful_load(&document, &session.source)?;
+        if let Some(reason) = session.view_only_reason().filter(|reason| crate::faithful_load::is_view_only(reason)) { return Err(reason.into()); }
         let catalog = document.catalog().map_err(|_| "The PDF catalog is invalid.")?;
         if catalog.has(b"Perms") { return Err("Signed or certified PDFs cannot be filled in this build.".into()); }
         let mut nodes = 0;

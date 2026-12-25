@@ -399,6 +399,46 @@ fn aes_128(user: &str, stream_filter: Option<&str>, string_filter: Option<&str>,
 }
 
 #[test]
+fn a_security_dictionary_in_the_trailer_is_named_as_the_reason() {
+    for user in ["", "reader"] {
+        let source = aes_128(user, Some("StdCF"), Some("StdCF"), lopdf::Document::load_mem(&plain()).unwrap(), |pdf| {
+            let id = pdf.trailer.get(b"Encrypt").unwrap().as_reference().unwrap();
+            let dictionary = pdf.objects.remove(&id).unwrap();
+            pdf.trailer.set("Encrypt", dictionary);
+        });
+        assert_eq!(remove_security(&source, OWNER).map(drop), Err(UNREADABLE.to_owned()), "{user:?}");
+    }
+}
+
+/// 40 bytes are no AES data, so lopdf leaves them as they are and reports nothing.
+#[test]
+fn only_a_stream_that_is_nothing_but_an_attachment_may_stay_undecrypted() {
+    let unlock = |user: &str, change: &dyn Fn(&mut lopdf::Document, lopdf::ObjectId, lopdf::ObjectId)| {
+        let mut pdf = lopdf::Document::load_mem(&plain()).unwrap();
+        let page = *pdf.get_pages().values().next().unwrap();
+        let stream = pdf.add_object(lopdf::Stream::new(lopdf::dictionary! { "Type" => "EmbeddedFile", "Params" => lopdf::dictionary! { "CheckSum" => lopdf::Object::string_literal("never encrypted") } }, b"0 0 9 9 re f".to_vec()).with_compression(false));
+        let files = pdf.add_object(lopdf::dictionary! { "F" => stream, "UF" => stream });
+        let related = pdf.add_object(vec![lopdf::Object::string_literal("a.txt"), stream.into()]);
+        let spec = pdf.add_object(lopdf::dictionary! { "Type" => "Filespec", "F" => lopdf::Object::string_literal("a.txt"), "EF" => files, "RF" => lopdf::dictionary! { "F" => related } });
+        pdf.catalog_mut().unwrap().set("AF", vec![spec.into()]);
+        change(&mut pdf, page, stream);
+        let source = aes_128(user, Some("StdCF"), Some("StdCF"), pdf, |pdf| pdf.get_object_mut(stream).unwrap().as_stream_mut().unwrap().set_content(vec![0xA5; 40]));
+        remove_security(&source, OWNER)
+    };
+    for user in ["", "reader"] {
+        let (_, attachments) = unlock(user, &|_, _, _| ()).unwrap();
+        assert!(crate::attachments::SessionAttachments::after_unlock(attachments).copy_guard().unwrap_err().contains("a.txt"), "{user:?}");
+        let used: [(&str, &dyn Fn(&mut lopdf::Document, lopdf::ObjectId, lopdf::ObjectId)); 4] = [
+            ("page content", &|pdf, page, stream| pdf.get_dictionary_mut(page).unwrap().set("Contents", stream)),
+            ("one of several contents", &|pdf, page, stream| { let first = pdf.get_dictionary(page).unwrap().get(b"Contents").unwrap().clone(); pdf.get_dictionary_mut(page).unwrap().set("Contents", vec![first, stream.into()]); }),
+            ("a form named EF", &|pdf, page, stream| pdf.get_dictionary_mut(page).unwrap().set("Resources", lopdf::dictionary! { "XObject" => lopdf::dictionary! { "EF" => stream } })),
+            ("the file list as resources", &|pdf, page, _| { let files = pdf.catalog().unwrap().get(b"AF").unwrap().as_array().unwrap()[0].as_reference().unwrap(); let files = pdf.get_dictionary(files).unwrap().get(b"EF").unwrap().clone(); pdf.get_dictionary_mut(page).unwrap().set("Resources", lopdf::dictionary! { "XObject" => files }); }),
+        ];
+        for (case, change) in used { assert_eq!(unlock(user, change).map(drop), Err(crate::faithful_load::UNLOCK_INCOMPLETE.to_owned()), "{user:?} {case}"); }
+    }
+}
+
+#[test]
 fn security_that_leaves_parts_of_the_file_plain_is_not_removed() {
     for user in ["", "reader"] {
         assert!(remove_security(&partly_plain(user, Some("StdCF"), Some("StdCF")), OWNER).is_ok(), "{user:?}");

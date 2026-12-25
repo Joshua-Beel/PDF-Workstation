@@ -177,6 +177,7 @@ const notProbes: string[] = [
   ...under('child_job::tests', 'sm5_reap_probe'),
   ...under('pdf_load::tests', 'sm5_load_probe'),
   ...under('xref_resolve::tests', 'xref_probe_real_files'),
+  ...under('faithful_load::tests', 'faithful_load_census'),
   ...under('annotations::tests', 'write_interchange_fixtures', 'write_ink_fixture', 'write_shapes_fixture'),
   ...under('annotation_freetext_patch::fixture_tests', 'write_freetext_fixture'),
   ...under('object_numbers_tests', 'object_number_scan_time', 'pdfium_reads_an_object_at_the_ceiling'),
@@ -208,7 +209,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
   const listed = listedProbes();
 
   it('lists the recovery, shape, drawing and unwired probes, each a full test path, once', () => {
-    expect(listed.length).toBe(27);
+    expect(listed.length).toBe(28);
     expect(new Set(listed).size).toBe(listed.length);
     for (const name of [
       'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',

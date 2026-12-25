@@ -2,6 +2,17 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Files the app cannot read completely are now view-only (SM5; branch `sm5/faithful-load`; source build, not exercised in the running app).
+  - New `src-tauri/src/faithful_load.rs`, run by `pdf_load::load` after the cross-reference check, compares what was loaded with the source file. When they differ, every editing and saving feature refuses at its first use with "Some parts of this PDF could not be read completely, so it cannot be edited or saved safely. Viewing is unaffected." Viewing and text selection keep working.
+  - Removing security with the owner password has its own check and refuses with "...so an unlocked copy could lose content. Nothing was changed." It also decrypts text stored inside stream dictionaries, such as an image's colour table. A stream that is only an attachment does not stop the unlock when it cannot be decrypted; every copy is then refused and names it.
+  - The existing rule for files that PDF readers may resolve differently is stricter: when the app cannot tell that its two PDF engines agree, the file is view-only, with the message it already had. OCR, redaction and page images refuse these files too.
+  - Unsaved edits stored for a PDF that is now view-only are kept, not offered. The PDF opens for viewing with "Unsaved edits from an earlier session are stored for this PDF, but this version cannot apply them safely. They have been kept." (draft wording). Restoring them from the menu refuses with the same message, and nothing on disk changes.
+  - Backstop on output: page edits and unlocking refuse if a page that had content would have none in the copy. Page edits then say "The copy would have lost a page's content, so it was not saved. The original is unchanged." Form filling runs the new check after its own.
+  - The work of the check is bounded by the size of the file and the existing unpacking limits.
+  - Tests: `faithful_load_tests.rs` compares PDFium's pages before and after save, split, combine, insert, replace, page edits, comments, bookmarks, page labels and unlock. Every repository fixture stays editable. One new service probe, run alone, covers the stored edits; `scripts/run-ignored-probes.ps1` and its contract test now hold 28.
+  - Timing (release build, reading the file into memory not counted): the check adds under 1 ms to a 10 ms load of the 1,500-page fixture, and about 60 ms to a 600 ms load of a generated PDF with 300,000 objects.
+  - Read-only check over a private set of real PDFs: one file became view-only, because an object it uses did not load.
+
 - The page-marks groundwork meets the other branches (SM3; merge of `sm0/integration-c` into `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
   - Marks are numbered and saved by the shared rule in `object_numbers.rs`, so a broken reference in the source never ends up pointing at a mark.
   - A mark that would not fit in the object numbers left is refused when it is placed, not when the copy is saved (`object_numbers::check`).

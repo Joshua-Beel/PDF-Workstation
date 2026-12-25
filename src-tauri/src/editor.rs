@@ -169,6 +169,7 @@ pub struct EditSession {
     /// The app's own saved drawings in the source (SM7 D6), by source page.
     source_drawings: Vec<Vec<crate::comments::AppDrawing>>,
     comments_reason: Option<String>,
+    load_error: Option<String>,
     /// Read-only survey of the source's annotations other than the app's editable ones, by source page.
     view_only: Option<crate::annotations::Survey>,
     text_extraction_permission: Result<(), String>,
@@ -208,11 +209,12 @@ impl EditSession {
         let owner_access = parsed.as_ref().ok().is_some_and(|document| password.is_some_and(|password| document.authenticate_owner_password(password).is_ok()));
         let text_extraction_permission = if owner_access {
             Ok(())
-        } else if parsed.as_ref().is_err_and(|error| error.as_str() == crate::xref_resolve::AMBIGUOUS) {
+        } else if parsed.as_ref().is_err_and(|error| crate::faithful_load::is_view_only(error)) {
             crate::xref_resolve::refused_source_permission(&source)
         } else {
             parsed.as_ref().map_err(|_| "The PDF extraction permission could not be verified.".into()).and_then(|document| source_text_extraction_permission(document))
         };
+        let load_error = parsed.as_ref().err().cloned();
         let imported = parsed.as_ref().map_err(Clone::clone).and_then(crate::comments::read_owned);
         let (source_notes, source_drawings, comments_reason, app_objects, max_number) = match imported {
             Ok(owned) if owned.notes.len() == count && owned.drawings.len() == count => (owned.notes, owned.drawings, None, owned.app.keys().copied().collect(), owned.max_number),
@@ -225,7 +227,7 @@ impl EditSession {
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
         let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() }).collect();
         let original_size = source.len();
-        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default() }
+        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default() }
     }
     /// Marks a session built from the decrypted copy a correct owner password produced. Its `source` no longer matches the file on disk.
     pub(crate) fn mark_owner_unlocked(&mut self, original_size: usize) { self.original_size = original_size; self.owner_unlocked = true; }
@@ -277,6 +279,8 @@ impl EditSession {
     /// The notes and drawings this build owns in the source, by source page; empty when it cannot read them.
     pub(crate) fn saved_annotations(&self) -> (&[Vec<crate::comments::Note>], &[Vec<crate::comments::AppDrawing>]) { (&self.source_notes, &self.source_drawings) }
     pub fn comments_reason(&self) -> Option<&str> { self.comments_reason.as_deref() }
+    /// Why the whole PDF is open for viewing only: it did not load for editing.
+    pub(crate) fn view_only_reason(&self) -> Option<&str> { self.load_error.as_deref() }
     pub fn view_only_annotations(&self) -> Option<&crate::annotations::Survey> { self.view_only.as_ref() }
     pub fn text_extraction_permission(&self) -> Result<(), String> { self.text_extraction_permission.clone() }
     /// For output built from page pixels (page images, OCR, redaction). It copies no source object, so the object-number
@@ -765,6 +769,7 @@ impl EditSession {
         let numbered = self.source_has_page_numbers(&document);
         let others = if self.notes_changed(annotated) { crate::comments::write(&mut document, annotated)? } else { HashSet::new() };
         let original: Vec<_> = document.get_pages().values().copied().collect();
+        let content: Vec<_> = original.iter().map(|id| crate::faithful_load::page_content_bytes(&document, *id)).collect();
         if plan.iter().any(|p| p.source >= original.len()) { return Err("Source page mapping is invalid.".into()); }
         let structural = plan.len() != original.len() || plan.iter().enumerate().any(|(i, p)| p.source != i);
         let removal = plan.len() < original.len();
@@ -827,6 +832,8 @@ impl EditSession {
         // Keep only objects reachable from the trailer (SM7 L-1): superseded incremental revisions and
         // freed objects reloaded from an object stream never reach a copy, structural edit or not.
         crate::pdf_load::prune_unreachable(&mut document);
+        // A backstop only: no copy is written in which a page lost all of its content.
+        if plan.iter().any(|spec| content[spec.source] > 0 && crate::faithful_load::page_content_bytes(&document, original[spec.source]) == 0) { return Err(crate::faithful_load::COPY_INCOMPLETE.into()); }
         if structural && numbered && crate::named_dests::page_number_destination_left(&document, original.len()) {
             return Err("This PDF has a link or action that names a page by its number, which would then open the wrong page. Reordering, deleting or extracting pages is not supported for it yet.".into());
         }
@@ -1723,7 +1730,8 @@ mod tests {
             let wrap = |depth: usize, dictionaries: bool, leaf: &str| { let (open, close) = if dictionaries { ("<< /K ", " >>") } else { ("[", "]") }; format!("{}{leaf}{}", open.repeat(depth), close.repeat(depth)) };
             for dictionaries in [false, true] {
                 let trailer = String::from_utf8(nested_pdf(1, dictionaries)).unwrap().replace("/Root 1 0 R >>", &format!("/Root 1 0 R /Deep {} >>", wrap(99, dictionaries, "1")));
-                let mut document = crate::pdf_load::load(trailer.as_bytes()).unwrap();
+                assert!(crate::pdf_load::load(trailer.as_bytes()).is_err(), "the bounded cross-reference walk does not vouch for it");
+                let mut document = crate::pdf_load::load_unreconciled(trailer.as_bytes()).unwrap();
                 assert_eq!(nesting(&Object::Dictionary(document.trailer.clone())), 100, "the trailer parses on the calling thread");
                 document.save_to(&mut Vec::new()).unwrap();
                 assert_eq!(lopdf::content::Content::decode(format!("{} Tj", wrap(100, dictionaries, "1")).as_bytes()).unwrap().operations.len(), 1);
