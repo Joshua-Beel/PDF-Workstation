@@ -52,8 +52,8 @@ it('checks the owner password once, clears it at once, never renders it and refr
   vi.mocked(documentProperties).mockReset(); vi.mocked(ownerUnlockDocument).mockReset();
   vi.mocked(documentProperties).mockResolvedValueOnce(locked).mockResolvedValueOnce(unlocked);
   vi.mocked(ownerUnlockDocument).mockRejectedValueOnce('Incorrect owner password. Nothing was changed.').mockResolvedValueOnce();
-  let ui!: ReactTestRenderer;
-  await act(async () => { ui = create(<DocumentProperties document={document} close={vi.fn()} />); });
+  let ui!: ReactTestRenderer; const onUnlocked = vi.fn();
+  await act(async () => { ui = create(<DocumentProperties document={document} close={vi.fn()} onUnlocked={onUnlocked} />); });
   openForm(ui);
   const field = passwordInput(ui);
   expect(field.props.type).toBe('password'); expect(field.props.autoComplete).toBe('off'); expect(field.props.maxLength).toBe(1024); expect(field.props.autoFocus).toBe(true);
@@ -67,11 +67,11 @@ it('checks the owner password once, clears it at once, never renders it and refr
   expect(passwordInput(ui).props.value).toBe('');
   expect(ui.root.findByProps({ role: 'alert' }).children).toEqual(['Incorrect owner password. Nothing was changed.']);
   expect(documentProperties).toHaveBeenCalledTimes(1);
-  expect(JSON.stringify(ui.toJSON())).not.toContain('wrong secret');
+  expect(JSON.stringify(ui.toJSON())).not.toContain('wrong secret'); expect(onUnlocked).not.toHaveBeenCalled();
   type(ui, 'right secret');
   expect(ui.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
   await submit(ui);
-  expect(ownerUnlockDocument).toHaveBeenLastCalledWith(1, 4, 'right secret');
+  expect(ownerUnlockDocument).toHaveBeenLastCalledWith(1, 4, 'right secret'); expect(onUnlocked).toHaveBeenCalledTimes(1);
   expect(ownerUnlockDocument).toHaveBeenCalledTimes(2);
   expect(documentProperties).toHaveBeenCalledTimes(2);
   const text = JSON.stringify(ui.toJSON());

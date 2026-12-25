@@ -20,14 +20,15 @@ A size marked "stated by the PDF" is the PDF's own claim. After saving, the pane
 ## Safety
 
 - The suggested name is cleaned: folders, invisible and direction-changing characters, characters Windows does not allow, and trailing dots and spaces are removed or replaced, and device names such as `CON` get a leading `_`. The type shown is always the real last extension, so `invoice.pdf.exe` shows as `.exe`.
-- File types that can run programs or change settings show a warning.
+- File types that can run programs, change settings or hold files that do, such as `.exe`, `.html` and `.zip`, show a warning.
 - Saved files are marked as coming from the internet (Mark of the Web), so Windows can warn when they are opened. A drive that cannot hold the mark, such as many USB sticks, still gets the file, and the panel says so.
 - An existing file is replaced only after Windows asks in the save dialog. A PDF that is open in PDF Workstation is never replaced.
-- Damaged or incomplete data is refused, and no partial file is left behind.
+- Data that is damaged, incomplete or too large is refused before the save dialog, and no partial file is left behind.
+- In a protected PDF, an attachment is saved only when its decryption is proven, by its compression checksum or by matching the exact size the PDF gives. Any other attachment is refused, also after the owner password has lifted the security. This can refuse a good file whose size the PDF leaves out.
 
 ## Limits
 
 - 32 MiB per attachment after unpacking.
 - 1,000 listed files; the panel says when a document has more.
 - Stored data must be plain or use Flate, ASCIIHex or ASCII85 without a predictor.
-- A protected PDF must allow text and graphics extraction. A PDF that needs a password to open has no attachments available until its owner password is used in Document properties > Security, because PDF Workstation does not keep the password.
+- A protected PDF must allow text and graphics extraction. A PDF that needs a password to open has no attachments available until its owner password is used in Document properties > Security, because PDF Workstation does not keep the password. The panel lists again after the owner password is accepted.

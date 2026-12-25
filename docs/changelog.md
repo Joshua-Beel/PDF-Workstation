@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Attachments: fixes from the code and security reviews (SM1; branch `sm1/attachments-save`; source build, not checked in the running app). [Guide](tools/attachments.md)
+  - lopdf reports nothing when it cannot decrypt a stream and leaves the encrypted bytes in place, so an uncompressed attachment could be saved scrambled and reported as saved. In a PDF that was encrypted, an attachment is now saved only if its last filter is Flate, whose checksum is verified, or it is unfiltered, exactly the size the PDF gives, and under a cipher lopdf applied. Everything else is listed as not decrypted. This refuses some good files, such as an uncompressed one with no stated size.
+  - An owner unlock now carries that result over from the original file, including the check that attachments do not have their own crypt filter (`/EFF`); before, the unlocked copy no longer showed either. `/EFF` is also found when its name or value is written with `#xx` escapes.
+  - The panel lists again after an owner unlock. If it is closed during a save, the result appears in the app's banner.
+  - The attachment is decoded once before the save dialog, so one that is damaged or over 32 MiB is refused before a place is chosen.
+  - A name such as `invoice.txt.{class id}` loses its braces, because Explorer hides that extension. More file types show the warning, web pages, macro documents and archives among them, and the warning also covers files that hold programs.
+  - If Windows cannot say whether the drive holds the Mark of the Web, a failed mark now refuses the save. If a folder cannot be resolved, a target with the same file name as an open PDF is refused.
+  - The listing is kept for as long as the document's source bytes are, so page edits no longer parse the PDF again.
+
 - Attachments panel: list the files stored in a PDF and save them one at a time (SM1; branch `sm1/attachments-save`; source build, not checked in the running app). [Guide](tools/attachments.md)
   - Pages > Attachments lists document attachments (`/Names /EmbeddedFiles`), catalog associated files (`/AF`) and file-attachment annotations, with name, real extension, size, description, modified date and page. The only action is "Save attachment as…"; nothing is opened, run, previewed or decoded before that.
   - New `src-tauri/src/attachments.rs`. The walk stops at 32 levels, 4,096 nodes, 8,192 entries and 1,000 rows, survives cycles, and says when the list was cut. External file specifications and URLs are listed as not stored in the PDF and never resolved.

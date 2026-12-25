@@ -161,6 +161,7 @@ pub struct EditSession {
     /// Size of the file as opened from disk; `source` is the decrypted copy once the owner password lifted the security.
     original_size: usize,
     owner_unlocked: bool,
+    pub(crate) attachments: crate::attachments::SessionAttachments,
 }
 
 pub(crate) struct EditSessionSnapshot {
@@ -205,7 +206,7 @@ impl EditSession {
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
         let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: Vec::new(), shape_patches: Vec::new() }).collect();
         let original_size = source.len();
-        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false }
+        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default() }
     }
     /// Marks a session built from the decrypted copy a correct owner password produced. Its `source` no longer matches the file on disk.
     pub(crate) fn mark_owner_unlocked(&mut self, original_size: usize) { self.original_size = original_size; self.owner_unlocked = true; }

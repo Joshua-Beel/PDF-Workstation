@@ -17,6 +17,7 @@ use std::{
     io::{self, Cursor, Read, Write},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 use windows::Win32::{
     Foundation::HANDLE,
@@ -46,15 +47,18 @@ const UNSUPPORTED: &str = "This attachment is stored in a form PDF Workstation c
 const GONE: &str = "That attachment is no longer available. Reopen the Attachments panel.";
 const PASSWORD: &str = "Attachments are not available in a PDF that needs a password to open, because the password is not kept. If you have the owner password, use Document properties > Security > Unlock with owner password.";
 const ENCRYPTED_FILTER: &str = "This PDF encrypts its attachments in a way PDF Workstation cannot read.";
+const UNDECRYPTED: &str = "This attachment could not be decrypted, so it cannot be saved.";
 const IS_OPEN: &str = "That file is a PDF open in PDF Workstation. Choose a different name. Nothing was saved.";
 const CHANGED: &str = "A file with that name appeared or changed after you chose it. Nothing was saved. Try again.";
 const NOT_A_FILE: &str = "That name belongs to a folder, link or device. Choose a different name. Nothing was saved.";
 
-/// Extensions Windows can run, install or mount, or that can start something else (SM7 D1, extended).
+/// Extensions Windows can run, install or mount, that can start something else, or that can hold files that do.
 const RISKY: &[&str] = &[
-    "appinstaller", "application", "appref-ms", "appx", "bat", "chm", "cmd", "com", "cpl", "dll", "exe", "gadget", "hta", "img", "inf", "iso", "jar",
-    "js", "jse", "library-ms", "lnk", "msc", "msi", "msix", "msp", "mst", "pif", "ps1", "psm1", "py", "pyw", "reg", "scf", "scr", "search-ms",
-    "searchconnector-ms", "settingcontent-ms", "sys", "url", "vb", "vbe", "vbs", "vhd", "vhdx", "website", "ws", "wsf", "wsh", "xll",
+    "7z", "appinstaller", "application", "appref-ms", "appx", "appxbundle", "bat", "cab", "chm", "cmd", "com", "cpl", "diagcab", "dll", "docm", "exe", "gadget",
+    "hta", "htm", "html", "img", "inf", "iqy", "iso", "jar", "jnlp", "js", "jse", "library-ms", "lnk", "mht", "msc", "msi", "msix", "msixbundle", "msp", "mst",
+    "one", "pif", "pptm", "ps1", "ps1xml", "psd1", "psm1", "py", "pyw", "rar", "rdp", "reg", "scf", "scr", "sct", "search-ms", "searchconnector-ms",
+    "settingcontent-ms", "slk", "svg", "sys", "theme", "themepack", "url", "vb", "vbe", "vbs", "vhd", "vhdx", "website", "wim", "ws", "wsc", "wsf", "wsh",
+    "xlam", "xll", "xlsm", "zip",
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -78,7 +82,7 @@ pub struct AttachmentInfo {
     pub unavailable: Option<&'static str>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct AttachmentList { pub items: Vec<AttachmentInfo>, pub truncated: bool }
 
 struct Row { info: AttachmentInfo, stream: Option<ObjectId> }
@@ -130,7 +134,9 @@ fn shorten(name: String) -> String {
 
 /// A suggested file name from an untrusted one: its last path component, with nothing that Windows treats specially.
 fn safe_name(raw: &str) -> String {
-    let name = raw.rsplit(['/', '\\']).map(clean_component).find(|name| !name.is_empty()).unwrap_or_else(|| FALLBACK_NAME.into());
+    let mut name = raw.rsplit(['/', '\\']).map(clean_component).find(|name| !name.is_empty()).unwrap_or_else(|| FALLBACK_NAME.into());
+    // Explorer hides an extension that is a class identifier in braces and opens the file with that class.
+    if let Some(dot) = name.rfind('.') { let extension = name.split_off(dot); name.push_str(&extension.replace(['{', '}'], "_")); }
     let name = shorten(name);
     if name.is_empty() { return FALLBACK_NAME.into(); }
     if crate::open_path::reserved_device_component(&name) { format!("_{name}") } else { name }
@@ -288,32 +294,103 @@ fn rows(document: &Document) -> (Vec<Row>, bool) {
     (lister.rows, lister.truncated)
 }
 
+/// The PDF name at the start of `bytes`, with its `#xx` escapes decoded, and what follows it.
+fn name_at(bytes: &[u8]) -> Option<(Vec<u8>, &[u8])> {
+    let bytes = bytes.strip_prefix(b"/")?;
+    let regular = |byte: &u8| !matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
+    let (raw, after) = bytes.split_at(bytes.iter().position(|byte| !regular(byte)).unwrap_or(bytes.len()));
+    let digit = |at: usize| raw.get(at).and_then(|byte| char::from(*byte).to_digit(16)).map(|digit| digit as u8);
+    let (mut name, mut at) = (Vec::new(), 0);
+    while at < raw.len() {
+        match (raw[at], digit(at + 1), digit(at + 2)) {
+            (b'#', Some(high), Some(low)) => { name.push(high << 4 | low); at += 3; }
+            (byte, _, _) => { name.push(byte); at += 1; }
+        }
+    }
+    Some((name, after))
+}
+
 /// Whether an `/Encrypt` dictionary names a crypt filter for embedded files other than the one lopdf used for every
 /// stream. lopdf drops the dictionary once it has decrypted the file, and it is never inside an object stream, so the
 /// raw bytes are searched.
 fn embedded_filter_differs(source: &[u8], stream_filter: &[u8]) -> bool {
-    let regular = |byte: &u8| !matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ' | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
     let mut rest = source;
-    while let Some(at) = rest.windows(4).position(|window| window == b"/EFF") {
-        rest = &rest[at + 4..];
-        if rest.first().is_some_and(regular) { continue; }
-        let value = rest.trim_ascii_start();
-        let name = value.strip_prefix(b"/").map(|name| &name[..name.iter().position(|byte| !regular(byte)).unwrap_or(name.len())]);
-        if name != Some(stream_filter) { return true; }
+    while let Some(at) = rest.windows(2).position(|pair| matches!(pair, b"/E" | b"/#")) {
+        let Some((name, after)) = name_at(&rest[at..]) else { return true };
+        rest = after;
+        if name == b"EFF" && name_at(after.trim_ascii_start()).is_none_or(|(value, _)| value != stream_filter) { return true; }
     }
     false
 }
 
-/// Refuses a document whose streams lopdf could not decrypt, or would have decrypted wrongly.
-fn check_readable(document: &Document, source: &[u8]) -> Result<(), String> {
-    if document.is_encrypted() { return Err(PASSWORD.into()); }
-    if document.encryption_state.as_ref().is_some_and(|state| embedded_filter_differs(source, state.default_stream_filter())) { return Err(ENCRYPTED_FILTER.into()); }
-    Ok(())
+/// What a protected PDF lets this module trust, worked out while lopdf still holds the decryption state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Protection {
+    refused: Option<&'static str>,
+    /// For a PDF that was encrypted, the only streams that may be saved.
+    decrypted: Option<HashSet<ObjectId>>,
 }
 
-pub fn list(document: &Document, source: &[u8]) -> Result<AttachmentList, String> {
-    check_readable(document, source)?;
-    let (rows, truncated) = rows(document);
+/// Whether `stream` was decrypted, or will prove it when it is decoded. lopdf reports nothing when it cannot decrypt a
+/// stream and leaves the encrypted bytes in place. A zlib checksum catches that. Any other stream must have exactly
+/// the size the PDF gives and use a cipher lopdf applied.
+fn proves_decryption(document: &Document, stream: &Stream, ciphered: bool) -> bool {
+    match filters(document, stream) {
+        // `take` refuses it for its filter.
+        Err(_) => true,
+        Ok(filters) if filters.is_empty() => ciphered && !stream.dict.has_type(b"XRef") && stated_size(document, stream) == Some(stream.content.len() as u64),
+        // Only the last filter is always read to its checksum.
+        Ok(filters) => filters.last() == Some(&Filter::Flate),
+    }
+}
+
+pub(crate) fn protection(document: &Document, source: &[u8]) -> Protection {
+    let refused = |reason| Protection { refused: Some(reason), decrypted: None };
+    if document.is_encrypted() { return refused(PASSWORD); }
+    let Some(state) = &document.encryption_state else { return Protection::default() };
+    if embedded_filter_differs(source, state.default_stream_filter()) { return refused(ENCRYPTED_FILTER); }
+    // Before version 4 every stream is RC4. After it, lopdf also uses RC4 for a filter it does not know, `/Identity` included.
+    let ciphered = state.version() < 4 || state.crypt_filters().get(state.default_stream_filter()).is_some_and(|filter| matches!(filter.method(), b"V2" | b"AESV2" | b"AESV3"));
+    let decrypted = rows(document).0.into_iter().filter_map(|row| row.stream)
+        .filter(|id| document.objects.get(id).and_then(|object| object.as_stream().ok()).is_some_and(|stream| proves_decryption(document, stream, ciphered))).collect();
+    Protection { refused: None, decrypted: Some(decrypted) }
+}
+
+fn checked_rows(document: &Document, protection: &Protection) -> Result<(Vec<Row>, bool), String> {
+    if let Some(reason) = protection.refused { return Err(reason.into()); }
+    let (mut rows, truncated) = rows(document);
+    if let Some(decrypted) = &protection.decrypted {
+        for row in rows.iter_mut().filter(|row| row.stream.is_some_and(|id| !decrypted.contains(&id))) {
+            row.info = AttachmentInfo { unavailable: Some(UNDECRYPTED), size: None, size_stated: false, ..row.info.clone() };
+        }
+    }
+    Ok((rows, truncated))
+}
+
+/// What an open document remembers about its attachments. It belongs to one set of source bytes, so it goes when the
+/// document closes or an owner unlock replaces them.
+#[derive(Default)]
+pub(crate) struct SessionAttachments { unlocked: Option<Protection>, listed: OnceLock<Result<AttachmentList, String>> }
+impl SessionAttachments {
+    /// For the copy an owner unlock made, which no longer shows how the original was encrypted.
+    pub(crate) fn after_unlock(protection: Protection) -> Self { Self { unlocked: Some(protection), listed: OnceLock::new() } }
+    fn parse(&self, source: &[u8]) -> Result<(Document, Protection), String> {
+        let document = crate::pdf_load::load(source).map_err(|error| error.to_string())?;
+        let protection = self.unlocked.clone().unwrap_or_else(|| protection(&document, source));
+        Ok((document, protection))
+    }
+    /// Parses the source once; page edits do not change it.
+    pub(crate) fn list(&self, source: &[u8]) -> Result<AttachmentList, String> {
+        self.listed.get_or_init(|| self.parse(source).and_then(|(document, protection)| list(&document, &protection))).clone()
+    }
+    pub(crate) fn take(&self, source: &[u8], id: &str) -> Result<Attachment, String> {
+        let (document, protection) = self.parse(source)?;
+        take(document, &protection, id)
+    }
+}
+
+fn list(document: &Document, protection: &Protection) -> Result<AttachmentList, String> {
+    let (rows, truncated) = checked_rows(document, protection)?;
     Ok(AttachmentList { items: rows.into_iter().map(|row| row.info).collect(), truncated })
 }
 
@@ -323,6 +400,12 @@ enum Filter { Flate, AsciiHex, Ascii85 }
 /// One attachment, still encoded, ready to be written.
 #[derive(Debug)]
 pub struct Attachment { pub name: String, content: Vec<u8>, filters: Vec<Filter>, stated: Option<u64> }
+
+impl Attachment {
+    /// Decodes it once and keeps nothing, so that a file that is too large or damaged is refused before the save
+    /// dialog. Returns the name to suggest.
+    pub fn check(self) -> Result<String, String> { decode(self.content, &self.filters, MAX_SAVE_BYTES, &mut io::sink()).map(|_| self.name) }
+}
 
 /// The stream's filters in decoding order. Anything this module cannot decode exactly is refused.
 fn filters(document: &Document, stream: &Stream) -> Result<Vec<Filter>, String> {
@@ -350,9 +433,8 @@ fn filters(document: &Document, stream: &Stream) -> Result<Vec<Filter>, String> 
 }
 
 /// Moves the attachment `id` names out of `document`, which must be parsed from the same bytes `list` saw.
-pub fn take(mut document: Document, source: &[u8], id: &str) -> Result<Attachment, String> {
-    check_readable(&document, source)?;
-    let row = rows(&document).0.into_iter().find(|row| row.info.id == id).ok_or(GONE)?;
+fn take(mut document: Document, protection: &Protection, id: &str) -> Result<Attachment, String> {
+    let row = checked_rows(&document, protection)?.0.into_iter().find(|row| row.info.id == id).ok_or(GONE)?;
     if let Some(reason) = row.info.unavailable { return Err(reason.into()); }
     let object = row.stream.ok_or(DAMAGED)?;
     let stream = document.objects.get(&object).and_then(|object| object.as_stream().ok()).ok_or(DAMAGED)?;
@@ -510,7 +592,10 @@ fn place(path: &Path) -> Option<String> {
 
 fn is_open(target: &Target, open: &[PathBuf]) -> bool {
     let wanted = place(&target.path);
-    open.iter().any(|path| (wanted.is_some() && place(path) == wanted) || (target.confirmed.is_some() && identity(path, 0).ok() == target.confirmed))
+    let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().to_lowercase());
+    // When either folder cannot be resolved, such as on a drive that has gone, the same file name is enough to refuse.
+    let same_place = |path: &Path| match (&wanted, place(path)) { (Some(wanted), Some(open)) => *wanted == open, _ => name(path) == name(&target.path) };
+    open.iter().any(|path| same_place(path) || (target.confirmed.is_some() && identity(path, 0).ok() == target.confirmed))
 }
 
 const ZONE_MARK: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
@@ -525,13 +610,16 @@ fn has_named_streams(file: &File) -> Option<bool> {
     Some(flags & FILE_NAMED_STREAMS != 0)
 }
 
-/// Marks the file as coming from the internet. `Ok(false)` when the volume cannot hold the mark; an error when it can
-/// but the mark could not be written.
+/// The outcome when the mark could not be written: only a volume known not to hold it lets the save go on.
+fn unmarked(named_streams: Option<bool>) -> Result<bool, String> {
+    if named_streams == Some(false) { Ok(false) } else { Err("Windows could not mark the file as coming from the internet. Nothing was saved.".into()) }
+}
+
+/// Marks the file as coming from the internet. `Ok(false)` when the volume cannot hold the mark.
 fn mark(file: &File, path: &Path) -> Result<bool, String> {
     let written = std::fs::write(zone_stream(path), ZONE_MARK);
     if written.is_ok() && is_marked(path) { return Ok(true); }
-    if has_named_streams(file) == Some(true) { return Err("Windows could not mark the file as coming from the internet. Nothing was saved.".into()); }
-    Ok(false)
+    unmarked(has_named_streams(file))
 }
 
 #[derive(Debug, PartialEq, Serialize)]

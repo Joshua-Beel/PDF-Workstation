@@ -16,7 +16,7 @@ const details = (item: AttachmentInfo) => [
   item.page !== null && `On page ${item.page + 1}`,
 ].filter(Boolean).join(' · ');
 
-export default function AttachmentsPanel({ document, blocked = false, close, onBusy }: { document: DocumentInfo; blocked?: boolean; close: () => void; onBusy?: (busy: boolean) => void }) {
+export default function AttachmentsPanel({ document, blocked = false, close, onBusy, onClosedResult }: { document: DocumentInfo; blocked?: boolean; close: () => void; onBusy?: (busy: boolean) => void; onClosedResult?: (message: string, failed: boolean) => void }) {
   const [list, setList] = useState<AttachmentList | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
@@ -39,13 +39,14 @@ export default function AttachmentsPanel({ document, blocked = false, close, onB
     working.current = true; setSaving(true); setStatus(''); setError(''); onBusy?.(true);
     try {
       const saved = await saveAttachment(document.id, document.revision, item.id);
-      if (!mounted.current || !saved) return;
-      setStatus([
+      if (!saved) return;
+      const message = [
         `Saved ${saved.fileName} (${describeSize(saved.bytes)}).`,
         saved.marked ? 'Windows will treat it as a file from the internet.' : 'This drive cannot mark files as coming from the internet, so Windows may not warn you when the file is opened.',
         saved.statedBytes !== null && `The PDF gave a different size (${describeSize(saved.statedBytes)}).`,
-      ].filter(Boolean).join(' '));
-    } catch (reason) { if (mounted.current) setError(String(reason)); }
+      ].filter(Boolean).join(' ');
+      if (mounted.current) setStatus(message); else onClosedResult?.(message, false);
+    } catch (reason) { if (mounted.current) setError(String(reason)); else onClosedResult?.(String(reason), true); }
     finally { working.current = false; if (mounted.current) setSaving(false); onBusy?.(false); }
   };
 
@@ -61,7 +62,7 @@ export default function AttachmentsPanel({ document, blocked = false, close, onB
       <p className={a.name}><bdi>{item.name}</bdi></p>
       <p>{details(item)}</p>
       {item.description && <p className={a.description}><bdi>{item.description}</bdi></p>}
-      {item.risky && <p className={a.warning}>This type of file can run programs or change settings on your computer.</p>}
+      {item.risky && <p className={a.warning}>This type of file can run programs or change settings on your computer, or can hold files that do.</p>}
       {item.unavailable ? <p>{item.unavailable}</p>
         : <button type="button" aria-label={`Save attachment ${item.name} as`} disabled={saving || blocked} onClick={() => void save(item)}>Save attachment as…</button>}
     </li>)}</ul>}

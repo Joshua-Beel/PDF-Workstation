@@ -758,13 +758,15 @@ impl PdfService {
                             if session.revision != revision { return Err("Document changed. Open the unlock prompt again.".to_owned()); }
                             if session.revision != 0 || session.unsaved() { return Err("Save a copy or discard your changes before unlocking this PDF.".to_owned()); }
                             if documents.get(&id).ok_or("Document is closed")?.is_unprotected() { return Err(crate::owner_unlock::NOT_PROTECTED.to_owned()); }
-                            let stripped = crate::editor::SourceBytes::from(crate::owner_unlock::remove_security(&session.source, &password).map_err(|error| if error == crate::owner_unlock::NOT_PROTECTED { crate::owner_unlock::UNREADABLE.to_owned() } else { error })?);
+                            let (stripped, attachments) = crate::owner_unlock::remove_security(&session.source, &password).map_err(|error| if error == crate::owner_unlock::NOT_PROTECTED { crate::owner_unlock::UNREADABLE.to_owned() } else { error })?;
+                            let stripped = crate::editor::SourceBytes::from(stripped);
                             let parsed = crate::pdf_load::load_for_open(&stripped)?;
                             let unlocked = engine.load_shared(&stripped, None).map_err(|error| format!("The unlocked copy could not be opened: {error}"))?;
                             let pages = unlocked.page_sizes()?;
                             if !unlocked.is_unprotected() || pages.len() != info.pages.len() || pages.iter().zip(&info.pages).any(|(a, b)| a.width != b.width || a.height != b.height) { return Err("The unlocked copy did not match the open document, so nothing was changed.".to_owned()); }
                             let mut next = EditSession::opened(stripped, parsed, pages.len(), None);
                             next.mark_owner_unlocked(session.original_size());
+                            next.attachments = crate::attachments::SessionAttachments::after_unlock(attachments);
                             sessions.insert(id, (next, info.clone()));
                             documents.insert(id, std::rc::Rc::new(unlocked));
                             note_documents.remove(&id); cache.close(id); page_labels.close(id);
@@ -990,8 +992,8 @@ impl PdfService {
                     }
                     Request::Attachments(id, revision, reply) => {
                         if reply.is_closed() { continue; }
-                        let _ = reply.send(attachment_source(&sessions, documents.get(&id).map(|document| &**document), id, revision).and_then(|(session, source)| {
-                            let mut list = crate::attachments::list(&source, &session.source)?;
+                        let _ = reply.send(attachment_session(&sessions, documents.get(&id).map(|document| &**document), id, revision).and_then(|session| {
+                            let mut list = session.attachments.list(&session.source)?;
                             // Annotation rows follow their page. A row whose page left the plan would go with it (such deletes are refused today).
                             list.items.retain_mut(|item| match item.page { None => true, Some(page) => { item.page = session.plan.iter().position(|spec| spec.source == page); item.page.is_some() } });
                             Ok(list)
@@ -999,8 +1001,8 @@ impl PdfService {
                     }
                     Request::TakeAttachment(id, revision, attachment, reply) => {
                         if reply.is_closed() { continue; }
-                        let _ = reply.send(attachment_source(&sessions, documents.get(&id).map(|document| &**document), id, revision).and_then(|(session, source)| {
-                            let attachment = crate::attachments::take(source, &session.source, &attachment)?;
+                        let _ = reply.send(attachment_session(&sessions, documents.get(&id).map(|document| &**document), id, revision).and_then(|session| {
+                            let attachment = session.attachments.take(&session.source, &attachment)?;
                             Ok((attachment, sessions.values().map(|(_, info)| PathBuf::from(&info.path)).collect()))
                         }));
                     }
@@ -1787,10 +1789,11 @@ impl PdfService {
     async fn take_attachment(&self, id: u64, revision: u64, attachment: String) -> Result<(crate::attachments::Attachment, Vec<PathBuf>), String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::TakeAttachment(id, revision, attachment, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
     }
-    /// Saves one attachment where `pick` (the save dialog) says. Everything is checked before the dialog, so a refusal
-    /// never follows a file choice, and again after it.
+    /// Saves one attachment where `pick` (the save dialog) says. The attachment itself is checked and decoded once
+    /// before the dialog, so what is refused after it is the chosen place, or a document that changed meanwhile.
     pub async fn save_attachment_via<F, Fut>(&self, id: u64, revision: u64, attachment: String, pick: F) -> Result<Option<crate::attachments::AttachmentReceipt>, String> where F: FnOnce(String) -> Fut, Fut: std::future::Future<Output = Result<Option<PathBuf>, String>> {
-        let suggested = self.take_attachment(id, revision, attachment.clone()).await?.0.name;
+        let checked = self.take_attachment(id, revision, attachment.clone()).await?.0;
+        let suggested = tauri::async_runtime::spawn_blocking(move || checked.check()).await.map_err(|e| e.to_string())??;
         let Some(path) = pick(suggested).await? else { return Ok(None) };
         let target = tauri::async_runtime::spawn_blocking(move || crate::attachments::Target::examine(path)).await.map_err(|e| e.to_string())??;
         let (attachment, open) = self.take_attachment(id, revision, attachment).await?;
@@ -1980,12 +1983,12 @@ pub(crate) fn text_extraction_permission(session: &EditSession, document: &impl 
     if document.text_extraction_allowed() { Ok(()) } else { Err("This PDF does not allow text and graphics extraction.".into()) }
 }
 
-/// The session and a fresh parse of its source for the attachment requests, once the document may be extracted from.
-fn attachment_source<'a>(sessions: &'a HashMap<u64, (EditSession, DocumentInfo)>, document: Option<&impl EngineDocument>, id: u64, revision: u64) -> Result<(&'a EditSession, lopdf::Document), String> {
+/// The session for the attachment requests, once the document may be extracted from.
+fn attachment_session<'a>(sessions: &'a HashMap<u64, (EditSession, DocumentInfo)>, document: Option<&impl EngineDocument>, id: u64, revision: u64) -> Result<&'a EditSession, String> {
     let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
     if session.revision != revision { return Err("Document changed. Reopen the Attachments panel.".into()); }
     text_extraction_permission(session, document.ok_or("Document is closed")?)?;
-    Ok((session, crate::pdf_load::load(&session.source).map_err(|error| error.to_string())?))
+    Ok(session)
 }
 
 fn checked_read_text_bytes(current: usize, additional: usize, message: &str) -> Result<usize, String> {

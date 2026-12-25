@@ -9,7 +9,7 @@ const permissionLabels = { print_high_quality: 'High-quality printing', print_lo
 const MAX_PASSWORD_BYTES = 1024;
 const TOO_LONG = 'Passwords cannot be longer than 1 KiB.';
 
-export default function DocumentProperties({ document, close }: { document: DocumentInfo; close: () => void }) {
+export default function DocumentProperties({ document, close, onUnlocked }: { document: DocumentInfo; close: () => void; onUnlocked?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const alive = useRef(true), submitting = useRef(false);
   const [info, setInfo] = useState<DocumentPropertiesInfo | null>(null);
@@ -34,6 +34,7 @@ export default function DocumentProperties({ document, close }: { document: Docu
     const entered = password; setPassword('');
     try {
       await ownerUnlockDocument(document.id, document.revision, entered);
+      onUnlocked?.();
       if (!alive.current) return;
       setUnlocking(false); setUnlockNotice('Security removed for this session. This PDF is no longer restricted, and Save a Copy writes it without a password or restrictions. The file on disk is unchanged. Recovery points and OCR are off for this unlocked document so its pages are not written to temporary storage: save a copy to keep edits, and OCR that copy.'); setReload(count => count + 1);
     } catch (reason) {

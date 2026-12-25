@@ -80,7 +80,7 @@ fn the_owner_password_removes_security_for_every_revision_and_keeps_the_pages() 
     for flavor in FLAVORS {
         for user in ["", "reader"] {
             let source = encrypted(flavor, user, OWNER);
-            let output = remove_security(&source, OWNER).unwrap_or_else(|error| panic!("{flavor:?} user {user:?}: {error}"));
+            let (output, _) = remove_security(&source, OWNER).unwrap_or_else(|error| panic!("{flavor:?} user {user:?}: {error}"));
             assert!(!output.windows(8).any(|window| window == b"/Encrypt"), "{flavor:?} user {user:?} still names /Encrypt");
             let document = lopdf::Document::load_mem(&output).unwrap();
             assert!(!document.is_encrypted() && document.encryption_state.is_none());
@@ -132,7 +132,7 @@ fn a_non_ascii_user_password_is_refused_on_the_legacy_handlers_rather_than_decry
         assert_eq!(remove_security(&encrypted(flavor, accented, OWNER), OWNER), Err(NON_ASCII_USER_PASSWORD.to_owned()), "{flavor:?}");
         assert_eq!(remove_security(&encrypted(flavor, accented, OWNER), "wrong"), Err(INCORRECT.to_owned()), "{flavor:?}");
     }
-    let output = remove_security(&encrypted(Flavor::R6, accented, OWNER), OWNER).unwrap();
+    let (output, _) = remove_security(&encrypted(Flavor::R6, accented, OWNER), OWNER).unwrap();
     assert_eq!(contents(&lopdf::Document::load_mem(&output).unwrap()), contents(&lopdf::Document::load_mem(&plain()).unwrap()));
 }
 

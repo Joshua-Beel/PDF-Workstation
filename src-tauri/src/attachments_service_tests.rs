@@ -55,6 +55,8 @@ fn refusals_come_before_the_dialog_and_edits_during_it_stop_the_save() {
     let named = |name: &str| items.iter().find(|item| item.name == name).unwrap().id.clone();
     assert!(refuse(info.revision, named("remote.txt")).contains("not stored in the PDF"));
     assert!(refuse(info.revision, named("unknown-filter.bin")).contains("cannot read"));
+    assert!(refuse(info.revision, named("bomb.bin")).contains("too large to save"));
+    assert!(refuse(info.revision, named("truncated.bin")).contains("damaged"));
     assert!(refuse(info.revision, "no-such-row".into()).contains("no longer available"));
     assert!(refuse(info.revision + 1, named("same.txt")).contains("changed"));
 
@@ -80,12 +82,16 @@ fn annotation_rows_follow_page_edits() {
     assert_eq!(pinned(&moved), Some(Some(0)));
 }
 
-fn encrypted(folder: &Path, name: &str, user_password: &str, permissions: Permissions) -> PathBuf {
+fn encrypted(folder: &Path, name: &str, user_password: &str, permissions: Permissions) -> PathBuf { encrypted_then(folder, name, user_password, permissions, |_| ()) }
+
+/// The ordinary fixture, encrypted, with `change` made to the encrypted document before it is written.
+fn encrypted_then(folder: &Path, name: &str, user_password: &str, permissions: Permissions, change: impl FnOnce(&mut lopdf::Document)) -> PathBuf {
     let mut pdf = lopdf::Document::load(corpus("attachments.pdf")).unwrap();
     pdf.trailer.set("ID", vec![lopdf::Object::string_literal("attachment-test-id"), lopdf::Object::string_literal("attachment-test-id")]);
     let filter: Arc<dyn CryptFilter> = Arc::new(Aes128CryptFilter);
     let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V4 { document: &pdf, encrypt_metadata: true, crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), filter)]), stream_filter: b"StdCF".to_vec(), string_filter: b"StdCF".to_vec(), owner_password: "owner password", user_password, permissions }).unwrap();
     pdf.encrypt(&state).unwrap();
+    change(&mut pdf);
     let path = folder.join(name); pdf.save(&path).unwrap(); path
 }
 
@@ -112,4 +118,48 @@ fn a_pdf_opened_with_a_password_says_why_attachments_are_unavailable() {
     let OpenResult::PasswordRequired { request_id, .. } = block_on(service.begin_open(path)).unwrap() else { panic!("expected a password request") };
     let OpenResult::Opened { document, .. } = block_on(service.unlock(request_id, "user password".into())).unwrap() else { panic!("expected the document to open") };
     assert!(list(&service, &document).unwrap_err().contains("needs a password to open"));
+}
+
+/// Opens the file twice: as it is, and with its security lifted by the owner password.
+fn both_ways(service: &PdfService, path: &Path) -> [(&'static str, DocumentInfo); 2] {
+    let (opened, unlocked) = (open(service, path), open(service, path));
+    block_on(service.owner_unlock(unlocked.id, unlocked.revision, "owner password".into())).unwrap();
+    [("opened", opened), ("owner-unlocked", unlocked)]
+}
+
+#[test]
+fn an_attachment_that_was_not_decrypted_is_refused_before_the_dialog() {
+    let folder = tempfile::tempdir().unwrap(); let service = service();
+    // 40 bytes is no AES ciphertext, so the PDF library keeps the bytes as they are and reports nothing.
+    let path = encrypted_then(folder.path(), "partial.pdf", "", Permissions::all(), |pdf| {
+        let notes = pdf.objects.values_mut().filter_map(|object| object.as_stream_mut().ok()).find(|stream| stream.dict.has_type(b"EmbeddedFile") && !stream.dict.has(b"Filter") && stream.content.len() == 32 && stream.dict.get(b"Params").and_then(|params| params.as_dict()).is_ok_and(|params| params.get(b"Size").and_then(|size| size.as_i64()).is_ok_and(|size| size == 13))).unwrap();
+        notes.set_content(vec![0xA5; 40]);
+    });
+    for (label, info) in both_ways(&service, &path) {
+        let items = list(&service, &info).unwrap().items;
+        assert_eq!(items[0].name, "notes.txt");
+        let output = folder.path().join("notes.txt");
+        assert!(save(&service, &info, &items[0].id, &output).is_err_and(|error| error.contains("could not be decrypted")), "{label}"); assert!(!output.exists(), "{label}");
+        assert!(items[0].unavailable.is_some_and(|reason| reason.contains("could not be decrypted")), "{label}");
+        let table = folder.path().join(format!("{label}.csv"));
+        save(&service, &info, &items[1].id, &table).unwrap();
+        assert_eq!(std::fs::read(&table).unwrap(), b"a,b\n1,2\n".repeat(500), "{label}: a file whose checksum proves it still saves");
+    }
+}
+
+#[test]
+fn separately_encrypted_attachments_are_refused_even_after_an_owner_unlock() {
+    let folder = tempfile::tempdir().unwrap(); let service = service();
+    let path = encrypted_then(folder.path(), "eff.pdf", "", Permissions::all(), |pdf| {
+        let id = pdf.trailer.get(b"Encrypt").unwrap().as_reference().unwrap();
+        pdf.get_object_mut(id).unwrap().as_dict_mut().unwrap().set("EFFxx", lopdf::Object::Name(b"Identity".to_vec()));
+    });
+    let bytes = std::fs::read(&path).unwrap(); let at = bytes.windows(6).position(|window| window == b"/EFFxx").unwrap();
+    for (name, key) in [("plain-key.pdf", b"/EFF  "), ("escaped-key.pdf", b"/E#46F")] {
+        let mut bytes = bytes.clone(); bytes[at..at + 6].copy_from_slice(key);
+        let path = folder.path().join(name); std::fs::write(&path, bytes).unwrap();
+        for (label, info) in both_ways(&service, &path) {
+            assert!(list(&service, &info).is_err_and(|error| error.contains("encrypts its attachments")), "{name} {label}");
+        }
+    }
 }

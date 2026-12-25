@@ -92,8 +92,9 @@ fn ascii_user_password(recovered: &[u8]) -> Option<String> {
 enum Source { Locked, Opened }
 
 /// Checks `password` as the owner password of `source` and, only when it is correct, returns the same document
-/// re-saved without encryption (no `/Encrypt`, no permission restrictions). `Err(INCORRECT)` leaves nothing changed.
-pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<Vec<u8>, String> {
+/// re-saved without encryption (no `/Encrypt`, no permission restrictions), with what is known about the decryption of
+/// its attachments, which the copy no longer shows. `Err(INCORRECT)` leaves nothing changed.
+pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>, crate::attachments::Protection), String> {
     if password.is_empty() { return Err(EMPTY.into()); }
     if password.len() > MAX_PASSWORD_BYTES { return Err("Passwords cannot be longer than 1 KiB.".into()); }
     if password.contains('\0') { return Err("Passwords cannot contain a null character.".into()); }
@@ -143,6 +144,7 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<Vec<u8>, 
             document
         }
     };
+    let attachments = crate::attachments::protection(&document, source);
     document.encryption_state = None;
     document.trailer.remove(b"Encrypt");
     crate::pdf_load::prune_unreachable(&mut document);
@@ -155,7 +157,7 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<Vec<u8>, 
     if check.is_encrypted() || check.encryption_state.is_some() || check.get_pages().len() != page_count {
         return Err("The unlocked copy did not pass its own check, so nothing was changed.".into());
     }
-    Ok(bytes)
+    Ok((bytes, attachments))
 }
 
 #[cfg(test)]

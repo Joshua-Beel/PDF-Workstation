@@ -9,9 +9,9 @@ vi.mock('./bridge', () => ({ documentAttachments: vi.fn(), saveAttachment: vi.fn
 const document: DocumentInfo = { id: 3, name: 'a.pdf', path: 'C:/a.pdf', pages: [{ width: 10, height: 10 }], revision: 2, dirty: false, can_undo: false, can_redo: false };
 const item = (extra: Partial<AttachmentInfo> = {}): AttachmentInfo => ({ id: '0-7-0', name: 'notes.txt', extension: 'txt', risky: false, size: 13, sizeStated: false, description: null, modified: null, page: null, annotation: false, unavailable: null, ...extra });
 const words = (ui: ReactTestRenderer) => { const read = (node: unknown): string => typeof node === 'string' ? node : Array.isArray(node) ? node.map(read).join('') : node ? read((node as { children: unknown }).children) : ''; return read(ui.toJSON()); };
-const show = async (items: AttachmentInfo[], truncated = false, onBusy = vi.fn()) => {
+const show = async (items: AttachmentInfo[], truncated = false, onBusy = vi.fn(), onClosedResult = vi.fn()) => {
   vi.mocked(documentAttachments).mockResolvedValue({ items, truncated });
-  let ui!: ReactTestRenderer; await act(async () => { ui = create(<AttachmentsPanel document={document} close={vi.fn()} onBusy={onBusy} />); });
+  let ui!: ReactTestRenderer; await act(async () => { ui = create(<AttachmentsPanel document={document} close={vi.fn()} onBusy={onBusy} onClosedResult={onClosedResult} />); });
   return ui;
 };
 const saveButtons = (ui: ReactTestRenderer) => ui.root.findAllByType('button').filter(button => button.children.includes('Save attachment as…'));
@@ -74,14 +74,34 @@ it('says nothing after a cancelled dialog and shows a refusal', async () => {
   expect(ui.root.findByProps({ role: 'alert' }).children).toEqual(['That file is a PDF open in PDF Workstation.']);
 });
 
-it('releases the busy state when the panel closes during a save', async () => {
-  const onBusy = vi.fn(); const ui = await show([item()], false, onBusy);
-  let finish!: (value: null) => void;
-  vi.mocked(saveAttachment).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+it.each([
+  ['a cancelled dialog', async () => null, []],
+  ['a saved file', async () => ({ fileName: 'mine.txt', bytes: 13, marked: true, statedBytes: null }), [['Saved mine.txt (13 bytes). Windows will treat it as a file from the internet.', false]]],
+  ['a refusal', async () => { throw 'Nothing was saved.'; }, [['Nothing was saved.', true]]],
+])('hands on the result of %s and releases the busy state when the panel closes during a save', async (_, outcome, reported) => {
+  const onBusy = vi.fn(); const onClosedResult = vi.fn(); const ui = await show([item()], false, onBusy, onClosedResult);
+  let finish!: () => void; const gate = new Promise<void>(resolve => { finish = resolve; });
+  vi.mocked(saveAttachment).mockReturnValueOnce(gate.then(outcome));
   await act(async () => { saveButtons(ui)[0].props.onClick(); });
   act(() => ui.unmount());
-  await act(async () => finish(null));
+  await act(async () => finish());
+  expect(onClosedResult.mock.calls).toEqual(reported);
   expect(onBusy).toHaveBeenLastCalledWith(false);
+});
+
+it('asks again after an edit and never shows the list of an earlier revision', async () => {
+  const ui = await show([item()]);
+  const answers: ((names: string[]) => void)[] = [];
+  vi.mocked(documentAttachments).mockImplementation(() => new Promise(resolve => { answers.push(names => resolve({ items: names.map((name, index) => item({ id: `${index}-7-0`, name })), truncated: false })); }));
+  const edit = (revision: number) => act(async () => ui.update(<AttachmentsPanel document={{ ...document, revision }} close={vi.fn()} />));
+  await edit(3);
+  expect(documentAttachments).toHaveBeenLastCalledWith(3, 3);
+  expect(saveButtons(ui)).toHaveLength(0); expect(words(ui)).toContain('Loading attachments…');
+  await edit(4);
+  await act(async () => answers[1](['current.txt'])); await act(async () => answers[0](['stale.txt']));
+  expect(words(ui)).toContain('current.txt'); expect(words(ui)).not.toContain('stale.txt');
+  await act(async () => saveButtons(ui)[0].props.onClick());
+  expect(saveAttachment).toHaveBeenLastCalledWith(3, 4, '0-7-0');
 });
 
 it('shows an empty list and a listing refusal', async () => {

@@ -27,6 +27,8 @@ fn named(specs: Vec<Object>) -> Dictionary {
     let names: Vec<Object> = specs.into_iter().enumerate().flat_map(|(index, spec)| [Object::string_literal(format!("{index:05}")), spec]).collect();
     dictionary! { "Names" => dictionary! { "EmbeddedFiles" => dictionary! { "Names" => names } } }
 }
+fn list(document: &Document, source: &[u8]) -> Result<AttachmentList, String> { super::list(document, &protection(document, source)) }
+fn take(document: Document, source: &[u8], id: &str) -> Result<Attachment, String> { let protection = protection(&document, source); super::take(document, &protection, id) }
 fn listed(document: &Document) -> AttachmentList { list(document, b"").unwrap() }
 fn names(list: &AttachmentList) -> Vec<&str> { list.items.iter().map(|item| item.name.as_str()).collect() }
 fn attachment(content: &[u8], filters: &[Filter]) -> Attachment { Attachment { name: "a.txt".into(), content: content.to_vec(), filters: filters.to_vec(), stated: None } }
@@ -42,7 +44,7 @@ fn unsafe_names_become_one_plain_file_name() {
         ("a.txt. . ", "a.txt"), ("  a.txt", "a.txt"), ("...", "attachment"), ("", "attachment"), ("..", "attachment"), ("\u{202E}", "attachment"),
         ("CON", "_CON"), ("nul.txt", "_nul.txt"), ("COM1", "_COM1"), ("com\u{b9}.log", "_com\u{b9}.log"), ("LPT9.tar.gz", "_LPT9.tar.gz"), ("CON .txt", "_CON .txt"), ("C\u{200B}ON", "_CON"), ("CONSOLE.txt", "CONSOLE.txt"),
         ("a<b>\"|?*.txt", "a_b_____.txt"), ("%TEMP%.txt", "_TEMP_.txt"), ("100%.txt", "100%.txt"),
-        ("invoice.pdf              .exe", "invoice.pdf .exe"), ("invoice.pdf\u{A0}\u{2003}\u{3000}.exe", "invoice.pdf .exe"), (".hidden", ".hidden"), ("r\u{e9}sum\u{e9} \u{1F4C4}.pdf", "r\u{e9}sum\u{e9} \u{1F4C4}.pdf"),
+        ("invoice.pdf              .exe", "invoice.pdf .exe"), ("invoice.pdf\u{A0}\u{2003}\u{3000}.exe", "invoice.pdf .exe"), (".hidden", ".hidden"), ("invoice.txt.{645FF040-5081-101B-9F08-00AA002F954E}", "invoice.txt._645FF040-5081-101B-9F08-00AA002F954E_"), ("a {1}.txt", "a {1}.txt"), ("r\u{e9}sum\u{e9} \u{1F4C4}.pdf", "r\u{e9}sum\u{e9} \u{1F4C4}.pdf"),
     ] {
         assert_eq!(safe_name(raw), safe, "{raw:?}");
     }
@@ -67,10 +69,10 @@ fn long_names_keep_their_real_extension() {
 fn shown_extension_is_the_last_one_and_flags_programs() {
     let mut pdf = document(|document| {
         let stream = embedded(document, dictionary! {}, b"x");
-        named(["invoice.pdf.EXE", "a.pdf:b.scr", "plain.txt", "none", "x.settingcontent-ms"].iter().map(|name| spec(document, name, stream)).collect())
+        named(["invoice.pdf.EXE", "a.pdf:b.scr", "plain.txt", "none", "x.settingcontent-ms", "a.zip", "a.html"].iter().map(|name| spec(document, name, stream)).collect())
     });
     let list = listed(&pdf);
-    assert_eq!(list.items.iter().map(|item| (item.extension.as_deref(), item.risky)).collect::<Vec<_>>(), [(Some("exe"), true), (Some("scr"), true), (Some("txt"), false), (None, false), (Some("settingcontent-ms"), true)]);
+    assert_eq!(list.items.iter().map(|item| (item.extension.as_deref(), item.risky)).collect::<Vec<_>>(), [(Some("exe"), true), (Some("scr"), true), (Some("txt"), false), (None, false), (Some("settingcontent-ms"), true), (Some("zip"), true), (Some("html"), true)]);
     pdf.trailer.remove(b"Root");
     assert!(listed(&pdf).items.is_empty());
 }
@@ -259,6 +261,7 @@ fn a_different_embedded_file_crypt_filter_is_noticed() {
     for (source, differs) in [
         (b"<< /StmF /StdCF /EFF /StdCF >>".as_slice(), false), (b"<< /StmF /StdCF >>", false), (b"/EFFect /Other", false), (b"/EFF/StdCF/V 4", false),
         (b"/EFF /Identity", true), (b"/EFF/Other>>", true), (b"/EFF 7 0 R", true), (b"/EFF", true),
+        (b"/E#46F /Identity", true), (b"/#45#46#46/Identity", true), (b"/E#46F /Std#43F", false), (b"/E#4 /EF#46 /Identity", true), (b"/E", false), (b"/E#46Fx /Other", false),
     ] {
         assert_eq!(embedded_filter_differs(source, b"StdCF"), differs, "{:?}", String::from_utf8_lossy(source));
     }
@@ -301,6 +304,8 @@ fn an_open_pdf_is_never_written_over_by_any_name() {
     }
     // An open PDF whose file has since been deleted still owns its name.
     assert_eq!(save(attachment(b"new", &[]), target(&folder.path().join("GONE.pdf")), &list).unwrap_err(), IS_OPEN);
+    // A folder that cannot be resolved cannot show the two are different files.
+    assert_eq!(save(attachment(b"new", &[]), target(&folder.path().join("Lost.pdf")), &[folder.path().join("no-folder").join("lost.PDF")]).unwrap_err(), IS_OPEN);
     assert_eq!(std::fs::read(&open).unwrap(), b"%PDF");
     assert!(save(attachment(b"new", &[]), target(&folder.path().join("other.pdf")), &list).is_ok());
 }
@@ -326,10 +331,77 @@ fn a_volume_without_the_mark_saves_and_says_so_but_a_failed_mark_does_not() {
     // The real check: this volume has streams, so a mark that cannot be written is a refusal.
     let file = File::create(folder.path().join("c.txt")).unwrap();
     if has_named_streams(&file) == Some(true) { assert!(mark(&file, &folder.path().join("missing").join("c.txt")).is_err()); }
+    assert_eq!(unmarked(Some(false)), Ok(false));
+    for unknown in [None, Some(true)] { assert!(unmarked(unknown).is_err(), "{unknown:?}"); }
 }
 
 #[test]
 fn the_mark_names_no_source() {
     let text = std::str::from_utf8(ZONE_MARK).unwrap();
     assert!(!text.contains("Url") && text.contains("ZoneId=3"));
+}
+
+#[test]
+fn a_replace_windows_refuses_keeps_the_old_file_and_leaves_no_temporary_one() {
+    let folder = tempfile::tempdir().unwrap(); let path = folder.path().join("a.txt");
+    std::fs::write(&path, b"mine").unwrap();
+    // Another program has the file open and does not share deletion.
+    let held = OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+    assert!(save(attachment(b"new", &[]), target(&path), &[]).unwrap_err().contains("Nothing was saved"));
+    drop(held);
+    assert_eq!(std::fs::read(&path).unwrap(), b"mine"); assert_eq!(files(folder.path()), ["a.txt"]);
+}
+
+#[test]
+fn a_file_over_the_limit_is_refused_by_the_check_before_the_dialog() {
+    let over = vec![b' '; MAX_SAVE_BYTES as usize + 1];
+    assert!(attachment(&over, &[]).check().unwrap_err().contains("too large"));
+    assert!(attachment(&compress(&over), &[Filter::Flate]).check().unwrap_err().contains("too large"));
+    assert_eq!(attachment(&over[1..], &[]).check().unwrap(), "a.txt");
+}
+
+#[test]
+fn the_listing_is_kept_for_the_session() {
+    let bytes = corpus("attachments.pdf"); let session = SessionAttachments::default();
+    let first = session.list(&bytes).unwrap();
+    assert_eq!(session.list(b"not parsed again").unwrap().items, first.items);
+}
+
+/// One attachment per stream dictionary, encrypted and read back.
+fn encrypted(version: i64, method: Option<&[u8]>, streams: Vec<(Dictionary, &[u8])>) -> Vec<u8> {
+    use lopdf::{encryption::crypt_filters::{Aes128CryptFilter, CryptFilter, Rc4CryptFilter}, EncryptionState, EncryptionVersion, Permissions};
+    let mut pdf = document(|document| {
+        let specs = streams.into_iter().enumerate().map(|(index, (mut dict, content))| { dict.set("Type", "EmbeddedFile"); let stream = embedded(document, dict, content); spec(document, &format!("{index}.txt"), stream) }).collect();
+        named(specs)
+    });
+    pdf.trailer.set("ID", vec![Object::string_literal("proof-id"), Object::string_literal("proof-id")]);
+    let (owner_password, user_password, permissions) = ("owner", "", Permissions::all());
+    let state = EncryptionState::try_from(if version == 2 { EncryptionVersion::V2 { document: &pdf, owner_password, user_password, key_length: 128, permissions } } else {
+        let filter: std::sync::Arc<dyn CryptFilter> = if method == Some(b"AESV2") { std::sync::Arc::new(Aes128CryptFilter) } else { std::sync::Arc::new(Rc4CryptFilter) };
+        EncryptionVersion::V4 { document: &pdf, encrypt_metadata: true, crypt_filters: std::collections::BTreeMap::from([(b"StdCF".to_vec(), filter)]), stream_filter: b"StdCF".to_vec(), string_filter: b"StdCF".to_vec(), owner_password, user_password, permissions }
+    }).unwrap();
+    pdf.encrypt(&state).unwrap();
+    if method.is_none() && version == 4 {
+        let id = pdf.trailer.get(b"Encrypt").unwrap().as_reference().unwrap();
+        pdf.get_object_mut(id).unwrap().as_dict_mut().unwrap().set("StmF", "Identity");
+    }
+    let mut bytes = Vec::new(); pdf.save_to(&mut bytes).unwrap(); bytes
+}
+
+#[test]
+fn only_attachments_whose_decryption_is_proven_can_be_saved() {
+    let sized = |size: i64| dictionary! { "Params" => dictionary! { "Size" => size } };
+    let packed = compress(b"packed");
+    for (version, method) in [(2, None), (4, Some(b"V2".as_slice())), (4, Some(b"AESV2")), (4, None)] {
+        let bytes = encrypted(version, method, vec![(sized(5), b"plain".as_slice()), (dictionary! {}, b"plain"), (sized(6), b"plain"), (dictionary! { "Filter" => "FlateDecode" }, &packed), (dictionary! { "Filter" => "ASCIIHexDecode" }, b"41>")]);
+        let unlocked = { let (bytes, protection) = crate::owner_unlock::remove_security(&bytes, "owner").unwrap(); (bytes, SessionAttachments::after_unlock(protection)) };
+        // lopdf reads `/StmF /Identity` as RC4, so only a checksum can prove what it hands over.
+        let identity = version == 4 && method.is_none();
+        for (source, session) in [(&bytes, SessionAttachments::default()), (&unlocked.0, unlocked.1)] {
+            let items = session.list(source).unwrap().items;
+            let saved: Vec<bool> = items.iter().map(|item| session.take(source, &item.id).and_then(Attachment::check).is_ok()).collect();
+            assert_eq!(saved, [!identity, false, false, true, false], "version {version} {:?}", method.map(String::from_utf8_lossy));
+            assert_eq!(items.iter().map(|item| item.unavailable).collect::<Vec<_>>(), [identity.then_some(UNDECRYPTED), Some(UNDECRYPTED), Some(UNDECRYPTED), None, Some(UNDECRYPTED)]);
+        }
+    }
 }
