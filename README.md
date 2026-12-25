@@ -119,6 +119,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- OCR tests (SM4, test code only): the cancel, unwind and host-exit tests now fail if the engine is not killed.
 - OCR docs: 0.3.1's searchable copy refuses real scans for two reasons; both are now named (review P2-1; SM4; docs only).
 - Large-document OCR: Pause now shows "Pausing…" until the job has stopped, which can take many seconds on a slow disk (SM4; source build).
 - OCR docs match 0.3.1 and mark what is only in source, including that 0.3.1's searchable copy can refuse real scans (SM4; docs only).

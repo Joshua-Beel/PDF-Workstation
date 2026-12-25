@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The OCR reap tests fail when the engine process is not killed (review P3; SM4; test code only, `ocr_process.rs`).
+  - The fake engine's sleep was 30 s, shorter than the 120 s reap wait, so the child ended by itself and the tests passed. It is now 900 s, and the two cancel tests check the process before joining the run, which reports `Cancelled` however the child ended.
+  - `ocr_process::` and `large_ocr_job::`: 46 passed, 3 ignored, in the worker's own target folder. Temporary mutants (cancel never observed; no kill on drop or job close) failed all four tests with "remains alive".
+
 - OCR docs name both reasons 0.3.1's searchable copy refuses real scans (code and SM7 review of `05b3007`; SM4; docs only).
   - The parser figure (seven of ten) read as the whole refusal rate. The exact-text check also refused: it matched on at most one of the ten in source measurements. The docs now say to expect 0.3.1 to fail on most real scans.
   - A pause during "Checking the copy…" is stated to take effect only when the check ends. Nothing was re-measured.

@@ -939,7 +939,8 @@ fn main() {
             print!("recognized text\n");
             eprint!("{}", fs::read_to_string(directory.join("stderr.txt")).unwrap());
         }
-        "sleep" => thread::sleep(Duration::from_secs(30)),
+        // Far longer than the 120 s reap wait: only a kill ends it in time.
+        "sleep" => thread::sleep(Duration::from_secs(900)),
         "spawn-grandchild" => {
             match Command::new(directory.join("grandchild.exe")).spawn() {
                 Ok(mut child) => {
@@ -1170,8 +1171,9 @@ fn main() {
         let worker = std::thread::spawn(move || sleeping.runner.recognize_p6_patiently(TEST_P6, &worker_token));
         let pid = wait_for_pid(&directory);
         assert!(cancellation.cancel());
-        assert_eq!(worker.join().unwrap(), Err(OcrProcessError::Cancelled));
+        // Before the join: the run reports Cancelled however the child ended.
         assert_process_reaped(pid);
+        assert_eq!(worker.join().unwrap(), Err(OcrProcessError::Cancelled));
 
         let completed = fake_case("exact");
         let cancellation = OcrCancellation::default();
@@ -1236,8 +1238,8 @@ fn main() {
         assert!(!blocked.directory.join("child.pid").exists());
         assert!(!blocked_token.cancel());
         assert!(cancellation.cancel());
-        assert_eq!(worker.join().unwrap(), Err(OcrProcessError::Cancelled));
         assert_process_reaped(pid);
+        assert_eq!(worker.join().unwrap(), Err(OcrProcessError::Cancelled));
 
         let released = fake_case("exact");
         assert_eq!(released.runner.recognize_p6_patiently(TEST_P6, &OcrCancellation::default()).unwrap().text, "recognized text\n");
