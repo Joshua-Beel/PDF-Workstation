@@ -21,6 +21,7 @@ describe('signed OCR installer infrastructure', () => {
     expect(installer).toContain('Staged release asset differs from the verified build output.');
     expect(installer).toContain("if (-not $UnsignedLocal -and -not $ArtifactOnly -and ($ReleaseOcr -or -not $OcrSetupRoot))");
     expect(installer).toMatch(/if \(\$ReleaseOcr\) \{\r?\n\s+\$releaseBundle = Join-Path \$projectRoot 'src-tauri\/target\/release\/bundle\/nsis'\r?\n\s+Copy-ReleaseOcrAssets -ReleaseBundle \$releaseBundle -Sources @\(\$installer, \$updaterSignature\)/);
+    expect(installer).toContain('if ($ReleaseOcr) { node scripts/release-manifest.mjs $releaseBundle }');
     expect(installer).toContain('$updaterSignature = Assert-ReleaseOcrBundle -BundleRoot $bundleRoot -Installer $installer -Version $releaseVersion');
     expect(installer).toContain('$extractArguments = Get-InstallerExtractArguments -Installer $installer -Destination $extractionDirectory -ArchivePaths $archivePaths');
     expect(installer).toContain('& $extractor.FullName @extractArguments');

@@ -508,7 +508,7 @@ pub(crate) fn get_form_fields(reader: &mut WireReader<'_>) -> Result<Vec<FormFie
             let selected_option_ids = (0..selected).map(|_| text(reader)).collect::<Result<Vec<_>, Malformed>>()?;
             Ok(ChoiceInfo { presentation, options, selected_option_id, multiple, editable, selected_option_ids, text: typed })
         })?;
-        fields.push(FormField { field_id: String::new(), name, page: 0, value, max_length: None, checked, on_state, radio, choice });
+        fields.push(FormField { field_id: String::new(), name, label: None, page: 0, value, max_length: None, checked, on_state, radio, choice });
     }
     Ok(fields)
 }

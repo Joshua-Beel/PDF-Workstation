@@ -120,7 +120,7 @@ fn in_source_order(plan: &[PageSpec], source_pages: usize) -> bool { plan.len() 
 /// The ranges to write for the output pages `plan`. When the output is every source page in order, the edited
 /// ranges are written as they are; otherwise they are recomputed for the pages kept.
 pub fn output_ranges(ranges: &[Range], source_pages: usize, plan: &[PageSpec]) -> Result<Vec<Range>, String> {
-    if in_source_order(plan, source_pages) { return Ok(normalized(ranges.to_vec())); }
+    if ranges.is_empty() || in_source_order(plan, source_pages) { return Ok(normalized(ranges.to_vec())); }
     let pages = per_page(ranges, source_pages);
     if pages.len() != source_pages || plan.iter().any(|spec| spec.source >= source_pages) { return Err("The page-label ranges do not cover every source page.".into()); }
     Ok(normalized(compress(plan.iter().map(|spec| { let (style, prefix, number) = pages[spec.source]; (style, prefix.to_owned(), number) }))))
