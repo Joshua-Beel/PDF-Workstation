@@ -1,0 +1,479 @@
+//! SM7 tagged-comments ruling, conditions 3 to 8, 14 and 15. Tests that comment on a tagged file open
+//! `comments::tagged_gate`, because the app itself still refuses that.
+use super::*;
+use crate::annotation_shape_patch::{tests::foreign_shape, ShapeStyle};
+use crate::annotation_shape_plan::{PatchChange, ShapePatch};
+use crate::annotation_shapes::ShapeKind;
+use crate::comments::tagged_gate;
+use crate::editor::{CropBox, EditSession, PageEdit};
+use crate::outline_edit::BookmarkOp;
+use lopdf::Stream;
+use std::time::Instant;
+
+const KINDS: [ShapeKind; 5] = [ShapeKind::Square, ShapeKind::Circle, ShapeKind::Line, ShapeKind::Polygon, ShapeKind::PolyLine];
+const NOTE: CropBox = CropBox { left: 40.0, bottom: 60.0, right: 70.0, top: 90.0 };
+/// Stands for tag text. No refusal may repeat it.
+const MARKER: &str = "PrivateTagText";
+const DAMAGE: &[u8] = b"PdfWorkstationTestDamage";
+
+/// `EditSession::export` calls this in test builds just before it serializes: a source whose catalog asks for it gets
+/// a copy with damaged tags, which the check must refuse whichever way the copy was asked for.
+pub(crate) fn damage(document: &mut Document) {
+    let Some(kind) = document.catalog().ok().and_then(|catalog| catalog.get(DAMAGE).ok()).and_then(|kind| kind.as_i64().ok()) else { return };
+    let page = document.get_pages()[&1];
+    match kind {
+        1 => { let tree = document.catalog().unwrap().get(b"StructTreeRoot").unwrap().as_reference().unwrap(); document.get_dictionary_mut(tree).unwrap().set("K", Object::Null); }
+        2 => document.get_dictionary_mut(page).unwrap().set("Tabs", "R"),
+        3 => { document.catalog_mut().unwrap().remove(b"MarkInfo"); }
+        _ => { let shape = document.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap()[0].as_reference().unwrap(); document.get_dictionary_mut(shape).unwrap().set("StructParent", 8); }
+    }
+}
+
+struct Parts { pages: [ObjectId; 2], shape: ObjectId, look: ObjectId, tree: ObjectId, figure: ObjectId, parents: ObjectId, bookmark: ObjectId }
+
+fn text(value: &str) -> Object { Object::string_literal(value) }
+
+/// Two tagged pages: page one has another app's shape, tagged through `/OBJR` and `/StructParent`; two bookmarks, the
+/// first with `/SE`; and tag text in every key that can hold it.
+fn tagged_document(kind: ShapeKind) -> (Document, Parts) {
+    let (mut document, shape, look) = foreign_shape(kind, |_| {});
+    let first = document.get_pages()[&1];
+    let nodes = document.get_dictionary(first).unwrap().get(b"Parent").unwrap().as_reference().unwrap();
+    let content = |document: &mut Document| document.add_object(Stream::new(Dictionary::new(), b"/P << /MCID 0 >> BDC 10 10 50 50 re f EMC".to_vec()));
+    let (one, two) = (content(&mut document), content(&mut document));
+    let second = document.add_object(dictionary! { "Type" => "Page", "Parent" => nodes, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()], "Contents" => two, "StructParents" => 1, "Tabs" => "S" });
+    let page = document.get_dictionary_mut(first).unwrap();
+    page.set("Contents", one); page.set("StructParents", 0); page.set("Tabs", "S"); page.set("Resources", dictionary! {});
+    let pages = document.get_dictionary_mut(nodes).unwrap();
+    pages.set("Kids", vec![first.into(), second.into()]); pages.set("Count", 2);
+    let (tree, section, paragraph, figure, parents) = (document.new_object_id(), document.new_object_id(), document.new_object_id(), document.new_object_id(), document.new_object_id());
+    let mut insert = |id: ObjectId, dict: Dictionary| { document.objects.insert(id, dict.into()); };
+    insert(tree, dictionary! { "Type" => "StructTreeRoot", "K" => vec![section.into()], "ParentTree" => parents, "ParentTreeNextKey" => 8, "RoleMap" => dictionary! { "Head" => "H1" } });
+    insert(section, dictionary! { "Type" => "StructElem", "S" => "Sect", "P" => tree, "K" => vec![paragraph.into(), figure.into()], "T" => text(MARKER) });
+    insert(paragraph, dictionary! { "Type" => "StructElem", "S" => "P", "P" => section, "Pg" => first, "K" => vec![0.into(), dictionary! { "Type" => "MCR", "Pg" => second, "MCID" => 0 }.into()], "ActualText" => text(MARKER), "E" => text(MARKER), "A" => dictionary! { "O" => "Layout", "SpaceBefore" => Object::Real(1.5) } });
+    insert(figure, dictionary! { "Type" => "StructElem", "S" => "Annot", "P" => section, "Pg" => first, "K" => dictionary! { "Type" => "OBJR", "Obj" => shape, "Pg" => first }, "Alt" => text(MARKER) });
+    insert(parents, dictionary! { "Nums" => vec![0.into(), vec![paragraph.into()].into(), 1.into(), vec![paragraph.into()].into(), 7.into(), figure.into()] });
+    let (outlines, bookmark, other) = (document.new_object_id(), document.new_object_id(), document.new_object_id());
+    let dest = |page: ObjectId| vec![page.into(), "Fit".into()];
+    document.objects.insert(bookmark, dictionary! { "Title" => text(MARKER), "Parent" => outlines, "Next" => other, "Dest" => dest(first), "SE" => paragraph }.into());
+    document.objects.insert(other, dictionary! { "Title" => text("Two"), "Parent" => outlines, "Prev" => bookmark, "Dest" => vec![1.into(), "Fit".into()], "SE" => figure }.into());
+    document.objects.insert(outlines, dictionary! { "Type" => "Outlines", "First" => bookmark, "Last" => other, "Count" => 2 }.into());
+    let metadata = document.add_object(Stream::new(dictionary! { "Type" => "Metadata", "Subtype" => "XML" }, b"<x:xmpmeta xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"><pdfuaid:part>1</pdfuaid:part></x:xmpmeta>".to_vec()));
+    let catalog = document.catalog_mut().unwrap();
+    catalog.set("StructTreeRoot", tree); catalog.set("MarkInfo", dictionary! { "Marked" => true }); catalog.set("Lang", text("en-US")); catalog.set("Outlines", outlines); catalog.set("Metadata", metadata);
+    (document, Parts { pages: [first, second], shape, look, tree, figure, parents, bookmark })
+}
+
+fn bytes(mut document: Document) -> Vec<u8> { let mut out = Vec::new(); document.save_to(&mut out).unwrap(); out }
+fn load(bytes: &[u8]) -> Document { crate::pdf_load::load(bytes).unwrap() }
+fn tagged(kind: ShapeKind, change: impl FnOnce(&mut Document, &Parts)) -> (Vec<u8>, Parts) {
+    let (mut document, parts) = tagged_document(kind);
+    change(&mut document, &parts);
+    (bytes(document), parts)
+}
+fn red() -> PatchChange { PatchChange::Style(ShapeStyle { stroke: Some(vec![1.0, 0.0, 0.0]), ..ShapeStyle::default() }) }
+fn get(document: &Document, id: ObjectId) -> &Dictionary { document.get_dictionary(id).unwrap() }
+
+type Step = (&'static str, fn(&mut EditSession, &Parts));
+fn rotate(session: &mut EditSession, _: &Parts) { session.apply(PageEdit::Rotate { pages: vec![0], clockwise: true }).unwrap(); }
+fn crop(session: &mut EditSession, _: &Parts) { session.apply(PageEdit::Crop { page: 1, crop: CropBox { left: 10.25, bottom: 20.0, right: 500.0, top: 700.0 } }).unwrap(); }
+fn bookmarks(session: &mut EditSession, _: &Parts) {
+    let view = session.bookmark_view();
+    let mut edit = |op| { let version = session.bookmark_view().version; session.bookmark_edit(version, op).unwrap(); };
+    edit(BookmarkOp::Rename { uid: view.entries[0].uid, title: "Renamed".into() });
+    edit(BookmarkOp::Add { page: 1, title: "Added".into(), after: Some(view.entries[0].uid) });
+    edit(BookmarkOp::MoveUp { uid: view.entries[1].uid });
+}
+fn labels(session: &mut EditSession, _: &Parts) { let version = session.label_view().version; session.label_edit(version, crate::page_label_edit::LabelOp::Set { start_page: 1, style: None, prefix: "A".into(), first: 1 }).unwrap(); }
+fn note(session: &mut EditSession, _: &Parts) { let plan = session.proposed_comment(Some((0, NOTE)), None, Some("note")).unwrap(); session.commit_comments(plan); }
+fn drawing(session: &mut EditSession, _: &Parts) {
+    let ink = crate::comments::Ink { strokes: vec![vec![(20.0, 20.0), (60.0, 80.0)]], width: 2.0, color: [1.0, 0.0, 0.0], opacity: 1.0 };
+    let plan = session.proposed_drawing(1, ink).unwrap(); session.commit_comments(plan);
+}
+fn shape(session: &mut EditSession, _: &Parts) { let plan = session.proposed_shape(0, crate::annotation_shapes::tests::square()).unwrap(); session.commit_comments(plan); }
+fn patch(session: &mut EditSession, parts: &Parts, change: PatchChange) { let plan = session.proposed_shape_patch(0, parts.shape, change).unwrap(); session.commit_comments(plan); }
+fn move_shape(session: &mut EditSession, parts: &Parts) { patch(session, parts, PatchChange::Move(5.0, -10.0)); }
+fn restyle(session: &mut EditSession, parts: &Parts) { patch(session, parts, red()); }
+fn mark(session: &mut EditSession, _: &Parts) {
+    use crate::fill_items::{FillKind, Mark};
+    let plan = session.proposed_fill(1, CropBox { left: 100.0, bottom: 100.0, right: 120.0, top: 120.0 }, 0, [0.0; 3], FillKind::Mark { mark: Mark::Tick, width: 1.0 }).unwrap(); session.commit_comments(plan);
+}
+const STEPS: [Step; 10] = [("rotate", rotate), ("crop", crop), ("bookmarks", bookmarks), ("labels", labels), ("note", note), ("drawing", drawing), ("app shape", shape), ("move", move_shape), ("restyle", restyle), ("mark", mark)];
+
+fn planned(session: &EditSession) -> Planned<'_> { Planned { plan: &session.plan, annotated: session.plan.iter().any(|spec| !spec.notes.is_empty() || !spec.drawings.is_empty() || !spec.shapes.is_empty() || !spec.shape_patches.is_empty()), outline: session.outline.pending(), labels: session.labels.changed() } }
+
+/// Condition 4 (and 8 for the move): every planned change saves on its own and all of them together, for each kind.
+#[test]
+fn every_planned_change_saves_on_a_tagged_file_and_keeps_the_tags() {
+    let _open = tagged_gate::open();
+    for kind in KINDS {
+        let (source, parts) = tagged(kind, |_, _| {});
+        let before = load(&source);
+        for wanted in STEPS.iter().map(|(name, _)| *name).chain(["nothing", "all"]) {
+            let mut session = EditSession::new(source.clone(), 2);
+            assert_eq!(session.comments_reason(), None);
+            for (_, step) in STEPS.iter().filter(|(name, _)| wanted == "all" || *name == wanted) { step(&mut session, &parts); }
+            let after = load(&session.export(None).unwrap_or_else(|error| panic!("{kind:?}, {wanted}: {error}")));
+            for id in [parts.tree, parts.figure, parts.parents] { assert_eq!(format!("{:?}", object(&after, id)), format!("{:?}", object(&before, id)), "{kind:?}, {wanted}"); }
+            let patched = get(&after, parts.shape);
+            assert_eq!(patched.get(b"StructParent").unwrap().as_i64().unwrap(), 7, "{kind:?}, {wanted}");
+            if wanted == "move" { assert_eq!(format!("{:?}", patched.get(b"AP")), format!("{:?}", get(&before, parts.shape).get(b"AP")), "{kind:?}: a move keeps the look"); }
+            assert_eq!(patched.get(b"Rect").unwrap() != get(&before, parts.shape).get(b"Rect").unwrap(), matches!(wanted, "move" | "all"), "{kind:?}, {wanted}");
+        }
+    }
+}
+
+/// The app's own saved annotations on a tagged file can be changed again: they are written as new objects.
+#[test]
+fn saved_app_annotations_change_again_on_a_tagged_file() {
+    let _open = tagged_gate::open();
+    let (source, parts) = tagged(ShapeKind::Square, |_, _| {});
+    let mut session = EditSession::new(source, 2);
+    note(&mut session, &parts); drawing(&mut session, &parts); shape(&mut session, &parts);
+    let source = session.export(None).unwrap();
+    let saved = load(&source);
+    let own = entries(&saved, get(&saved, parts.pages[0])).iter().filter_map(|entry| entry.as_reference().ok()).find(|id| *id != parts.shape && get(&saved, *id).get(b"Subtype").unwrap().as_name().unwrap() == b"Square").unwrap();
+    let id = EditSession::new(source.clone(), 2).plan[0].notes[0].id.clone();
+    for change in [PatchChange::Move(3.0, 4.0), red()] {
+        let mut session = EditSession::new(source.clone(), 2);
+        let plan = session.proposed_shape_patch(0, own, change.clone()).unwrap(); session.commit_comments(plan);
+        session.export(None).unwrap_or_else(|error| panic!("{change:?}: {error}"));
+        let plan = session.proposed_comment(None, Some(&id), Some("changed")).unwrap(); session.commit_comments(plan);
+        session.export(None).unwrap_or_else(|error| panic!("{change:?} and a note: {error}"));
+        let plan = session.proposed_comment(None, Some(&id), None).unwrap(); session.commit_comments(plan);
+        session.export(None).unwrap_or_else(|error| panic!("{change:?} and a deleted note: {error}"));
+    }
+}
+
+/// Conditions 3, 4 and 6: one change outside the plan, anywhere in the reloaded copy, is refused.
+#[test]
+fn any_other_change_to_the_copy_is_found() {
+    let _open = tagged_gate::open();
+    type Change = (&'static str, fn(&mut Document, &Parts));
+    fn set(document: &mut Document, id: ObjectId, key: &str, value: impl Into<Object>) { document.get_dictionary_mut(id).unwrap().set(key, value.into()); }
+    let changes: [Change; 25] = [
+        ("tree role map", |document, parts| set(document, parts.tree, "RoleMap", dictionary! { "Head" => "H2" })),
+        ("tree next key", |document, parts| set(document, parts.tree, "ParentTreeNextKey", 9)),
+        ("tag text", |document, parts| set(document, parts.figure, "Alt", text("other"))),
+        ("tag text removed", |document, parts| { document.get_dictionary_mut(parts.figure).unwrap().remove(b"Alt"); }),
+        ("tag object lost", |document, parts| { document.objects.remove(&parts.figure); }),
+        ("tag object the writer skips", |document, parts| set(document, parts.figure, "Type", "ObjStm")),
+        ("parent tree", |document, parts| set(document, parts.parents, "Nums", vec![0.into()])),
+        ("mark info", |document, _| { document.catalog_mut().unwrap().remove(b"MarkInfo"); }),
+        ("language", |document, _| document.catalog_mut().unwrap().set("Lang", text("fr"))),
+        ("metadata", |document, _| { let id = document.catalog().unwrap().get(b"Metadata").unwrap().as_reference().unwrap(); document.get_object_mut(id).unwrap().as_stream_mut().unwrap().content.push(b' '); }),
+        ("new catalog key", |document, _| document.catalog_mut().unwrap().set("Extra", 1)),
+        ("tab order", |document, parts| set(document, parts.pages[1], "Tabs", "R")),
+        ("page tag number", |document, parts| set(document, parts.pages[0], "StructParents", 1)),
+        ("extra page key", |document, parts| set(document, parts.pages[1], "Extra", 1)),
+        ("page rotation", |document, parts| set(document, parts.pages[1], "Rotate", 90)),
+        ("page crop", |document, parts| set(document, parts.pages[0], "CropBox", vec![0.into(), 0.into(), 100.into(), 100.into()])),
+        ("page content", |document, parts| { let id = get(document, parts.pages[0]).get(b"Contents").unwrap().as_reference().unwrap(); document.get_object_mut(id).unwrap().as_stream_mut().unwrap().content[13] = b'1'; }),
+        ("page object replaced", |document, parts| { let new = document.add_object(dictionary! {}); set(document, parts.pages[1], "Contents", new); }),
+        ("shape tag number", |document, parts| set(document, parts.shape, "StructParent", 8)),
+        ("extra shape key", |document, parts| set(document, parts.shape, "Extra", 1)),
+        ("shape dropped from its page", |document, parts| { document.get_dictionary_mut(parts.pages[0]).unwrap().get_mut(b"Annots").unwrap().as_array_mut().unwrap().remove(0); }),
+        ("bookmark link", |document, parts| { document.get_dictionary_mut(parts.bookmark).unwrap().remove(b"SE"); }),
+        ("bookmark target", |document, parts| set(document, parts.bookmark, "Dest", vec![parts.pages[1].into(), "Fit".into()])),
+        ("new object with a tag number", |document, _| { let new = document.add_object(dictionary! { "StructParent" => 9 }); let page = document.get_pages()[&1]; let list = document.get_dictionary_mut(page).unwrap().get_mut(b"Annots").unwrap().as_array_mut().unwrap(); list.push(new.into()); }),
+        ("missing object made", |document, _| { document.objects.insert((900, 0), Object::Integer(1)); }),
+    ];
+    for (edit, steps) in [("rotate", &STEPS[..1]), ("all", &STEPS[..])] {
+        let (source, parts) = tagged(ShapeKind::Line, |document, _| document.catalog_mut().unwrap().set("Broken", Object::Reference((900, 0))));
+        let mut session = EditSession::new(source.clone(), 2);
+        for (_, step) in steps { step(&mut session, &parts); }
+        let copy = session.export(None).unwrap();
+        let source = load(&source);
+        assert_eq!(check_copy(&source, &copy, &planned(&session)), Ok(()), "{edit}: the copy itself passes");
+        for (name, change) in &changes {
+            let mut changed = load(&copy);
+            change(&mut changed, &parts);
+            let changed = bytes(changed);
+            assert_eq!(check_copy(&source, &changed, &planned(&session)), Err(CHANGED.to_owned()), "{edit}: {name}");
+        }
+    }
+    assert!(!CHANGED.contains(MARKER) && !TOO_LARGE.contains(MARKER));
+}
+
+/// Condition 6: a new annotation, its popup or its look is reached from a page's `/Annots` only.
+#[test]
+fn a_new_annotation_is_reached_from_its_page_only() {
+    let _open = tagged_gate::open();
+    let (source, parts) = tagged(ShapeKind::Square, |_, _| {});
+    let mut session = EditSession::new(source.clone(), 2);
+    note(&mut session, &parts); restyle(&mut session, &parts); bookmarks(&mut session, &parts);
+    let (source, copy) = (load(&source), load(&session.export(None).unwrap()));
+    let list: Vec<ObjectId> = entries(&copy, get(&copy, parts.pages[0])).iter().map(|entry| entry.as_reference().unwrap()).collect();
+    let popup = *list.last().unwrap();
+    let look = get(&copy, list[1]).get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap();
+    let bookmark_root = copy.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap();
+    for (name, target) in [("annotation", list[1]), ("popup", popup), ("look", look)] {
+        let mut wrong = copy.clone();
+        wrong.get_dictionary_mut(bookmark_root).unwrap().set("Extra", target);
+        assert_eq!(check(&source, &wrong, &planned(&session)), Err(Fault::Changed("new object")), "{name}, from the bookmark list");
+        let mut wrong = copy.clone();
+        wrong.get_dictionary_mut(parts.shape).unwrap().set("AP", dictionary! { "N" => target });
+        assert_eq!(check(&source, &wrong, &planned(&session)), Err(Fault::Changed("new object")), "{name}, from a patched shape");
+    }
+}
+
+/// A tagged file whose copies `damage` changes, in one of four ways.
+pub(crate) fn damaged_when_copied(kind: i64) -> Vec<u8> { tagged(ShapeKind::Square, |document, _| document.catalog_mut().unwrap().set(DAMAGE, kind)).0 }
+
+/// Condition 3: whichever way the copy is asked for, damaged tags stop it before anything is written.
+#[test]
+fn damaged_tags_stop_a_save_a_split_and_a_restore() {
+    for kind in 1..=4 {
+        let source = damaged_when_copied(kind);
+        let mut session = EditSession::new(source.clone(), 2);
+        session.apply(PageEdit::Rotate { pages: vec![0], clockwise: true }).unwrap();
+        assert_eq!(session.export(None), Err(CHANGED.into()), "{kind}: save");
+        assert_eq!(session.export(Some(&[0, 1])), Err(CHANGED.into()), "{kind}: every page extracted");
+        let folder = tempfile::tempdir().unwrap();
+        let split = crate::split::prepare_and_publish(&session, folder.path(), "split".as_ref(), 2, |_, _| panic!("an unchecked copy was passed on"));
+        assert_eq!(split.map(|_| ()), Err(CHANGED.into()), "{kind}: split");
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "{kind}: nothing is left behind");
+        let identity = crate::service::recovery_source_identity(&source).unwrap();
+        let record = crate::service::recovery_record(&session, identity, 1, 0, 2).unwrap();
+        let mut restored = EditSession::new(source.clone(), 2);
+        crate::service::restore_recovery_session(&mut restored, &record).unwrap();
+        assert_eq!(restored.plan, session.plan);
+        assert_eq!(restored.export(None), Err(CHANGED.into()), "{kind}: restore");
+    }
+}
+
+/// Condition 7: each way tags can depend on a shape's look refuses a restyle in the list, in the command and when
+/// writing, and never a move.
+#[test]
+fn a_look_the_tags_depend_on_is_never_replaced() {
+    let _open = tagged_gate::open();
+    type Case = (&'static str, fn(&mut Document, &Parts), &'static str);
+    fn set(document: &mut Document, id: ObjectId, key: &str, value: impl Into<Object>) { match document.get_object_mut(id).unwrap() { Object::Stream(stream) => stream.dict.set(key, value.into()), Object::Dictionary(dict) => dict.set(key, value.into()), _ => unreachable!() } }
+    fn form(document: &mut Document, dict: Dictionary) -> ObjectId { let mut form = dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()] }; form.extend(&dict); document.add_object(Stream::new(form, Vec::new())) }
+    fn nested(document: &mut Document, parts: &Parts, inner: ObjectId) { set(document, parts.look, "Resources", dictionary! { "XObject" => dictionary! { "X" => inner } }); }
+    fn state(document: &mut Document, parts: &Parts, name: &str) { let tagged = form(document, dictionary! { "StructParents" => 7 }); let look = parts.look; set(document, parts.shape, "AP", { let mut ap = dictionary! { "N" => look }; ap.set(name, tagged); ap }); }
+    let cases: [Case; 14] = [
+        ("/N", |document, parts| set(document, parts.look, "StructParents", 7), TAGGED_LOOK),
+        ("/StructParent in /N", |document, parts| set(document, parts.look, "StructParent", 7), TAGGED_LOOK),
+        ("/D", |document, parts| state(document, parts, "D"), TAGGED_LOOK),
+        ("/R", |document, parts| state(document, parts, "R"), TAGGED_LOOK),
+        ("a state", |document, parts| { let tagged = form(document, dictionary! { "StructParents" => 7 }); let look = parts.look; set(document, parts.shape, "AP", dictionary! { "N" => dictionary! { "Off" => look, "On" => tagged } }); }, TAGGED_LOOK),
+        ("an indirect state list", |document, parts| { let tagged = form(document, dictionary! { "StructParents" => 7 }); let states = document.add_object(dictionary! { "On" => tagged }); set(document, parts.shape, "AP", dictionary! { "N" => states }); }, TAGGED_LOOK),
+        ("a nested form", |document, parts| { let inner = form(document, dictionary! { "StructParents" => 7 }); nested(document, parts, inner); }, TAGGED_LOOK),
+        ("a nested image", |document, parts| { let inner = form(document, dictionary! { "Subtype" => "Image", "StructParent" => 7 }); nested(document, parts, inner); }, TAGGED_LOOK),
+        ("two levels down", |document, parts| { let inner = form(document, dictionary! { "StructParent" => 7 }); let outer = form(document, dictionary! { "Resources" => dictionary! { "XObject" => dictionary! { "Y" => inner } } }); nested(document, parts, outer); }, TAGGED_LOOK),
+        ("/Stm in the tree", |document, parts| { let look = parts.look; set(document, parts.figure, "K", dictionary! { "Type" => "MCR", "MCID" => 0, "Stm" => look }); }, TAGGED_LOOK),
+        ("/Obj in the tree", |document, parts| { let inner = form(document, dictionary! {}); nested(document, parts, inner); set(document, parts.figure, "K", vec![dictionary! { "Type" => "OBJR", "Obj" => inner }.into()]); }, TAGGED_LOOK),
+        ("any other reference in the tree", |document, parts| { let look = parts.look; set(document, parts.parents, "Extra", look); }, TAGGED_LOOK),
+        ("too many objects", |document, parts| { let many: Vec<Object> = (0..MAX_APPEARANCE_OBJECTS).map(|_| document.add_object(dictionary! {}).into()).collect(); set(document, parts.look, "Extra", many); }, UNCHECKED_LOOK),
+        ("too many objects in all states", |document, parts| { let half = |document: &mut Document| { let many: Vec<Object> = (0..MAX_APPEARANCE_OBJECTS / 2).map(|_| document.add_object(dictionary! {}).into()).collect(); form(document, dictionary! { "Extra" => many }) }; let (n, d) = (half(document), half(document)); set(document, parts.shape, "AP", dictionary! { "N" => n, "D" => d }); }, UNCHECKED_LOOK),
+    ];
+    for (name, change, reason) in cases {
+        let (source, parts) = tagged(ShapeKind::Square, change);
+        let document = load(&source);
+        let survey = crate::annotations::survey(&document, &HashSet::new());
+        let access = survey.pages[0][0].shape.as_ref().unwrap();
+        assert!(!access.styling.allowed && access.moving.allowed, "{name}: the list");
+        assert_eq!(access.styling.reason.unwrap().text, reason, "{name}: the list");
+        let mut session = EditSession::new(source.clone(), 2);
+        let before = session.plan.clone();
+        assert_eq!(session.proposed_shape_patch(0, parts.shape, red()), Err(reason.into()), "{name}: the command");
+        assert_eq!(session.plan, before);
+        let PatchChange::Style(style) = red() else { unreachable!() };
+        let mut forced = before.clone();
+        forced[0].shape_patches.push(ShapePatch { object: parts.shape, kind: ShapeKind::Square, before: CropBox { left: 100.0, bottom: 500.0, right: 200.0, top: 560.0 }, dx: 0.0, dy: 0.0, style, modified: "D:20261205120000Z".into() });
+        session.commit_comments(forced);
+        assert_eq!(session.export(None), Err(reason.into()), "{name}: the writer");
+        assert_eq!(session.source.to_vec(), source, "{name}");
+        let mut session = EditSession::new(source, 2);
+        move_shape(&mut session, &parts);
+        session.export(None).unwrap_or_else(|error| panic!("{name}: a move saves: {error}"));
+    }
+    // `/N` and `/D` are the same look, counted once: exactly the limit is still checked.
+    let (source, parts) = tagged(ShapeKind::Square, |document, parts| { let many: Vec<Object> = (0..MAX_APPEARANCE_OBJECTS - 1).map(|_| document.add_object(dictionary! {}).into()).collect(); set(document, parts.look, "Extra", many); });
+    restyle(&mut EditSession::new(source, 2), &parts);
+    // Without a tag tree the numbers mean nothing, and the restyle stays available.
+    let (source, parts) = tagged(ShapeKind::Square, |document, parts| { document.catalog_mut().unwrap().remove(b"StructTreeRoot"); set(document, parts.look, "StructParents", 7); });
+    restyle(&mut EditSession::new(source, 2), &parts);
+    assert!(!TAGGED_LOOK.contains(MARKER) && !UNCHECKED_LOOK.contains(MARKER));
+}
+
+/// Condition 14: a tree that loops is walked once, and each limit refuses instead of skipping.
+#[test]
+fn the_walks_end_and_their_limits_refuse() {
+    let (source, parts) = tagged(ShapeKind::Square, |document, parts| { let (tree, figure, shape) = (parts.tree, parts.figure, parts.shape); document.get_dictionary_mut(figure).unwrap().set("K", vec![tree.into(), figure.into(), shape.into()]); });
+    let mut session = EditSession::new(source.clone(), 2);
+    rotate(&mut session, &parts);
+    let (source, copy) = (load(&source), load(&session.export(None).unwrap()));
+    let used = check(&source, &copy, &planned(&session)).unwrap();
+    let within = |objects, values| check_within(&source, &copy, &planned(&session), Visited { objects, values });
+    assert_eq!(within(used.objects, used.values), Ok(used));
+    assert_eq!(within(used.objects - 1, used.values), Err(Fault::TooLarge));
+    assert_eq!(within(used.objects, used.values - 1), Err(Fault::TooLarge));
+    assert!(tree_references(&source, 100, 1_000).unwrap().contains(&parts.shape));
+    assert_eq!(tree_references(&source, 2, 1_000), None);
+    assert_eq!(tree_references(&source, 100, 10), None);
+    let links = TagLinks::of(&source);
+    assert_eq!(links.restyle_refusal(&source, get(&source, parts.shape)), None);
+    let links = TagLinks { tree: OnceCell::from(None), ..links };
+    assert_eq!(links.restyle_refusal(&source, get(&source, parts.shape)), Some(UNCHECKED_LOOK), "an unfinished walk of the tree refuses");
+    let links = TagLinks::of(&source); links.values.set(MAX_VALUES);
+    assert_eq!(links.restyle_refusal(&source, get(&source, parts.shape)), Some(UNCHECKED_LOOK), "the values limit is shared by all shapes");
+}
+
+/// The tag root is never read for its meaning: whatever it is, it is kept, and changing it is found.
+#[test]
+fn a_malformed_tag_root_is_kept_as_it_is() {
+    let roots: [fn(&Parts) -> Object; 6] = [|_| Object::Null, |_| 5.into(), |_| Object::Reference((900, 0)), |parts| vec![parts.tree.into()].into(), |parts| dictionary! { "K" => parts.figure }.into(), |parts| parts.look.into()];
+    for (index, root) in roots.into_iter().enumerate() {
+        let (source, parts) = tagged(ShapeKind::Square, |document, parts| { let root = root(parts); document.catalog_mut().unwrap().set("StructTreeRoot", root); });
+        let mut session = EditSession::new(source.clone(), 2);
+        rotate(&mut session, &parts);
+        let mut copy = load(&session.export(None).unwrap_or_else(|error| panic!("{index}: {error}")));
+        copy.catalog_mut().unwrap().set("StructTreeRoot", 6);
+        assert_eq!(check(&load(&source), &copy, &planned(&session)), Err(Fault::Changed("catalog")), "{index}");
+    }
+}
+
+/// Condition 14's sizes: a tree at the object limit, one very large `/Nums`, and many shapes sharing one look.
+#[test]
+#[ignore = "manual measurement of the tag checks at their limits; run in release"]
+fn tag_check_limits_probe() {
+    let measure = |name: &str, source: Vec<u8>, parts: &Parts| {
+        let started = Instant::now();
+        let mut session = EditSession::new(source, 2);
+        rotate(&mut session, parts);
+        let edit = started.elapsed();
+        let source = session.load_source_for_test();
+        let started = Instant::now();
+        let saved = session.export(None);
+        let export = started.elapsed();
+        let (check_time, visited) = match &saved { Ok(copy) => { let copy = load(copy); let started = Instant::now(); let visited = check(&source, &copy, &planned(&session)); (started.elapsed(), format!("{visited:?}")) } Err(error) => (Default::default(), error.clone()) };
+        println!("{name}: open and rotate {edit:?}, save {export:?} of which comparing {check_time:?}; {visited}");
+        let started = Instant::now();
+        let survey = crate::annotations::survey(&source, &HashSet::new());
+        let styling = survey.pages.iter().flatten().filter(|entry| entry.shape.as_ref().is_some_and(|shape| shape.styling.allowed)).count();
+        println!("{name}: listing {:?}, {styling} shapes can be restyled", started.elapsed());
+    };
+    let elements = |count: usize| move |document: &mut Document, parts: &Parts| { let figure = parts.figure; let kids: Vec<Object> = (0..count).map(|index| document.add_object(dictionary! { "S" => "P", "P" => figure, "K" => index as i64 }).into()).collect(); document.get_dictionary_mut(figure).unwrap().set("K", kids); };
+    let (source, parts) = tagged(ShapeKind::Square, elements(999_900)); measure("999,900 tag objects", source, &parts);
+    let (source, parts) = tagged(ShapeKind::Square, |document, parts| { let figure = parts.figure; document.get_dictionary_mut(parts.parents).unwrap().set("Nums", (0..5_000_000i64).flat_map(|index| [index.into(), figure.into()]).collect::<Vec<Object>>()); }); measure("10,000,000 values in /Nums", source, &parts);
+    let (source, parts) = tagged(ShapeKind::Square, |document, parts| {
+        let many: Vec<Object> = (0..MAX_APPEARANCE_OBJECTS - 1).map(|_| document.add_object(dictionary! {}).into()).collect();
+        document.get_object_mut(parts.look).unwrap().as_stream_mut().unwrap().dict.set("Extra", many);
+        let shape = document.get_object(parts.shape).unwrap().clone();
+        let list: Vec<Object> = (0..1_500).map(|_| document.add_object(shape.clone()).into()).collect();
+        document.get_dictionary_mut(parts.pages[0]).unwrap().set("Annots", list);
+    });
+    measure("1,500 shapes sharing a look of 1,024 objects", source, &parts);
+}
+
+/// T0 of the tagged-comments design: a read-only census over a folder of real PDFs. Prints fixed labels and counts
+/// only, never a file name, path or anything from a file.
+/// `SM5_TAGGED_CENSUS_DIR=<folder> cargo test --release --bins tagged_census -- --ignored --nocapture`
+#[test]
+#[ignore = "manual read-only census: set SM5_TAGGED_CENSUS_DIR"]
+fn tagged_census_real_files() {
+    use std::{collections::BTreeMap, io::Read, time::Duration};
+    #[derive(Default)]
+    struct Found { labels: Vec<String>, objects: usize, values: usize, tree: usize, dangling: usize, growth: f64, load: Duration, plain: Duration, check: Duration, bytes: usize }
+    fn inspect(bytes: Vec<u8>) -> Option<Found> {
+        let started = Instant::now();
+        let Ok(source) = crate::pdf_load::load(&bytes) else { return Some(Found { labels: vec!["not loaded (not counted as tagged)".into()], ..Found::default() }) };
+        let load = started.elapsed();
+        if !is_tagged(&source) { return None; }
+        let mut found = Found { load, bytes: bytes.len(), ..Found::default() };
+        let mut label = |text: String| found.labels.push(text);
+        let catalog = source.catalog().unwrap();
+        label("tagged".into());
+        let mut others = 0;
+        for key in ["AcroForm", "PageLabels", "Threads", "Outlines"] { if catalog.has(key.as_bytes()) { label(format!("also has /{key}")); others += usize::from(key != "Outlines"); } }
+        if source.is_encrypted() || source.encryption_state.is_some() { label("also encrypted".into()); others += 1; }
+        if crate::signed_guard::is_signed(&source) { label("also signed".into()); others += 1; }
+        if others == 0 { label("no second refusal reason".into()); }
+        let pages: Vec<ObjectId> = source.get_pages().into_values().collect();
+        let mut tabs: Vec<&str> = pages.iter().filter_map(|page| source.get_dictionary(*page).ok()).map(|page| match page.get(b"Tabs") { Err(_) => "absent", Ok(Object::Name(name)) => match name.as_slice() { b"S" => "/S", b"R" => "/R", b"C" => "/C", _ => "another name" }, Ok(_) => "not a name" }).collect();
+        tabs.sort_unstable(); tabs.dedup();
+        for value in tabs { label(format!("files with a page whose /Tabs is {value}")); }
+        let metadata = source.dereference(value(catalog, b"Metadata")).ok().and_then(|(_, value)| value.as_stream().ok()).map(|stream| crate::fill_content::decode_stream(stream, 16 << 20, &mut crate::fill_content::Work::new()).unwrap_or_default());
+        if metadata.is_some_and(|text| text.windows(7).any(|window| window == b"pdfuaid")) { label("says it is PDF/UA (pdfuaid)".into()); }
+        match source.dereference(value(catalog, b"StructTreeRoot")) {
+            Ok((_, Object::Dictionary(root))) => {
+                let mut highest = -1i64;
+                for value in source.objects.values().filter_map(dict_of) { for key in [b"StructParent".as_slice(), b"StructParents"] { if let Ok(Object::Integer(number)) = value.get(key) { highest = highest.max(*number); } } }
+                label(match root.get(b"ParentTreeNextKey") { Err(_) => "/ParentTreeNextKey absent", Ok(Object::Integer(next)) if *next > highest => "/ParentTreeNextKey valid", Ok(Object::Integer(_)) => "/ParentTreeNextKey too low", Ok(_) => "/ParentTreeNextKey not a number" }.into());
+                if !root.has(b"ParentTree") { label("no /ParentTree".into()); }
+            }
+            Ok((_, Object::Null)) | Err(_) => label("tag root missing or null".into()),
+            Ok(_) => label("tag root is not a dictionary".into()),
+        }
+        let highest = source.objects.keys().next_back().map_or(0, |id| id.0);
+        let mut dangling = 0;
+        crate::object_numbers::for_each_reference(&source, &mut |number| dangling += usize::from(number > highest));
+        match tree_references(&source, MAX_OBJECTS, MAX_VALUES) { Some(tree) => found.tree = tree.len(), None => found.labels.push("the tag tree is past a limit".into()) }
+        let survey = crate::annotations::survey(&source, &HashSet::new());
+        for entry in survey.pages.iter().flatten() { if let Some(reason) = entry.shape.as_ref().and_then(|shape| shape.styling.reason).filter(|reason| [TAGGED_LOOK, UNCHECKED_LOOK].contains(&reason.text)) { found.labels.push(format!("shapes refused a restyle: {}", reason.code)); } }
+        found.dangling = dangling;
+        if dangling > 0 { found.labels.push("has a broken reference above its highest object".into()); }
+        let mut session = EditSession::new(bytes, pages.len());
+        if session.apply(PageEdit::Rotate { pages: vec![0], clockwise: true }).is_err() { found.labels.push("rotate refused at the edit".into()); return Some(found); }
+        // The same save as `export`, in its two parts, so that a refusal names its place and each part is timed.
+        let started = Instant::now();
+        let copy = match session.export_unchecked_for_test() { Ok(copy) => copy, Err(_) => { found.labels.push("copy refused before the check".into()); return Some(found); } };
+        found.plain = started.elapsed();
+        found.growth = copy.len() as f64 / found.bytes as f64;
+        let started = Instant::now();
+        let again = session.load_source_for_test();
+        match crate::pdf_load::load(&copy) {
+            Err(_) => found.labels.push("MISMATCH: the copy does not load".into()),
+            Ok(copy) => match check(&again, &copy, &planned(&session)) {
+                Ok(visited) => { found.labels.push("rotated copy keeps everything".into()); (found.objects, found.values) = (visited.objects, visited.values); }
+                Err(Fault::Changed(place)) => found.labels.push(format!("MISMATCH: {place}")),
+                Err(Fault::TooLarge) => found.labels.push("MISMATCH: past a limit".into()),
+            },
+        }
+        found.check = started.elapsed();
+        Some(found)
+    }
+    let Ok(folder) = std::env::var("SM5_TAGGED_CENSUS_DIR") else { return };
+    let started = Instant::now();
+    let mut pending = vec![std::path::PathBuf::from(folder)];
+    let (mut counts, mut files): (BTreeMap<String, usize>, usize) = (BTreeMap::new(), 0);
+    let mut tagged: Vec<Found> = Vec::new();
+    while let Some(folder) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else { *counts.entry("unreadable folder".into()).or_insert(0) += 1; continue };
+        for entry in entries.flatten() {
+            let Ok(metadata) = entry.metadata() else { continue };
+            if crate::comments::lockdown_tests::is_reparse_point(&metadata) { continue; }
+            let path = entry.path();
+            if metadata.is_dir() { pending.push(path); continue; }
+            if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")) { continue; }
+            files += 1;
+            if files % 500 == 0 { println!("progress: {files} files, {:?}", started.elapsed()); }
+            if metadata.len() > 512 << 20 { *counts.entry("skipped: over 512 MiB".into()).or_insert(0) += 1; continue; }
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let read = std::fs::File::open(&path).and_then(|file| file.take(512 << 20).read_to_end(&mut bytes)).is_ok();
+                let _ = sender.send(if read { inspect(bytes) } else { Some(Found { labels: vec!["unreadable file".into()], ..Found::default() }) });
+            });
+            match receiver.recv_timeout(Duration::from_secs(180)) {
+                Ok(None) => *counts.entry("not tagged".into()).or_insert(0) += 1,
+                Ok(Some(found)) => { for label in &found.labels { *counts.entry(label.clone()).or_insert(0) += 1; } if found.labels.iter().any(|label| label == "tagged") { tagged.push(found); } }
+                Err(_) => *counts.entry("skipped: over 3 minutes or stopped".into()).or_insert(0) += 1,
+            }
+        }
+    }
+    println!("tagged census: {files} PDF files, {:?}", started.elapsed());
+    for (label, count) in counts { println!("  {label}: {count}"); }
+    let spread = |name: &str, mut values: Vec<f64>| { values.sort_by(f64::total_cmp); if let (Some(last), count) = (values.last(), values.len()) { println!("  {name}: median {:.3}, 95th percentile {:.3}, largest {last:.3}", values[count / 2], values[count * 95 / 100]); } };
+    let of = |value: fn(&Found) -> f64| tagged.iter().map(value).collect::<Vec<_>>();
+    spread("objects the tag tree refers to", of(|found| found.tree as f64));
+    spread("objects compared", of(|found| found.objects as f64));
+    spread("values compared", of(|found| found.values as f64));
+    spread("broken references above the highest object", of(|found| found.dangling as f64));
+    spread("copy size over source size", tagged.iter().map(|found| found.growth).filter(|growth| *growth > 0.0).collect());
+    spread("load, ms", of(|found| found.load.as_secs_f64() * 1e3));
+    spread("save without the check, ms", of(|found| found.plain.as_secs_f64() * 1e3));
+    spread("the check with both loads, ms", of(|found| found.check.as_secs_f64() * 1e3));
+}

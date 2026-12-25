@@ -120,6 +120,18 @@ pub(crate) fn app_number(document: &Document, entry: &Object) -> Option<u64> {
 /// The document-level refusal when the app's own drawings pass its limits (SM7 D6 O5).
 pub(crate) const OWNED_DRAWINGS_LIMIT: &str = "The PDF has more of the app's own drawings than this build edits (1,000 annotations or 2,097,152 drawing points). Commenting is unavailable.";
 
+/// Lets a test comment on a tagged file while the app still refuses it, so that the checks such a save must pass
+/// (`structure_guard`) are tested before it is allowed.
+#[cfg(test)]
+pub(crate) mod tagged_gate {
+    thread_local! { static OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    pub(crate) fn is_open() -> bool { OPEN.get() }
+    pub(crate) struct Open;
+    impl Drop for Open { fn drop(&mut self) { OPEN.set(false); } }
+    #[must_use]
+    pub(crate) fn open() -> Open { OPEN.set(true); Open }
+}
+
 /// Reads every page's annotations. The app's own notes and highlights (the strict format of `app_note`,
 /// referenced once from one page's `/Annots`, with an appearance no other annotation shares, a unique
 /// `/NM`, and no other object referring to either) are editable, and so are the app's own saved drawings
@@ -133,7 +145,10 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     let catalog = document.catalog().map_err(|error| error.to_string())?;
     effective_version(document)?;
     if crate::signed_guard::is_signed(document) { return Err("Signed or certified PDFs cannot be commented on in this build.".into()); }
-    if [b"AcroForm".as_slice(), b"StructTreeRoot", b"PageLabels", b"Threads"].iter().any(|key| catalog.has(key)) { return Err("Commenting on forms, tagged PDFs, page labels, or article threads is not supported in this build.".into()); }
+    let refused = |key: &[u8]| catalog.has(key);
+    #[cfg(test)]
+    let refused = |key: &[u8]| refused(key) && !(key == b"StructTreeRoot" && tagged_gate::is_open());
+    if [b"AcroForm".as_slice(), b"StructTreeRoot", b"PageLabels", b"Threads"].iter().any(|key| refused(key)) { return Err("Commenting on forms, tagged PDFs, page labels, or article threads is not supported in this build.".into()); }
     let pages = document.get_pages().into_values().collect::<Vec<_>>();
     // (page index, annotation id, note, appearance id, indirect /Annots array it came from, popup)
     let mut candidates: Vec<(usize, ObjectId, Note, ObjectId, Option<ObjectId>, Option<ObjectId>)> = Vec::new();
@@ -781,7 +796,7 @@ mod tests {
 
 #[cfg(test)]
 #[path = "annotation_lockdown_tests.rs"]
-mod lockdown_tests;
+pub(crate) mod lockdown_tests;
 
 #[cfg(test)]
 #[path = "annotation_drawing_tests.rs"]

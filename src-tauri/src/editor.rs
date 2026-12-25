@@ -476,6 +476,7 @@ impl EditSession {
             let Some(lopdf::Object::Dictionary(annotation)) = document.objects.get(&object) else { return Err("This shape is not a plain annotation object in the document.".into()) };
             if let Some(reason) = crate::annotation_shape_patch::shape_lock_refusal(&document, annotation, true) { return Err(reason.into()); }
             if let Some(reason) = crate::annotation_shape_patch::style_refusal(&document, annotation, &original)? { return Err(format!("{reason} Its colours and width stay as they are.")); }
+            if let Some(reason) = targets.look_refusal(&document, annotation) { return Err(reason.into()); }
         }
         let position = spec.shape_patches.iter().position(|patch| patch.object == object);
         let current = position.map(|position| &spec.shape_patches[position]);
@@ -605,6 +606,9 @@ impl EditSession {
         if self.removes_pages_with_shapes(plan) { self.build(plan, plan, self.load_source()?)?; }
         Ok(())
     }
+    /// The source with the planned annotations and marks, to be rendered only and never written to a file. That is why
+    /// it skips the check that a tagged copy keeps its tags (`structure_guard`), which `export` makes; the object
+    /// numbering rule applies here too.
     pub fn note_source(&self, plan: &[PageSpec]) -> Result<Option<Vec<u8>>, String> {
         if !self.notes_changed(plan) && !crate::fill_write::has_items(plan) { return Ok(None); }
         let (mut document, numbers) = self.load_numbered()?; self.write_overlays(&mut document, plan)?;
@@ -762,10 +766,26 @@ impl EditSession {
             }
             None => self.plan.clone(),
         };
-        let (document, numbers) = self.load_numbered()?;
-        let mut document = self.build(&self.plan, &plan, document)?;
-        crate::object_numbers::save(&mut document, &numbers)
+        let (bytes, tagged) = self.export_unchecked(&plan)?;
+        if tagged {
+            let planned = crate::structure_guard::Planned { plan: &plan, annotated: self.notes_changed(&self.plan), outline: self.outline.pending(), labels: self.labels.changed() };
+            crate::structure_guard::check_copy(&self.load_checked()?, &bytes, &planned)?;
+        }
+        Ok(bytes)
     }
+    /// The copy holding the pages of `plan`, and whether the source is tagged, which `export` must then check.
+    fn export_unchecked(&self, plan: &[PageSpec]) -> Result<(Vec<u8>, bool), String> {
+        let (document, numbers) = self.load_numbered()?;
+        let tagged = crate::structure_guard::is_tagged(&document);
+        let mut document = self.build(&self.plan, plan, document)?;
+        #[cfg(test)]
+        crate::structure_guard::tests::damage(&mut document);
+        Ok((crate::object_numbers::save(&mut document, &numbers)?, tagged))
+    }
+    #[cfg(test)]
+    pub(crate) fn export_unchecked_for_test(&self) -> Result<Vec<u8>, String> { self.export_unchecked(&self.plan).map(|(bytes, _)| bytes) }
+    #[cfg(test)]
+    pub(crate) fn load_source_for_test(&self) -> Document { self.load_checked().unwrap() }
 
     /// The output document for `plan`, before serialization. Structural page edits also run it when they are
     /// made, so a page order whose copy would be refused is refused at the edit instead of at save time.

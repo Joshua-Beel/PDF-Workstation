@@ -2134,7 +2134,7 @@ impl From<crate::recovery_store::Unreadable> for RecoveryBlocked {
         Self { kind: name, notice: crate::recovery_store::unreadable_notice(kind) }
     }
 }
-fn recovery_source_identity(bytes: &[u8]) -> Result<crate::recovery_journal::SourceIdentity, String> {
+pub(crate) fn recovery_source_identity(bytes: &[u8]) -> Result<crate::recovery_journal::SourceIdentity, String> {
     let bytes_count = u64::try_from(bytes.len()).map_err(|_| "Recovery source is too large.")?;
     if bytes_count == 0 { return Err("Recovery source is empty.".into()); }
     Ok(crate::recovery_journal::SourceIdentity { bytes: bytes_count, sha256: Sha256::digest(bytes).into() })
@@ -2274,7 +2274,7 @@ fn ensure_recovery_owner(root: Option<&std::path::Path>, sessions: &mut crate::r
 fn restore_crop(rect: crate::recovery_journal::RecoveryRect) -> CropBox {
     CropBox { left: rect.left, bottom: rect.bottom, right: rect.right, top: rect.top }
 }
-fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
+pub(crate) fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     if usize::try_from(record.source_pages).ok() != Some(session.plan.len()) { return Err("Recovery source page count changed.".into()); }
     // App drawings (S2, SM7 B8 and B9), app shapes and patches to other apps' shapes (S3, P2-10 8b) are restored.
     // Patches to other apps' drawings wait for P2-7c (SM7 J6); such a record refuses the whole restore and stays on
@@ -2611,6 +2611,25 @@ mod tests {
         let closed = tauri::async_runtime::block_on(service.save_copy_via(u64::MAX, 0, None, |_| async { Ok(None) }));
         assert!(closed.is_err());
         call(&service, |reply| Request::Close(info.id, reply)).unwrap();
+    }
+    /// SM7 tagged ruling, condition 3: a copy that lost any of its tags stops Save a Copy and Split before a file appears.
+    #[test]
+    fn a_copy_with_damaged_tags_is_never_written() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll"));
+        for kind in 1..=4 {
+            let folder = tempfile::tempdir().unwrap();
+            let source = folder.path().join("source.pdf");
+            std::fs::write(&source, crate::structure_guard::tests::damaged_when_copied(kind)).unwrap();
+            let info = call(&service, |reply| Request::Open(source, reply)).unwrap();
+            let output = folder.path().join("copy.pdf");
+            let saved = tauri::async_runtime::block_on(service.save_copy_via(info.id, info.revision, None, |_| { let output = output.clone(); async move { Ok(Some(output)) } }));
+            assert_eq!(saved.err().unwrap(), crate::structure_guard::CHANGED, "{kind}");
+            let split = tauri::async_runtime::block_on(service.split_via(info.id, info.revision, 2, || { let folder = folder.path().join("split"); async move { Ok(Some(folder)) } }));
+            assert_eq!(split.err().unwrap(), crate::structure_guard::CHANGED, "{kind}");
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1, "{kind}: only the source is there");
+            call(&service, |reply| Request::Close(info.id, reply)).unwrap();
+        }
     }
     #[test]
     fn retry_engine_is_accepted_and_leaves_rendering_unchanged() {

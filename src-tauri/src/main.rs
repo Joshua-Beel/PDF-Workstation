@@ -8,6 +8,7 @@ mod open_path;
 mod open_limits;
 mod pdf_load;
 mod object_numbers;
+mod structure_guard;
 #[cfg(test)]
 mod object_numbers_tests;
 mod xref_resolve;

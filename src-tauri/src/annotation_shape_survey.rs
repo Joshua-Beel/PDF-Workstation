@@ -9,7 +9,8 @@
 //!   `/Annots` (`ReferenceCounts`, built once per survey).
 //! - S3: the strict reads of one survey convert at most `MAX_SURVEY_SHAPE_NUMBERS` array numbers in all, charged
 //!   before each read from the lengths of the arrays it would read. Past that, the remaining shapes are not offered.
-//! - S4: only the strict read and `style_refusal` look at the shape; no appearance stream is opened.
+//! - S4: only the strict read and `style_refusal` look at the shape; no appearance stream is opened. In a tagged
+//!   document `structure_guard::TagLinks` also reads the dictionaries the appearance reaches, never stream data.
 //! - S6: nothing here authorizes an edit. A command takes an `AnnotationRef` as untrusted input and runs
 //!   `addressable` (plus its own membership check on the page) and the strict read again on a fresh source.
 //!
@@ -21,6 +22,7 @@ use crate::annotation_shape_patch::{annotation_flags, read_foreign_shape, shape_
 use crate::annotation_shapes::{LineEnding, ShapeKind};
 use crate::annotations::{MAX_ENTRIES_PER_PAGE, MAX_ENTRIES_TOTAL};
 use crate::editor::CropBox;
+use crate::structure_guard::{TagLinks, TAGGED_LOOK, UNCHECKED_LOOK};
 use lopdf::{Document, Object, ObjectId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -113,6 +115,8 @@ pub const STRICT_REASONS: &[ShapeReason] = &[
     reason("read_only", "This shape is marked read-only, so the app does not change it."),
     reason("locked", "This shape is locked, so the app does not move or restyle it."),
     reason("locked_contents", "This shape has locked contents, so the app does not restyle it."),
+    reason("tagged_look", TAGGED_LOOK),
+    reason("tagged_look_unchecked", UNCHECKED_LOOK),
 ];
 
 const PATH_MOVE: &str = "This shape uses /Path, which the app does not move.";
@@ -240,13 +244,14 @@ pub fn page_shape_views<'a>(accesses: impl IntoIterator<Item = Option<&'a ShapeA
 /// How often each object is referenced from every page's `/Annots` (S2), counted once per document within the
 /// survey's entry limits. An indirect `/Annots` array that two pages share is walked once and marked shared, so each
 /// of its entries counts as referenced more than once. Past the entry limits the counts are incomplete and nothing is
-/// offered.
+/// offered. It also holds the links between the document's tags and the shapes' looks, which are worked out once per
+/// document too.
 #[derive(Debug, Default)]
-pub struct ReferenceCounts { counts: HashMap<ObjectId, u32>, member_of: HashMap<ObjectId, ObjectId>, shared_arrays: HashSet<ObjectId>, complete: bool }
+pub struct ReferenceCounts { counts: HashMap<ObjectId, u32>, member_of: HashMap<ObjectId, ObjectId>, shared_arrays: HashSet<ObjectId>, complete: bool, tags: TagLinks }
 
 impl ReferenceCounts {
     pub fn of(document: &Document) -> Self {
-        let mut result = Self { complete: true, ..Self::default() };
+        let mut result = Self { complete: true, tags: TagLinks::of(document), ..Self::default() };
         let mut seen_arrays = HashSet::new();
         let mut examined = 0usize;
         for page_id in document.get_pages().into_values() {
@@ -271,6 +276,9 @@ impl ReferenceCounts {
         }
         result
     }
+
+    /// Why a restyle may not replace the look of `annotation` in this tagged document (SM7 tagged ruling, condition 7).
+    pub(crate) fn look_refusal(&self, document: &Document, annotation: &lopdf::Dictionary) -> Option<&'static str> { self.tags.restyle_refusal(document, annotation) }
 
     /// `Ok` when `id` is referenced exactly once from one page's `/Annots` in the whole document.
     pub fn once(&self, id: ObjectId) -> Result<(), ShapeReason> {
@@ -366,7 +374,7 @@ pub fn shape_access(document: &Document, entry: &Object, counts: &ReferenceCount
     let moving = match shape_lock_refusal(document, annotation, false) { Some(message) => Access::refused(reason_for(message)), None if annotation.has(b"Path") => Access::refused(reason_for(PATH_MOVE)), None => Access::ALLOWED };
     let styling = match shape_lock_refusal(document, annotation, true) {
         Some(message) => Access::refused(reason_for(message)),
-        None => match style_refusal(document, annotation, &foreign) { Ok(None) => Access::ALLOWED, Ok(Some(message)) | Err(message) => Access::refused(reason_for(&message)) },
+        None => match style_refusal(document, annotation, &foreign) { Ok(None) => counts.look_refusal(document, annotation).map_or(Access::ALLOWED, |message| Access::refused(reason_for(message))), Ok(Some(message)) | Err(message) => Access::refused(reason_for(&message)) },
     };
     let line = match (foreign.shape.kind, foreign.shape.points.as_slice()) { (ShapeKind::Line, &[from, to]) => Some([from, to]), _ => None };
     let arrow = line.is_some() && foreign.shape.endings != [LineEnding::None; 2];

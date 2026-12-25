@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Tagged PDFs: the checks that must exist before they can take comments (SM5; branch `sm5/tagged-comments`; source build). Commenting on them stays refused.
+  - **Copies keep their tags:** `EditSession::export` now loads the finished copy of a tagged PDF again and compares it with the source (`structure_guard.rs`). Save a Copy, Split, extract and both recovery restores use it. Everything the catalog and the document information reach must be equal, except what the edits plan: page rotation and crop, the page's annotation list, a patched shape's own keys, bookmark order and titles, page labels and placed marks. A broken reference must stay broken, only a page's `/Annots` may lead to a new annotation, and no new object may have a tag number. Otherwise nothing is written.
+  - **Restyling:** another app's shape keeps its look when the tags depend on it: a tag number anywhere in the appearance, or a reference from the tag tree. The list, the command and the writer all refuse, and moving stays available. This only applies to tagged files.
+  - **Limits:** 1,000,000 objects and 20,000,000 values per check, and 1,024 objects per shape's appearance. Past a limit the save or the restyle is refused. All refusals are fixed text.
+  - **Measured on 4,607 real PDFs (read only):** 431 are tagged, and all 431 kept everything in a copy with one page rotated, so the check refused none of them. The largest needed 354,475 values. The check about doubles the time of a save: median 11 ms more, longest 0.56 s. Four files over 512 MiB were left out. Of the 431, 133 also have a form; 298 have no other reason to refuse comments.
+  - **At the limits (release build):** a file with 999,900 tag objects saved in 11.6 s and one with 10,000,000 values in 14.0 s; the test process peaked at 2.0 GB.
+  - **Not covered:** form filling, text replacement and image replacement write their copies another way and do not run this check.
+  - The new tests comment on tagged files through a switch that exists only in test builds. Native tests for the check, shapes, bookmarks, marks, split, recovery and object numbers pass.
+
 - Shape bugs from the first trial in the running app (SM3; branch `sm3/shape-trial-fixes`). Tests for the first two faults failed before the change.
   - **Picking a saved line:** after a reopen, only the edges of an arrow's box selected it, and a click on the arrow opened a new comment. The annotation list now carries a line's two ends, and the page hit-tests along them.
   - **Wider saved arrow:** a restyle refused with "would not fit its rectangle". One of the app's own shapes, exactly as saved, is now written again with a `/Rect` fitted to the new line or head (within SM7 M4; a growth for SM7 to review). Another app's shape keeps its `/Rect`, and the refusal now says that.

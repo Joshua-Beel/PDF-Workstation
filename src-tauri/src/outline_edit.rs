@@ -242,7 +242,7 @@ fn refuse_aliased_items(document: &Document, items: &HashSet<ObjectId>, root_id:
 /// A kept bookmark whose `/Dest` or GoTo `/D` is a page number (`[3 /Fit]`) gets an inline copy that names
 /// its page object instead, so the copy still opens that page after pages move or are removed (SM2). The
 /// original destination or action object is left untouched.
-fn retarget_page_number(document: &Document, dict: &mut lopdf::Dictionary, page: ObjectId, page_count: usize) {
+pub(crate) fn retarget_page_number(document: &Document, dict: &mut lopdf::Dictionary, page: ObjectId, page_count: usize) {
     if let Ok(dest) = dict.get(b"Dest") {
         if let Some(fixed) = crate::named_dests::with_page_reference(document, dest, page, page_count) { dict.set("Dest", fixed); }
         return;

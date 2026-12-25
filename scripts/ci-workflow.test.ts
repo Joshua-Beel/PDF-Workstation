@@ -181,6 +181,7 @@ const notProbes: string[] = [
   ...under('annotations::tests', 'write_interchange_fixtures', 'write_ink_fixture', 'write_shapes_fixture'),
   ...under('annotation_freetext_patch::fixture_tests', 'write_freetext_fixture'),
   ...under('object_numbers_tests', 'object_number_scan_time', 'pdfium_reads_an_object_at_the_ceiling'),
+  ...under('structure_guard::tests', 'tag_check_limits_probe', 'tagged_census_real_files'),
   ...under('redaction_job::tests', 'redaction_private_bytes_stay_flat_over_98_and_1500_pages'),
   ...under('annotations::qpdf_check::tests', 'qpdf_reads_the_interchange_fixtures_when_provided'),
   ...under('comments::tests', 'write_dialog_annotation_fixture'),
