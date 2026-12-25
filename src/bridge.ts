@@ -135,6 +135,14 @@ export type FormPatch = { fieldId: string; kind: 'text'; value: string } | { fie
 export type DocumentFormFields = { documentId: number; revision: number; status: 'supported' | 'unsupported'; reason: string | null; input: 'printable-latin1'; valueByteLimit: number; fields: FormField[] };
 export const documentFormFields = (id: number, revision: number) => invoke<DocumentFormFields>('document_form_fields', { id, revision });
 export const fillFormCopy = (id: number, revision: number, values: FormPatch[]) => invoke<SavedCopy | null>('fill_form_copy', { id, revision, values });
+/** Page numbers count from 0. */
+export type ComparedFile = { pageCount: number; unsaved: boolean; compared: number[]; noText: number[]; unreliable: number[]; unreadable: number[]; overLimit: number[] };
+export type TextChange = { oldPages: [number, number]; newPages: [number, number]; before: string; oldText: string; newText: string; after: string; uncertain: boolean };
+export type TextComparison = { old: ComparedFile; new: ComparedFile; hasText: boolean; changes: TextChange[]; changeCount: number; coarse: boolean; limit: 'pages' | 'text' | 'time' | null };
+export type ComparisonProgress = { comparing: boolean; pagesDone: number; pageCount: number };
+export const compareDocuments = (old: { id: number; revision: number }, next: { id: number; revision: number }) => invoke<TextComparison>('compare_documents', { old, new: next });
+export const comparisonProgress = () => invoke<ComparisonProgress | null>('comparison_progress');
+export const cancelComparison = () => invoke<void>('cancel_comparison');
 export const combineDocuments = (first: { id: number; revision: number }, second: { id: number; revision: number }) => invoke<SavedCopy | null>('combine_documents', { first, second });
 export const insertPagesCopy = (target: { id: number; revision: number }, donor: { id: number; revision: number }, at: number) => invoke<SavedCopy | null>('insert_pages_copy', { target, donor, at });
 export const replacePagesCopy = (target: { id: number; revision: number }, donor: { id: number; revision: number }, start: number, count: number) => invoke<SavedCopy | null>('replace_pages_copy', { target, donor, start, count });

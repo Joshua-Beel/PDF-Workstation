@@ -2,6 +2,31 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Compare files: fixes from the code and security reviews of `924a2e5` (SM2; branch `sm2/compare-text`; source build). Each case below first failed in a new test, except where noted.
+  - Only the hyphen at the end of a line is ignored, at the place where it stood. A minus sign, a range or an inner hyphen in the same word always counts: `-5/bbl-` + `day` against `5/bblday` was reported as no difference.
+  - PDFium leaves U+0002 where it takes out a line-end hyphen. The comparison now asks PDFium about each one (`FPDFText_IsHyphen`). If one on a page is something else, the page is "not read reliably". This replaces the note for SM7 in the entry on the back end below.
+  - Characters that PDFium cannot explain (`FPDFText_HasUnicodeMapError`), characters without a value, and control characters other than a tab make the page "not read reliably". Some were taken as spaces, or left out, or looked like ordinary letters.
+  - The last check of both files has 5 seconds of its own, so a comparison that uses all its time shows its result instead of "The PDF engine is busy". Tests also cover an edit after the last page was read (both added with the fix, so they were not seen to fail first).
+  - Tried once in the running app (debug source build, four synthetic four-page files): a changed minus sign, a page with an unexplained glyph, a file that differs only by a line-end hyphen, a jump to a page in the other file, and Escape. The files did not change. Real PDFs and a screen reader were not tried.
+  - New engine call `comparable_text`, also in the helper process protocol, used only by the comparison. Page text, Find and selection are unchanged.
+  - Panel: focus moves to it when it opens, Escape closes it, progress goes in steps of ten percent, and the limit message no longer says that reading stopped when one page was left out. The guide names words split over a page break and text outside the visible page.
+
+- Compare files panel (SM2, slice C1; branch `sm2/compare-text`; source build, not tried in the running app).
+  - All tools > Compare files opens a panel beside the document. Choose an old and a new file from the open PDFs, compare, and cancel if needed; the viewer stays usable while it runs. Each difference is labelled Added, Removed or Changed, shows a few words around it, and has a button for its page in each file.
+  - The result line always says how many pages were compared, which kinds of page were not, and that pictures, drawings, comments and form entries were not compared. It never says that files are identical. The pages of each file are listed by what happened to them, limits are named, and unsaved edits are mentioned.
+  - The result is discarded when either file is edited or closed, or another file is chosen. Closing the panel cancels a running comparison. Text from the files is shown as plain text only. Marking areas to redact closes the panel.
+  - New guide: `docs/tools/compare.md`.
+  - Tests: the wording for each page state and limit, the panel (start, page buttons, progress, cancel, late answers, discarded results, errors), and opening it from All tools with two PDFs.
+
+- Text comparison of two open PDFs, back end only (SM2, slice C1; branch `sm2/compare-text`; source build). Nothing in the app reaches it yet. It only reads: no file is written, stored or logged.
+  - `src-tauri/src/compare.rs` asks the PDF worker for one page at a time, Old and New in turn, so the viewer gets its turn between pages. Both files' text permission is checked before the first page is read, and their revisions with every page and again at the end; an edit or a closed tab discards the result.
+  - The words of each file form one stream, so text that moves to another page is not a difference. Case, punctuation, digits, signs and currency marks count, and so does "1 000" against "1000". The amount of space, ligatures, soft hyphens inside words and hyphens at line ends do not count.
+  - For SM7 to weigh: PDFium leaves U+0002 where it takes out a hyphen at a line end, and an unexplained glyph can also come out as U+0002. Between two letters it is read as the hyphen; anywhere else it makes the page "not read reliably".
+  - Each page ends in one list: compared, no text, not read reliably (it has U+FFFD, private-use or control characters), could not be read, or over the limit. A difference that such a page may have caused is marked.
+  - Limits for each file: 2,000 pages, 1,000,000 words and 8,000,000 characters; 90 seconds for reading and 120 in total. Up to 1,000 differences are returned and all are counted. Control, invisible and direction characters come back as their code, such as `[U+202E]`.
+  - `src-tauri/src/compare_diff.rs` is our own diff, with no new dependency: words that occur once anchor it, and a bounded Myers search does the rest. A part that is too costly becomes one larger difference and the result says so.
+  - Tests: every SM7 condition (C1-1 to C1-8), through PDFium with synthetic files; random pairs checked against a simple reference; a million equal, different, repeated and random words; cancel within two seconds while reading and while comparing.
+
 - Attachments in a protected PDF: stricter proof that one was decrypted (SM1; source build). The tests failed before the change.
   - **Data:** the size a PDF gives no longer counts as proof when decryption left the attachment's bytes unchanged. The Attachments panel then marks it unavailable, and a copy after an owner unlock is refused with its name.
   - **Details:** the same refusal applies when one of the attachment's own details, such as a date, could not be decrypted.

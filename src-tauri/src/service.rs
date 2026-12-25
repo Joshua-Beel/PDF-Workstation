@@ -164,6 +164,8 @@ enum Request {
     AdmittedRender(u64, u16, i32, u64),
     Text(u64, u16, u64, Reply<String>),
     TextGeometry(u64, u16, u64, Reply<crate::text_geometry::PageTextGeometry>),
+    CompareSource(CombineSource, Reply<crate::compare::Source>),
+    ComparePage(CombineSource, u16, Reply<crate::compare::PageRead>),
     Bookmarks(u64, u64, Reply<BookmarkList>),
     BookmarkEdit(u64, u64, Option<(u64, crate::outline_edit::BookmarkOp)>, Reply<BookmarkEditResult>),
     PageLabels(u64, u64, Reply<crate::page_labels::DocumentPageLabels>),
@@ -1155,6 +1157,25 @@ impl PdfService {
                         })();
                         let _ = reply.send(result);
                     }
+                    Request::CompareSource(source, reply) => {
+                        if reply.is_closed() { continue; }
+                        let result = comparison_session(&sessions, documents.get(&source.id).map(|document| &**document), source).map(|session| crate::compare::Source { pages: session.plan.len(), unsaved: session.dirty() });
+                        let _ = reply.send(result);
+                    }
+                    Request::ComparePage(source, page, reply) => {
+                        if reply.is_closed() { continue; }
+                        let result = (|| {
+                            let document = documents.get(&source.id).map(|document| &**document);
+                            let session = comparison_session(&sessions, document, source)?;
+                            let spec = session.plan.get(usize::from(page)).ok_or("Page is out of range")?;
+                            Ok(match document.ok_or("Document is closed")?.comparable_text(PageTarget::Planned(spec)) {
+                                Ok(page) if page.text.len() > MAX_READ_TEXT_BYTES => crate::compare::PageRead::TooLong,
+                                Ok(page) => crate::compare::PageRead::Text(page),
+                                Err(_) => crate::compare::PageRead::Unreadable,
+                            })
+                        })();
+                        let _ = reply.send(result);
+                    }
                     Request::Text(id, page, revision, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
@@ -1825,6 +1846,12 @@ impl PdfService {
     pub async fn export_page_image(&self, id: u64, revision: u64, page: u16, dpi: u16, format: PageImageFormat, path: PathBuf) -> Result<PageImageReceipt, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::ExportPageImage(id, revision, page, dpi, format, path, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
+    pub(crate) async fn compare_source(&self, source: CombineSource) -> Result<crate::compare::Source, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::CompareSource(source, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub(crate) async fn compare_page(&self, source: CombineSource, page: u16) -> Result<crate::compare::PageRead, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::ComparePage(source, page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
     pub(crate) async fn redaction_plan(&self, id: u64, revision: u64, marks: Vec<crate::redaction_job::PageMarks>, destination: Option<PathBuf>) -> Result<crate::redaction_job::RedactionPlan, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::PlanRedaction(id, revision, marks, destination, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
@@ -2141,6 +2168,14 @@ fn replacement_sessions(sessions: &HashMap<u64, (EditSession, DocumentInfo)>, ta
 pub(crate) fn text_extraction_permission(session: &EditSession, document: &impl EngineDocument) -> Result<(), String> {
     session.text_extraction_permission()?;
     if document.text_extraction_allowed() { Ok(()) } else { Err("This PDF does not allow text and graphics extraction.".into()) }
+}
+
+/// The session of a document that is being compared: still open, unchanged since the start, and open to text extraction.
+fn comparison_session<'a>(sessions: &'a HashMap<u64, (EditSession, DocumentInfo)>, document: Option<&impl EngineDocument>, source: CombineSource) -> Result<&'a EditSession, String> {
+    let (session, _) = sessions.get(&source.id).ok_or("Document is closed")?;
+    if session.revision != source.revision { return Err("Document changed. Compare again.".into()); }
+    text_extraction_permission(session, document.ok_or("Document is closed")?)?;
+    Ok(session)
 }
 
 /// The session for the attachment requests, once the document may be extracted from.
