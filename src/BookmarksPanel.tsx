@@ -64,8 +64,9 @@ export default function BookmarksPanel({ document, page = 0, go, close, onDocume
     working.current = true; setBusy(true); setStatus(''); setError('');
     try {
       const result = await editBookmarks(document.id, document.revision, { version: edit.view.version, op });
+      onDocument?.(result.document);
       if (!mounted.current) return;
-      setEdit(result); onDocument?.(result.document); done?.(edit, result);
+      setEdit(result); done?.(edit, result);
     } catch (reason) { if (mounted.current) setError(String(reason)); }
     finally { working.current = false; if (mounted.current) setBusy(false); }
   };

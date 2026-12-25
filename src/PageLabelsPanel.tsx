@@ -49,9 +49,10 @@ export default function PageLabelsPanel({ document, page = 0, close, onDocument,
     working.current = true; setBusy(true); setStatus(''); setError('');
     try {
       const result = await editPageLabels(document.id, document.revision, { version: edit.view.version, op });
+      onPending?.(result.view.changed); onDocument?.(result.document); onChanged?.();
       if (!mounted.current) return;
       if (refocus) refocusAfterDelete.current = true;
-      setEdit(result); onPending?.(result.view.changed); onDocument?.(result.document); onChanged?.(); setStatus(message);
+      setEdit(result); setStatus(message);
     } catch (reason) { if (mounted.current) setError(String(reason)); }
     finally { working.current = false; if (mounted.current) setBusy(false); }
   }, [edit, document.id, document.revision, onDocument, onChanged, onPending]);

@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A bookmark or page-label edit marks the tab unsaved even when its panel closes first (SM1, branch `sm1/ui-loss-fixes`; source build). Before, the reply was ignored once the panel had unmounted, so the tab showed no unsaved changes and could be closed without a prompt.
+  - Both panels now report the result to the app before checking whether they are still mounted.
+  - The app ignores such a reply if the document has a newer page revision by then.
+  - These are the only two panels that set the unsaved mark from their own reply. Three new tests in `App.bookmarks.test.tsx` and `App.page-labels.test.tsx`: the two close-first tests fail without the fix, the third covers the newer-revision rule. Those files and both panel test files: 36/36. Not exercised in the running app.
+
 - Keyboard shortcuts stay out of the way of dialogs (SM1, branch `sm1/ui-loss-fixes`; source build). The shortcut guard in `App.tsx` kept its own list of dialogs and missed Fill forms, so Ctrl+W or Ctrl+Z acted behind it when focus was outside the dialog.
   - The shortcut guard and the window-close guard now read the same list the focus handling uses.
   - Shortcuts, window close and file drop also refuse while any `<dialog>` is open on screen, so a dialog missing from that list (Organizer's confirm, Split and Crop, the set-aside confirm) is covered, as is a new one.
