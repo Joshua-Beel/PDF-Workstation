@@ -1,9 +1,8 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { scratchFolder } from './test-scratch';
@@ -32,7 +31,7 @@ it('pins the same PDFium archive SHA-256 for setup and draft reconstruction', ()
 });
 
 it('refuses and deletes a downloaded PDFium archive whose SHA-256 differs from the pin, without extracting it', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-pdfium-pin-'));
+  const root = scratchFolder('pdf-workstation-pdfium-pin-');
   const server = createServer();
   try {
     mkdirSync(join(root, 'scripts'));
@@ -69,7 +68,7 @@ it('refuses and deletes a downloaded PDFium archive whose SHA-256 differs from t
 }, 90_000);
 
 async function withPinnedArchiveFixture(archive: Buffer, body: (fixture: { resources: string; requests: () => number; runSetup: (extra?: string[], host?: string) => Promise<{ code: number | null; output: string }> }) => Promise<void>) {
-  const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-pdfium-swap-'));
+  const root = scratchFolder('pdf-workstation-pdfium-swap-');
   const server = createServer();
   try {
     mkdirSync(join(root, 'scripts'));
@@ -95,7 +94,7 @@ async function withPinnedArchiveFixture(archive: Buffer, body: (fixture: { resou
 }
 
 function packArchive(files: Record<string, string | Buffer>): Buffer {
-  const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-pdfium-pack-'));
+  const root = scratchFolder('pdf-workstation-pdfium-pack-');
   try {
     for (const [relative, content] of Object.entries(files)) {
       mkdirSync(join(root, 'payload', relative, '..'), { recursive: true });
@@ -225,11 +224,11 @@ foreach ($file in $files) {
   $errors = $null
   $ast = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
   if ($errors) { throw "Parse errors in $($file.Name)" }
-  $strings = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] }, $true)
+  $strings = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.StringConstantExpressionAst] -or $n -is [Management.Automation.Language.ExpandableStringExpressionAst] }, $true)
   foreach ($node in $strings) {
     $parent = $node.Parent
-    $bare = $node.Value -match '^\s*tar(\.exe)?\s*$'
-    $commandLine = $node.Value -match '^\s*tar(\.exe)?\s+-?[cxt][a-z]*(\s|$)'
+    $bare = $node.Value -match '^\s*tar(\.exe)?\s*$' -or $node.Value -match '^\s*tar(\.exe)?\$'
+    $commandLine = $node.Value -match '(^|[;&|])\s*tar(\.exe)?\s+(--?[a-z]|[cxt][vzjf]*(\s|$))'
     if (-not ($bare -or $commandLine)) { continue }
     if ($parent -is [Management.Automation.Language.CommandAst] -and $parent.GetCommandName() -eq 'Join-Path') { continue }
     if ($parent -is [Management.Automation.Language.ArrayLiteralAst]) {
@@ -242,7 +241,7 @@ foreach ($file in $files) {
 'SCANNED {0}' -f $files.Count
 `;
 
-it('no script runs tar by bare name, in any call form or subfolder', async () => {
+it('no PowerShell script under scripts runs tar by bare name, in the listed call forms', async () => {
   const root = scratchFolder('pdf-workstation-bare-tar-');
   try {
     const finder = join(root, 'find.ps1');
@@ -252,8 +251,8 @@ it('no script runs tar by bare name, in any call form or subfolder', async () =>
       expect(result.code, result.output).toBe(0);
       return result.output.split(/\r?\n/).filter(Boolean);
     };
-    const bad = ['tar xzf a.tgz', 'tar -xzf a.tgz', "& 'tar' -xf a", '& tar.exe -xf a', 'Start-Process tar -ArgumentList x', 'Start-Process -FilePath "tar.exe"', "$x = 'tar'", '$p.FileName = "tar"', "cmd /c 'tar -xf a'", 'Get-Content a | TAR -t', 'Get-Command tar'];
-    const good = ["$t = Join-Path $dir 'tar.exe'", "& $tar -xzf a", "Invoke-X @('-E', 'tar', 'xzf', $a)", "& 'C:\\Windows\\System32\\tar.exe' -t", "# tar -xf a", "throw 'Tar entry is not accepted'"];
+    const bad = ['tar xzf a.tgz', 'tar -xzf a.tgz', "& 'tar' -xf a", '& tar.exe -xf a', 'Start-Process tar -ArgumentList x', 'Start-Process -FilePath "tar.exe"', "$x = 'tar'", '$p.FileName = "tar"', "cmd /c 'tar -xf a'", 'Get-Content a | TAR -t', 'Get-Command tar', 'cmd /c "tar -xf $archive"', 'Invoke-Expression "tar.exe xzf $archive"', '$p.FileName = "tar$ext"', "cmd /c 'cd x && tar -xf a'", "cmd /c 'tar --extract -f a'"];
+    const good = ["$t = Join-Path $dir 'tar.exe'", "& $tar -xzf a", "Invoke-X @('-E', 'tar', 'xzf', $a)", "& 'C:\\Windows\\System32\\tar.exe' -t", "# tar -xf a", "throw 'Tar entry is not accepted'", '"Tar expanded file data exceeds $cap"', "throw 'Bounded tar failed, timed out.'"];
     const samples = join(root, 'samples', 'sub');
     mkdirSync(samples, { recursive: true });
     writeFileSync(join(samples, 'bad.ps1'), bad.join('\n'), 'utf8');
@@ -309,7 +308,7 @@ it('never reuses an orphaned backup, and removes stale backup and staging folder
 it.each(['pwsh.exe', 'powershell.exe'])('removes a junction named like a stale backup or staging folder without deleting its target (%s)', async host => {
   const archive = packArchive({ 'bin/pdfium.dll': 'verified binary', LICENSE: 'license text' });
   await withPinnedArchiveFixture(archive, async ({ resources, runSetup }) => {
-    const targets = mkdtempSync(join(tmpdir(), 'pdf-workstation-pdfium-junction-target-'));
+    const targets = scratchFolder('pdf-workstation-pdfium-junction-target-');
     try {
       const sentinels = ['backup', 'staging', 'nested'].map(name => { mkdirSync(join(targets, name)); const file = join(targets, name, 'sentinel.txt'); writeFileSync(file, 'must survive'); return file; });
       mkdirSync(resources, { recursive: true });

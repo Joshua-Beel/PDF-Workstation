@@ -49,11 +49,11 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Raster redaction of rectangles on one page into a fully rasterized new copy (source build). [Guide](docs/tools/redaction.md)
 
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
-- Comments and highlights (current source work): sticky notes, area highlights and selected-text highlights. [Guide](docs/tools/comments.md)
-- Fill forms (current source work): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
+- Comments and highlights: sticky notes and area highlights (in 0.3.1; installed check: add, save a copy, reopen); selected-text highlights (source build). [Guide](docs/tools/comments.md)
+- Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
-- Light and dark themes, All tools panel; 0.3.1 remembers preferences and recent files (up to 50). Recovery of unsaved edits after a restart remains unverified.
+- Light and dark themes, All tools panel; 0.3.1 remembers preferences and recent files (up to 50). Recovery of unsaved edits (in 0.3.1; installed check: a page rotation restored after the app process was killed; power loss and other edits unverified).
 
 ### Handy shortcuts
 
@@ -118,10 +118,11 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Review fixes: every installer build and the publisher signer now refuse a debug-only executable; recovery and comments/forms are marked from the 0.3.1 checks (SM6).
 - Installer scripts honour `CARGO_TARGET_DIR`, and `release.yml` rechecks the tracked tree after its test gates; not yet run hosted (SM6).
 - Release build: `release.yml` now fails if the packaged executable contains either debug-only setting name; not yet run hosted (SM6).
 - Docs: features that an installed check exercised on 0.3.1 or its signed rehearsal build are now marked "in 0.3.1" instead of "source build" (SM6).
-- Test only: every ignored Rust test must now be classified, the bare-`tar` check reads every script and call form, and new test scratch stays off C: (SM6).
+- Test only: every ignored Rust test must now be classified, the bare-`tar` check reads every PowerShell script under `scripts`, and new test scratch stays off C: (SM6).
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
 - PDFium setup and draft reconstruction now run Windows' own `tar.exe` by full path, so a Git `tar` first on PATH no longer breaks extraction (SM6).
 - Test only: the ignored-probe test keeps its local scratch off drive C: when the checkout is on another drive; CI is unchanged (SM6).

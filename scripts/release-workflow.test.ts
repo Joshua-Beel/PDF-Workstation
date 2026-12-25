@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { scratchFolder } from './test-scratch';
 
@@ -13,7 +12,7 @@ const currentVersion: string = JSON.parse(readFileSync('package.json', 'utf8')).
 const wrongVersion = '0.0.0';
 
 function versionFixture(lineEnding: '\n' | '\r\n') {
-  const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-release-version-'));
+  const root = scratchFolder('pdf-workstation-release-version-');
   for (const path of ['package.json', 'package-lock.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock']) {
     const target = join(root, path);
     mkdirSync(dirname(target), { recursive: true });
@@ -248,6 +247,26 @@ describe('release workflow contract', () => {
     expect(at).toBeLessThan(workflow.indexOf('actions/upload-artifact@'));
     expect(readFileSync('scripts/build-installer.ps1', 'utf8')).toContain('application = @{ path = $packagedApplication.Substring($resolvedOutput.Length + 1)');
   });
+
+  it('checks the executable in every installer build, and before the publisher signs it', () => {
+    const builder = readFileSync('scripts/build-installer.ps1', 'utf8');
+    expect(builder.match(/& "\$PSScriptRoot\/assert-release-exe-clean\.ps1" -Path \$packagedApplication/g)).toHaveLength(2);
+    expect(readFileSync('.github/workflows/ocr-signed-artifact.yml', 'utf8')).toContain('./scripts/build-installer.ps1');
+    const root = scratchFolder('pdf-workstation-presign-');
+    try {
+      const application = join(root, 'pdf-workstation.exe');
+      writeFileSync(application, Buffer.concat([Buffer.from('MZ'), Buffer.from('PDF_WORKSTATION_PDF_ENGINE_HELPER')]));
+      const env: Record<string, string | undefined> = { ...process.env };
+      for (const key of Object.keys(env)) if (key.toLowerCase() === 'psmodulepath') delete env[key];
+      for (const name of ['AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_SIGNING_PROFILE', 'PDF_WORKSTATION_SIGNED_OCR_ENGINE_PATH', 'PDF_WORKSTATION_SIGNED_OCR_ENGINE_SHA256', 'PDF_WORKSTATION_EXPECTED_PUBLISHER']) env[name] = 'unused';
+      env.PDF_WORKSTATION_SIGNED_OCR_ENGINE_BYTES = '1';
+      const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/ocr/windows-signing.ps1', '-TauriSign', '-Path', application], { encoding: 'utf8', timeout: 30_000, env });
+      expect(result.status).not.toBe(0);
+      expect(`${result.stdout}${result.stderr}`.replace(/\s+/g, '')).toContain('debug-onlysettingname');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   it('fails the executable check on either name, in either encoding, and on a missing or non-executable file', () => {
     const script = readFileSync('scripts/assert-release-exe-clean.ps1', 'utf8');

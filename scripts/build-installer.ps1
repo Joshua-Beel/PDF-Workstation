@@ -358,6 +358,7 @@ try {
         $packagedApplications = @(Get-ChildItem -LiteralPath $extractionDirectory -Recurse -File | Where-Object Name -CEQ 'pdf-workstation.exe')
         if ($packagedApplications.Count -ne 1) { throw 'The installer must contain exactly one application executable.' }
         $packagedApplication = $packagedApplications[0].FullName
+        & "$PSScriptRoot/assert-release-exe-clean.ps1" -Path $packagedApplication
         if ($ocrPlan -and -not (Test-ExecutableContainsAscii -Path $packagedApplication -Marker $ocrPlan.Engine.Sha256)) { throw 'Packaged application does not embed the packaged OCR engine identity.' }
 
         if ($SignedOcr) {
@@ -410,6 +411,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Could not extract the packaged application for signature verification.' }
         $packagedApplication = Join-Path $verificationDirectory 'pdf-workstation.exe'
         if (-not (Test-Path -LiteralPath $packagedApplication -PathType Leaf)) { throw 'The installer does not contain the expected application executable.' }
+        & "$PSScriptRoot/assert-release-exe-clean.ps1" -Path $packagedApplication
         & "$PSScriptRoot/verify-windows-signatures.ps1" -Paths @($packagedApplication)
     }
 

@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Review fixes for the four entries below (SM6; code and SM7 reviews of `501b70c..f1b8960`; branch `sm6/followups-1225`).
+  - The ignored-test scan now also covers `src-tauri/tests` (two tests classified) and counts attributes in `build.rs` and `ocr_build.rs`.
+  - `build-installer.ps1` runs `assert-release-exe-clean.ps1` on the extracted application, so the signed OCR artifact and unsigned proof builds are checked too; `ocr/windows-signing.ps1` runs it before publisher-signing `pdf-workstation.exe`. The `release.yml` step stays. Not run hosted.
+  - README, `docs/features.md` and two tool guides: recovery, comments and forms now state what the 0.3.1 installed checks exercised.
+  - The bare-`tar` check also reads expandable strings and more command-line forms; the remaining scratch in two test files stays off C:; `release-manifest.mjs` refuses the same relative paths as the installer script.
+
 - Release dry-run leftovers (SM6 Open 18(c) and 18(d); branch `sm6/followups-1225`).
   - `scripts/release-manifest.mjs` and the `build-installer.ps1` branch without an output folder now use `CARGO_TARGET_DIR` when it is set, and refuse a relative value. Without it the paths are the same as before.
   - The release OCR build still stages into `src-tauri/target/release/bundle/nsis` and now passes that folder to the manifest script, because its own `CARGO_TARGET_DIR` points at the build folder.
@@ -21,7 +27,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
 
 - Test-only follow-ups from the `sm6/followups-1224` reviews (SM6; branch `sm6/followups-1225`). No app behaviour changes.
   - `scripts/ci-workflow.test.ts`: every ignored test under `src-tauri/src` must now be in `run-ignored-probes.ps1` or in the test's `notProbes` list, so a new one with a bare, reworded or assembled reason fails until it is classified. The number of ignore attributes must equal the number of tests the module walk reaches.
-  - `scripts/pdfium-provenance.test.ts`: the bare-`tar` check parses every `.ps1`/`.psm1` under `scripts` (now including `scripts/ocr`) with the PowerShell parser, and is itself tested on eleven bad and six allowed forms.
+  - `scripts/pdfium-provenance.test.ts`: the bare-`tar` check parses every `.ps1`/`.psm1` under `scripts` (now including `scripts/ocr`) with the PowerShell parser, and is itself tested on bad and allowed sample forms. Workflow `run:` blocks and `.mjs` files are not scanned.
   - New `scripts/test-scratch.ts`: the two newer PDFium tests and the notice tests keep their scratch off drive C: when the checkout is on another drive. The notice tests now remove the folders they create.
   - `src-tauri/src/text_edit.rs` names Adobe's `Helvetica.afm` as the source of its widths (comment only).
   - Run locally: the three test files, 43/43, and `npx tsc --noEmit`. Not run on a hosted runner.

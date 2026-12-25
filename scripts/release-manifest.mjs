@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { resolve, basename, isAbsolute } from 'node:path';
+import { resolve, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export function createManifest(version, installer, signature, notes, date = new Date().toISOString()) {
@@ -12,7 +12,7 @@ export function createManifest(version, installer, signature, notes, date = new 
 
 export function bundleFolder(folder, targetDirectory) {
   if (folder) return folder;
-  if (targetDirectory && !isAbsolute(targetDirectory)) throw new Error('CARGO_TARGET_DIR must be an absolute path.');
+  if (targetDirectory && !/^([A-Za-z]:[\\/]|\\\\)/.test(targetDirectory)) throw new Error('CARGO_TARGET_DIR must be an absolute path.');
   return `${targetDirectory || 'src-tauri/target'}/release/bundle/nsis`;
 }
 

@@ -189,6 +189,8 @@ const notProbes: string[] = [
   ...under('ocr_preprocess::tests', 'real_engine_reads_a_skewed_low_contrast_page_better_after_preprocessing', 'accuracy_corpus_through_the_app_path'),
   ...under('ocr::tests', 'retained_engine_recognizes_the_tagged_current_worker_snapshot', 'retained_engine_result_rechecks_stale_and_closed_documents', 'retained_engine_cancellation_and_aborted_coordinator_release_every_resource'),
   ...under('ocr_commands::tests', 'retained_command_recognizes_exact_owned_page_and_preserves_source', 'retained_command_stale_and_closed_results_are_terminal_and_release_registry', 'retained_command_drop_and_window_cancel_hold_busy_until_child_cleanup', 'retained_runtime_missing_tampered_and_reparse_resources_are_unavailable_without_path_disclosure'),
+  ...under('tests/dialog_fixtures', 'write_dialog_fixtures'),
+  ...under('tests/searchable_pdfium', 'engine_tsv_pages_get_an_extractable_text_layer'),
   ...under('viewer_perf', 'viewer_perf_service', 'viewer_perf_stages', 'viewer_perf_split', 'viewer_perf_open_memory', 'viewer_perf_fast_scroll'),
 ];
 
@@ -243,10 +245,11 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
   });
 
   it('classifies every ignored test in the source, so a bare or reworded one cannot slip past', () => {
-    const found = ignoredTests(readIfPresent);
-    const attributes = rustFiles('src-tauri/src').reduce((total, path) => total + ignoreAttributes(readFileSync(path, 'utf8')), 0);
+    const found = [...ignoredTests(readIfPresent), ...integrationIgnoredTests()];
+    const sources = [...rustFiles('src-tauri/src'), ...rustFiles('src-tauri/tests'), 'src-tauri/build.rs', 'src-tauri/ocr_build.rs'];
+    const attributes = sources.reduce((total, path) => total + ignoreAttributes(readFileSync(path, 'utf8')), 0);
     expect(found.length, 'every ignore attribute must belong to a test that the module walk reaches').toBe(attributes);
-    expect(classify(found), 'add a new ignored test to run-ignored-probes.ps1, or to notProbes if CI must not run it').toEqual({ unclassified: [], stale: [] });
+    expect(classify(found), 'add a new ignored test to run-ignored-probes.ps1, or to notProbes if that script must not run it').toEqual({ unclassified: [], stale: [] });
     for (const reason of ['', '<not a string literal>', 'must run  alone because PDFium binding is process-global']) {
       expect(classify([...found, { path: 'service::tests::a_new_one', reason }])).toEqual({ unclassified: ['service::tests::a_new_one'], stale: [] });
     }
@@ -464,6 +467,13 @@ function ignoredTests(read: (path: string) => string | undefined, file = 'src-ta
     pathAttribute = undefined;
   }
   return found;
+}
+
+function integrationIgnoredTests(): IgnoredTest[] {
+  return readdirSync('src-tauri/tests').filter((name) => name.endsWith('.rs')).flatMap((name) => {
+    const root = `src-tauri/tests/${name}`;
+    return ignoredTests((path) => (path === root ? readFileSync(path, 'utf8') : ''), root, [`tests/${name.slice(0, -3)}`]);
+  });
 }
 
 function readIfPresent(path: string): string | undefined {

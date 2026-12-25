@@ -18,7 +18,7 @@ describe('release manifest', () => {
     expect(bundleFolder(undefined, '')).toBe('src-tauri/target/release/bundle/nsis');
     expect(bundleFolder(undefined, 'E:\\cargo target')).toBe('E:\\cargo target/release/bundle/nsis');
     expect(bundleFolder('staged/nsis', 'E:\\cargo-target')).toBe('staged/nsis');
-    expect(() => bundleFolder(undefined, 'target')).toThrow('absolute');
+    for (const bad of ['target', '\\rooted', '//server/share', 'E:relative']) expect(() => bundleFolder(undefined, bad), bad).toThrow('absolute');
   });
   it('has the installer script resolve the same default target and refuse a relative one', () => {
     const check = `$ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./scripts/build-installer.ps1),[ref]$null,[ref]$null);$node=$ast.Find({param($n)$n-is[Management.Automation.Language.FunctionDefinitionAst]-and$n.Name-ceq'Get-DefaultTargetRoot'},$true);Invoke-Expression $node.Extent.Text
