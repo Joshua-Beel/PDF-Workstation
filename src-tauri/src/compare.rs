@@ -305,12 +305,17 @@ pub(crate) fn run(service: &PdfService, old: CombineSource, new: CombineSource, 
     run_steps(service, old, new, limits, control, &|_| ())
 }
 
+/// Ends the reading of both files however the comparison ends.
+struct Reading<'a>(&'a PdfService, [u64; 2]);
+impl Drop for Reading<'_> { fn drop(&mut self) { for id in self.1 { self.0.end_comparison(id); } } }
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Step { Read, Compared }
 
 /// `done` is called after each step. Only tests use it.
 fn run_steps(service: &PdfService, old: CombineSource, new: CombineSource, limits: Limits, control: &Control, done: &dyn Fn(Step)) -> Result<Comparison, String> {
     if old.id == new.id { return Err("Choose two different open PDFs to compare.".into()); }
+    let _reading = Reading(service, [old.id, new.id]);
     let started = Instant::now();
     let (read_until, until) = (started + limits.reading, started + limits.total);
     let source = |document: CombineSource, name: &str, until: Instant| wait(service.compare_source(document), control, until)

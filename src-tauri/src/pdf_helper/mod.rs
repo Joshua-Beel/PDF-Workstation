@@ -280,4 +280,8 @@ impl EngineDocument for SelectedDocument<'_> {
     fn retry(&self) {
         dispatch!(self, document => document.retry())
     }
+    /// The helper process keeps its few pages until the document closes; this is for debug builds only.
+    fn end_comparison(&self) {
+        dispatch!(self, document => document.end_comparison())
+    }
 }

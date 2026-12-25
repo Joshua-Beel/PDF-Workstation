@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Comparing long files needs much less memory (SM1; branch `sm1/compare-memory`; source build). PDFium keeps fonts and other data of every page it has loaded until the document closes. The comparison loaded every page of both open documents, and all of it stayed in memory afterwards. Measured on one real 344-page file of 43 MiB: 4.8 GiB for the whole comparison. Opening the file, the text of the pages and the comparison itself were not the cause.
+  - The text is now read through a second, short-lived PDFium document over the same bytes. It is opened anew after every 8 pages and closed when the comparison ends. Nothing is copied, and the document on screen is not loaded page by page any more. With PDFium alone, reading that file this way took 189 MiB instead of 2.5 GiB for one copy, and opening it anew took 0.06 seconds in all.
+  - When opening a file anew takes longer than reading its pages, each turn reads twice as many pages as before.
+  - A file with a password is still read through the open document, because its password is not kept.
+  - Tests: the text of 60 pages, also turned and cropped, is the same both ways. Find and scrolling through every page of such a file still keep its page data until it is closed.
+
 - Arrow keys keep moving a shape (SM1; branch `sm1/compare-memory`; source build; interface only). After a shape was moved with an arrow key, the document took the focus until the page was drawn again, so the next arrow key could scroll it. The document no longer takes the focus while a shape is waiting for it. A drawing moved with an arrow key does not get the focus back yet. Tested with the simulated page view, not in the running app.
 
 - The document view keeps its place after a change (SM1; branch `sm1/keep-scroll`; source build; interface only).
