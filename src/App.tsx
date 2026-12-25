@@ -48,6 +48,7 @@ import { readPreferences, savePreferences, type FitMode } from './preferences';
 
 import { readRecentFiles, saveRecentFiles, rememberFile } from './recentFiles';
 import { restoreModalFocus } from './modalFocus';
+import { useMenuKeys } from './menuKeys';
 import s from './Workspace.module.css';
 
 const icons: Record<string, LucideIcon> = { 'Create a PDF': FilePlus2, 'Combine files': Combine, 'Organize pages': LayoutGrid, 'Edit a PDF': FilePenLine, 'Export a PDF': FileOutput, 'Scan & OCR': ScanLine, 'Fill forms': Signature, 'Protect a PDF': ShieldCheck, 'Redact a PDF': ShieldCheck, 'Comment': MessageSquare, 'Compress a PDF': ArrowDownToLine };
@@ -143,6 +144,7 @@ export default function App() {
   const [recoveryLocked, setRecoveryLocked] = useState<Set<number>>(() => new Set());
   const [recoveryBlockedDocs, setRecoveryBlockedDocs] = useState<Record<number, RecoveryBlocked>>({});
   const menuButton = useRef<HTMLButtonElement | null>(null);
+  const menuKeys = useMenuKeys(menu, menuButton);
   const lastWorkspaceFocus = useRef<HTMLElement | null>(null);
   const modalReturnFocus = useRef<HTMLElement | null>(null);
   const modalWasOpen = useRef(false);
@@ -796,7 +798,8 @@ export default function App() {
       <button className={s.createButton} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchCreate} title="Create a PDF from an image"><Plus size={17} /> Create</button>
       <span className={s.windowTitle}>PDF Workstation</span>
     </header>
-    {menu && <div id="app-menu" className={s.menuPopover}>
+    {menu && <div className={s.menuBackdrop} onMouseDown={event => { event.preventDefault(); setMenu(false); }} />}
+    {menu && <div id="app-menu" className={s.menuPopover} {...menuKeys}>
       <button disabled={!doc?.dirty || recoveryBlocked} onClick={() => void checkpoint()}>Create manual recovery point</button>
       <button disabled={recoveryBlocked} onClick={() => void restore()}>Restore manual recovery point</button><hr />
       <button disabled={!!redactionDraft || newCopyModalOpen} onClick={() => void open()}>Open… <kbd>Ctrl+O</kbd></button><button disabled={!!redactionDraft || newCopyModalOpen} onClick={() => void open(true)}>Open sample PDF</button>

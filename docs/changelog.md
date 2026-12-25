@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Menu keyboard use (SM1; branch `sm1/ux-fixes`). Opening the Menu focuses its first enabled item; Up/Down (wrapping), Home and End move; Escape or a click outside closes it and focus returns to the Menu button. Those keys no longer turn pages behind the menu. Checked by `src/menuKeys.test.tsx` and in a browser with a mocked bridge, not in the installed app.
+
 - Readability and small-window fixes (SM1, front-end audit; branch `sm1/ux-fixes`). Checked in a browser with a mocked bridge at 900x600, not in the installed app.
   - Disabled Menu items and a disabled "Clear file history" are now dimmed. The Menu scrolls when it is taller than the window, and the right rail tightens (and can scroll) below 700 px high, so "Zoom out" stays visible.
   - Dark theme: error red is now a light red, dialogs without their own colours follow the theme (Fill existing fields no longer stays white), and white-on-light-blue confirm buttons use dark text. Light theme muted text is darker (5:1 on hover and selected backgrounds).
