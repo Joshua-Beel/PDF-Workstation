@@ -12,6 +12,14 @@ export function planMove(pages: number[], before: number): { start: number; chan
   return { start, changed: pages.some((page, offset) => page !== start + offset) };
 }
 
+/** The boundary that makes the first of `pages` land at index `start` of the new order; the inverse of `planMove`. */
+export function boundaryFor(count: number, pages: number[], start: number): number {
+  const moving = new Set(pages);
+  let before = 0;
+  for (let kept = 0; before < count; before++) if (!moving.has(before) && kept++ === start) break;
+  return before;
+}
+
 /** The grid is in reading order, so the row under the pointer is found by bisection: a 10,000-page document reads about 30 rectangles. */
 export function dropPosition(count: number, rect: (index: number) => CardRect, x: number, y: number): DropPosition | null {
   if (count < 1) return null;

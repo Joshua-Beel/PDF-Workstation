@@ -11,7 +11,7 @@ import SplitDialog from './SplitDialog';
 import CropDialog, { type CropPage } from './CropDialog';
 import type { CropInsets } from './bridge';
 import { restoreModalFocus } from './modalFocus';
-import { DRAG_THRESHOLD, autoScrollSpeed, dropPosition, planMove } from './pageDrag';
+import { DRAG_THRESHOLD, autoScrollSpeed, boundaryFor, dropPosition, planMove } from './pageDrag';
 
 const clampPage = (page: number, pageCount: number) => Math.min(Math.max(page, 0), Math.max(pageCount - 1, 0));
 const pageCountText = (count: number) => `${count} ${count === 1 ? 'page' : 'pages'}`;
@@ -94,14 +94,29 @@ export default function Organizer({ document, currentPage = 0, pageLabels = null
     setAnnouncement(from === to ? 'The page order did not change.' : `Moved page ${from + 1} to position ${to + 1}.`); setFocusAfterEdit({ page: to, control });
     return true;
   };
+  const moveSeveral = async (pages: number[], before: number, focusPage: number, control: HTMLElement | null) => {
+    const { start, changed } = planMove(pages, before);
+    if (!changed) { setAnnouncement('The page order did not change.'); return; }
+    if (!await edit(pages.length === 1 ? { kind: 'move', from: pages[0], to: start } : { kind: 'move_pages', pages, before })) {
+      setAnnouncement('The move reported a problem. Check the message in the window.'); setFocusAfterEdit({ page: focusPage, control }); return;
+    }
+    const last = start + pages.length, focus = start + pages.indexOf(focusPage);
+    setSelected(pages.map((_, offset) => start + offset)); setRange(pages.length === 1 ? String(last) : `${start + 1}-${last}`); lastClicked.current = focus;
+    setAnnouncement(pages.length === 1 ? `Moved page ${focusPage + 1} to position ${last}.` : `Moved ${pages.length} pages to positions ${start + 1} to ${last}.`);
+    setFocusAfterEdit({ page: focus, control });
+  };
+  const lastDestination = document.pages.length - Math.max(selected.length, 1) + 1;
+  const canMoveTo = selected.length === 1 || (selected.length > 1 && selected.length < document.pages.length);
   const moveTo = async () => {
-    if (busy || selected.length !== 1) return;
+    if (busy || labelEditsPending || !canMoveTo) return;
     const position = Number(destination);
-    if (!/^\d+$/.test(destination.trim()) || !Number.isSafeInteger(position) || position < 1 || position > document.pages.length) {
-      setError(`Enter a destination between 1 and ${document.pages.length}.`); return;
+    if (!/^\d+$/.test(destination.trim()) || !Number.isSafeInteger(position) || position < 1 || position > lastDestination) {
+      setError(`Enter a destination between 1 and ${lastDestination}.`); return;
     }
     setError('');
-    await moveOne(selected[0], position - 1);
+    if (selected.length === 1) { await moveOne(selected[0], position - 1); return; }
+    const pages = [...selected].sort((a, b) => a - b);
+    await moveSeveral(pages, boundaryFor(document.pages.length, pages, position - 1), pages[0], globalThis.document?.activeElement as HTMLElement | null ?? null);
   };
   const change = async (action: PageEdit) => {
     if (await edit(action)) { setSelected([]); setRange(''); }
@@ -193,15 +208,7 @@ export default function Organizer({ document, currentPage = 0, pageLabels = null
     trackDrag(); endDrag();
     if (!current.active || current.before === null) return;
     if (busy || modalOpen || labelEditsPending || current.id !== document.id || current.revision !== document.revision) { setAnnouncement('Move canceled because the document changed.'); return; }
-    const { pages, page, before } = current;
-    const { start, changed } = planMove(pages, before);
-    if (!changed) { setAnnouncement('The page order did not change.'); return; }
-    const moved = await edit(pages.length === 1 ? { kind: 'move', from: pages[0], to: start } : { kind: 'move_pages', pages, before });
-    if (!moved) { setAnnouncement('The move reported a problem. Check the message in the window.'); setFocusAfterEdit({ page, control: null }); return; }
-    const last = start + pages.length, focus = start + pages.indexOf(page);
-    setSelected(pages.map((_, offset) => start + offset)); setRange(pages.length === 1 ? String(last) : `${start + 1}-${last}`); lastClicked.current = focus;
-    setAnnouncement(pages.length === 1 ? `Moved page ${page + 1} to position ${last}.` : `Moved ${pages.length} pages to positions ${start + 1} to ${last}.`);
-    setFocusAfterEdit({ page: focus, control: null });
+    await moveSeveral(current.pages, current.before, current.page, null);
   };
   useLayoutEffect(() => {
     const current = drag.current;
@@ -237,8 +244,8 @@ export default function Organizer({ document, currentPage = 0, pageLabels = null
       <span className={s.separator} />
       <button aria-label="Move selected page earlier" title={labelHold} disabled={busy || labelEditsPending || count !== 1 || selected[0] === 0} onClick={() => void moveOne(selected[0], selected[0] - 1)}><ArrowLeft size={17} /></button>
       <button aria-label="Move selected page later" title={labelHold} disabled={busy || labelEditsPending || count !== 1 || selected[0] === document.pages.length - 1} onClick={() => void moveOne(selected[0], selected[0] + 1)}><ArrowRight size={17} /></button>
-      <label>Move to page <input aria-label="Destination page position" inputMode="numeric" placeholder={`1-${document.pages.length}`} value={destination} title={labelHold} disabled={busy || labelEditsPending || count !== 1} onChange={event => setDestination(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void moveTo(); } }} /></label>
-      <button title={labelHold} disabled={busy || labelEditsPending || count !== 1} onClick={() => void moveTo()}>Move</button>
+      <label>Move to page <input aria-label="Destination page position" inputMode="numeric" placeholder={`1-${lastDestination}`} value={destination} title={labelHold ?? (count > 1 ? 'The first selected page lands here, with the others after it.' : undefined)} disabled={busy || labelEditsPending || !canMoveTo} onChange={event => setDestination(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void moveTo(); } }} /></label>
+      <button title={labelHold} disabled={busy || labelEditsPending || !canMoveTo} onClick={() => void moveTo()}>Move</button>
       <button aria-label="Undo page edit" disabled={busy || !document.can_undo} onClick={() => void change({ kind: 'undo' })}><Undo2 size={17} /></button>
       <button aria-label="Redo page edit" disabled={busy || !document.can_redo} onClick={() => void change({ kind: 'redo' })}><Redo2 size={17} /></button>
       <button disabled={busy} onClick={insert}><Files size={16} /> Insert pages</button>

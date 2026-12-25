@@ -195,3 +195,33 @@ it('announces moves made with the buttons', async () => {
   expect(view.selected()).toEqual([2]); expect(view.status()).toBe('Moved page 1 to position 2.');
   act(() => view.ui.unmount());
 });
+
+const destination = (view: ReturnType<typeof mount>) => view.ui.root.findByProps({ 'aria-label': 'Destination page position' });
+const moveToPage = async (view: ReturnType<typeof mount>, value: string) => { act(() => destination(view).props.onChange({ target: { value } })); await act(async () => destination(view).props.onKeyDown({ key: 'Enter', preventDefault: vi.fn() })); };
+
+it('moves a multi-page selection from the keyboard, landing its first page at the typed position', async () => {
+  for (const [value, before, selected] of [['1', 1, [1, 2, 3]], ['2', 3, [2, 3, 4]], ['4', 6, [4, 5, 6]]] as const) {
+    const view = mount(); pick(view, [1, 3, 6]);
+    expect(destination(view).props.placeholder).toBe('1-4');
+    await moveToPage(view, value);
+    expect(view.props.edit.mock.calls).toEqual([[{ kind: 'move_pages', pages: [0, 2, 5], before }]]);
+    expect(view.selected()).toEqual(selected);
+    expect(view.status()).toBe(`Moved 3 pages to positions ${selected[0]} to ${selected[2]}.`);
+    act(() => view.ui.unmount());
+  }
+});
+
+it('refuses a position the selection cannot fit, ignores a no-op, and needs a page left to move past', async () => {
+  const view = mount(); pick(view, [2, 3]);
+  for (const value of ['', '0', '6', '1.5']) { await moveToPage(view, value); expect(view.ui.root.findByProps({ role: 'alert' }).children.join('')).toContain('between 1 and 5'); }
+  await moveToPage(view, '2');
+  expect(view.status()).toBe('The page order did not change.'); expect(view.props.edit).not.toHaveBeenCalled();
+  pick(view, [1, 2, 3, 4, 5, 6]); expect(destination(view).props.disabled).toBe(true);
+  act(() => view.ui.unmount());
+});
+
+it('keeps the selection when a multi-page move to a position fails', async () => {
+  const view = mount({ edit: vi.fn().mockResolvedValue(false) }); pick(view, [1, 2]); await moveToPage(view, '3');
+  expect(view.selected()).toEqual([1, 2]); expect(view.status()).toContain('reported a problem');
+  act(() => view.ui.unmount());
+});

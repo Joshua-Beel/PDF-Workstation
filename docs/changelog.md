@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Move to page takes a multi-page selection (SM2; branch `sm2/drag-reorder`; source build), so a multi-page move has a keyboard route. The first selected page lands at the entered position and the others follow, through the same `move_pages` edit, announcement and focus handling as a drop. The highest position is the page count less the other selected pages. It is off when every page is selected. One selected page behaves as before. Frontend tests only; no native change.
+
 - Drag to reorder in Organize pages (SM2; branch `sm2/drag-reorder`; source build). Drag one page, or any selected page to take the whole selection. A marker shows the drop place, holding near an edge scrolls, and Escape cancels.
   - One selected page uses the existing `move` edit. Several use a new `move_pages` edit (`pages`, `before`), because `move` takes one page only. `editor.rs` refuses an empty, unsorted, repeated or out-of-range list and a boundary past the end, makes one history step, and leaves the revision alone when the order does not change. The checks on signed, form, tagged and page-label-pending documents are the same as for `move`.
   - `src/Organizer.tsx` uses pointer events, not HTML drag and drop, so it shares nothing with dropping a PDF file on the window. A drag ends without an edit when the document, revision, busy state or page-label state changes; the native revision check is still behind it.

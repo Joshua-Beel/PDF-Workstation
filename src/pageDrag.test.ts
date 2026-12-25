@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { autoScrollSpeed, dropPosition, planMove } from './pageDrag';
+import { autoScrollSpeed, boundaryFor, dropPosition, planMove } from './pageDrag';
 
 const reorder = (count: number, pages: number[], before: number) => {
   const all = Array.from({ length: count }, (_, index) => index), rest = (page: number) => !pages.includes(page);
@@ -13,6 +13,7 @@ describe('planMove', () => {
       const order = reorder(5, pages, before), { start, changed } = planMove(pages, before);
       expect(order.slice(start, start + pages.length)).toEqual(pages);
       expect(changed).toBe(order.some((page, index) => page !== index));
+      expect(reorder(5, pages, boundaryFor(5, pages, start))).toEqual(order);
     }
   });
 });
