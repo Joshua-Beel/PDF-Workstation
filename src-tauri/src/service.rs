@@ -165,6 +165,9 @@ enum Request {
     PageLabels(u64, u64, Reply<crate::page_labels::DocumentPageLabels>),
     PageLabelEdit(u64, u64, Option<(u64, crate::page_label_edit::LabelOp)>, Reply<PageLabelEditResult>),
     Properties(u64, u64, Reply<crate::document_properties::DocumentProperties>),
+    Attachments(u64, u64, Reply<crate::attachments::AttachmentList>),
+    /// Hands one still-encoded attachment out of the worker, with the paths of every open PDF.
+    TakeAttachment(u64, u64, String, Reply<(crate::attachments::Attachment, Vec<PathBuf>)>),
     FormFields(u64, u64, Reply<crate::forms::FormFields>),
     CheckFormCopy(u64, u64, Vec<crate::forms::FieldValue>, Reply<()>),
     FillFormCopy(u64, u64, Vec<crate::forms::FieldValue>, PathBuf, Reply<ReplyLease<SavedCopy>>),
@@ -773,13 +776,15 @@ impl PdfService {
                             if session.revision != revision { return Err("Document changed. Open the unlock prompt again.".to_owned()); }
                             if session.revision != 0 || session.unsaved() { return Err("Save a copy or discard your changes before unlocking this PDF.".to_owned()); }
                             if documents.get(&id).ok_or("Document is closed")?.is_unprotected() { return Err(crate::owner_unlock::NOT_PROTECTED.to_owned()); }
-                            let stripped = crate::editor::SourceBytes::from(crate::owner_unlock::remove_security(&session.source, &password).map_err(|error| if error == crate::owner_unlock::NOT_PROTECTED { crate::owner_unlock::UNREADABLE.to_owned() } else { error })?);
+                            let (stripped, attachments) = crate::owner_unlock::remove_security(&session.source, &password).map_err(|error| if error == crate::owner_unlock::NOT_PROTECTED { crate::owner_unlock::UNREADABLE.to_owned() } else { error })?;
+                            let stripped = crate::editor::SourceBytes::from(stripped);
                             let parsed = crate::pdf_load::load_for_open(&stripped)?;
                             let unlocked = engine.load_shared(&stripped, None).map_err(|error| format!("The unlocked copy could not be opened: {error}"))?;
                             let pages = unlocked.page_sizes()?;
                             if !unlocked.is_unprotected() || pages.len() != info.pages.len() || pages.iter().zip(&info.pages).any(|(a, b)| a.width != b.width || a.height != b.height) { return Err("The unlocked copy did not match the open document, so nothing was changed.".to_owned()); }
                             let mut next = EditSession::opened(stripped, parsed, pages.len(), None);
                             next.mark_owner_unlocked(session.original_size());
+                            next.attachments = crate::attachments::SessionAttachments::after_unlock(attachments);
                             sessions.insert(id, (next, info.clone()));
                             documents.insert(id, std::rc::Rc::new(unlocked));
                             note_documents.remove(&id); cache.close(id); page_labels.close(id);
@@ -1020,6 +1025,22 @@ impl PdfService {
                             document.properties(session.original_size(), &dimensions)
                         })();
                         let _ = reply.send(result);
+                    }
+                    Request::Attachments(id, revision, reply) => {
+                        if reply.is_closed() { continue; }
+                        let _ = reply.send(attachment_session(&sessions, documents.get(&id).map(|document| &**document), id, revision).and_then(|session| {
+                            let mut list = session.attachments.list(&session.source)?;
+                            // Annotation rows follow their page. A row whose page left the plan would go with it (such deletes are refused today).
+                            list.items.retain_mut(|item| match item.page { None => true, Some(page) => { item.page = session.plan.iter().position(|spec| spec.source == page); item.page.is_some() } });
+                            Ok(list)
+                        }));
+                    }
+                    Request::TakeAttachment(id, revision, attachment, reply) => {
+                        if reply.is_closed() { continue; }
+                        let _ = reply.send(attachment_session(&sessions, documents.get(&id).map(|document| &**document), id, revision).and_then(|session| {
+                            let attachment = session.attachments.take(&session.source, &attachment)?;
+                            Ok((attachment, sessions.values().map(|(_, info)| PathBuf::from(&info.path)).collect()))
+                        }));
                     }
                     Request::PageLabels(id, revision, reply) => {
                         if reply.is_closed() { continue; }
@@ -1435,6 +1456,7 @@ impl PdfService {
                         let result = (|| {
                             let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
                             if session.revision != revision { return Err("Document changed. Refresh the form field list.".into()); }
+                            session.attachments.copy_guard()?;
                             crate::forms::FormDocument::parse(session)?.prepare(&values).map(|_| ())
                         })();
                         let _ = reply.send(result);
@@ -1445,6 +1467,7 @@ impl PdfService {
                             let (session, original) = sessions.get(&id).ok_or("Document is closed")?;
                             if session.revision != revision { return Err("Document changed. Refresh the form field list.".into()); }
                             if path == PathBuf::from(&original.path) { return Err("Choose a new filename to preserve the source PDF.".into()); }
+                            session.attachments.copy_guard()?;
                             let form = crate::forms::FormDocument::parse(session)?;
                             let expected = form.pages;
                             let (bytes, fields) = form.prepare(&values)?;
@@ -1597,6 +1620,7 @@ impl PdfService {
                             let original = documents.get(&id).ok_or("Document is closed")?;
                             let current = checked_image_replacement(session, original, revision, page)?;
                             if current != expected { return Err("The image replacement target changed. Inspect it again.".into()); }
+                            session.attachments.copy_guard()?;
                             let output_bytes = crate::image_edit::replace_flat_raster_image(&session.source, u32::from(page) + 1, &replacement_rgb)?;
                             let engine = pdfium.as_ref().map_err(Clone::clone)?;
                             let output = engine.load_from_vec(output_bytes.clone(), None).map_err(|error| format!("Image replacement output could not be opened: {error}"))?;
@@ -1632,7 +1656,7 @@ impl PdfService {
                     Request::ReplaceTextCopy(id, revision, page, expected, replacement, path, reply) => {
                         if reply.is_closed(){continue} let result=(||{
                             let(session,_)=sessions.get(&id).ok_or("Document is closed")?;let original=documents.get(&id).ok_or("Document is closed")?;let current=checked_text_replacement(session,original,id,revision,page)?;if current!=expected{return Err("The text replacement target changed. Inspect it again.".into())}
-                            let bytes=crate::text_edit::replace_text_run(&session.source,u32::from(page)+1,&replacement)?;let engine=pdfium.as_ref().map_err(Clone::clone)?;let output=engine.load_from_vec(bytes.clone(),None).map_err(|e|format!("Text replacement output could not be opened: {e}"))?;
+                            session.attachments.copy_guard()?;let bytes=crate::text_edit::replace_text_run(&session.source,u32::from(page)+1,&replacement)?;let engine=pdfium.as_ref().map_err(Clone::clone)?;let output=engine.load_from_vec(bytes.clone(),None).map_err(|e|format!("Text replacement output could not be opened: {e}"))?;
                             let after_target=crate::text_edit::inspect_text_run(&bytes,u32::from(page)+1)?;let after=text_replacement_geometry(&output,id,revision,page,after_target)?;if after.target.text!=replacement{return Err("Text replacement extraction does not match the requested text.".into())}
                             verify_text_pixels(original,&output,page,&current.bounds,&after.bounds)?;
                             if reply.is_closed(){return Err("Text replacement was canceled.".into())} ensure_copy_capacity(&sessions, bytes.len(), document_limit)?; write_new_file(&path,&bytes)?;let pages=output.page_sizes()?;let new_id=next_id;next_id+=1;let info=DocumentInfo{id:new_id,name:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),pages,revision:0,dirty:false,can_undo:false,can_redo:false};sessions.insert(new_id,(EditSession::new(bytes,info.pages.len()),info.clone()));documents.insert(new_id,std::rc::Rc::new(output));Ok(SavedCopy{path:path.to_string_lossy().into_owned(),document:info})
@@ -1813,6 +1837,22 @@ impl PdfService {
     }
     pub async fn page_labels(&self, id: u64, revision: u64) -> Result<crate::page_labels::DocumentPageLabels, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::PageLabels(id, revision, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn attachments(&self, id: u64, revision: u64) -> Result<crate::attachments::AttachmentList, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::Attachments(id, revision, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
+    }
+    async fn take_attachment(&self, id: u64, revision: u64, attachment: String) -> Result<(crate::attachments::Attachment, Vec<PathBuf>), String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::TakeAttachment(id, revision, attachment, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
+    }
+    /// Saves one attachment where `pick` (the save dialog) says. The attachment itself is checked and decoded once
+    /// before the dialog, so what is refused after it is the chosen place, or a document that changed meanwhile.
+    pub async fn save_attachment_via<F, Fut>(&self, id: u64, revision: u64, attachment: String, pick: F) -> Result<Option<crate::attachments::AttachmentReceipt>, String> where F: FnOnce(String) -> Fut, Fut: std::future::Future<Output = Result<Option<PathBuf>, String>> {
+        let checked = self.take_attachment(id, revision, attachment.clone()).await?.0;
+        let suggested = tauri::async_runtime::spawn_blocking(move || checked.check()).await.map_err(|e| e.to_string())??;
+        let Some(path) = pick(suggested).await? else { return Ok(None) };
+        let target = tauri::async_runtime::spawn_blocking(move || crate::attachments::Target::examine(path)).await.map_err(|e| e.to_string())??;
+        let (attachment, open) = self.take_attachment(id, revision, attachment).await?;
+        tauri::async_runtime::spawn_blocking(move || crate::attachments::save(attachment, target, &open)).await.map_err(|e| e.to_string())?.map(Some)
     }
     pub async fn properties(&self, id: u64, revision: u64) -> Result<crate::document_properties::DocumentProperties, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::Properties(id, revision, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
@@ -1996,6 +2036,14 @@ fn replacement_sessions(sessions: &HashMap<u64, (EditSession, DocumentInfo)>, ta
 pub(crate) fn text_extraction_permission(session: &EditSession, document: &impl EngineDocument) -> Result<(), String> {
     session.text_extraction_permission()?;
     if document.text_extraction_allowed() { Ok(()) } else { Err("This PDF does not allow text and graphics extraction.".into()) }
+}
+
+/// The session for the attachment requests, once the document may be extracted from.
+fn attachment_session<'a>(sessions: &'a HashMap<u64, (EditSession, DocumentInfo)>, document: Option<&impl EngineDocument>, id: u64, revision: u64) -> Result<&'a EditSession, String> {
+    let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
+    if session.revision != revision { return Err("Document changed. Reopen the Attachments panel.".into()); }
+    text_extraction_permission(session, document.ok_or("Document is closed")?)?;
+    Ok(session)
 }
 
 fn checked_read_text_bytes(current: usize, additional: usize, message: &str) -> Result<usize, String> {
@@ -2444,6 +2492,9 @@ fn current_info(session: &EditSession, original: &DocumentInfo, document: &Engin
 #[cfg(test)]
 #[path = "recovery_restart_tests.rs"]
 mod recovery_restart_tests;
+#[cfg(test)]
+#[path = "attachments_service_tests.rs"]
+mod attachments_service_tests;
 #[cfg(test)]
 #[path = "recovery_absence_tests.rs"]
 mod recovery_absence_tests;

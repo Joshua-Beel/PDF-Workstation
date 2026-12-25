@@ -176,7 +176,7 @@ fn an_unlocked_copy_leaves_a_broken_reference_broken() {
         document.encrypt(&state).unwrap();
         let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap(); bytes
     };
-    let unlock = |missing| crate::owner_unlock::remove_security(&protected(missing), "owner").unwrap();
+    let unlock = |missing| crate::owner_unlock::remove_security(&protected(missing), "owner").unwrap().0;
     // The number the unlocked copy's own cross-reference stream takes when nothing is broken near it.
     let next = reload(&unlock(500)).objects.keys().map(|id| id.0).max().unwrap();
     assert!(next < 500 || next == 501, "{next}");

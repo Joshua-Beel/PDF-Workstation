@@ -6,7 +6,7 @@ const DEVICE_NAMES: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"
 
 fn reject(reason: &str) -> String { format!("This path cannot be opened: {reason}.") }
 
-fn reserved_device_component(component: &str) -> bool {
+pub(crate) fn reserved_device_component(component: &str) -> bool {
     let stem = component.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
     if DEVICE_NAMES.contains(&stem.as_str()) { return true; }
     let numbered = |prefix: &str| stem.strip_prefix(prefix).is_some_and(|rest| matches!(rest.chars().collect::<Vec<_>>().as_slice(), [digit] if matches!(digit, '1'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}')));

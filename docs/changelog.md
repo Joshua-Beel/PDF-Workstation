@@ -2,6 +2,49 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Merge of `sm0/integration-d` into `sm1/attachments-save` (SM1; source build). The crash-recovery ownership work joins the Attachments panel. After an owner unlock the panel lists again and the PDF is marked as without crash recovery.
+
+- Owner unlock and attachments: last review notes (SM1; branch `sm1/attachments-save`; source build).
+  - The unlock also refuses a PDF with a stream whose `/Filter` names `/Crypt` through a reference, which the PDF library does not follow.
+  - Tests now cover the attachment check on Combine, page insertion and page replacement. Image and text replacement ask it too, without a test.
+  - A related-files list (`/RF`) that many file specifications share is read once. Names in the refusal are isolated, so right-to-left letters do not reorder the message.
+  - Three tests failed before the change. Native tests matching `attachments`, `owner_unlock`, `object_numbers` and `combine`: 89 passed, 2 ignored.
+
+- Merge of `sm0/integration-c` into `sm1/attachments-save` (SM1; source build). Object numbering, OCR pause, recovery clean-up and the text-box groundwork join the Attachments panel. The owner unlock reserves object numbers before it drops unused objects, checks the attachments on what is left, and saves through `object_numbers`.
+
+- Owner-password unlock: refused when the security leaves text unencrypted, and no copy path left out (SM1; branch `sm1/attachments-save`; source build). Fixes from the second code and security reviews.
+  - Some PDFs encrypt only their attachments, or nothing, and leave the pages plain (`/StmF` or `/StrF` is `/Identity` or missing). The PDF library "decrypted" those pages anyway, so the unlocked document and its copies silently lost their text. The unlock now refuses such a PDF and changes nothing; it still opens for viewing. It also refuses a PDF with a stream whose own `/Crypt` filter the library would misread.
+  - Fill forms wrote its copy without the attachment check. It now refuses like Save a Copy, Split, Combine, page insertion and replacement, and the image and text replacement copies.
+  - The refusal names up to five of the attachments, then "and N more".
+  - The check now also finds files that only a page or another object refers to (`/EF` and `/RF`), and it covers more than the 1,000 files the panel lists. It looks at up to 64 KiB of output from each of at most 4,096 attachments; a PDF with more is refused.
+  - Ten tests failed before the fix. Native tests matching `attachments`, `owner_unlock`, `pdf_load`, `open_path`, `split`, `combine` and `form`: 197 passed, 6 ignored.
+
+- No copy with scrambled attachments (SM1; branch `sm1/attachments-save`; source build). After an owner-password unlock, an attachment that could not be decrypted went into Save a Copy still scrambled. The copy is an ordinary PDF, so nothing in it showed that, and the Attachments panel would save the scrambled bytes from it.
+  - Save a Copy and Split now refuse such a document with a message, and write nothing. The image and text replacement copies ask the same check; no test covers those two.
+  - A copy is made only when every attachment is shown to be decrypted: plain data has exactly the size the PDF gives, and compressed data inflates without an error for its first 1 MiB. This also refuses a good attachment whose size the PDF leaves out, one with a filter the app cannot read, and a PDF with more than 1,000 attachments. Copies made after an owner unlock by earlier source builds cannot be recognised; make them again from the original PDF. Version 0.3.1 has no owner unlock.
+  - A long attachment name can no longer be shortened to one that ends in a class identifier, and an attachment typed `/Metadata` no longer counts as decrypted by its size.
+  - Four tests failed before the fix. Native tests matching `attachments`, `owner_unlock`, `pdf_load`, `open_path`, `split` and `combine`: 108 passed, 2 ignored.
+
+- Merge of `sm2/redact-pages` into `sm1/attachments-save` (SM1; source build). The Attachments panel sits beside the reviewed usability, drag-reorder, shape and redaction work, and the in-app feature list names it. A running attachment save counts as a running operation in `closeBlocker`, so closing the window or tab and installing an update wait for it; `App.attachments-close.test.tsx` covers the window and the tab.
+
+- Attachments: fixes from the code and security reviews (SM1; branch `sm1/attachments-save`; source build, not checked in the running app). [Guide](tools/attachments.md)
+  - lopdf reports nothing when it cannot decrypt a stream and leaves the encrypted bytes in place, so an uncompressed attachment could be saved scrambled and reported as saved. In a PDF that was encrypted, an attachment is now saved only if its last filter is Flate, whose checksum is verified, or it is unfiltered, exactly the size the PDF gives, and under a cipher lopdf applied. Everything else is listed as not decrypted. This refuses some good files, such as an uncompressed one with no stated size.
+  - An owner unlock now carries that result over from the original file, including the check that attachments do not have their own crypt filter (`/EFF`); before, the unlocked copy no longer showed either. `/EFF` is also found when its name or value is written with `#xx` escapes.
+  - The panel lists again after an owner unlock. If it is closed during a save, the result appears in the app's banner.
+  - The attachment is decoded once before the save dialog, so one that is damaged or over 32 MiB is refused before a place is chosen.
+  - A name such as `invoice.txt.{class id}` loses its braces, because Explorer hides that extension. More file types show the warning, web pages, macro documents and archives among them, and the warning also covers files that hold programs.
+  - If Windows cannot say whether the drive holds the Mark of the Web, a failed mark now refuses the save. If a folder cannot be resolved, a target with the same file name as an open PDF is refused.
+  - The listing is kept for as long as the document's source bytes are, so page edits no longer parse the PDF again.
+
+- Attachments panel: list the files stored in a PDF and save them one at a time (SM1; branch `sm1/attachments-save`; source build, not checked in the running app). [Guide](tools/attachments.md)
+  - Pages > Attachments lists document attachments (`/Names /EmbeddedFiles`), catalog associated files (`/AF`) and file-attachment annotations, with name, real extension, size, description, modified date and page. The only action is "Save attachment as…"; nothing is opened, run, previewed or decoded before that.
+  - New `src-tauri/src/attachments.rs`. The walk stops at 32 levels, 4,096 nodes, 8,192 entries and 1,000 rows, survives cycles, and says when the list was cut. External file specifications and URLs are listed as not stored in the PDF and never resolved.
+  - Suggested names keep only the last path component; control, bidi and invisible characters, stream separators, trailing dots and spaces, and device names are removed or neutralised, and shortening never cuts the extension. Program and script types show a warning.
+  - Decoding is strict (Flate, ASCIIHex, ASCII85; no predictor) and capped at 32 MiB of real output at every filter layer. lopdf's own decoder is not used because it returns partial data for damaged streams. `flate2`, already in the dependency tree, is now a direct dependency.
+  - The file is written to a temporary file beside the target, given the Mark of the Web (`ZoneId=3`, no source URL), synced and renamed. A new name never replaces a file that appeared meanwhile; an existing file is replaced only if the dialog saw that same file; every open PDF is refused by file identity and by path. If the drive cannot hold the mark the file is still saved and the panel says so.
+  - Listing and saving need the text-extraction permission. A PDF opened with a password is refused with a reason, because the password is not kept.
+  - `scripts/create-fixtures.mjs` now also writes `test-corpus/attachments.pdf` and `attachments-hostile.pdf`.
+
 - Recovery ownership and the check for unlisted notes and drawings now work together (SM5; merge of `sm5/restore-missing` into `sm5/tab-recovery`; source build).
   - Opening a PDF settles who owns its recovery data first, then reads the data again and decides from that read only. Data in use by another tab or copy is never reported as unusable, and data that changed in between gets every check.
   - Set aside refuses data that can be read when another open tab owns it. Data that cannot be read can still be set aside from a blocked tab, because it no longer protects the tab that wrote it.
