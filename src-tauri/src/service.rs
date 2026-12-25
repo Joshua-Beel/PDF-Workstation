@@ -1414,6 +1414,7 @@ impl PdfService {
                         let result = (|| {
                             let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
                             if session.revision != revision { return Err("Document changed. Refresh the form field list.".into()); }
+                            session.attachments.copy_guard()?;
                             crate::forms::FormDocument::parse(session)?.prepare(&values).map(|_| ())
                         })();
                         let _ = reply.send(result);
@@ -1424,6 +1425,7 @@ impl PdfService {
                             let (session, original) = sessions.get(&id).ok_or("Document is closed")?;
                             if session.revision != revision { return Err("Document changed. Refresh the form field list.".into()); }
                             if path == PathBuf::from(&original.path) { return Err("Choose a new filename to preserve the source PDF.".into()); }
+                            session.attachments.copy_guard()?;
                             let form = crate::forms::FormDocument::parse(session)?;
                             let expected = form.pages;
                             let (bytes, fields) = form.prepare(&values)?;

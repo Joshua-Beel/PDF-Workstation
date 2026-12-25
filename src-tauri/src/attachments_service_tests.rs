@@ -86,7 +86,10 @@ fn encrypted(folder: &Path, name: &str, user_password: &str, permissions: Permis
 
 /// The ordinary fixture, encrypted, with `change` made to the encrypted document before it is written.
 fn encrypted_then(folder: &Path, name: &str, user_password: &str, permissions: Permissions, change: impl FnOnce(&mut lopdf::Document)) -> PathBuf {
-    let mut pdf = lopdf::Document::load(corpus("attachments.pdf")).unwrap();
+    encrypt(lopdf::Document::load(corpus("attachments.pdf")).unwrap(), folder, name, user_password, permissions, change)
+}
+
+fn encrypt(mut pdf: lopdf::Document, folder: &Path, name: &str, user_password: &str, permissions: Permissions, change: impl FnOnce(&mut lopdf::Document)) -> PathBuf {
     pdf.trailer.set("ID", vec![lopdf::Object::string_literal("attachment-test-id"), lopdf::Object::string_literal("attachment-test-id")]);
     let filter: Arc<dyn CryptFilter> = Arc::new(Aes128CryptFilter);
     let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V4 { document: &pdf, encrypt_metadata: true, crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), filter)]), stream_filter: b"StdCF".to_vec(), string_filter: b"StdCF".to_vec(), owner_password: "owner password", user_password, permissions }).unwrap();
@@ -144,17 +147,40 @@ fn an_attachment_that_was_not_decrypted_is_refused_before_the_dialog() {
         let table = folder.path().join(format!("{label}.csv"));
         save(&service, &info, &items[1].id, &table).unwrap();
         assert_eq!(std::fs::read(&table).unwrap(), b"a,b\n1,2\n".repeat(500), "{label}: a file whose checksum proves it still saves");
-        if label == "owner-unlocked" { refuses_every_copy(&service, &info, folder.path()); }
+        if label == "owner-unlocked" { refuses_every_copy(&service, &info, folder.path(), "decrypted: \"notes.txt\". A copy"); }
     }
 }
 
 /// A copy is an ordinary PDF: nothing in it would show that one of its attachments is still scrambled.
-fn refuses_every_copy(service: &PdfService, info: &DocumentInfo, folder: &Path) {
+fn refuses_every_copy(service: &PdfService, info: &DocumentInfo, folder: &Path, names: &str) {
     let before = std::fs::read_dir(folder).unwrap().count();
-    let refused = |result: Result<(), String>, what: &str| assert!(result.is_err_and(|error| error.contains("could not be decrypted")), "{what}");
+    let refused = |result: Result<(), String>, what: &str| { let error = result.expect_err(what); assert!(error.contains("could not confirm") && error.contains(names), "{what}: {error}"); };
     refused(block_on(service.save_at(info.id, info.revision, None, folder.join("copy.pdf"))).map(drop), "Save a Copy");
     refused(block_on(service.split(info.id, info.revision, info.pages.len(), folder.join("split"))).map(drop), "Split");
     assert_eq!(std::fs::read_dir(folder).unwrap().count(), before, "no copy, folder or temporary file is left");
+}
+
+#[test]
+fn a_filled_form_copy_is_refused_when_an_attachment_may_be_scrambled() {
+    for scrambled in [false, true] {
+        let folder = tempfile::tempdir().unwrap(); let service = service();
+        let mut pdf = lopdf::Document::load(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reportlab-plain-fields.pdf")).unwrap();
+        let stream = pdf.add_object(lopdf::Stream::new(lopdf::dictionary! { "Type" => "EmbeddedFile", "Params" => lopdf::dictionary! { "Size" => 5 } }, b"plain".to_vec()).with_compression(false));
+        let spec = lopdf::dictionary! { "Type" => "Filespec", "F" => lopdf::Object::string_literal("inside.txt"), "EF" => lopdf::dictionary! { "F" => stream } };
+        pdf.catalog_mut().unwrap().set("Names", lopdf::dictionary! { "EmbeddedFiles" => lopdf::dictionary! { "Names" => vec![lopdf::Object::string_literal("inside.txt"), spec.into()] } });
+        let path = encrypt(pdf, folder.path(), "form.pdf", "", Permissions::all(), |pdf| if scrambled { pdf.get_object_mut(stream).unwrap().as_stream_mut().unwrap().set_content(vec![0xA5; 40]); });
+        let info = open(&service, &path);
+        block_on(service.owner_unlock(info.id, info.revision, "owner password".into())).unwrap();
+        let query = block_on(service.form_fields(info.id, info.revision)).unwrap(); assert_eq!(query.status, "supported", "{:?}", query.reason);
+        let values = || vec![crate::forms::FieldValue::Text { field_id: query.fields[0].field_id.clone(), value: "Filled".into() }];
+        let output = folder.path().join("filled.pdf");
+        let check = block_on(service.check_form_copy(info.id, info.revision, values()));
+        let filled = block_on(service.fill_form_copy(info.id, info.revision, values(), output.clone())).map(drop);
+        if scrambled {
+            for result in [check, filled] { assert!(result.unwrap_err().contains("decrypted: \"inside.txt\".")); }
+            assert!(!output.exists());
+        } else { check.unwrap(); filled.unwrap(); assert!(output.exists()); }
+    }
 }
 
 #[test]
@@ -185,7 +211,7 @@ fn separately_encrypted_attachments_are_refused_even_after_an_owner_unlock() {
         let path = folder.path().join(name); std::fs::write(&path, bytes).unwrap();
         for (label, info) in both_ways(&service, &path) {
             assert!(list(&service, &info).is_err_and(|error| error.contains("encrypts its attachments")), "{name} {label}");
-            if label == "owner-unlocked" { refuses_every_copy(&service, &info, folder.path()); }
+            if label == "owner-unlocked" { refuses_every_copy(&service, &info, folder.path(), "\"notes.txt\", \"table.csv\", \"associated.xml\", \"pinned.txt\""); }
         }
     }
 }

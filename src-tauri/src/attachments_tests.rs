@@ -369,11 +369,14 @@ fn the_listing_is_kept_for_the_session() {
 
 /// One attachment per stream dictionary, encrypted and read back.
 fn encrypted(version: i64, method: Option<&[u8]>, streams: Vec<(Dictionary, &[u8])>) -> Vec<u8> {
-    use lopdf::{encryption::crypt_filters::{Aes128CryptFilter, CryptFilter, Rc4CryptFilter}, EncryptionState, EncryptionVersion, Permissions};
-    let mut pdf = document(|document| {
+    encrypted_document(version, method, document(|document| {
         let specs = streams.into_iter().enumerate().map(|(index, (mut dict, content))| { if !dict.has(b"Type") { dict.set("Type", "EmbeddedFile"); } let stream = embedded(document, dict, content); spec(document, &format!("{index}.txt"), stream) }).collect();
         named(specs)
-    });
+    }))
+}
+
+fn encrypted_document(version: i64, method: Option<&[u8]>, mut pdf: Document) -> Vec<u8> {
+    use lopdf::{encryption::crypt_filters::{Aes128CryptFilter, CryptFilter, Rc4CryptFilter}, EncryptionState, EncryptionVersion, Permissions};
     pdf.trailer.set("ID", vec![Object::string_literal("proof-id"), Object::string_literal("proof-id")]);
     let (owner_password, user_password, permissions) = ("owner", "", Permissions::all());
     let state = EncryptionState::try_from(if version == 2 { EncryptionVersion::V2 { document: &pdf, owner_password, user_password, key_length: 128, permissions } } else {
@@ -407,18 +410,39 @@ fn a_copy_is_refused_only_when_an_attachment_in_it_may_be_scrambled() {
     let sized = |size: i64| dictionary! { "Params" => dictionary! { "Size" => size } };
     let flate = || dictionary! { "Filter" => "FlateDecode" };
     let (packed, large) = (compress(b"packed"), compress(&vec![b' '; PROOF_BYTES as usize * 2]));
-    let guard = |method: Option<&[u8]>, streams: Vec<(Dictionary, &[u8])>| {
-        let (_, protection) = crate::owner_unlock::remove_security(&encrypted(4, method, streams), "owner").unwrap();
-        SessionAttachments::after_unlock(protection).copy_guard()
-    };
-    let refused = Err(SCRAMBLED_COPY.to_owned());
+    let guard = |method: Option<&[u8]>, streams: Vec<(Dictionary, &[u8])>| guard(&encrypted(4, method, streams));
+    let refused = Err("This PDF has attachments that PDF Workstation could not confirm were decrypted: \"0.txt\". A copy could hold them scrambled with no sign of it, so no copy was made. The original PDF is unchanged.".to_owned());
     assert_eq!(guard(Some(b"AESV2"), vec![(sized(5), b"plain"), (flate(), &packed), (flate(), &large)]), Ok(()));
-    assert_eq!(guard(Some(b"AESV2"), vec![(flate(), &packed), (dictionary! {}, b"no size")]), refused);
+    assert_eq!(guard(Some(b"AESV2"), vec![(dictionary! {}, b"no size"), (flate(), &packed)]), refused);
     assert_eq!(guard(Some(b"AESV2"), vec![(flate(), b"never compressed")]), refused, "a stream that says Flate must also decode");
     assert_eq!(guard(Some(b"AESV2"), vec![(dictionary! { "Filter" => "LZWDecode" }, b"unknown")]), refused);
     assert_eq!(guard(Some(b"AESV2"), vec![]), Ok(()));
-    assert_eq!(guard(None, vec![]), Ok(()), "without attachments there is nothing to scramble");
     assert_eq!(SessionAttachments::default().copy_guard(), Ok(()));
+    let named = |count: usize| guard(Some(b"AESV2"), (0..count).map(|_| (dictionary! {}, b"no size".as_slice())).collect()).unwrap_err();
+    assert!(named(5).contains(": \"0.txt\", \"1.txt\", \"2.txt\", \"3.txt\", \"4.txt\". A copy"), "{}", named(5));
+    assert!(named(8).contains("\"4.txt\" and 3 more. A copy"), "{}", named(8));
+}
+
+fn guard(source: &[u8]) -> Result<(), String> { SessionAttachments::after_unlock(crate::owner_unlock::remove_security(source, "owner").unwrap().1).copy_guard() }
+
+#[test]
+fn a_file_only_a_page_names_is_checked_before_a_copy() {
+    for (size, expected) in [(5, true), (6, false)] {
+        let mut pdf = document(|_| dictionary! {});
+        let stream = embedded(&mut pdf, dictionary! { "Params" => dictionary! { "Size" => size } }, b"plain");
+        let page = *pdf.get_pages().values().next().unwrap();
+        pdf.get_dictionary_mut(page).unwrap().set("AF", vec![dictionary! { "Type" => "Filespec", "F" => Object::string_literal("a.txt"), "EF" => dictionary! { "F" => stream } }.into()]);
+        let result = guard(&encrypted_document(4, Some(b"AESV2"), pdf));
+        assert_eq!(result.is_ok(), expected, "{result:?}");
+        assert!(expected || result.unwrap_err().contains("1 not listed in the Attachments panel"));
+    }
+}
+
+#[test]
+fn the_check_before_a_copy_has_a_total_limit() {
+    let many = |count: usize| guard(&encrypted(4, Some(b"AESV2"), (0..count).map(|_| (dictionary! { "Params" => dictionary! { "Size" => 1 } }, b"x".as_slice())).collect()));
+    assert_eq!(many(1_001), Ok(()), "more than the panel lists");
+    assert!(many(4_097).unwrap_err().contains("too many attachments"));
 }
 
 #[test]
@@ -427,10 +451,13 @@ fn only_attachments_whose_decryption_is_proven_can_be_saved() {
     let packed = compress(b"packed");
     for (version, method) in [(2, None), (4, Some(b"V2".as_slice())), (4, Some(b"AESV2")), (4, None)] {
         let bytes = encrypted(version, method, vec![(sized(5), b"plain".as_slice()), (dictionary! {}, b"plain"), (sized(6), b"plain"), (dictionary! { "Filter" => "FlateDecode" }, &packed), (dictionary! { "Filter" => "ASCIIHexDecode" }, b"41>")]);
-        let unlocked = { let (bytes, protection) = crate::owner_unlock::remove_security(&bytes, "owner").unwrap(); (bytes, SessionAttachments::after_unlock(protection)) };
         // lopdf reads `/StmF /Identity` as RC4, so only a checksum can prove what it hands over.
         let identity = version == 4 && method.is_none();
-        for (source, session) in [(&bytes, SessionAttachments::default()), (&unlocked.0, unlocked.1)] {
+        let unlocked = crate::owner_unlock::remove_security(&bytes, "owner");
+        assert_eq!(unlocked.is_err(), identity);
+        let unlocked = unlocked.ok().map(|(bytes, protection)| (bytes, SessionAttachments::after_unlock(protection)));
+        for (source, session) in [(bytes, SessionAttachments::default())].into_iter().chain(unlocked) {
+            let source = &source;
             let items = session.list(source).unwrap().items;
             let saved: Vec<bool> = items.iter().map(|item| session.take(source, &item.id).and_then(Attachment::check).is_ok()).collect();
             assert_eq!(saved, [!identity, false, false, true, false], "version {version} {:?}", method.map(String::from_utf8_lossy));

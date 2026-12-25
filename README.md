@@ -125,6 +125,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The owner-password unlock is refused when it would damage text the security left unencrypted; Fill forms joins the refused copies, which now name the attachments (SM1; source build).
 - After an owner-password unlock, Save a Copy is refused when an attachment may still be scrambled, because the copy would hide it (SM1; source build).
 - Merged the redaction, shape, drag-reorder and usability work with the Attachments panel; a running attachment save now holds closing and updating (SM1; source build).
 - Attachments: refuses any file whose decryption cannot be proven, checks size and damage before the save dialog, and refreshes after an owner unlock (SM1; source build).

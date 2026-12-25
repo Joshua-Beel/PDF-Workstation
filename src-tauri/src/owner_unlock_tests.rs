@@ -372,3 +372,66 @@ fn an_unlocked_document_is_refused_for_redaction_and_nothing_is_written() {
     redact(&service, copy, copy_revision, mark(), &output).unwrap();
     assert!(output.exists());
 }
+
+/// The welcome PDF with only its streams, only its strings or neither encrypted, as `/Identity` or a missing name says.
+fn partly_plain(user: &str, stream_filter: Option<&str>, string_filter: Option<&str>) -> Vec<u8> {
+    aes_128(user, stream_filter, string_filter, lopdf::Document::load_mem(&plain()).unwrap(), |_| ())
+}
+
+fn aes_128(user: &str, stream_filter: Option<&str>, string_filter: Option<&str>, mut pdf: lopdf::Document, change: impl FnOnce(&mut lopdf::Document)) -> Vec<u8> {
+    use lopdf::encryption::crypt_filters::IdentityCryptFilter;
+    pdf.trailer.set("ID", vec![lopdf::Object::string_literal("owner-unlock-id"), lopdf::Object::string_literal("owner-unlock-id")]);
+    let (aes, identity): (Arc<dyn CryptFilter>, Arc<dyn CryptFilter>) = (Arc::new(Aes128CryptFilter), Arc::new(IdentityCryptFilter));
+    let name = |filter: Option<&str>| filter.unwrap_or("Identity").as_bytes().to_vec();
+    let state = EncryptionState::try_from(EncryptionVersion::V4 { document: &pdf, encrypt_metadata: true, crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), aes), (b"Identity".to_vec(), identity)]), stream_filter: name(stream_filter), string_filter: name(string_filter), owner_password: OWNER, user_password: user, permissions: Permissions::all() }).unwrap();
+    pdf.encrypt(&state).unwrap();
+    let id = pdf.trailer.get(b"Encrypt").unwrap().as_reference().unwrap();
+    let dictionary = pdf.get_object_mut(id).unwrap().as_dict_mut().unwrap();
+    dictionary.get_mut(b"CF").unwrap().as_dict_mut().unwrap().remove(b"Identity");
+    for (key, filter) in [("StmF", stream_filter), ("StrF", string_filter)] { if filter.is_none() { dictionary.remove(key.as_bytes()); } }
+    change(&mut pdf);
+    let mut bytes = Vec::new(); pdf.save_to(&mut bytes).unwrap(); bytes
+}
+
+#[test]
+fn security_that_leaves_parts_of_the_file_plain_is_not_removed() {
+    for user in ["", "reader"] {
+        assert!(remove_security(&partly_plain(user, Some("StdCF"), Some("StdCF")), OWNER).is_ok(), "{user:?}");
+        for (streams, strings) in [(Some("Identity"), Some("StdCF")), (None, Some("StdCF")), (Some("StdCF"), Some("Identity")), (Some("StdCF"), None), (Some("Identity"), Some("Identity"))] {
+            let source = partly_plain(user, streams, strings);
+            let error = remove_security(&source, OWNER).map(drop).unwrap_err();
+            assert!(error.contains("would damage"), "{user:?} {streams:?} {strings:?}: {error}");
+            assert_eq!(remove_security(&source, "wrong"), Err(INCORRECT.to_owned()));
+        }
+    }
+}
+
+#[test]
+fn a_stream_the_pdf_library_would_wrongly_decrypt_stops_the_unlock() {
+    let build = |parameters: Option<lopdf::Object>| {
+        let mut pdf = lopdf::Document::load_mem(&plain()).unwrap();
+        let mut dictionary = lopdf::dictionary! { "Filter" => vec!["Crypt".into()] };
+        if let Some(parameters) = parameters { dictionary.set("DecodeParms", parameters); }
+        let stream = lopdf::Object::from(lopdf::Stream::new(dictionary, b"never encrypted".to_vec()).with_compression(false));
+        let id = pdf.add_object(stream.clone());
+        pdf.catalog_mut().unwrap().set("Custom", id);
+        aes_128("", Some("StdCF"), Some("StdCF"), pdf, |pdf| { pdf.objects.insert(id, stream); })
+    };
+    let identity = || lopdf::dictionary! { "Name" => "Identity" };
+    assert!(remove_security(&build(Some(identity().into())), OWNER).is_ok());
+    for parameters in [None, Some(vec![identity().into()].into())] {
+        assert!(remove_security(&build(parameters), OWNER).is_err_and(|error| error.contains("would damage")));
+    }
+}
+
+#[test]
+fn a_pdf_whose_pages_were_never_encrypted_still_opens_and_stays_readable() {
+    let _serial = serial(); let folder = tempfile::tempdir().unwrap();
+    let service = PdfService::start(root().join("resources/pdfium/bin/pdfium.dll"));
+    let path = folder.path().join("plain-pages.pdf"); std::fs::write(&path, partly_plain("", Some("Identity"), Some("Identity"))).unwrap();
+    let info = tauri::async_runtime::block_on(service.open(path)).unwrap();
+    let before = tauri::async_runtime::block_on(service.text(info.id, 0, info.revision)).unwrap(); assert!(before.len() > 20);
+    let error = tauri::async_runtime::block_on(service.owner_unlock(info.id, info.revision, OWNER.into())).unwrap_err();
+    assert!(error.contains("would damage"), "{error}");
+    assert_eq!(tauri::async_runtime::block_on(service.text(info.id, 0, info.revision)).unwrap(), before);
+}

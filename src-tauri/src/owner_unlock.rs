@@ -77,6 +77,7 @@ fn key_bytes(dictionary: &lopdf::Dictionary, revision: i64) -> Result<usize, Str
     Ok(bytes)
 }
 
+const PARTLY_PLAIN: &str = "This PDF's security leaves some of its content unencrypted, and removing it would damage that content. Nothing was changed. You can still view this PDF.";
 const NON_ASCII_USER_PASSWORD: &str = "This PDF also has a user password with non-ASCII characters, which this build cannot use to remove its security.";
 
 /// The user password inside the padded 32 bytes `user_password_from_owner` returns, as the printable ASCII string
@@ -87,6 +88,15 @@ fn ascii_user_password(recovered: &[u8]) -> Option<String> {
     let prefix = (0..=recovered.len().min(32)).find(|&length| recovered.len() == 32 && recovered[..length].iter().chain(&PAD[..32 - length]).eq(recovered.iter()))?;
     let password = &recovered[..prefix];
     password.iter().all(|byte| (0x20..=0x7E).contains(byte)).then(|| String::from_utf8_lossy(password).into_owned())
+}
+
+/// Whether lopdf "decrypted" something that was never encrypted. It uses RC4 for a filter it cannot find in `/CF`, the
+/// standard name `/Identity` included, and the default filter for a stream with its own `/Crypt` filter unless
+/// `/DecodeParms` is a plain dictionary. Either silently scrambles readable text.
+fn decrypts_plain_parts(document: &Document) -> bool {
+    let Some(state) = document.encryption_state.as_ref().filter(|state| state.version() >= 4) else { return false };
+    [state.default_stream_filter(), state.default_string_filter()].iter().any(|name| !state.crypt_filters().contains_key(*name))
+        || document.objects.values().filter_map(|object| object.as_stream().ok()).any(|stream| stream.filters().is_ok_and(|filters| filters.contains(&&b"Crypt"[..])) && !stream.dict.get(b"DecodeParms").is_ok_and(|parameters| parameters.as_dict().is_ok()))
 }
 
 enum Source { Locked, Opened }
@@ -144,6 +154,7 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
             document
         }
     };
+    if decrypts_plain_parts(&document) { return Err(PARTLY_PLAIN.into()); }
     document.trailer.remove(b"Encrypt");
     crate::pdf_load::prune_unreachable(&mut document);
     let attachments = crate::attachments::protection_for_copy(&document, source);

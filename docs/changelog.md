@@ -2,11 +2,19 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Owner-password unlock: no damaged text, and no copy path left out (SM1; branch `sm1/attachments-save`; source build). Fixes from the second code and security reviews.
+  - Some PDFs encrypt only their attachments, or nothing, and leave the pages plain (`/StmF` or `/StrF` is `/Identity` or missing). The PDF library "decrypted" those pages anyway, so the unlocked document and its copies silently lost their text. The unlock now refuses such a PDF and changes nothing; it still opens for viewing. It also refuses a PDF with a stream whose own `/Crypt` filter the library would misread.
+  - Fill forms wrote its copy without the attachment check. It now refuses like Save a Copy, Split, Combine, page insertion and replacement, and the image and text replacement copies. No test covers the check in the last five.
+  - The refusal names up to five of the attachments, then "and N more".
+  - The check now also finds files that only a page or another object refers to (`/EF` and `/RF`), and it covers more than the 1,000 files the panel lists. It looks at up to 64 KiB of output from each of at most 4,096 attachments; a PDF with more is refused.
+  - Ten tests failed before the fix. Native tests matching `attachments`, `owner_unlock`, `pdf_load`, `open_path`, `split`, `combine` and `form`: 197 passed, 6 ignored.
+
 - No copy with scrambled attachments (SM1; branch `sm1/attachments-save`; source build). After an owner-password unlock, an attachment that could not be decrypted went into Save a Copy still scrambled. The copy is an ordinary PDF, so nothing in it showed that, and the Attachments panel would save the scrambled bytes from it.
   - Save a Copy and Split now refuse such a document with a message, and write nothing. The image and text replacement copies ask the same check; no test covers those two.
-  - A copy is made only when every attachment is shown to be decrypted: plain data has exactly the size the PDF gives, and compressed data inflates without an error for its first 1 MiB. This also refuses a good attachment whose size the PDF leaves out, one with a filter the app cannot read, and a PDF with more than 1,000 attachments. Copies made by earlier builds cannot be recognised.
+  - A copy is made only when every attachment is shown to be decrypted: plain data has exactly the size the PDF gives, and compressed data inflates without an error for its first 1 MiB. This also refuses a good attachment whose size the PDF leaves out, one with a filter the app cannot read, and a PDF with more than 1,000 attachments. Copies made after an owner unlock by earlier source builds cannot be recognised; make them again from the original PDF. Version 0.3.1 has no owner unlock.
   - A long attachment name can no longer be shortened to one that ends in a class identifier, and an attachment typed `/Metadata` no longer counts as decrypted by its size.
   - Four tests failed before the fix. Native tests matching `attachments`, `owner_unlock`, `pdf_load`, `open_path`, `split` and `combine`: 108 passed, 2 ignored.
+
 - Merge of `sm2/redact-pages` into `sm1/attachments-save` (SM1; source build). The Attachments panel sits beside the reviewed usability, drag-reorder, shape and redaction work, and the in-app feature list names it. A running attachment save counts as a running operation in `closeBlocker`, so closing the window or tab and installing an update wait for it; `App.attachments-close.test.tsx` covers the window and the tab.
 
 - Attachments: fixes from the code and security reviews (SM1; branch `sm1/attachments-save`; source build, not checked in the running app). [Guide](tools/attachments.md)

@@ -27,7 +27,10 @@ use windows::Win32::{
 /// Most decoded bytes one attachment may have (SM7's limit). Enforced on real output, never on `/Params /Size`.
 const MAX_SAVE_BYTES: u64 = 32 * 1024 * 1024;
 /// Encrypted bytes do not inflate this far without an error, so this much output shows a stream was decrypted.
-const PROOF_BYTES: u64 = 1024 * 1024;
+const PROOF_BYTES: u64 = 64 * 1024;
+/// Most attachments checked before a copy. With `PROOF_BYTES` this limits the whole check to 256 MiB of output.
+const MAX_COPY_STREAMS: usize = 4_096;
+const MAX_NAMES_IN_REFUSAL: usize = 5;
 const MAX_ROWS: usize = 1_000;
 const MAX_TREE_DEPTH: usize = 32;
 const MAX_TREE_NODES: usize = 4_096;
@@ -50,7 +53,7 @@ const GONE: &str = "That attachment is no longer available. Reopen the Attachmen
 const PASSWORD: &str = "Attachments are not available in a PDF that needs a password to open, because the password is not kept. If you have the owner password, use Document properties > Security > Unlock with owner password.";
 const ENCRYPTED_FILTER: &str = "This PDF encrypts its attachments in a way PDF Workstation cannot read.";
 const UNDECRYPTED: &str = "This attachment could not be decrypted, so it cannot be saved.";
-const SCRAMBLED_COPY: &str = "This PDF has attachments that could not be decrypted. A copy would hold them scrambled with no sign of it, so no copy was made. The original PDF is unchanged.";
+const TOO_MANY_TO_COPY: &str = "This PDF has too many attachments to check that they were all decrypted, so no copy was made. The original PDF is unchanged.";
 const IS_OPEN: &str = "That file is a PDF open in PDF Workstation. Choose a different name. Nothing was saved.";
 const CHANGED: &str = "A file with that name appeared or changed after you chose it. Nothing was saved. Try again.";
 const NOT_A_FILE: &str = "That name belongs to a folder, link or device. Choose a different name. Nothing was saved.";
@@ -164,9 +167,12 @@ fn date(raw: &str) -> Option<String> {
     Some(format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}"))
 }
 
-/// The embedded stream of a file specification. Like PDFium and pdf.js, `/UF` wins over `/F`.
+/// Where a file specification can name its file, in the order they win: like PDFium and pdf.js, `/UF` before `/F`.
+const FILE_KEYS: [&[u8]; 5] = [b"UF", b"F", b"DOS", b"Mac", b"Unix"];
+
+/// The embedded stream of a file specification.
 fn embedded_stream<'a>(document: &'a Document, files: &'a Dictionary) -> Option<(ObjectId, &'a Stream)> {
-    [b"UF".as_slice(), b"F", b"DOS", b"Mac", b"Unix"].iter().find_map(|key| match follow(document, files.get(key).ok()?)? {
+    FILE_KEYS.iter().find_map(|key| match follow(document, files.get(key).ok()?)? {
         (Some(id), Object::Stream(stream)) => Some((id, stream)),
         _ => None,
     })
@@ -296,11 +302,26 @@ fn rows(document: &Document) -> (Vec<Row>, bool) {
     (lister.rows, lister.truncated)
 }
 
-/// Every attachment stream, listed or only typed as one, and whether the listing was cut short.
-fn streams(document: &Document) -> (HashSet<ObjectId>, bool) {
-    let (rows, truncated) = rows(document);
-    let typed = document.objects.iter().filter(|(_, object)| object.as_stream().is_ok_and(|stream| stream.dict.has_type(b"EmbeddedFile"))).map(|(id, _)| *id);
-    (rows.into_iter().filter_map(|row| row.stream).chain(typed).collect(), truncated)
+/// Every attachment stream, whatever refers to it: any stream typed as one, and any that the `/EF` or `/RF` of a file
+/// specification names. Unlike `rows` it has no limit of its own, so it misses nothing in a large document.
+fn streams(document: &Document) -> HashSet<ObjectId> {
+    let mut found: HashSet<ObjectId> = document.objects.iter().filter(|(_, object)| object.as_stream().is_ok_and(|stream| stream.dict.has_type(b"EmbeddedFile"))).map(|(id, _)| *id).collect();
+    let stream = |object: &Object| match follow(document, object) { Some((Some(id), Object::Stream(_))) => Some(id), _ => None };
+    let mut pending: Vec<&Object> = document.objects.values().collect();
+    while let Some(object) = pending.pop() {
+        let dict = match object {
+            Object::Array(values) => { pending.extend(values); continue; }
+            Object::Dictionary(dict) => dict,
+            Object::Stream(stream) => &stream.dict,
+            _ => continue,
+        };
+        if let Some(files) = dictionary(document, dict, b"EF") { found.extend(FILE_KEYS.iter().filter_map(|key| stream(files.get(key).ok()?))); }
+        if let Some(related) = dictionary(document, dict, b"RF") {
+            for key in FILE_KEYS { if let Some(files) = entry(document, related, key).and_then(|files| files.as_array().ok()) { found.extend(files.iter().filter_map(stream)); } }
+        }
+        pending.extend(dict.iter().map(|(_, value)| value));
+    }
+    found
 }
 
 /// The PDF name at the start of `bytes`, with its `#xx` escapes decoded, and what follows it.
@@ -338,8 +359,8 @@ pub(crate) struct Protection {
     refused: Option<&'static str>,
     /// For a PDF that was encrypted, the only streams that may be saved.
     decrypted: Option<HashSet<ObjectId>>,
-    /// Whether an unencrypted copy could hold an attachment that is still encrypted.
-    copy_refused: bool,
+    /// Why no unencrypted copy may be made: it could hold an attachment that is still encrypted.
+    copy_refused: Option<String>,
 }
 
 /// Whether `stream` was decrypted, or will prove it when it is decoded. lopdf reports nothing when it cannot decrypt a
@@ -362,7 +383,7 @@ pub(crate) fn protection(document: &Document, source: &[u8]) -> Protection {
     if embedded_filter_differs(source, state.default_stream_filter()) { return refused(ENCRYPTED_FILTER); }
     // Before version 4 every stream is RC4. After it, lopdf also uses RC4 for a filter it does not know, `/Identity` included.
     let ciphered = state.version() < 4 || state.crypt_filters().get(state.default_stream_filter()).is_some_and(|filter| matches!(filter.method(), b"V2" | b"AESV2" | b"AESV3"));
-    let decrypted = streams(document).0.into_iter()
+    let decrypted = streams(document).into_iter()
         .filter(|id| document.objects.get(id).and_then(|object| object.as_stream().ok()).is_some_and(|stream| proves_decryption(document, stream, ciphered))).collect();
     Protection { decrypted: Some(decrypted), ..Protection::default() }
 }
@@ -370,13 +391,22 @@ pub(crate) fn protection(document: &Document, source: &[u8]) -> Protection {
 /// `protection`, and whether a copy without encryption may be made. `document` must hold only what the copy keeps.
 pub(crate) fn protection_for_copy(document: &Document, source: &[u8]) -> Protection {
     let protection = protection(document, source);
-    let (streams, truncated) = streams(document);
-    let copy_refused = truncated || streams.into_iter().any(|id| {
-        let stream = document.objects.get(&id).and_then(|object| object.as_stream().ok()).filter(|_| protection.decrypted.as_ref().is_some_and(|decrypted| decrypted.contains(&id)));
+    let streams = streams(document);
+    if streams.len() > MAX_COPY_STREAMS { return Protection { copy_refused: Some(TOO_MANY_TO_COPY.into()), ..protection }; }
+    let mut unproven: HashSet<ObjectId> = streams.into_iter().filter(|id| {
+        let stream = document.objects.get(id).and_then(|object| object.as_stream().ok()).filter(|_| protection.decrypted.as_ref().is_some_and(|decrypted| decrypted.contains(id)));
         stream.is_none_or(|stream| filters(document, stream).map_or(true, |filters| !filters.is_empty()
             && decode(stream.content.clone(), &filters, PROOF_BYTES, &mut io::sink()).is_err_and(|error| error != decode_message(over_limit(), PROOF_BYTES))))
-    });
-    Protection { copy_refused, ..protection }
+    }).collect();
+    if unproven.is_empty() { return protection; }
+    let count = unproven.len();
+    let names: Vec<String> = rows(document).0.into_iter().filter(|row| row.stream.is_some_and(|id| unproven.remove(&id))).take(MAX_NAMES_IN_REFUSAL).map(|row| format!("\"{}\"", row.info.name)).collect();
+    let which = match (names.len(), count - names.len()) {
+        (0, more) => format!("{more} not listed in the Attachments panel"),
+        (_, 0) => names.join(", "),
+        (_, more) => format!("{} and {more} more", names.join(", ")),
+    };
+    Protection { copy_refused: Some(format!("This PDF has attachments that PDF Workstation could not confirm were decrypted: {which}. A copy could hold them scrambled with no sign of it, so no copy was made. The original PDF is unchanged.")), ..protection }
 }
 
 fn checked_rows(document: &Document, protection: &Protection) -> Result<(Vec<Row>, bool), String> {
@@ -400,7 +430,7 @@ impl SessionAttachments {
     /// Refuses a copy of an owner-unlocked document that would hold scrambled attachments: opened again, it is an
     /// ordinary PDF that shows nothing of the encryption.
     pub(crate) fn copy_guard(&self) -> Result<(), String> {
-        if self.unlocked.as_ref().is_some_and(|protection| protection.copy_refused) { Err(SCRAMBLED_COPY.into()) } else { Ok(()) }
+        self.unlocked.as_ref().and_then(|protection| protection.copy_refused.clone()).map_or(Ok(()), Err)
     }
     fn parse(&self, source: &[u8]) -> Result<(Document, Protection), String> {
         let document = crate::pdf_load::load(source).map_err(|error| error.to_string())?;
