@@ -20,9 +20,13 @@ fn page_images_redaction_and_ocr_work_above_the_ceiling_and_copies_refuse() {
 
     let png = folder.path().join("page.png");
     check("page image", direct(&service, |reply| Request::ExportPageImage(info.id, info.revision, 1, 72, PageImageFormat::Png, png.clone(), reply)).map(|_| ()));
-    let marks = || vec![crate::raster_redaction::RasterRedactionRect { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }];
     let redacted = folder.path().join("redacted.pdf");
-    check("redaction", direct(&service, |reply| Request::RasterRedact(info.id, info.revision, 1, marks(), redacted.clone(), reply)).map(|saved| { saved.accept(); }));
+    let job = crate::redaction_job::JobRequest {
+        id: info.id, revision: info.revision, destination: redacted.clone(),
+        marks: vec![crate::redaction_job::PageMarks { page: 1, rectangles: vec![crate::raster_redaction::RasterRedactionRect { x: 10.0, y: 10.0, width: 20.0, height: 20.0 }] }],
+    };
+    let control = std::sync::Arc::new(crate::redaction_job::Control::new());
+    check("redaction", crate::redaction_job::run(&service, &folder.path().join("app").join(crate::redaction_job::ROOT_NAME), job, &control, &|_| Ok(())).map(|_| ()));
     #[cfg(windows)]
     {
         check("searchable OCR", direct(&service, |reply| Request::PreflightSearchableOcr(info.id, info.revision, reply)).map(|_| ()));

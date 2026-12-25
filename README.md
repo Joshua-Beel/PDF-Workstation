@@ -142,7 +142,7 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Fixed: adding a shape no longer stops Save after deleting or extracting pages, also after reopening the copy (SM3, P2-10 8c; source build).
 - Shape review fixes: clicks inside a shape reach the page; locked and read-only annotations are not moved or restyled (SM3, P2-10 8c; source build).
 - Shape tools: draw rectangles, ovals, lines and arrows; move and restyle them and other apps' shapes; a drawing in progress blocks closing (SM3, P2-10 8c; source build, not tried in the app).
-- The signed-file check that runs on open stops, and refuses the file, after a fixed amount of work (SM3; source build).
+- The signed-file check that runs stops after a fixed amount of work, and the file then opens read-only (SM3; source build).
 - Signed files are recognised in more forms, so page tools, comments, saving and form filling refuse them (SM3; source build).
 - Large-document OCR: screen readers hear "Pausing…" when Pause is clicked (SM4; source build).
 - OCR tests (SM4, test code only): the cancel, unwind and host-exit tests now fail if the engine is not killed.
