@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Text comparison of two open PDFs, back end only (SM2, slice C1; branch `sm2/compare-text`; source build). Nothing in the app reaches it yet. It only reads: no file is written, stored or logged.
+  - `src-tauri/src/compare.rs` asks the PDF worker for one page at a time, Old and New in turn, so the viewer gets its turn between pages. Both files' text permission is checked before the first page is read, and their revisions with every page and again at the end; an edit or a closed tab discards the result.
+  - The words of each file form one stream, so text that moves to another page is not a difference. Case, punctuation, digits, signs and currency marks count, and so does "1 000" against "1000". The amount of space, ligatures, soft hyphens inside words and hyphens at line ends do not count.
+  - For SM7 to weigh: PDFium leaves U+0002 where it takes out a hyphen at a line end, and an unexplained glyph can also come out as U+0002. Between two letters it is read as the hyphen; anywhere else it makes the page "not read reliably".
+  - Each page ends in one list: compared, no text, not read reliably (it has U+FFFD, private-use or control characters), could not be read, or over the limit. A difference that such a page may have caused is marked.
+  - Limits for each file: 2,000 pages, 1,000,000 words and 8,000,000 characters; 90 seconds for reading and 120 in total. Up to 1,000 differences are returned and all are counted. Control, invisible and direction characters come back as their code, such as `[U+202E]`.
+  - `src-tauri/src/compare_diff.rs` is our own diff, with no new dependency: words that occur once anchor it, and a bounded Myers search does the rest. A part that is too costly becomes one larger difference and the result says so.
+  - Tests: every SM7 condition (C1-1 to C1-8), through PDFium with synthetic files; random pairs checked against a simple reference; a million equal, different, repeated and random words; cancel within two seconds while reading and while comparing.
+
 - Shape bugs from the first trial in the running app (SM3; branch `sm3/shape-trial-fixes`). Tests for the first two faults failed before the change.
   - **Picking a saved line:** after a reopen, only the edges of an arrow's box selected it, and a click on the arrow opened a new comment. The annotation list now carries a line's two ends, and the page hit-tests along them.
   - **Wider saved arrow:** a restyle refused with "would not fit its rectangle". One of the app's own shapes, exactly as saved, is now written again with a `/Rect` fitted to the new line or head (within SM7 M4; a growth for SM7 to review). Another app's shape keeps its `/Rect`, and the refusal now says that.
