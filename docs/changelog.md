@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Attachments in a protected PDF: stricter proof that one was decrypted (SM1; source build). The tests failed before the change.
+  - **Data:** the size a PDF gives no longer counts as proof when decryption left the attachment's bytes unchanged. The Attachments panel then marks it unavailable, and a copy after an owner unlock is refused with its name.
+  - **Details:** the same refusal applies when one of the attachment's own details, such as a date, could not be decrypted.
+  - Healthy attachments unlock and copy as before.
+
 - Shape bugs from the first trial in the running app (SM3; branch `sm3/shape-trial-fixes`). Tests for the first two faults failed before the change.
   - **Picking a saved line:** after a reopen, only the edges of an arrow's box selected it, and a click on the arrow opened a new comment. The annotation list now carries a line's two ends, and the page hit-tests along them.
   - **Wider saved arrow:** a restyle refused with "would not fit its rectangle". One of the app's own shapes, exactly as saved, is now written again with a `/Rect` fitted to the new line or head. Another app's shape keeps its `/Rect`, and the refusal now says that.
