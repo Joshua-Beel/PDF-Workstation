@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The document view keeps its place after a change (SM1; branch `sm1/keep-scroll`; source build; interface only).
+  - **Cause:** every change built the view anew and scrolled it to the top of a page. This showed most on the last page.
+  - **Place and zoom:** adding a shape or note, undo, redo and saving a copy now leave the scroll position and zoom alone. If another page changes size, the place on the page is kept.
+  - **Shorter layouts:** near the end of a document, a smaller scale could jump back several pages, for example when the Comments panel opened. The scroll position is now read before the browser caps it.
+  - **Focus:** it returns to the control that started the change, or to the document when that control can no longer take it.
+  - **Page deletions, insertions and restores** still go to a page: the same page number, or the last page. Closing Organize pages returns to the page last read. A change to another tab leaves the shown one alone.
+  - **Checks:** 1,126 interface and script tests passed and 1 was skipped. In a debug build with the sample PDF: a shape and a note on the last page, a shape mid-document, undo and redo (also zoomed in), and deleting and moving a page with undo. Saving, crash-recovery restores, pages of mixed sizes and a late change to another tab were not tried in the running app; restores have no new test.
+
 - Compare files: fixes from the code and security reviews of `924a2e5` (SM2; branch `sm2/compare-text`; source build). Each case below first failed in a new test, except where noted.
   - Only the hyphen at the end of a line is ignored, at the place where it stood. A minus sign, a range or an inner hyphen in the same word always counts: `-5/bbl-` + `day` against `5/bblday` was reported as no difference.
   - PDFium leaves U+0002 where it takes out a line-end hyphen. The comparison now asks PDFium about each one (`FPDFText_IsHyphen`). If one on a page is something else, the page is "not read reliably". This replaces the note for SM7 in the entry on the back end below.
