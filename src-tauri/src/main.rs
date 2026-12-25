@@ -5,6 +5,7 @@ mod pdf_engine;
 mod test_cpu;
 mod pdf_helper;
 mod open_path;
+mod no_autofill;
 mod open_limits;
 mod pdf_load;
 mod object_numbers;
@@ -539,7 +540,7 @@ fn main() {
     let test_dirs = data_dirs::test_override().unwrap_or_else(|error| { eprintln!("{error}"); std::process::exit(2) });
     #[cfg(debug_assertions)]
     if test_dirs.is_some() { data_dirs::defer_configured_windows(&mut context); }
-    tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).manage(update_commands::PendingUpdate::default()).setup(move |app| {
+    tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(no_autofill::plugin()).manage(update_commands::PendingUpdate::default()).setup(move |app| {
         #[cfg(debug_assertions)]
         if let Some(dirs) = &test_dirs { data_dirs::create_windows(app, dirs)?; }
         let library = app.path().resource_dir()?.join("resources/pdfium/bin/pdfium.dll");

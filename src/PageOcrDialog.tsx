@@ -113,7 +113,7 @@ export default function PageOcrDialog({ target, setBusy, close }: { target: Page
     {state.kind === 'empty' && <p role="status">No text was recognized on this page.</p>}
     {state.kind === 'cancelled' && <p role="status">{state.message}</p>}
     {state.kind === 'error' && <p role="alert">{state.message}</p>}
-    {state.kind === 'text' && <textarea ref={textArea} aria-label={`Recognized text on page ${target.page + 1}`} readOnly value={state.text} spellCheck={false} />}
+    {state.kind === 'text' && <textarea autoComplete="off" ref={textArea} aria-label={`Recognized text on page ${target.page + 1}`} readOnly value={state.text} spellCheck={false} />}
     <div className={s.actions}>
       {state.kind === 'text' && <button onClick={() => { textArea.current?.focus(); textArea.current?.select(); }}>Select all text</button>}
       {state.kind === 'error' && <button onClick={begin}>Try again</button>}
