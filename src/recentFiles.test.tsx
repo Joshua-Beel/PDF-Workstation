@@ -103,3 +103,15 @@ it('asks before clearing, keeps starred files, and is disabled when nothing unst
   expect(named('Clear file history').props.disabled).toBe(true);
   act(() => ui.unmount());
 });
+it('counts the clear question as a dialog of the app, so focus returns to where it was opened', async () => {
+  saveRecentFiles([file]);
+  let ui!: ReactTestRenderer;
+  await act(async () => { ui = create(<App />, { createNodeMock: () => ({ showModal: vi.fn() }) }); });
+  const opener = { isConnected: true, focus: vi.fn(), closest: () => null, matches: () => false };
+  act(() => ui.root.find(node => node.type === 'div' && !!node.props.onFocusCapture).props.onFocusCapture({ target: opener }));
+  act(() => ui.root.findAllByType('button').find(button => button.children.includes('Clear file history'))!.props.onClick());
+  expect(opener.focus).not.toHaveBeenCalled();
+  act(() => ui.root.findByType('dialog').props.onCancel({ preventDefault: vi.fn() }));
+  expect(opener.focus).toHaveBeenCalledOnce();
+  act(() => ui.unmount());
+});

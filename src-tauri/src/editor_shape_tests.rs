@@ -128,7 +128,7 @@ fn a_patch_is_resolved_again_on_the_source_and_refused_whole() {
 fn every_shape_edit_refuses_on_each_document_level_refusal() {
     let changes: [(&str, fn(&mut lopdf::Document)); 6] = [
         ("signed", |document| document.catalog_mut().unwrap().set("Perms", dictionary! { "DocMDP" => Object::Reference((9999, 0)) })),
-        ("form", |document| document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => Vec::<Object>::new() })),
+        ("form", |document| document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => vec![Object::Null] })),
         ("tagged", |document| document.catalog_mut().unwrap().set("StructTreeRoot", dictionary! { "Type" => "StructTreeRoot" })),
         ("labels", |document| document.catalog_mut().unwrap().set("PageLabels", dictionary! { "Nums" => vec![Object::Integer(0), Object::Dictionary(dictionary! { "S" => "D" })] })),
         ("threads", |document| document.catalog_mut().unwrap().set("Threads", Vec::<Object>::new())),
