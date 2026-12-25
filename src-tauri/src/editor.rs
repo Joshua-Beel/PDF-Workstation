@@ -534,7 +534,9 @@ impl EditSession {
             if !visible.contains(rect) { return Err("Place the mark on the visible part of the page.".into()); }
         }
         self.write_overlays(&mut document, plan)?;
-        crate::object_numbers::check(&mut document, &numbers)
+        // Whether `object_numbers::save` would accept this trial copy. An object above the new ones may be unused, and a real copy is pruned first.
+        if document.objects.keys().next_back().is_some_and(|(number, _)| *number > document.max_id) { crate::pdf_load::prune_unreachable(&mut document); }
+        crate::object_numbers::settle(&mut document, &numbers)
     }
     /// Marks of the current plan the user should be told about before saving: hidden by a crop, or under a form field
     /// or annotation.
