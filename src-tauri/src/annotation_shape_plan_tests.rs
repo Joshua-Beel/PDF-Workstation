@@ -34,6 +34,11 @@ fn app_shapes_share_the_object_count_the_id_set_and_the_point_total() {
     crate::comments::validate_plan(&with(page(0), |spec| spec.shapes = shapes.clone())).unwrap();
     let error = crate::comments::validate_plan(&with(page(0), |spec| { spec.shapes = shapes.clone(); spec.shapes.push(app(1_001, square())); })).unwrap_err();
     assert!(error.contains("1,000 notes, highlights, drawings and shapes"), "{error}");
+    // The 1,000 is shared: notes, drawings and shapes together (code review P3 9).
+    let note = |index: u32| crate::comments::Note { id: uuid(10_000 + index), rect: CropBox { left: 10.0, bottom: 10.0, right: 40.0, top: 40.0 }, contents: "n".into(), kind: crate::comments::AnnotationKind::Note, quads: None, created: Some(DATE.into()), modified: Some(DATE.into()) };
+    let mixed = |shapes: u32| with(page(0), |spec| { spec.notes = (0..300).map(note).collect(); spec.drawings = (0..300).map(|_| crate::comments::drawing_tests::drawing(1, 2)).collect(); spec.shapes = (1..=shapes).map(|index| app(index, square())).collect(); });
+    crate::comments::validate_plan(&mixed(400)).unwrap();
+    assert!(crate::comments::validate_plan(&mixed(401)).unwrap_err().contains("1,000 notes, highlights, drawings and shapes"));
     // One ID set across drawings and shapes.
     let mut drawing = crate::comments::drawing_tests::drawing(1, 10);
     drawing.id = uuid(1);
@@ -61,6 +66,20 @@ fn an_app_shape_must_be_valid_drawable_and_carry_its_fitted_rect() {
     assert!(validate_app_shape(&undated).unwrap_err().contains("date"));
     let mut wide = app(8, square()); wide.shape.width = 101.0;
     assert!(validate_app_shape(&wide).is_err());
+    // A line or polyline is drawn only by its stroke: a fill alone, or a width of 0, would draw nothing (code review P3 2).
+    let polyline = || { let mut shape = line([LineEnding::None; 2]); shape.kind = ShapeKind::PolyLine; shape.points.push((280.0, 60.0)); shape };
+    for (label, open) in [("line", line([LineEnding::None; 2])), ("polyline", polyline())] {
+        let mut fill_only = open.clone(); fill_only.stroke.clear(); fill_only.interior = vec![0.0, 0.0, 1.0];
+        let mut hairline = open.clone(); hairline.width = 0.0;
+        for (case, shape) in [("fill only", fill_only), ("width 0", hairline)] {
+            assert_eq!(validate_app_shape(&app(9, shape.clone())).unwrap_err(), crate::annotation_shape_plan::OPEN_SHAPE_NEEDS_STROKE, "{label} {case}");
+            assert_eq!(crate::annotation_shapes::prepare_shape(&uuid(9), &shape, Some(DATE), Some(DATE)).err().unwrap(), crate::annotation_shape_plan::OPEN_SHAPE_NEEDS_STROKE, "{label} {case}: the writer refuses it too");
+        }
+        validate_app_shape(&app(9, open)).unwrap();
+    }
+    // A closed shape filled with no stroke, or with a width of 0, is still drawn by its fill.
+    let mut filled = app(10, square()); filled.shape.stroke.clear(); filled.shape.interior = vec![1.0, 1.0, 0.0]; filled.shape.width = 0.0;
+    validate_app_shape(&filled).unwrap();
 }
 
 #[test]
@@ -87,9 +106,15 @@ fn patches_are_one_per_object_in_order_never_empty_and_in_range() {
         ("NaN width", patch(object, ShapeKind::Square, 0.0, 0.0, ShapeStyle { width: Some(f32::NAN), ..ShapeStyle::default() })),
         ("bad date", ShapePatch { modified: "D:20261207120000+01'00'".into(), ..valid.clone() }),
         ("empty fingerprint", ShapePatch { before: CropBox { left: 1.0, bottom: 1.0, right: 1.0, top: 2.0 }, ..valid.clone() }),
+        ("object 0 (the journal refuses it, J1)", ShapePatch { object: (0, 0), ..valid.clone() }),
+        ("object 0 of another generation", ShapePatch { object: (0, 65_535), ..valid.clone() }),
     ] {
         assert!(crate::comments::validate_plan(&with(page(0), |spec| spec.shape_patches = vec![bad])).is_err(), "{label}");
     }
+    // S16: 4,096 patches pass and the 4,097th refuses (code review P3 5).
+    let many = |count: u32| with(page(0), |spec| spec.shape_patches = (1..=count).map(|number| patch((number, 0), ShapeKind::Square, 1.0, 0.0, ShapeStyle::default())).collect());
+    crate::comments::validate_plan(&many(MAX_SHAPE_PATCHES as u32)).unwrap();
+    assert!(crate::comments::validate_plan(&many(MAX_SHAPE_PATCHES as u32 + 1)).unwrap_err().contains("4,096"));
     // Endings on a line are fine.
     crate::comments::validate_plan(&with(page(0), |spec| spec.shape_patches = vec![patch(object, ShapeKind::Line, 0.0, 0.0, ShapeStyle { endings: Some([LineEnding::OpenArrow, LineEnding::None]), ..ShapeStyle::default() })])).unwrap();
 }
@@ -126,7 +151,11 @@ fn a_patch_moves_then_restyles_the_foreign_shape_and_keeps_entry_order() {
         assert_eq!(read.rect, CropBox { left: 105.0, bottom: 490.0, right: 205.0, top: 550.0 }, "{kind:?}: moved first");
         assert_eq!((read.stroke.clone(), read.width), (vec![1.0, 0.0, 0.0], 1.0), "{kind:?}: then restyled");
         assert_eq!(after.get(b"M").unwrap().as_str().unwrap(), LATER.as_bytes(), "{kind:?}: the patch's own date");
-        assert_ne!(after.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap(), stream);
+        let new_appearance = after.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap();
+        assert_ne!(new_appearance, stream);
+        // S13: the restyle runs after the move, so its new appearance is drawn in the moved /Rect (code review P3 6).
+        let bbox = document.get_object(new_appearance).unwrap().as_stream().unwrap().dict.get(b"BBox").unwrap().as_array().unwrap().iter().map(|value| value.as_float().unwrap()).collect::<Vec<_>>();
+        assert_eq!(bbox, vec![105.0, 490.0, 205.0, 550.0], "{kind:?}: the new /AP BBox is the moved /Rect");
         assert!(document.objects.contains_key(&stream), "{kind:?}: the writer never removes the old appearance (S10)");
         assert_eq!(after.get(b"T").unwrap().as_str().unwrap(), b"Reviewer", "{kind:?}: other keys stay");
     }
@@ -185,6 +214,27 @@ fn the_writer_refuses_a_patch_whose_target_does_not_check_out() {
     assert!(refused(&|| { let (document, id, _) = foreign_shape(ShapeKind::Square, |shape| shape.set("Rotate", 90)); (document, patch(id, ShapeKind::Square, 0.0, 0.0, red())) }).contains("/Rotate"));
 }
 
+/// S8 (code review P3 4): a patch is checked against the `/Annots` of the page it is planned on. The shape is listed on
+/// the second page; the same patch planned on the first page refuses, and on the second it is written.
+#[test]
+fn a_patch_planned_on_another_page_than_its_shape_refuses() {
+    let two_pages = || {
+        let (mut document, id, _) = foreign_shape(ShapeKind::Square, |_| ());
+        let pages = document.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+        let shape_page = *document.get_pages().values().next().unwrap();
+        let first = document.add_object(dictionary! { "Type" => "Page", "Parent" => pages, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()] });
+        document.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => vec![first.into(), shape_page.into()], "Count" => 2 }));
+        (document, id)
+    };
+    let (mut document, id) = two_pages();
+    let net = patch(id, ShapeKind::Square, 1.0, 0.0, ShapeStyle::default());
+    let error = crate::comments::write(&mut document, &[with(page(0), |spec| spec.shape_patches = vec![net.clone()]).remove(0), page(1)]).unwrap_err();
+    assert_eq!(error, crate::annotation_shape_survey::NOT_ON_PAGE.text);
+    let (mut document, id) = two_pages();
+    crate::comments::write(&mut document, &[page(0), with(page(1), |spec| spec.shape_patches = vec![net.clone()]).remove(0)]).unwrap();
+    assert_eq!(read_foreign_shape(&document, &get(&document, id)).unwrap().shape.rect.left, 101.0);
+}
+
 #[test]
 fn the_writer_refuses_a_patch_on_the_apps_own_annotation() {
     let (mut document, _, _) = foreign_shape(ShapeKind::Square, |_| ());
@@ -215,6 +265,14 @@ fn net_patches_add_moves_replace_style_values_and_vanish_when_nothing_is_left() 
     assert_eq!(back.style, ShapeStyle::default());
     assert!(net_patch(Some(&back), id, &original, &PatchChange::Move(-3.0, 0.0), LATER).unwrap().is_none());
     assert!(net_patch(None, id, &original, &PatchChange::Move(f32::INFINITY, 0.0), LATER).is_err());
+    // Interior and endings work the same: set, then back to the source's own values, leaves nothing (code review P3 7).
+    let changed = ShapeStyle { interior: Some(vec![0.0, 1.0, 0.0]), endings: Some([LineEnding::Diamond, LineEnding::Slash]), ..ShapeStyle::default() };
+    let restyled = net_patch(None, id, &original, &PatchChange::Style(changed.clone()), DATE).unwrap().unwrap();
+    assert_eq!(restyled.style, changed);
+    let restored = ShapeStyle { interior: Some(original.interior.clone()), endings: Some(original.endings), ..ShapeStyle::default() };
+    assert!(net_patch(Some(&restyled), id, &original, &PatchChange::Style(restored.clone()), LATER).unwrap().is_none(), "back to the original interior and endings removes the patch");
+    let half = net_patch(Some(&restyled), id, &original, &PatchChange::Style(ShapeStyle { endings: Some(original.endings), ..ShapeStyle::default() }), LATER).unwrap().unwrap();
+    assert_eq!(half.style, ShapeStyle { interior: Some(vec![0.0, 1.0, 0.0]), ..ShapeStyle::default() }, "only the endings value is dropped");
     assert!(same_change(&styled, &ShapePatch { modified: DATE.into(), ..styled.clone() }));
     assert!(!same_change(&styled, &more));
 }
@@ -239,11 +297,71 @@ fn snapshots_count_shape_and_patch_capacity() {
     let empty = crate::editor::snapshot_bytes(&vec![page(0)]);
     let mut shape = app(1, line([LineEnding::None; 2]));
     shape.shape.points.reserve(1_000);
-    let mut net = patch((5, 0), ShapeKind::Square, 0.0, 0.0, red());
+    // A dashed, inset rectangle beside it, and a line patch with interior and endings (code review P3 8).
+    let mut dashed = app(2, square()); dashed.shape.inset = [2.0, 3.0, 4.0, 5.0];
+    let mut dash = Vec::with_capacity(32); dash.extend([3.0, 2.0]); let dash_capacity = dash.capacity(); dashed.shape.dash = Some(dash);
+    let mut net = patch((5, 0), ShapeKind::Line, 0.0, 0.0, red());
     net.style.interior = Some(Vec::with_capacity(64));
+    net.style.endings = Some([LineEnding::OpenArrow, LineEnding::None]);
     let heap = shape.id.capacity() + shape.created.capacity() + shape.modified.capacity() + shape.shape.points.capacity() * 8 + (shape.shape.stroke.capacity() + shape.shape.interior.capacity()) * 4
+        + dashed.id.capacity() + dashed.created.capacity() + dashed.modified.capacity() + (dashed.shape.stroke.capacity() + dashed.shape.interior.capacity() + dash_capacity) * 4
         + net.modified.capacity() + (net.style.stroke.as_ref().unwrap().capacity() + 64) * 4;
     assert!(shape.shape.points.capacity() >= 1_002);
-    let measured = with(page(0), |spec| { spec.shapes = vec![shape]; spec.shape_patches = vec![net]; });
-    assert_eq!(crate::editor::snapshot_bytes(&measured) - empty, std::mem::size_of::<AppShape>() + std::mem::size_of::<ShapePatch>() + heap);
+    assert!(dash_capacity >= 32);
+    let measured = with(page(0), |spec| { spec.shapes = vec![shape, dashed]; spec.shape_patches = vec![net]; });
+    let shapes = measured[0].shapes.capacity();
+    assert_eq!(crate::editor::snapshot_bytes(&measured) - empty, shapes * std::mem::size_of::<AppShape>() + std::mem::size_of::<ShapePatch>() + heap);
+}
+
+/// SM5 journal review P3 (c): every shape kind, every line ending at both ends, every patch subtype (but Ink), and
+/// line and polyline patches with interior and endings, map into a journal record, encode, decode and map back
+/// unchanged, floats bit for bit.
+#[test]
+fn every_kind_ending_and_subtype_round_trips_through_the_journal() {
+    use crate::recovery_journal::{decode_recovery, encode_recovery, RecoveryEditState, RecoveryPage, RecoveryRecord, SourceIdentity};
+    let polygon = |kind: ShapeKind| { let mut shape = line([LineEnding::None; 2]); shape.kind = kind; shape.points.push((280.0, 60.0)); shape };
+    let mut shapes: Vec<AppShape> = Vec::new();
+    let mut dashed = square(); dashed.inset = [2.0, 3.0, 4.0, 5.0]; dashed.dash = Some(vec![3.0, 2.0, 0.5]); dashed.interior = vec![0.25, 0.5, 0.75, 1.0];
+    shapes.push(app(1, dashed));
+    let mut oval = square(); oval.kind = ShapeKind::Circle; oval.opacity = 0.35; oval.stroke = vec![0.1];
+    shapes.push(app(2, oval));
+    shapes.push(app(3, polygon(ShapeKind::Polygon)));
+    for (index, (start, end)) in LineEnding::ALL.iter().zip(LineEnding::ALL.iter().rev()).enumerate() {
+        shapes.push(app(10 + index as u32, line([*start, *end])));
+        let mut open = polygon(ShapeKind::PolyLine); open.endings = [*end, *start];
+        shapes.push(app(30 + index as u32, open));
+    }
+    for shape in &mut shapes { shape.shape.points.iter_mut().for_each(|point| point.1 = f32::from_bits(point.1.to_bits() + 1)); shape.shape.rect = fitted_rect(&shape.shape).unwrap(); }
+    let kinds = [ShapeKind::Square, ShapeKind::Circle, ShapeKind::Line, ShapeKind::Polygon, ShapeKind::PolyLine];
+    let mut patches: Vec<ShapePatch> = kinds.iter().enumerate().map(|(index, kind)| patch((index as u32 + 1, 0), *kind, 0.1, -0.0, ShapeStyle { width: Some(0.5), ..red() })).collect();
+    for (number, kind) in [(6, ShapeKind::Line), (7, ShapeKind::PolyLine)] {
+        patches.push(patch((number, 3), kind, 0.0, 0.0, ShapeStyle { interior: Some(Vec::new()), endings: Some([LineEnding::RClosedArrow, LineEnding::Butt]), ..ShapeStyle::default() }));
+        patches.push(patch((number + 10, 0), kind, 1.0, 0.0, ShapeStyle { interior: Some(vec![0.0, 1.0, 0.0]), endings: Some([LineEnding::Slash, LineEnding::ROpenArrow]), ..ShapeStyle::default() }));
+    }
+    patches.sort_by_key(|patch| patch.object);
+    let plan = with(page(0), |spec| { spec.shapes = shapes.clone(); spec.shape_patches = patches.clone(); });
+    crate::comments::validate_plan(&plan).unwrap();
+    let identity = SourceIdentity { bytes: 1, sha256: [7; 32] };
+    let record = RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: identity,
+        edit_state: RecoveryEditState { pages: vec![RecoveryPage { source: 0, shapes: shapes.iter().map(journal::shape).collect(), patches: patches.iter().map(journal::patch).collect(), ..Default::default() }] } };
+    let decoded = decode_recovery(&encode_recovery(&record).unwrap(), identity, None, 0).unwrap();
+    assert_eq!(decoded, record);
+    let page = &decoded.edit_state.pages[0];
+    let back_shapes = page.shapes.iter().map(journal::restored_shape).collect::<Vec<_>>();
+    let back_patches = page.patches.iter().map(journal::restored_patch).collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(back_shapes, shapes);
+    assert_eq!(back_patches, patches);
+    let bits = |shapes: &[AppShape]| shapes.iter().flat_map(|shape| shape.shape.points.iter().flat_map(|(x, y)| [x.to_bits(), y.to_bits()])).collect::<Vec<_>>();
+    assert_eq!(bits(&back_shapes), bits(&shapes));
+    assert_eq!(back_patches.iter().map(|patch| patch.dy.to_bits()).collect::<Vec<_>>(), patches.iter().map(|patch| patch.dy.to_bits()).collect::<Vec<_>>(), "-0.0 stays -0.0");
+    // Every kind, ending and subtype was covered.
+    assert!(kinds.iter().all(|kind| shapes.iter().any(|shape| shape.shape.kind == *kind)));
+    assert!(LineEnding::ALL.iter().all(|ending| shapes.iter().any(|shape| shape.shape.endings[0] == *ending) && shapes.iter().any(|shape| shape.shape.endings[1] == *ending)));
+    assert!(kinds.iter().all(|kind| patches.iter().any(|patch| patch.kind == *kind)));
+}
+
+/// SM5 journal review P3 (e): the plan's move limit is the journal's.
+#[test]
+fn the_plan_move_limit_is_the_journals() {
+    assert_eq!(MAX_PATCH_DELTA, crate::recovery_journal::MAX_MOVE);
 }

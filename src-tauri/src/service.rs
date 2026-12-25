@@ -2173,6 +2173,8 @@ fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_
     crate::comments::validate_plan(&plan)?;
     // S3, SM7 S20: every patch is checked against the source as the writer checks it (S8: on that page, addressable,
     // same subtype and `/Rect`), and replayed; a failure refuses the whole restore with that reason (Joshua 169c).
+    // Both callers then run `export`, a second writer pass over the same plan (SM5 review P3 d). It is kept: this
+    // function stays complete on its own (its tests call it directly), and the extra pass runs only when shapes are present.
     if plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty()) { session.verify_plan(&plan)?; }
     if plan == session.plan { return Err("Recovery record contains no unsaved edits.".into()); }
     session.revision = record.revision.checked_sub(1).ok_or("Recovery revision is invalid.")?;
@@ -6261,16 +6263,19 @@ mod tests {
         let mut shape=crate::annotation_shapes::tests::line([LineEnding::ClosedArrow,LineEnding::None]);
         shape.points=vec![(50.0,f32::from_bits(0x4248_0001)),(250.1,150.3)];shape.stroke=vec![0.1,0.2,0.3];shape.opacity=0.35;shape.rect=fitted_rect(&shape).unwrap();
         let app=AppShape{id:"5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(),shape,created:"D:20261207120000Z".into(),modified:"D:20261207120500Z".into()};
-        let patch=ShapePatch{object,kind:ShapeKind::Square,before:CropBox{left:100.0,bottom:500.0,right:200.0,top:560.0},dx:0.1,dy:-7.25,style:ShapeStyle{stroke:Some(vec![1.0,0.0,0.0]),width:Some(0.5),..ShapeStyle::default()},modified:"D:20261207120500Z".into()};
-        let mut next=session.plan.clone();next[0].shapes.push(app.clone());next[0].shape_patches.push(patch.clone());session.commit_comments(next);
+        // A dashed rectangle with /RD insets beside it (code review P3 8).
+        let mut boxed=crate::annotation_shapes::tests::square();boxed.inset=[2.0,3.0,4.0,5.0];boxed.dash=Some(vec![3.0,2.0,0.5]);boxed.interior=vec![0.25,0.5,0.75,1.0];
+        let dashed=AppShape{id:"6e1f7a2b-4d3c-4b0e-9f8a-2b3c4d5e6f70".into(),shape:boxed,created:"D:20261207120000Z".into(),modified:"D:20261207120000Z".into()};
+        let patch=ShapePatch{object,kind:ShapeKind::Square,before:CropBox{left:100.0,bottom:500.0,right:200.0,top:560.0},dx:0.1,dy:-7.25,style:ShapeStyle{stroke:Some(vec![1.0,0.0,0.0]),interior:Some(vec![0.0,1.0,0.0]),width:Some(0.5),..ShapeStyle::default()},modified:"D:20261207120500Z".into()};
+        let mut next=session.plan.clone();next[0].shapes.push(app.clone());next[0].shapes.push(dashed.clone());next[0].shape_patches.push(patch.clone());session.commit_comments(next);
         let record=recovery_record(&session,identity,1,0,1).unwrap();
-        assert_eq!(record.edit_state.pages[0].shapes.len(),1);assert_eq!(record.edit_state.pages[0].shapes[0].points.0[0].1.to_bits(),0x4248_0001);
+        assert_eq!(record.edit_state.pages[0].shapes.len(),2);assert_eq!((record.edit_state.pages[0].shapes[1].inset,record.edit_state.pages[0].shapes[1].dash.clone()),([2.0,3.0,4.0,5.0],Some(vec![3.0,2.0,0.5])));assert_eq!(record.edit_state.pages[0].shapes[0].points.0[0].1.to_bits(),0x4248_0001);
         assert_eq!(record.edit_state.pages[0].shapes[0].endings,[RecoveryLineEnding::ClosedArrow,RecoveryLineEnding::None]);
-        assert_eq!(record.edit_state.pages[0].patches,vec![RecoveryPatch{number:object.0,generation:object.1,subtype:RecoveryPatchSubtype::Square,before:RecoveryRect{left:100.0,bottom:500.0,right:200.0,top:560.0},dx:0.1,dy:-7.25,stroke:Some(vec![1.0,0.0,0.0]),interior:None,width:Some(0.5),endings:None,modified:"D:20261207120500Z".into()}]);
+        assert_eq!(record.edit_state.pages[0].patches,vec![RecoveryPatch{number:object.0,generation:object.1,subtype:RecoveryPatchSubtype::Square,before:RecoveryRect{left:100.0,bottom:500.0,right:200.0,top:560.0},dx:0.1,dy:-7.25,stroke:Some(vec![1.0,0.0,0.0]),interior:Some(vec![0.0,1.0,0.0]),width:Some(0.5),endings:None,modified:"D:20261207120500Z".into()}]);
         let encoded=encode_recovery(&record).unwrap();assert_eq!(u16::from_le_bytes([encoded[8],encoded[9]]),4);
         let decoded=decode_recovery(&encoded,identity,None,0).unwrap();assert!(crate::recovery_store::restorable_here(&decoded));
         let mut fresh=EditSession::new(source.clone(),1);restore_recovery_session(&mut fresh,&decoded).unwrap();
-        assert_eq!(fresh.plan,session.plan);assert_eq!(fresh.plan[0].shapes,vec![app]);assert_eq!(fresh.plan[0].shape_patches,vec![patch]);
+        assert_eq!(fresh.plan,session.plan);assert_eq!(fresh.plan[0].shapes,vec![app,dashed]);assert_eq!(fresh.plan[0].shape_patches,vec![patch]);
         assert_eq!(recovery_record(&fresh,identity,1,0,1).unwrap(),record,"a restored session journals the same record");
         // A fingerprint that no longer matches the source's shape fails the writer's check (S8): nothing changes.
         let mut stale=decoded.clone();stale.edit_state.pages[0].patches[0].before.left=101.0;
@@ -6279,8 +6284,42 @@ mod tests {
         let mut missing=decoded.clone();missing.edit_state.pages[0].patches[0].number=object.0+100;
         let mut fresh=EditSession::new(source.clone(),1);assert!(restore_recovery_session(&mut fresh,&missing).is_err());assert_eq!(fresh.plan,before);
         // An Ink patch has no shape form: restore refuses it whole even past `restorable_here`.
+        // SM5 journal review P3 (b): a record that decodes but fails validate_plan (an app shape with opacity 0, which
+        // the journal's bounds allow), and a patch whose subtype disagrees with the object, each refuse the restore.
+        let reencoded=|record:&RecoveryRecord|decode_recovery(&encode_recovery(record).unwrap(),identity,None,0).unwrap();
+        let mut faded=decoded.clone();faded.edit_state.pages[0].shapes[0].opacity=0.0;let faded=reencoded(&faded);
+        let mut fresh=EditSession::new(source.clone(),1);assert!(restore_recovery_session(&mut fresh,&faded).unwrap_err().contains("opacity"));assert_eq!(fresh.plan,before);
+        let mut circle=decoded.clone();circle.edit_state.pages[0].patches[0].subtype=RecoveryPatchSubtype::Circle;let circle=reencoded(&circle);
+        let mut fresh=EditSession::new(source.clone(),1);assert!(restore_recovery_session(&mut fresh,&circle).unwrap_err().contains("no longer matches"));assert_eq!(fresh.plan,before);
         let mut ink=decoded.clone();ink.edit_state.pages[0].patches[0].subtype=RecoveryPatchSubtype::Ink;assert!(!crate::recovery_store::restorable_here(&ink));
         let mut fresh=EditSession::new(source,1);assert_eq!(restore_recovery_session(&mut fresh,&ink).unwrap_err(),crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);assert_eq!(fresh.plan,before);
+    }
+
+    /// SM5 journal review P3 (a): a record whose shape patch no longer matches the source (a stale fingerprint) is
+    /// offered, but the explicit restore and Keep both refuse with the writer's reason and leave the record byte for
+    /// byte, and the offer stays usable: Keep can be asked again, and Open original still tombstones the record.
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn a_stale_shape_patch_record_refuses_keep_and_restore_and_stays_on_offer(){
+        use crate::recovery_journal::*;
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");
+        let (mut document,object,_)=crate::annotation_shape_patch::tests::foreign_shape(crate::annotation_shapes::ShapeKind::Square,|_|());let mut source=Vec::new();document.save_to(&mut source).unwrap();std::fs::write(&source_path,&source).unwrap();
+        let identity=recovery_source_identity(&source).unwrap();
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let stale=RecoveryPatch{number:object.0,generation:object.1,subtype:RecoveryPatchSubtype::Square,before:RecoveryRect{left:100.0,bottom:500.0,right:200.0,top:561.0},dx:1.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261207120000Z".into()};
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:1,source:identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,patches:vec![stale],..Default::default()}]}};
+        assert!(crate::recovery_store::restorable_here(&record));
+        let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let held=std::fs::read(&path).unwrap();
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();
+        let error=rx.blocking_recv().unwrap().err().unwrap();assert!(error.contains("no longer matches"),"{error}");assert_eq!(std::fs::read(&path).unwrap(),held);
+        let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_),..}=>document,_=>panic!("the stale record is offered")};
+        let unedited=call(&service,|reply|Request::Render(clean.id,0,240,reply)).unwrap();
+        for _ in 0..2{let error=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).err().unwrap();assert!(error.contains("no longer matches"),"{error}");assert_eq!(std::fs::read(&path).unwrap(),held,"Keep leaves the record byte for byte");}
+        assert_eq!(call(&service,|reply|Request::Render(clean.id,0,240,reply)).unwrap(),unedited);
+        call(&service,|reply|Request::OpenOriginal(clean.id,clean.revision,reply)).unwrap();
+        assert!(crate::recovery_store::read_recovery(&recovery,identity,None,0).unwrap().is_some_and(|record|!record.active),"Open original tombstones the record");
+        call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
+        assert_eq!(std::fs::read(&source_path).unwrap(),source);
     }
 
     /// SM7 B9 and S3 (slice 8b): `restorable_here` accepts drawings, app shapes and shape patches; an Ink patch

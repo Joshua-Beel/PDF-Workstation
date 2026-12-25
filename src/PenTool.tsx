@@ -89,7 +89,7 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
     const click = (event: MouseEvent) => { if (inside(event.target)) return; event.preventDefault(); event.stopPropagation(); flush(); };
     const key = (event: KeyboardEvent) => {
       if (MODIFIER_KEYS.has(event.key)) return;
-      if (altGraph(event) && event.key.length === 1 && textField(event.target)) return;
+      if (altGraph(event) && (event.key.length === 1 || event.key === 'Dead') && textField(event.target)) return;
       const command = event.ctrlKey || event.metaKey;
       if (command && !event.altKey && TEXT_EDIT_KEYS.has(event.key.toLowerCase()) && textField(event.target)) return;
       if (command && !event.shiftKey && event.key.toLowerCase() === 'z') { event.preventDefault(); event.stopPropagation(); undoStroke(); return; }

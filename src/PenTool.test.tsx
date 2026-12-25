@@ -29,7 +29,19 @@ function harness(props: Props = {}) {
 
 type Listener = (event: object) => void;
 let listeners: Map<string, Listener>;
-class FakeElement { constructor(private surface: boolean, private field: 'input' | 'editable' | 'control' | null = null) {} get isContentEditable() { return this.field === 'editable'; } matches(selector: string) { return (this.field === 'input' && selector.includes('input')) || (this.field === 'control' && selector.includes('select')); } closest(selector: string) { return selector === '[data-pen-surface]' && this.surface ? this : null; } }
+// A field is a tag with an optional type: 'input' is a text input, 'control' the pen's width select, 'colour' its
+// colour input. `matches` reads the comma list of simple selectors (tag, tag:not([type]), tag[type=x]) as a browser would.
+const FIELDS = { input: { tag: 'input', type: 'text' }, control: { tag: 'select', type: null }, colour: { tag: 'input', type: 'color' } } as const;
+class FakeElement {
+  constructor(private surface: boolean, private field: keyof typeof FIELDS | 'editable' | null = null) {}
+  get isContentEditable() { return this.field === 'editable'; }
+  matches(selector: string) {
+    if (this.field === null || this.field === 'editable') return false;
+    const { tag, type } = FIELDS[this.field];
+    return selector.split(',').map(part => part.trim()).some(part => part === tag || (part === `${tag}:not([type])` && type === null) || (type !== null && part === `${tag}[type=${type}]`));
+  }
+  closest(selector: string) { return selector === '[data-pen-surface]' && this.surface ? this : null; }
+}
 beforeEach(() => {
   vi.clearAllMocks(); listeners = new Map();
   vi.stubGlobal('Element', FakeElement);
@@ -122,7 +134,7 @@ describe('usePenTool', () => {
     const { tool } = harness();
     act(() => tool.current!.view!.onStroke(1, [[0.1, 0.1], [0.2, 0.2]], 400, 200));
     for (const field of ['input', 'editable'] as const) {
-      for (const typed of [event({ key: '@', ctrlKey: true, altKey: true, target: new FakeElement(false, field) }), event({ key: '{', getModifierState: (name: string) => name === 'AltGraph', target: new FakeElement(false, field) })]) {
+      for (const typed of [event({ key: '@', ctrlKey: true, altKey: true, target: new FakeElement(false, field) }), event({ key: '{', getModifierState: (name: string) => name === 'AltGraph', target: new FakeElement(false, field) }), event({ key: 'Dead', ctrlKey: true, altKey: true, target: new FakeElement(false, field) })]) {
         await act(async () => listeners.get('keydown')!(typed));
         expect(typed.preventDefault).not.toHaveBeenCalled();
         expect(typed.stopPropagation).not.toHaveBeenCalled();
@@ -140,10 +152,12 @@ describe('usePenTool', () => {
     const { tool } = harness();
     act(() => tool.current!.view!.onStroke(1, [[0.1, 0.1], [0.2, 0.2]], 400, 200));
     act(() => tool.current!.view!.onStroke(1, [[0.3, 0.3], [0.4, 0.4]], 400, 200));
-    const undo = event({ key: 'z', ctrlKey: true, target: new FakeElement(false, 'control') });
-    await act(async () => listeners.get('keydown')!(undo));
-    expect(undo.stopPropagation).toHaveBeenCalled();
-    expect(tool.current!.pending).toMatchObject({ strokes: 1 });
+    for (const [field, left] of [['control', 1], ['colour', 0]] as const) {
+      const undo = event({ key: 'z', ctrlKey: true, target: new FakeElement(false, field) });
+      await act(async () => listeners.get('keydown')!(undo));
+      expect(undo.stopPropagation).toHaveBeenCalled();
+      expect(tool.current!.pending?.strokes ?? 0).toBe(left);
+    }
     expect(createDrawing).not.toHaveBeenCalled();
   });
 

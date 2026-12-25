@@ -333,6 +333,7 @@ pub(crate) fn prepare_shape(id: &str, shape: &Shape, created: Option<&str>, modi
     if !is_uuid(id) { return Err("A shape needs a UUID annotation ID.".into()); }
     if [created, modified].into_iter().flatten().any(|date| !valid_pdf_date(date)) { return Err("The annotation has an invalid date.".into()); }
     if shape.stroke.is_empty() && shape.interior.is_empty() { return Err("A new shape needs a stroke or fill colour.".into()); }
+    if crate::annotation_shape_plan::open_stroke_missing(shape) { return Err(crate::annotation_shape_plan::OPEN_SHAPE_NEEDS_STROKE.into()); }
     if shape.opacity.is_nan() || shape.opacity <= 0.0 { return Err("A new shape needs an opacity above 0.".into()); }
     let mut shape = shape.clone();
     shape.rect = fitted_rect(&shape)?;

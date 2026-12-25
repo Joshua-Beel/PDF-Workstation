@@ -44,6 +44,12 @@ impl ShapePatch {
 fn valid_colour(colour: &[f32]) -> bool { matches!(colour.len(), 0 | 1 | 3 | 4) && colour.iter().all(|value| (0.0..=1.0).contains(value)) }
 fn in_range(value: f32) -> bool { value.is_finite() && value.abs() <= MAX_SHAPE_COORDINATE }
 
+/// The refusal for a line or polyline that would draw nothing: only a stroke draws it (a fill does not), so it needs a
+/// stroke colour and a width above 0 (code review P3 2 on `fd7a02c`).
+pub const OPEN_SHAPE_NEEDS_STROKE: &str = "A line or polyline needs a stroke colour and a width above 0.";
+/// Whether `shape` is a line or polyline that nothing would draw.
+pub fn open_stroke_missing(shape: &Shape) -> bool { matches!(shape.kind, ShapeKind::Line | ShapeKind::PolyLine) && (shape.stroke.is_empty() || !(shape.width > 0.0)) }
+
 /// Checks an app shape on its own: UUID, both dates, `validate_shape`, a stroke or fill colour, an opacity above 0,
 /// and a `/Rect` equal to the one the writer gives it, so the plan and the saved annotation agree.
 pub fn validate_app_shape(shape: &AppShape) -> Result<(), String> {
@@ -51,6 +57,7 @@ pub fn validate_app_shape(shape: &AppShape) -> Result<(), String> {
     if !valid_pdf_date(&shape.created) || !valid_pdf_date(&shape.modified) { return Err("The annotation has an invalid date.".into()); }
     validate_shape(&shape.shape)?;
     if shape.shape.stroke.is_empty() && shape.shape.interior.is_empty() { return Err("A new shape needs a stroke or fill colour.".into()); }
+    if open_stroke_missing(&shape.shape) { return Err(OPEN_SHAPE_NEEDS_STROKE.into()); }
     if !(shape.shape.opacity > 0.0) { return Err("A new shape needs an opacity above 0.".into()); }
     if fitted_rect(&shape.shape)? != shape.shape.rect { return Err("The shape's rectangle is not the one the app draws it in.".into()); }
     Ok(())
@@ -60,6 +67,8 @@ pub fn validate_app_shape(shape: &AppShape) -> Result<(), String> {
 /// valid date, at least one change, and style values in range (colours with 0, 1, 3 or 4 components in 0 to 1, a
 /// width in 0 to 100, endings only on a Line or PolyLine).
 pub fn validate_shape_patch(patch: &ShapePatch) -> Result<(), String> {
+    // Object 0 is the head of the free list, never an annotation; the journal refuses it too (J1).
+    if patch.object.0 == 0 { return Err("The shape patch names an invalid object.".into()); }
     if ![patch.dx, patch.dy].iter().all(|value| value.is_finite() && value.abs() <= MAX_PATCH_DELTA) { return Err("The move distance is invalid.".into()); }
     let before = patch.before;
     if ![before.left, before.bottom, before.right, before.top].into_iter().all(in_range) || before.right <= before.left || before.top <= before.bottom { return Err("The shape patch has an invalid rectangle.".into()); }

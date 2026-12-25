@@ -147,6 +147,7 @@ pub fn source_shape(frame: &PageFrame, input: &ShapeInput) -> Result<Shape, Stri
         dash: input.dash.as_ref().map(|dash| dash.0.clone()), endings: input.endings.map_or([LineEnding::None; 2], |endings| endings.map(|name| name.0)) };
     if !valid_colour(&shape.stroke) || !valid_colour(&shape.interior) { return Err("The shape colour is out of range.".into()); }
     if !(shape.width.is_finite() && (0.0..=MAX_SHAPE_WIDTH).contains(&shape.width)) { return Err("The shape width is out of range.".into()); }
+    if crate::annotation_shape_plan::open_stroke_missing(&shape) { return Err(crate::annotation_shape_plan::OPEN_SHAPE_NEEDS_STROKE.into()); }
     shape.rect = fitted_rect(&shape)?;
     validate_shape(&shape)?;
     Ok(shape)

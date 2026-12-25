@@ -74,6 +74,13 @@ fn every_value_is_checked_after_mapping() {
         let mut bad = square.clone(); bad[field] = value.clone();
         assert!(shape(bad).is_err(), "{field} {value}");
     }
+    // A line or polyline is drawn only by its stroke (code review P3 2): a fill alone or a width of 0 refuses.
+    for kind in ["line", "polyline"] {
+        for (stroke, width) in [(json!([]), json!(1)), (json!([0]), json!(0))] {
+            let open = json!({ "kind": kind, "points": [[0.1, 0.1], [0.4, 0.4]], "stroke": stroke, "interior": [0, 0, 1], "width": width, "opacity": 1 });
+            assert_eq!(shape(open).unwrap_err(), crate::annotation_shape_plan::OPEN_SHAPE_NEEDS_STROKE, "{kind} {stroke} {width}");
+        }
+    }
     square["dash"] = json!([3, 2]); square["interior"] = json!([1, 1, 0]);
     let dashed = shape(square).unwrap();
     assert_eq!((dashed.dash, dashed.interior), (Some(vec![3.0, 2.0]), vec![1.0, 1.0, 0.0]));
