@@ -243,6 +243,41 @@ fn owned_fixture() -> (PathBuf, String) {
     (root, nonce)
 }
 
+/// Edited bookmarks and page labels beside a page edit and a mark: a process that ends without closing, then the same saved copy.
+#[test]
+#[ignore = "spawned by bookmarks_and_labels_survive_a_process_that_ends_without_closing"]
+fn restart_child_lists_are_edited() {
+    let (source_path, recovery, _) = fixture_paths();
+    let service = worker(recovery);
+    let OpenResult::Opened { document, .. } = begin_open(&service, source_path).expect("open source") else { panic!() };
+    let document = recovery_lists_service_tests::edited(&service, document);
+    direct(&service, |reply| Request::SaveAt(document.id, document.revision, None, fixture_root().join("placed.pdf"), reply)).expect("save the edits");
+    std::process::exit(0);
+}
+
+#[test]
+#[ignore = "spawned by bookmarks_and_labels_survive_a_process_that_ends_without_closing"]
+fn restart_child_lists_are_restored() {
+    let (source_path, recovery, _) = fixture_paths();
+    let service = worker(recovery);
+    let OpenResult::Opened { document, recovery: Some(_), .. } = begin_open(&service, source_path).expect("reopen source") else { panic!("nothing was offered") };
+    let kept = direct(&service, |reply| Request::KeepRecoveredEdits(document.id, 0, reply)).expect("keep recovery").document;
+    assert!(kept.dirty && kept.outside_recovery.is_none());
+    direct(&service, |reply| Request::SaveAt(kept.id, kept.revision, None, fixture_root().join("restored.pdf"), reply)).expect("save the restored edits");
+}
+
+#[test]
+#[ignore = "uses fresh PDFium worker processes and retained owned fixtures"]
+fn bookmarks_and_labels_survive_a_process_that_ends_without_closing() {
+    let (root, nonce) = owned_fixture();
+    run_child("service::recovery_restart_tests::restart_child_lists_are_edited", &root, &nonce);
+    run_child("service::recovery_restart_tests::restart_child_lists_are_restored", &root, &nonce);
+    let (placed, restored) = (bounded_read(&root.join("placed.pdf")), bounded_read(&root.join("restored.pdf")));
+    let titles = crate::outline_edit::read(&lopdf::Document::load_mem(&restored).unwrap()).unwrap().into_iter().map(|entry| entry.title).collect::<Vec<_>>();
+    assert_eq!(titles, ["Typed start", "Typed end"]);
+    assert!(placed == restored);
+}
+
 /// SM7 A-17: every kind of mark, placed by one process and restored by the next, to the same saved copy.
 #[test]
 #[ignore = "spawned by marks_survive_a_process_that_ends_without_closing"]

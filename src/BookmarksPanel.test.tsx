@@ -89,7 +89,7 @@ it('adds a bookmark at the current page after the selection and selects it', asy
   const next = result([...tree, entry(9, 'Chapter two', 0, 1, { added: true })], { version: 1, can_undo: true, changed: true }, true);
   vi.mocked(editBookmarks).mockResolvedValueOnce(next);
   await act(async () => { form.props.onSubmit({ preventDefault() {} }); });
-  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 0, op: { kind: 'add', page: 1, title: 'Chapter two', after: 0 } });
+  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 0, op: { kind: 'add', page: 1, title: 'Chapter two', after: 0 } }, 1);
   expect(onDocument).toHaveBeenCalledWith(next.document);
   expect(ui.root.findAllByType('form')).toHaveLength(0);
   expect(row(ui, 'Chapter two').props['aria-pressed']).toBe(true);
@@ -113,7 +113,7 @@ it('adds to the end when nothing is selected', async () => {
   act(() => button(ui, 'Add bookmark at current page').props.onClick());
   vi.mocked(editBookmarks).mockResolvedValueOnce(result([...tree, entry(9, 'Page 3', 0, 2, { added: true })], { version: 1, changed: true }, true));
   await act(async () => { ui.root.findByType('form').props.onSubmit({ preventDefault() {} }); });
-  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 0, op: { kind: 'add', page: 2, title: 'Page 3', after: null } });
+  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 0, op: { kind: 'add', page: 2, title: 'Page 3', after: null } }, 2);
   act(() => ui.unmount());
 });
 
@@ -128,7 +128,7 @@ it('renames the selected bookmark through a form that Escape closes', async () =
   act(() => ui.root.findByType('input').props.onChange({ target: { value: 'Definitions' } }));
   vi.mocked(editBookmarks).mockResolvedValueOnce(result(tree.map(e => e.uid === 2 ? { ...e, title: 'Definitions' } : e), { version: 1, changed: true, can_undo: true }, true));
   await act(async () => { ui.root.findByType('form').props.onSubmit({ preventDefault() {} }); });
-  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 0, op: { kind: 'rename', uid: 2, title: 'Definitions' } });
+  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 0, op: { kind: 'rename', uid: 2, title: 'Definitions' } }, 1);
   expect(row(ui, 'Definitions')).toBeTruthy();
   act(() => ui.unmount());
 });
@@ -138,7 +138,7 @@ it('deletes a bookmark with its children, says how many went, and clears the sel
   act(() => row(ui, 'Intro').props.onClick());
   vi.mocked(editBookmarks).mockResolvedValueOnce(result([tree[3]], { version: 1, changed: true, can_undo: true }, true));
   await act(async () => { button(ui, 'Delete bookmark and its nested bookmarks').props.onClick(); });
-  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 0, op: { kind: 'delete', uid: 0 } });
+  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 0, op: { kind: 'delete', uid: 0 } }, 1);
   expect(text(ui)).toContain('Deleted');
   expect(text(ui)).toContain('2 nested bookmarks');
   expect(button(ui, 'Delete bookmark and its nested bookmarks').props.disabled).toBe(true);
@@ -156,19 +156,19 @@ it('sends move, indent, outdent, open, undo and redo operations with the current
     act(() => row(ui, tree[uid].title).props.onClick());
     vi.mocked(editBookmarks).mockResolvedValueOnce(result(tree, { version: version + 1, changed: true, can_undo: true }, true));
     await act(async () => { button(ui, label).props.onClick(); });
-    expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version, op }); version += 1;
+    expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version, op }, 1); version += 1;
   }
   act(() => row(ui, 'Intro').props.onClick());
   vi.mocked(editBookmarks).mockResolvedValueOnce(result([{ ...tree[0], open: false }, ...tree.slice(1)], { version: 5, changed: true, can_undo: true }, true));
   await act(async () => { button(ui, 'Show nested bookmarks when the document opens').props.onClick(); });
-  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 4, op: { kind: 'set_open', uid: 0, open: false } });
+  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 4, op: { kind: 'set_open', uid: 0, open: false } }, 1);
   expect(button(ui, 'Show nested bookmarks when the document opens').props['aria-pressed']).toBe(false);
   vi.mocked(editBookmarks).mockResolvedValueOnce(result(tree, { version: 6, changed: true, can_undo: true, can_redo: true }, true));
   await act(async () => { button(ui, 'Undo bookmark change').props.onClick(); });
-  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 5, op: { kind: 'undo' } });
+  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 5, op: { kind: 'undo' } }, 1);
   vi.mocked(editBookmarks).mockResolvedValueOnce(result(tree, { version: 7, changed: true, can_undo: true }, true));
   await act(async () => { button(ui, 'Redo bookmark change').props.onClick(); });
-  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 6, op: { kind: 'redo' } });
+  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 6, op: { kind: 'redo' } }, 1);
   expect(onDocument).toHaveBeenCalledTimes(7);
   act(() => ui.unmount());
 });
@@ -225,4 +225,49 @@ it('reopens in the editor when unsaved edits exist and returns to a fresh read-o
 it('finds previous siblings and subtree ends in the flat tree', () => {
   expect([0, 1, 2, 3].map(index => previousSibling(tree, index))).toEqual([null, null, 1, 0]);
   expect([0, 1, 2, 3].map(index => subtreeEnd(tree, index))).toEqual([3, 2, 3, 4]);
+});
+
+const at = (revision: number): DocumentInfo => ({ ...document, revision, dirty: revision > 0 });
+const reply = (entries: BookmarkEditEntry[], revision: number, version: number): BookmarkEditResult => ({ view: { ...result(entries).view, version, changed: true }, document: at(revision) });
+
+it('stays as it is when its own edit raises the revision, and sends the next edit with it', async () => {
+  const { ui, onDocument } = await editing();
+  act(() => row(ui, 'Terms').props.onClick());
+  vi.mocked(editBookmarks).mockResolvedValueOnce(reply(tree, 1, 1));
+  onDocument.mockImplementation(info => ui.update(<BookmarksPanel document={info} page={1} go={vi.fn()} close={vi.fn()} onDocument={onDocument} />));
+  await act(async () => { button(ui, 'Move bookmark up').props.onClick(); });
+  expect(editBookmarks).toHaveBeenCalledTimes(2); expect(documentBookmarks).toHaveBeenCalledTimes(1);
+  expect(text(ui)).toContain('Moved bookmark up.'); expect(row(ui, 'Terms').props['aria-pressed']).toBe(true);
+  vi.mocked(editBookmarks).mockResolvedValueOnce(reply(tree, 2, 2));
+  await act(async () => { button(ui, 'Move bookmark up').props.onClick(); });
+  expect(editBookmarks).toHaveBeenLastCalledWith(1, 1, { version: 1, op: { kind: 'move_up', uid: 2 } }, 1);
+  act(() => ui.unmount());
+});
+
+it('reads the tree again after an edit made elsewhere, and keeps the form and the selection', async () => {
+  const { ui } = await editing();
+  act(() => row(ui, 'Terms').props.onClick());
+  act(() => button(ui, 'Rename bookmark').props.onClick());
+  act(() => ui.root.findByType('input').props.onChange({ target: { value: 'Half typed' } }));
+  vi.mocked(editBookmarks).mockResolvedValueOnce(reply(tree.map(item => item.uid === 2 ? { ...item, page: null } : item), 1, 0));
+  await act(async () => { ui.update(<BookmarksPanel document={at(1)} page={1} go={vi.fn()} close={vi.fn()} />); });
+  expect(editBookmarks).toHaveBeenLastCalledWith(1, 1, null);
+  expect(row(ui, 'Terms').props['aria-label']).toContain('No page'); expect(row(ui, 'Terms').props['aria-pressed']).toBe(true);
+  expect(ui.root.findByType('input').props.value).toBe('Half typed');
+  act(() => ui.unmount());
+});
+
+it('takes no edit while the document is busy, and leaves a failure to the app when it deals with it', async () => {
+  const { ui } = await editing();
+  act(() => row(ui, 'Terms').props.onClick());
+  act(() => ui.update(<BookmarksPanel document={document} blocked go={vi.fn()} close={vi.fn()} />));
+  expect(ui.root.findByProps({ role: 'toolbar' }).findAllByType('button').every(item => item.props.disabled)).toBe(true);
+  const onFailure = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  act(() => ui.update(<BookmarksPanel document={document} onFailure={onFailure} go={vi.fn()} close={vi.fn()} />));
+  vi.mocked(editBookmarks).mockRejectedValueOnce('locked').mockRejectedValueOnce('refused');
+  await act(async () => { button(ui, 'Move bookmark up').props.onClick(); });
+  expect(onFailure).toHaveBeenLastCalledWith(0, 'locked'); expect(ui.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+  await act(async () => { button(ui, 'Move bookmark up').props.onClick(); });
+  expect(ui.root.findByProps({ role: 'alert' }).children.join('')).toContain('refused');
+  act(() => ui.unmount());
 });

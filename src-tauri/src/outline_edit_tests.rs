@@ -7,6 +7,8 @@ fn direct<T>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) ->
     service.sender.send(request(reply)).map_err(|error| error.to_string())?;
     receiver.blocking_recv().map_err(|error| error.to_string())?
 }
+/// The tab's revision, which every bookmark and page-label edit raises.
+fn now(service: &PdfService, info: &DocumentInfo) -> u64 { direct(service, |reply| Request::OcrWorkerState(info.id, reply)).map_or(info.revision, |state| state.revision) }
 fn service() -> PdfService { PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll")) }
 fn open(service: &PdfService, document: &mut lopdf::Document, folder: &Path, name: &str) -> (DocumentInfo, PathBuf, Vec<u8>) {
     let path = folder.join(name); document.save(&path).unwrap();
@@ -14,8 +16,10 @@ fn open(service: &PdfService, document: &mut lopdf::Document, folder: &Path, nam
     let bytes = std::fs::read(&path).unwrap();
     (info, path, bytes)
 }
+/// Each test gets a PDF of its own: they share one worker, and only one tab may edit PDFs with the same bytes.
+pub(super) fn distinct(document: &mut lopdf::Document, folder: &Path) { document.catalog_mut().unwrap().set("TestFolder", lopdf::Object::string_literal(folder.to_string_lossy().into_owned())); }
 fn outlined(folder: &Path, name: &str, service: &PdfService) -> (DocumentInfo, PathBuf, Vec<u8>) {
-    let mut document = sample(); with_outline(&mut document, &tree()); open(service, &mut document, folder, name)
+    let mut document = sample(); with_outline(&mut document, &tree()); distinct(&mut document, folder); open(service, &mut document, folder, name)
 }
 fn tree() -> Vec<crate::outline_edit::tests::Node> {
     vec![
@@ -25,14 +29,14 @@ fn tree() -> Vec<crate::outline_edit::tests::Node> {
     ]
 }
 fn edit(service: &PdfService, info: &DocumentInfo, version: u64, op: BookmarkOp) -> Result<BookmarkEditResult, String> {
-    direct(service, |reply| Request::BookmarkEdit(info.id, info.revision, Some((version, op)), reply))
+    direct(service, |reply| Request::BookmarkEdit(info.id, now(service, info), Some((version, op)), reply))
 }
-fn view(service: &PdfService, info: &DocumentInfo) -> BookmarkEditResult { direct(service, |reply| Request::BookmarkEdit(info.id, info.revision, None, reply)).unwrap() }
+fn view(service: &PdfService, info: &DocumentInfo) -> BookmarkEditResult { direct(service, |reply| Request::BookmarkEdit(info.id, now(service, info), None, reply)).unwrap() }
 fn uid(result: &BookmarkEditResult, title: &str) -> u32 { result.view.entries.iter().find(|entry| entry.title == title).unwrap().uid }
 type Row = (String, usize, Option<usize>);
 fn rows(result: &BookmarkEditResult) -> Vec<Row> { result.view.entries.iter().map(|entry| (entry.title.clone(), entry.depth, entry.page)).collect() }
 fn pdfium_rows(service: &PdfService, info: &DocumentInfo) -> Vec<Row> {
-    let list = direct(service, |reply| Request::Bookmarks(info.id, info.revision, reply)).unwrap();
+    let list = direct(service, |reply| Request::Bookmarks(info.id, now(service, info), reply)).unwrap();
     assert!(!list.truncated);
     list.items.iter().map(|item| (item.title.clone(), item.depth, item.page)).collect()
 }
@@ -52,18 +56,18 @@ fn edited_bookmarks_save_into_a_new_copy_that_lopdf_and_pdfium_read_identically(
     let start = view(&service, &info);
     assert!(start.view.editable && !start.view.changed && !start.document.dirty);
     assert_eq!(rows(&start), vec![row("A", 0, 0), row("A1", 1, 1), row("A2", 1, 2), row("A2x", 2, 2), row("B", 0, 3), row("B1", 1, 4), row("C", 0, 5)]);
-    assert!(!direct(&service, |reply| Request::Bookmarks(info.id, info.revision, reply)).unwrap().edited);
+    assert!(!direct(&service, |reply| Request::Bookmarks(info.id, now(&service, &info), reply)).unwrap().edited);
 
     let renamed = edit(&service, &info, start.view.version, BookmarkOp::Rename { uid: uid(&start, "A1"), title: "Intro".into() }).unwrap();
     assert!(renamed.document.dirty && renamed.view.changed, "a bookmark edit marks the document as having unsaved changes");
-    assert_eq!(renamed.document.revision, info.revision, "bookmark edits do not invalidate rendered pages");
+    assert_eq!(renamed.document.revision, info.revision + 1, "a bookmark edit is an edit of the document (SM7 B10)");
     let added = edit(&service, &info, renamed.view.version, BookmarkOp::Add { page: 3, title: "Added".into(), after: Some(uid(&renamed, "B")) }).unwrap();
     let indented = edit(&service, &info, added.view.version, BookmarkOp::Indent { uid: uid(&added, "C") }).unwrap();
     let deleted = edit(&service, &info, indented.view.version, BookmarkOp::Delete { uid: uid(&indented, "A2") }).unwrap();
     let moved = edit(&service, &info, deleted.view.version, BookmarkOp::MoveDown { uid: uid(&deleted, "A") }).unwrap();
     let expected = vec![row("B", 0, 3), row("B1", 1, 4), row("A", 0, 0), row("Intro", 1, 1), row("Added", 0, 3), row("C", 1, 5)];
     assert_eq!(rows(&moved), expected);
-    let listing = direct(&service, |reply| Request::Bookmarks(info.id, info.revision, reply)).unwrap();
+    let listing = direct(&service, |reply| Request::Bookmarks(info.id, now(&service, &info), reply)).unwrap();
     assert!(listing.edited, "the read-only list flags that it shows the original bookmarks while edits are pending");
     assert_eq!(listing.items.len(), 7);
 
@@ -96,7 +100,7 @@ fn stale_versions_stale_revisions_and_failed_edits_change_nothing() {
     let deleted = edit(&service, &info, start.view.version, BookmarkOp::Delete { uid: uid(&start, "C") }).unwrap();
     assert!(edit(&service, &info, start.view.version, BookmarkOp::Delete { uid: uid(&start, "B") }).err().unwrap().contains("changed"));
     assert!(edit(&service, &info, deleted.view.version, BookmarkOp::Indent { uid: uid(&deleted, "A") }).is_err());
-    assert!(direct(&service, |reply| Request::BookmarkEdit(info.id, info.revision + 1, Some((deleted.view.version, BookmarkOp::Undo)), reply)).err().unwrap().contains("changed"));
+    assert!(direct(&service, |reply| Request::BookmarkEdit(info.id, now(&service, &info) + 1, Some((deleted.view.version, BookmarkOp::Undo)), reply)).err().unwrap().contains("changed"));
     assert!(direct(&service, |reply| Request::BookmarkEdit(info.id + 1000, info.revision, None, reply)).err().unwrap().contains("closed"));
     assert_eq!(view(&service, &info).view.version, deleted.view.version);
     let undone = edit(&service, &info, deleted.view.version, BookmarkOp::Undo).unwrap();
@@ -130,23 +134,21 @@ fn the_app_is_told_which_bookmark_edits_a_crash_would_lose() {
     assert_eq!(state(&page(PageEdit::Rotate { pages: vec![0], clockwise: true })), Some(OutsideRecovery::Also));
 }
 
-/// SM7 T1 and T2 on 7546067: a full copy leaves out a bookmark whose page is deleted, so it does not end the mark; and each
-/// reply says which bookmark and label edits it knows of.
+/// SM7 T1 on 7546067: a full copy leaves out a bookmark whose page is deleted, so it does not end the mark.
 #[test]
 fn a_copy_without_a_deleted_pages_bookmark_does_not_end_the_mark() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let (info, _, _) = outlined(folder.path(), "left-out.pdf", &service);
-    let start = view(&service, &info); assert_eq!(start.document.overlay_version, None);
+    let start = view(&service, &info); assert_eq!(start.document.outside_recovery, None);
     let renamed = edit(&service, &info, start.view.version, BookmarkOp::Rename { uid: uid(&start, "C"), title: "Renamed".into() }).unwrap();
-    assert_eq!(renamed.document.overlay_version, Some(1));
     let page = |edit: PageEdit| direct(&service, |reply| Request::Edit(info.id, edit, reply)).unwrap();
     let deleted = page(PageEdit::Delete { pages: vec![5] });
     let copied = save(&service, &deleted, None, folder.path().join("without.pdf")).unwrap().document;
-    assert_eq!((copied.outside_recovery, copied.overlay_version), (Some(OutsideRecovery::Also), Some(1)));
+    assert_eq!(copied.outside_recovery, Some(OutsideRecovery::Also));
     let back = page(PageEdit::Undo);
     assert_eq!(save(&service, &back, None, folder.path().join("with.pdf")).unwrap().document.outside_recovery, None);
     let undone = edit(&service, &back, renamed.view.version, BookmarkOp::Undo).unwrap();
-    assert_eq!(undone.document.overlay_version, Some(2), "Undo is a change too");
+    assert_eq!(undone.document.revision, back.revision + 1, "Undo is a change too");
 }
 
 #[test]
@@ -201,15 +203,15 @@ fn an_existing_outline_follows_page_moves() {
 }
 
 #[test]
-fn bookmark_only_edits_are_not_part_of_recovery_points() {
+fn bookmark_only_edits_are_part_of_recovery_points() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let (info, _, _) = outlined(folder.path(), "recovery.pdf", &service);
     let start = view(&service, &info);
     let changed = edit(&service, &info, start.view.version, BookmarkOp::Delete { uid: uid(&start, "C") }).unwrap();
     assert!(changed.document.dirty);
-    let root = folder.path().join("recovery");
-    let error = direct(&service, |reply| Request::CheckpointRecovery(root, info.id, info.revision, 0, reply)).err().unwrap();
-    assert!(error.contains("Bookmark edits are not included in recovery points"), "{error}");
+    let root = folder.path().join("recovery"); std::fs::create_dir(&root).unwrap();
+    direct(&service, |reply| Request::CheckpointRecovery(root.clone(), info.id, now(&service, &info), 0, reply)).unwrap();
+    assert_eq!(view(&service, &info).document.outside_recovery, None, "the recovery point holds it");
 }
 
 #[test]
@@ -273,13 +275,13 @@ fn a_bookmark_only_edit_survives_a_discard_until_the_tab_closes() {
     let start = view(&service, &info);
     let changed = edit(&service, &info, start.view.version, BookmarkOp::Delete { uid: uid(&start, "C") }).unwrap();
     assert!(changed.document.dirty);
-    assert!(direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision + 1, reply)).err().unwrap().contains("Discard again"));
-    direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).expect("a bookmark-only edit can be discarded");
+    assert!(direct(&service, |reply| Request::DiscardRecovery(info.id, now(&service, &info) + 1, reply)).err().unwrap().contains("Discard again"));
+    direct(&service, |reply| Request::DiscardRecovery(info.id, now(&service, &info), reply)).expect("a bookmark-only edit can be discarded");
     // Discard and close may still fail for another PDF or for the window, and this tab then stays open.
     let after = view(&service, &info);
     assert!(after.view.changed && after.document.dirty);
     assert_eq!(rows(&after), rows(&changed), "the edit is still there");
-    direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).expect("the discard can be repeated");
+    direct(&service, |reply| Request::DiscardRecovery(info.id, now(&service, &info), reply)).expect("the discard can be repeated");
     direct(&service, |reply| Request::Close(info.id, reply)).expect("close after a bookmark-only edit");
     let reopened = reopen(&service, path);
     let clean = view(&service, &reopened);
@@ -296,7 +298,7 @@ fn split_writes_added_bookmarks_into_the_part_that_holds_their_page() {
     let one = edit(&service, &info, start.view.version, BookmarkOp::Add { page: 0, title: "One".into(), after: None }).unwrap();
     let two = edit(&service, &info, one.view.version, BookmarkOp::Add { page: 4, title: "Two".into(), after: None }).unwrap();
     let added = edit(&service, &info, two.view.version, BookmarkOp::Add { page: 5, title: "Three".into(), after: None }).unwrap();
-    let output = direct(&service, |reply| Request::Split(info.id, info.revision, 3, folder.path().join("parts"), reply)).unwrap();
+    let output = direct(&service, |reply| Request::Split(info.id, now(&service, &info), 3, folder.path().join("parts"), reply)).unwrap();
     assert_eq!(output.files.len(), 2);
     let first = lopdf_rows(&lopdf::Document::load(&output.files[0].path).unwrap());
     let second = lopdf::Document::load(&output.files[1].path).unwrap();
@@ -318,30 +320,30 @@ fn every_overlay_guarded_operation_refuses_while_only_a_bookmark_edit_is_pending
     let changed = edit(&service, &info, start.view.version, BookmarkOp::Delete { uid: uid(&start, "C") }).unwrap();
     assert!(changed.view.changed && changed.document.dirty);
 
-    let error = direct(&service, |reply| Request::CheckFormCopy(info.id, info.revision, Vec::new(), reply)).unwrap_err();
+    let error = direct(&service, |reply| Request::CheckFormCopy(info.id, now(&service, &info), Vec::new(), reply)).unwrap_err();
     assert_eq!(error, OVERLAY_REFUSAL);
-    let error = direct(&service, |reply| Request::FillFormCopy(info.id, info.revision, Vec::new(), folder.path().join("form-copy.pdf"), reply)).err().unwrap();
+    let error = direct(&service, |reply| Request::FillFormCopy(info.id, now(&service, &info), Vec::new(), folder.path().join("form-copy.pdf"), reply)).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
-    let error = direct(&service, |reply| Request::PlanRedaction(info.id, info.revision, marks(), None, reply)).err().unwrap();
+    let error = direct(&service, |reply| Request::PlanRedaction(info.id, now(&service, &info), marks(), None, reply)).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
     let target = folder.path().join("redacted.pdf");
-    let error = crate::redaction_job::tests::redact(&service, info.id, info.revision, marks(), &target).err().unwrap();
+    let error = crate::redaction_job::tests::redact(&service, info.id, now(&service, &info), marks(), &target).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
     assert!(!target.exists());
     #[cfg(windows)]
     {
-        let error = direct(&service, |reply| Request::PreflightSearchableOcr(info.id, info.revision, reply)).err().unwrap();
+        let error = direct(&service, |reply| Request::PreflightSearchableOcr(info.id, now(&service, &info), reply)).err().unwrap();
         assert_eq!(error, OVERLAY_REFUSAL);
-        let error = direct(&service, |reply| Request::OcrJobSource(info.id, info.revision, reply)).err().unwrap();
+        let error = direct(&service, |reply| Request::OcrJobSource(info.id, now(&service, &info), reply)).err().unwrap();
         assert_eq!(error, OVERLAY_REFUSAL);
-        let error = direct(&service, |reply| Request::InspectImageReplacement(info.id, info.revision, 0, reply)).err().unwrap();
+        let error = direct(&service, |reply| Request::InspectImageReplacement(info.id, now(&service, &info), 0, reply)).err().unwrap();
         assert_eq!(error, OVERLAY_REFUSAL);
-        let error = direct(&service, |reply| Request::InspectTextReplacement(info.id, info.revision, 0, reply)).err().unwrap();
+        let error = direct(&service, |reply| Request::InspectTextReplacement(info.id, now(&service, &info), 0, reply)).err().unwrap();
         assert_eq!(error, OVERLAY_REFUSAL);
     }
 
     let undone = edit(&service, &info, changed.view.version, BookmarkOp::Undo).unwrap();
     assert!(!undone.view.changed && !undone.document.dirty);
-    let outcome = direct(&service, |reply| Request::PlanRedaction(info.id, info.revision, marks(), None, reply));
+    let outcome = direct(&service, |reply| Request::PlanRedaction(info.id, now(&service, &info), marks(), None, reply));
     assert!(outcome.is_ok(), "{outcome:?}");
 }

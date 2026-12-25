@@ -360,12 +360,12 @@ fn without_the_lifetime_lock_pdfs_open_and_edits_wait_until_it_is_held() {
     let made = direct(service, |reply| Request::CreateImagePdf(image, created.clone(), options, reply)).unwrap().accept().document;
     assert!(created.exists() && rotate(service, made.id).is_err());
     direct(service, |reply| Request::Close(made.id, reply)).unwrap();
-    // Page labels are never part of crash recovery, so they still change, and such a tab can be discarded and closed.
+    // A page-label edit waits too (SM7 B11), and the tab stays as it was.
     let (labelled, _, _) = open_explained(service, &fixture.path);
     let version = direct(service, |reply| Request::PageLabelEdit(labelled, 0, None, reply)).unwrap().view.version;
     let op = crate::page_label_edit::LabelOp::Set { start_page: 0, style: None, prefix: "A".into(), first: 1 };
-    let revision = direct(service, |reply| Request::PageLabelEdit(labelled, 0, Some((version, op)), reply)).unwrap().document.revision;
-    direct(service, |reply| Request::DiscardRecovery(labelled, revision, reply)).unwrap();
+    assert_eq!(direct(service, |reply| Request::PageLabelEdit(labelled, 0, Some((version, op)), reply)).err().unwrap(), "Recovery storage is busy in another process.");
+    assert_eq!(direct(service, |reply| Request::CheckRevision(labelled, 0, reply)), Ok(()));
     direct(service, |reply| Request::Close(labelled, reply)).unwrap();
     assert_eq!(contents(&fixture.recovery), before, "nothing in the recovery folder was changed or added");
 

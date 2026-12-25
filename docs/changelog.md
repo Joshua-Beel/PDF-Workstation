@@ -2,6 +2,19 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Bookmark and page-label edits have crash recovery (slice 2 of 3, SM7 ruling B1 to B16; SM3; source build). Not for release alone: the panels' notes, the save notice, the README feature list and the page-label guide still say these edits are not covered. Slice 3 changes those texts.
+  - **Each edit is recorded first:** a bookmark or page-label edit, its Undo and its Redo are written to the recovery record and read back like a page edit. When that fails, the lists, their steps and the revision go back to what they were. When the write cannot be confirmed, the tab locks, as for a page edit.
+  - **New refusals:** a new edit is refused when the PDF changed on disk, another tab or window owns its recovery data, or recovered edits still wait for an answer. Undo and Redo still work after a change on disk.
+  - **Restore:** every bookmark and label range of the PDF must be accounted for exactly once; otherwise nothing is restored and the record stays. After a restore, one Undo in the panel returns to the PDF's own list.
+  - **What is stored:** only titles and prefixes the user typed. Tests search the record for the PDF's own.
+  - **Too large to record:** the change is refused, so the last record still holds what the tab holds. The app says why and what makes room (draft wording). Save a Copy, removing something and Discard still work.
+  - **Long prefixes:** a label edit is refused when a prefix, also one of the PDF's own, would be over 512 bytes once written. Such a list could be neither saved nor restored. The message names the page, not the text.
+  - **Panels:** each edit now raises the document revision. The panels keep their selection, form, message and focus, and are off while the document is busy or areas are marked for redaction.
+  - **Tab mark:** "No crash recovery for bookmark and page-label edits" stays only where no record holds them, such as after an owner-password unlock.
+  - **Slice 1 review:** the check for whether a record can be restored names every part of a record, so a part added later cannot be dropped without a word. Restore also refuses a range with nothing to show, and titles that together are too long, the PDF's own included.
+  - **Includes** a merge of `sm0/integration-j`.
+  - **Tests:** 312 targeted native tests, `--test recovery_store` 35, the five `recovery_journal` test files, 31 native tests that must run alone (one ends a process and restores in the next), 342 interface tests in 43 files and `npx tsc --noEmit` pass. The full suites, the running app and real older builds were not run.
+
 - Tests hold the exact payload bytes of crash-recovery versions 4 and 5, as version 7 must not change them (SM3; tests only).
   - **Where the bytes come from:** `8f5e2ab`, which has no version 7. Versions 2 and 3 already had such a test.
   - **Version 6 has none:** its marks are encrypted with fresh random data each time, so its bytes differ on every write. A test checks that its version is still 6 and that it names no new field.
@@ -13,7 +26,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **Page labels:** the whole edited list, with the PDF's own ranges as start pages, and the start pages of removed ranges. A range whose prefix the user left alone says so instead of copying it.
   - **Limits:** the editors' own, held while the file is parsed. Tests keep the numbers and the text rules equal to the editors'.
   - **Safe until it can be restored:** the app's reader still stops at version 6. It treats a version 7 record as made by a newer version, keeps it unchanged, and refuses to write one.
-  - **Largest record:** measured on encoded bytes, the lists add at most 1.4 MiB (bookmarks) and 2.3 MiB (labels) to the 28.0 MiB of the largest marks and drawings. A 65,536-page PDF with all of these at once goes over 32 MiB, and then no record is made.
+  - **Largest record:** measured on encoded bytes, the lists add at most 1.4 MiB (bookmarks) and 2.3 MiB (labels) to the 28.0 MiB of the largest marks and drawings. On a 65,536-page PDF the largest marks and drawings together with the largest bookmark list already go over 32 MiB. An edit that would make the record that large is refused and changes nothing; the record before it stays.
   - **Tests:** 131 targeted native tests, `--test recovery_store` and the five `recovery_journal` test files pass; the full suites were not run.
 
 - Merge of `sm0/integration-i` into `sm3/delete-after-reopen` (SM3; source build). Conflicts in the README and this file only; both sides kept.

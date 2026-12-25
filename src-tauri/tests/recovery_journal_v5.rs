@@ -64,7 +64,7 @@ fn refused(label: &str, hostile: &RecoveryRecord) {
 fn text_boxes_and_patches_round_trip_at_version_5() {
     let expected = v5_record();
     let bytes = encode_recovery(&expected).unwrap();
-    assert_eq!((version(&bytes), NEWEST_VERSION), (5, 6));
+    assert_eq!((version(&bytes), NEWEST_VERSION), (5, 7));
     assert_eq!(decode(&bytes).unwrap(), expected);
     let text = String::from_utf8(bytes[78..bytes.len() - 32].to_vec()).unwrap();
     for part in ["\"font\":\"Times-BoldItalic\"", "\"align\":\"centre\"", "\"rotation\":\"270\"", "\"source_text\":{\"bytes\":11,\"sha256\":\"0123"] { assert!(text.contains(part), "{part}"); }

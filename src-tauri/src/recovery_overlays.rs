@@ -4,7 +4,7 @@
 //! number, a label range of the PDF is its start page, and neither brings its text along (B3, B4). What the user
 //! removed is listed, so something the writer never saw is not taken for a deletion (B6).
 //!
-//! Format only: no edit writes these fields yet, and `decode_recovery` still reads version 7 as newer (B2).
+//! `recovery_lists` fills these fields from the editors' lists and puts them back.
 
 use super::{bounded, RecoveryPage};
 use serde::de::{Error as _, SeqAccess, Visitor};

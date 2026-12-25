@@ -10,12 +10,12 @@ pub(crate) const MAGIC: &[u8; 8] = b"SMACREC\0";
 /// content (`record_version`): 2 for plain page edits and numbered notes, 3 when an annotation carries dates or a
 /// UUID ID or a page names deleted annotations, 4 when a page holds an app drawing, an app shape or a patch to another app's object, 5 when a page
 /// holds an app text box or a patch to another app's text box (SM7 W14 to W16), `MARKS_VERSION` when the record holds marks placed on
-/// pages. A higher version may hold everything a lower one can. Versions follow merge order with no gap.
-const VERSION: u16 = MARKS_VERSION;
+/// pages, `OVERLAY_VERSION` when it holds edited bookmarks or page labels. A higher version may hold everything a lower one can. Versions follow merge order with no gap.
+const VERSION: u16 = OVERLAY_VERSION;
 /// The version for marks and signatures (SM7 A-17). The number is fixed when this reaches master.
 pub const MARKS_VERSION: u16 = 6;
-/// The newest record version this build reads; a record stamped higher was written by a newer build. `OVERLAY_VERSION` (7)
-/// stays above it until the app can restore everything such a record holds (SM7 B2).
+/// The newest record version this build reads; a record stamped higher was written by a newer build. It is
+/// raised only together with code that restores everything such a record holds (SM7 B2).
 pub const NEWEST_VERSION: u16 = VERSION;
 /// The fixed header every version shares: magic, version, generation, revision, page, page count, source, length.
 pub const HEADER_BYTES: usize = 78;
@@ -725,8 +725,7 @@ pub fn decode_recovery(bytes: &[u8], expected_source: SourceIdentity, prior_gene
     decode_up_to(VERSION, bytes, expected_source, prior_generation, minimum_revision)
 }
 
-/// Tests only: reads versions up to `newest`, so version 7 can be tested before the app reads it, and an earlier build's
-/// limit can be stood in for.
+/// Tests only: reads versions up to `newest`, so an earlier build's limit can be stood in for.
 #[cfg(test)]
 #[allow(dead_code)]
 pub fn decode_format(bytes: &[u8], expected_source: SourceIdentity, newest: u16) -> Result<RecoveryRecord, String> {

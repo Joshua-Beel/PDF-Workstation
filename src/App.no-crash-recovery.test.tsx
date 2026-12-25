@@ -139,35 +139,24 @@ it('marks bookmark and page-label edits, says when page edits beside them are co
 });
 
 it('keeps the mark for a bookmark edit whose reply came before that of an earlier save', async () => {
-  const before: DocumentInfo = { ...first, outside_recovery: 'also', overlay_version: 1 };
+  const before: DocumentInfo = { ...first, outside_recovery: 'also' };
   await mount(opened(before));
   await act(async () => labelled('Bookmarks').props.onClick());
   let finish: (saved: { path: string; document: DocumentInfo }) => void = () => {};
   vi.mocked(saveCopy).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   await act(async () => { buttons().find(button => text(button).includes('Save a copy') || button.props['aria-label'] === 'Save a copy')!.props.onClick(); });
-  act(() => panel.reply!({ ...before, overlay_version: 2 }));
-  await act(async () => finish({ path: 'C:/copy.pdf', document: { ...first, overlay_version: 1 } }));
+  act(() => panel.reply!({ ...before, revision: 4 }));
+  await act(async () => finish({ path: 'C:/copy.pdf', document: first }));
   expect(partly('a.pdf')).toBe(true); expect(JSON.stringify(ui.toJSON())).toContain('Saved a copy to C:/copy.pdf');
-  act(() => panel.reply!({ ...first, overlay_version: 1 }));
+  act(() => panel.reply!(first));
   expect(partly('a.pdf')).toBe(true);
-  act(() => panel.reply!({ ...first, overlay_version: 3 }));
+  act(() => panel.reply!({ ...first, revision: 5 }));
   expect(partly('a.pdf')).toBe(false);
 });
 
 it('shows the full mark when nothing in the tab has crash recovery', async () => {
   await mount(opened({ ...clean(first), outside_recovery: 'also' }, { notice: HELD }));
   expect(marked('a.pdf')).toBe(true); expect(partly('a.pdf')).toBe(false);
-});
-
-it.each(['Bookmark', 'Page-label'])('keeps the mark and adds no failure notice when a tab with only %s edits could not close', async kind => {
-  await mount(opened({ ...first, outside_recovery: 'only' }));
-  vi.mocked(closeDocument).mockRejectedValueOnce('PDF worker unavailable');
-  vi.mocked(checkpointRecovery).mockRejectedValueOnce(`${kind} edits are not included in recovery points. Save a copy to keep them.`);
-  await act(async () => labelled('Close a.pdf').props.onClick());
-  await press('Discard and close');
-  expect(checkpointRecovery).toHaveBeenCalledOnce();
-  expect(marked('a.pdf')).toBe(true); expect(banner()).toBe('');
-  expect(JSON.stringify(ui.toJSON())).toContain('PDF worker unavailable');
 });
 
 it('does not touch recovery when the discard itself was refused', async () => {

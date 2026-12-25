@@ -255,11 +255,15 @@ fn the_largest_bookmarks_and_labels_are_measured_beside_the_largest_marks() {
     record.source_pages = SOURCES; let first = record.edit_state.pages.remove(0); record.edit_state.pages = pages(first);
     record.edit_state.outline = None;
     let without = size(&record);
-    record.edit_state.outline = Some(outline); record.edit_state.labels = Some(labels);
+    record.edit_state.outline = Some(outline);
+    let with_outline = size(&record);
+    record.edit_state.labels = Some(labels);
     let everything = size(&record);
     println!("largest version 7: marks and drawings {before}, bookmarks +{}, labels +{label_bytes}, 65,536 plain pages {empty_pages}, all without lists {without:?}, all {everything:?}, limit 33554432", with_bookmarks - before);
     assert!(with_bookmarks - before < 3 * 512 * 1024 && label_bytes < 3 * 1024 * 1024);
-    for result in [without, everything] { if let Err(error) = result { assert_eq!(error, "Recovery record is too large."); } }
+    let too_large = Err("Recovery record is too large.".to_owned());
+    // On 65,536 pages the largest marks and drawings fit alone, but not with the largest bookmarks, with or without labels.
+    assert!(without.is_ok() && with_outline == too_large && everything == too_large);
 }
 
 /// A-17 and rule 7: the largest pictures, signatures and drawings together fit one record. With the longest texts

@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Bookmark and page-label edits are kept for crash recovery like page edits; panel texts and guides still say otherwise until the next slice (SM3; source build).
 - Tests now hold the exact bytes of crash-recovery versions 4 and 5, taken from the code before version 7 (SM3; tests only).
 - The crash-recovery file has a format for edited bookmarks and page labels (version 7); the app does not write or read it yet (SM3; source build).
 - The mark for unsaved bookmark edits stays when a copy left such a bookmark out, or when replies arrive out of order (SM3; source build).

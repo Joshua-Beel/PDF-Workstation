@@ -44,15 +44,14 @@ it('loads the ranges without changing anything and offers the current page as th
 });
 
 it('adds a range with the entered style, prefix and number using zero-based pages', async () => {
-  const onDocument = vi.fn(), onChanged = vi.fn();
-  const ui = await mount(result([]), { onDocument, onChanged });
+  const onDocument = vi.fn();
+  const ui = await mount(result([]), { onDocument });
   expect(text(ui)).toContain('This document has no page labels');
   change(ui, 'Start at page', '5'); change(ui, 'Numbering', 'alpha_upper'); change(ui, 'Prefix', 'App-'); change(ui, 'First number', '3');
   vi.mocked(editPageLabels).mockResolvedValueOnce(result([range(0, 3), range(4, 7, { style: 'alpha_upper', prefix: 'App-', first: 3, first_label: 'App-C', last_label: 'App-F' })], { version: 1, changed: true, can_undo: true }, true));
   await submit(ui);
-  expect(editPageLabels).toHaveBeenLastCalledWith(3, 2, { version: 0, op: { kind: 'set', start_page: 4, style: 'alpha_upper', prefix: 'App-', first: 3 } });
+  expect(editPageLabels).toHaveBeenLastCalledWith(3, 2, { version: 0, op: { kind: 'set', start_page: 4, style: 'alpha_upper', prefix: 'App-', first: 3 } }, 2);
   expect(onDocument).toHaveBeenCalledWith(expect.objectContaining({ dirty: true, revision: 2 }));
-  expect(onChanged).toHaveBeenCalledTimes(1);
   expect(text(ui)).toContain('Pages 5 to 8: labels App-C to App-F');
   expect(ui.root.findByProps({ role: 'status' }).children.join('')).toContain('page 5');
   expect(button(ui, 'Undo page label change').props.disabled).toBe(false);
@@ -67,7 +66,7 @@ it('sends a prefix-only range without a style and refuses an empty one before ca
   change(ui, 'Prefix', 'Cover');
   vi.mocked(editPageLabels).mockResolvedValueOnce(result([range(0, 7)], { version: 1, changed: true }, true));
   await submit(ui);
-  expect(editPageLabels).toHaveBeenLastCalledWith(3, 2, { version: 0, op: { kind: 'set', start_page: 2, style: null, prefix: 'Cover', first: 1 } });
+  expect(editPageLabels).toHaveBeenLastCalledWith(3, 2, { version: 0, op: { kind: 'set', start_page: 2, style: null, prefix: 'Cover', first: 1 } }, 2);
   expect(ui.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
 });
 
@@ -91,13 +90,13 @@ it('loads a range into the form, replaces it, deletes it and undoes', async () =
 
   vi.mocked(editPageLabels).mockResolvedValueOnce(result([range(0, 7, { style: 'roman_lower' })], { version: 5, can_undo: true, changed: true }, true));
   await act(async () => button(ui, 'Delete the range starting at page 5').props.onClick());
-  expect(editPageLabels).toHaveBeenLastCalledWith(3, 2, { version: 4, op: { kind: 'delete', start_page: 4 } });
+  expect(editPageLabels).toHaveBeenLastCalledWith(3, 2, { version: 4, op: { kind: 'delete', start_page: 4 } }, 2);
   expect(ui.root.findAllByType('li')).toHaveLength(1);
   expect(ui.root.findAllByType('li')[0].findByType('p').children.join('')).toContain('Pages 1 to 8');
 
   vi.mocked(editPageLabels).mockResolvedValueOnce(first);
   await act(async () => button(ui, 'Undo page label change').props.onClick());
-  expect(editPageLabels).toHaveBeenLastCalledWith(3, 2, { version: 5, op: { kind: 'undo' } });
+  expect(editPageLabels).toHaveBeenLastCalledWith(3, 2, { version: 5, op: { kind: 'undo' } }, 2);
 });
 
 it('shows why labels cannot be edited and offers no form', async () => {
@@ -135,4 +134,29 @@ it('returns focus into the panel after deleting a range', async () => {
   vi.mocked(editPageLabels).mockResolvedValueOnce(result([range(0, 7)], { version: 1, changed: true }));
   await act(async () => { button(ui, 'Delete the range starting at page 5').props.onClick(); });
   expect(focused).toEqual(['first remaining button']);
+});
+
+it('keeps its message after its own edit and its form after an edit made elsewhere', async () => {
+  const ui = await mount(result([]));
+  const at = (revision: number): DocumentInfo => ({ ...document(true), revision });
+  const update = (info: DocumentInfo) => ui.update(<PageLabelsPanel document={info} page={2} close={() => {}} onDocument={update} />);
+  act(() => update(document()));
+  vi.mocked(editPageLabels).mockResolvedValueOnce({ ...result([range(0, 7)], { version: 1, changed: true }), document: at(3) });
+  await submit(ui);
+  expect(editPageLabels).toHaveBeenCalledTimes(2); expect(ui.root.findByProps({ role: 'status' }).children.join('')).toContain('page 3');
+  change(ui, 'Prefix', 'Half');
+  vi.mocked(editPageLabels).mockResolvedValueOnce({ ...result([range(0, 6)], { version: 1, changed: true }), document: at(4) });
+  await act(async () => update(at(4)));
+  expect(editPageLabels).toHaveBeenLastCalledWith(3, 4, null); expect(ui.root.findAllByType('li')).toHaveLength(1);
+  expect(ui.root.findByType('form').findAllByType('input')[1].props.value).toBe('Half');
+});
+
+it('takes no edit while the document is busy, and leaves a failure to the app when it deals with it', async () => {
+  const onFailure = vi.fn().mockResolvedValueOnce(true);
+  const ui = await mount(result([]), { onFailure });
+  vi.mocked(editPageLabels).mockRejectedValueOnce('locked');
+  await submit(ui);
+  expect(onFailure).toHaveBeenCalledWith(2, 'locked'); expect(ui.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+  act(() => ui.update(<PageLabelsPanel document={document()} blocked close={() => {}} />));
+  expect(buttons(ui).find(item => item.props.type === 'submit')!.props.disabled).toBe(true);
 });

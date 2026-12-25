@@ -22,23 +22,28 @@ export const describeRange = (range: PageLabelRange) => {
 
 type Form = { start: string; style: PageLabelStyle | 'none'; prefix: string; first: string };
 
-export default function PageLabelsPanel({ document, page = 0, close, onDocument, onChanged, onPending, onSending }: { document: DocumentInfo; page?: number; close: () => void; onDocument?: (info: DocumentInfo) => void; onChanged?: () => void; onPending?: (pending: boolean) => void; onSending?: (sending: boolean) => void }) {
+export default function PageLabelsPanel({ document, page = 0, close, onDocument, onPending, onSending, blocked = false, onFailure }: { document: DocumentInfo; page?: number; close: () => void; onDocument?: (info: DocumentInfo) => void; onPending?: (pending: boolean) => void; onSending?: (sending: boolean) => void; blocked?: boolean; /** Whether the failure was dealt with. */ onFailure?: (revision: number, reason: unknown) => Promise<boolean> }) {
   const [edit, setEdit] = useState<PageLabelEditResult | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [sending, setBusy] = useState(false);
+  const busy = sending || blocked;
   const [form, setForm] = useState<Form>({ start: String(page + 1), style: 'decimal', prefix: '', first: '1' });
   const working = useRef(false);
   const mounted = useRef(true);
+  // The revision that what is shown belongs to. This panel's own edits raise it with their reply.
+  const shownRevision = useRef(-1);
   const refocusAfterDelete = useRef(false);
   const rangeList = useRef<HTMLUListElement | null>(null);
   const startInput = useRef<HTMLInputElement | null>(null);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   useEffect(() => {
+    if (shownRevision.current === document.revision) return;
     let disposed = false;
     editPageLabels(document.id, document.revision, null).then(result => {
-      if (disposed) return;
+      if (disposed || result.document.revision < shownRevision.current) return;
+      shownRevision.current = result.document.revision;
       setEdit(result); onPending?.(result.view.changed); setError(result.view.editable ? '' : result.view.reason ?? 'These page labels cannot be edited.');
     }).catch(reason => { if (!disposed) setError(String(reason)); });
     return () => { disposed = true; };
@@ -49,14 +54,15 @@ export default function PageLabelsPanel({ document, page = 0, close, onDocument,
     working.current = true; setBusy(true); setStatus(''); setError('');
     onSending?.(true);
     try {
-      const result = await editPageLabels(document.id, document.revision, { version: edit.view.version, op });
-      onPending?.(result.view.changed); onDocument?.(result.document); onChanged?.();
+      const result = await editPageLabels(document.id, document.revision, { version: edit.view.version, op }, page);
+      shownRevision.current = result.document.revision;
+      onPending?.(result.view.changed); onDocument?.(result.document);
       if (!mounted.current) return;
       if (refocus) refocusAfterDelete.current = true;
       setEdit(result); setStatus(message);
-    } catch (reason) { if (mounted.current) setError(String(reason)); }
+    } catch (reason) { if (!await onFailure?.(document.revision, reason) && mounted.current) setError(String(reason)); }
     finally { onSending?.(false); working.current = false; if (mounted.current) setBusy(false); }
-  }, [edit, document.id, document.revision, onDocument, onChanged, onPending, onSending]);
+  }, [edit, document.id, document.revision, page, onDocument, onPending, onSending, onFailure]);
 
   useEffect(() => {
     if (!refocusAfterDelete.current) return;

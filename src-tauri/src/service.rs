@@ -27,12 +27,9 @@ pub struct DocumentInfo { pub(crate) id: u64, name: String, path: String, pub(cr
     /// After a text or colour edit of a text box: whether its text is cut by the box (SM7 W20). Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     text_overflow: Option<bool>,
-    /// Whether unsaved bookmark or page-label edits, which crash recovery does not hold, are at stake. Absent when none are.
+    /// Whether unsaved bookmark or page-label edits are held neither by the recovery record nor by a copy. Absent when none are.
     #[serde(skip_serializing_if = "Option::is_none")]
-    outside_recovery: Option<OutsideRecovery>,
-    /// Rises with every bookmark and page-label edit, which do not raise `revision`, so an older reply is known. Absent before the first.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    overlay_version: Option<u64> }
+    outside_recovery: Option<OutsideRecovery> }
 /// `Only`: nothing else is unsaved. `Also`: there are page edits too, and crash recovery holds those.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -205,6 +202,8 @@ enum Request {
     TestEngine(bool, Reply<String>),
     Edit(u64, PageEdit, Reply<DocumentInfo>),
     DurableEdit(u64, PageEdit, u32, Reply<DocumentInfo>),
+    DurableBookmarkEdit(u64, u64, (u64, crate::outline_edit::BookmarkOp), u32, Reply<BookmarkEditResult>),
+    DurablePageLabelEdit(u64, u64, (u64, crate::page_label_edit::LabelOp), u32, Reply<PageLabelEditResult>),
     DurableEditAt(u64, u64, PageEdit, u32, Reply<DocumentInfo>),
     SaveAt(u64, u64, Option<Vec<usize>>, PathBuf, Reply<SavedCopy>),
     CheckRevision(u64, u64, Reply<()>),
@@ -336,12 +335,14 @@ impl PdfService {
             let mut ocr_work = HashMap::<u64, OcrWork>::new();
             let mut requests = RequestQueue { pending: queue_pending, ..RequestQueue::default() };
             loop {
-                recovery_discarded.retain(|id, _| sessions.get(id).is_some_and(|(session, _)| session.dirty()));
+                recovery_discarded.retain(|id, _| sessions.get(id).is_some_and(|(session, _)| session.unsaved()));
                 // A claim lasts while a tab here owns the record or has an undecided offer; then another running app may take it.
                 recovery_claims.release_unused(|source| recovery_offers.values().any(|offer| offer.source == *source) || recovery_owned_by_other(&recovery_heads, &recovery_locked, &recovery_discarded, None, *source));
                 let Ok(request) = requests.next(&receiver) else { break };
                 let request = match request {
                     Request::DurableEdit(id,edit,page,reply)=>{recovery_pages.insert(id,page);Request::Edit(id,edit,reply)},
+                    Request::DurableBookmarkEdit(id,revision,change,page,reply)=>{recovery_pages.insert(id,page);Request::BookmarkEdit(id,revision,Some(change),reply)},
+                    Request::DurablePageLabelEdit(id,revision,change,page,reply)=>{recovery_pages.insert(id,page);Request::PageLabelEdit(id,revision,Some(change),reply)},
                     Request::DurableEditAt(id,revision,edit,page,reply)=>{if sessions.get(&id).is_some_and(|(session,_)|session.revision!=revision){let _=reply.send(Err(STALE_PAGE_PLAN.into()));continue;}recovery_pages.insert(id,page);Request::Edit(id,edit,reply)},
                     Request::SaveAt(id,revision,pages,path,reply)=>{if sessions.get(&id).is_some_and(|(session,_)|session.revision!=revision){let _=reply.send(Err(STALE_PAGE_PLAN.into()));continue;}Request::Save(id,pages,path,reply)},
                     Request::DurableCrop(id,index,revision,rect,page,reply)=>{recovery_pages.insert(id,page);Request::Crop(id,index,revision,rect,reply)},
@@ -535,7 +536,7 @@ impl PdfService {
                             finished.publish()?;
                             let path = &finished.destination;
                             let new_id = next_id; next_id += 1;
-                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
+                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
                             sessions.insert(new_id, (copy, info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(check));
                             Ok(SavedCopy { path: info.path.clone(), document: info })
@@ -604,7 +605,7 @@ impl PdfService {
                             publish_searchable_file(&path, &prepared.bytes, prepared.deadline, &prepared.cancellation, None, None)?;
                             let pages = check.page_sizes()?;
                             let new_id = next_id; next_id += 1;
-                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
+                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
                             sessions.insert(new_id, (EditSession::new(prepared.bytes, info.pages.len()), info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(check));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -731,7 +732,7 @@ impl PdfService {
                         drop(admission);
                         if !reply.is_closed() { let _ = reply.send(result); }
                     }
-                    Request::BeginOpen(_, _)|Request::DurableEdit(..)|Request::DurableEditAt(..)|Request::SaveAt(..)|Request::DurableCrop(..)|Request::DurableCropPages(..)|Request::DurableResetCrops(..)|Request::DurableComment(..) => unreachable!(),
+                    Request::BeginOpen(_, _)|Request::DurableEdit(..)|Request::DurableBookmarkEdit(..)|Request::DurablePageLabelEdit(..)|Request::DurableEditAt(..)|Request::SaveAt(..)|Request::DurableCrop(..)|Request::DurableCropPages(..)|Request::DurableResetCrops(..)|Request::DurableComment(..) => unreachable!(),
                     Request::CancelPassword(id, reply) => { pending.remove(&id); let _ = reply.send(Ok(())); }
                     Request::Started(reply) => { let _ = reply.send(Ok(())); }
                     Request::Unlock(request_id, password, reply) => {
@@ -749,7 +750,7 @@ impl PdfService {
                             };
                             let pages = document.page_sizes()?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
                             // S0: a record this build cannot read no longer stops the PDF opening. It opens with no
                             // offer and every edit refused (SM7 J12); the record is left untouched.
                             let mut blocked = None;
@@ -836,7 +837,7 @@ impl PdfService {
                             let document = engine.load_shared(&bytes, None).map_err(|e| format!("Unable to open PDF: {e}"))?;
                             let pages = document.page_sizes()?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
                             sessions.insert(id, (EditSession::opened(bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document)); Ok(info)
                         })();
@@ -846,16 +847,17 @@ impl PdfService {
                     Request::CheckpointRecovery(root, id, revision, current_page, reply) => {
                         if reply.is_closed() { continue; }
                         let mut result = (|| {
-                            let (session, original) = sessions.get(&id).ok_or("Document is closed")?;
+                            let (session, original) = sessions.get_mut(&id).ok_or("Document is closed")?;
                             if session.owner_unlocked() { return Err("Recovery points are not available after unlocking with the owner password. Save a copy to keep your edits.".into()); }
                             if recovery_locked.contains_key(&id) { return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Close and reopen this PDF before updating recovery.")); }
                             if session.revision != revision { return Err("Document changed. Save recovery again.".into()); }
-                            if !session.dirty() { return Err(if session.outline.changed() { "Bookmark edits are not included in recovery points. Save a copy to keep them." } else if session.labels.changed() { "Page-label edits are not included in recovery points. Save a copy to keep them." } else { "Only unsaved edits can be stored for recovery." }.into()); }
+                            if !session.unsaved() { return Err("Only unsaved edits can be stored for recovery.".into()); }
                             if current_page as usize >= session.plan.len() { return Err("Current page is out of range.".into()); }
                             ensure_recovery_owner(Some(&root), &mut recovery_sessions, &recovery_heads, &recovery_locked, &recovery_discarded, &mut recovery_claims, &mut recovery_floors, id, session)?;
-                            if recovery_checkpoint_current(&root, recovery_heads.get(&id), session, original, current_page)? { return Ok(()); }
+                            if recovery_checkpoint_current(&root, recovery_heads.get(&id), session, original, current_page)? { session.recorded = Some(revision); return Ok(()); }
                             let record = persist_recovery_state(Some(&root), &mut recovery_floors, session, original, current_page)?.ok_or("Recovery is unavailable.")?;
                             recovery_heads.insert(id, (record.source, record.generation));
+                            session.recorded = Some(revision);
                             Ok(())
                         })();
                         if matches!(&result, Err(error) if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED)) {
@@ -887,7 +889,7 @@ impl PdfService {
                             restore_recovery_session(&mut session, &record)?;
                             session.export(None)?;
                             let id = next_id; next_id += 1;
-                            let original = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
+                            let original = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
                             let info = current_info(&session, &original, &document)?;
                             sessions.insert(id, (session, original));
                             documents.insert(id, std::rc::Rc::new(document));
@@ -965,11 +967,10 @@ impl PdfService {
                                 return Ok(());
                             }
                             if session.revision != revision { return Err("Document changed. Discard again.".into()); }
-                            // Bookmark and page-label edits have no record to discard. They stay until the tab closes, because closing
-                            // may still fail for another PDF or for the window.
-                            if !session.dirty() { if session.unsaved() { return Ok(()); } return Err("Only unsaved edits can be discarded.".into()); }
+                            if !session.unsaved() { return Err("Only unsaved edits can be discarded.".into()); }
                             if session.owner_unlocked() { return Ok(()); }
-                            let root = recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
+                            // Without a recovery folder nothing was recorded.
+                            let Some(root) = recovery_root.as_deref() else { return Ok(()); };
                             let source = recovery_source_identity(&session.source)?;
                             // Only this tab's own active record is discarded. A missing, unusable or inactive record, or one that
                             // is not this tab's, is left as it is and does not keep the tab from closing. A record that cannot
@@ -982,6 +983,7 @@ impl PdfService {
                                 None => None,
                             };
                             let Some(current) = current else {
+                                session.recorded = None;
                                 if recovery_heads.remove(&id).is_some() { recovery_discarded.insert(id, source); }
                                 return Ok(());
                             };
@@ -992,6 +994,7 @@ impl PdfService {
                             if let Err(error)=write_recovery_verified(root, &tombstone){if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{revision}:{revision}"));}return Err(error);}
                             accept_recovery_record(&mut recovery_floors, &tombstone)?;
                             recovery_heads.remove(&id);
+                            session.recorded = None;
                             recovery_discarded.insert(id, source);
                             recovery_offers.retain(|_, offer| offer.source != source);
                             Ok(())
@@ -1097,16 +1100,33 @@ impl PdfService {
                         let _ = reply.send(result);
                     }
                     Request::PageLabelEdit(id, revision, change, reply) => {
+                        let durable_page = recovery_pages.remove(&id);
                         if reply.is_closed() { continue; }
                         let result = (|| {
-                            if change.is_some() && recovery_locked.contains_key(&id) { return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Close and reopen this PDF before making more edits.")); }
-                            if change.is_some() { if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); } }
-                            if change.is_some() && recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             let (session, original) = sessions.get_mut(&id).ok_or("Document is closed")?;
-                            if session.revision != revision { return Err("Document changed. Reopen page labels.".into()); }
                             let document = documents.get(&id).ok_or("Document is closed")?;
-                            let view = match change { None => session.label_view(), Some((version, op)) => session.label_edit(version, op)? };
-                            Ok(PageLabelEditResult { view, document: current_info(session, original, document)? })
+                            let stale = session.revision != revision;
+                            let Some((version, op)) = change else {
+                                if stale { return Err("Document changed. Reopen page labels.".into()); }
+                                let view = session.label_view();
+                                return Ok(PageLabelEditResult { view, document: current_info(session, original, document)? });
+                            };
+                            if recovery_locked.contains_key(&id) { return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Close and reopen this PDF before making more edits.")); }
+                            if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
+                            if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
+                            if stale { return Err("Document changed. Reopen page labels.".into()); }
+                            if durable_page.is_some_and(|page| page as usize >= session.plan.len()) { return Err("Current page is out of range.".into()); }
+                            ensure_recovery_owner(recovery_root.as_deref(), &mut recovery_sessions, &recovery_heads, &recovery_locked, &recovery_discarded, &mut recovery_claims, &mut recovery_floors, id, session)?;
+                            let undoing = matches!(op, crate::page_label_edit::LabelOp::Undo | crate::page_label_edit::LabelOp::Redo);
+                            let snapshot = session.snapshot();
+                            let view = session.label_edit(version, op)?;
+                            let mut info = match current_info(session, original, document) { Ok(info) => info, Err(error) => { session.restore(snapshot); return Err(error); } };
+                            if session.revision != revision {
+                                keep_edit(recovery_root.as_deref(), &mut recovery_floors, &mut recovery_heads, &mut recovery_locked, id, revision, session, snapshot, original, durable_page.unwrap_or(0), undoing, &mut info)?;
+                                // The pages look the same, so what was drawn of them stays.
+                                if let Some((drawn, _)) = note_documents.get_mut(&id).filter(|(drawn, _)| *drawn == revision) { *drawn = session.revision; }
+                            }
+                            Ok(PageLabelEditResult { view, document: info })
                         })();
                         let _ = reply.send(result);
                     }
@@ -1149,16 +1169,33 @@ impl PdfService {
                         let _ = reply.send(result);
                     }
                     Request::BookmarkEdit(id, revision, change, reply) => {
+                        let durable_page = recovery_pages.remove(&id);
                         if reply.is_closed() { continue; }
                         let result = (|| {
-                            if change.is_some() && recovery_locked.contains_key(&id) { return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Close and reopen this PDF before making more edits.")); }
-                            if change.is_some() { if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); } }
-                            if change.is_some() && recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
                             let (session, original) = sessions.get_mut(&id).ok_or("Document is closed")?;
-                            if session.revision != revision { return Err("Document changed. Reopen bookmarks.".into()); }
                             let document = documents.get(&id).ok_or("Document is closed")?;
-                            let view = match change { None => session.bookmark_view(), Some((version, op)) => session.bookmark_edit(version, op)? };
-                            Ok(BookmarkEditResult { view, document: current_info(session, original, document)? })
+                            let stale = session.revision != revision;
+                            let Some((version, op)) = change else {
+                                if stale { return Err("Document changed. Reopen bookmarks.".into()); }
+                                let view = session.bookmark_view();
+                                return Ok(BookmarkEditResult { view, document: current_info(session, original, document)? });
+                            };
+                            if recovery_locked.contains_key(&id) { return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Close and reopen this PDF before making more edits.")); }
+                            if let Some(kind) = recovery_blocked.get(&id) { return Err(crate::recovery_store::unreadable_notice(*kind).into()); }
+                            if recovery_offers.contains_key(&id) { return Err("Choose whether to keep the recovered edits before editing this PDF.".into()); }
+                            if stale { return Err("Document changed. Reopen bookmarks.".into()); }
+                            if durable_page.is_some_and(|page| page as usize >= session.plan.len()) { return Err("Current page is out of range.".into()); }
+                            ensure_recovery_owner(recovery_root.as_deref(), &mut recovery_sessions, &recovery_heads, &recovery_locked, &recovery_discarded, &mut recovery_claims, &mut recovery_floors, id, session)?;
+                            let undoing = matches!(op, crate::outline_edit::BookmarkOp::Undo | crate::outline_edit::BookmarkOp::Redo);
+                            let snapshot = session.snapshot();
+                            let view = session.bookmark_edit(version, op)?;
+                            let mut info = match current_info(session, original, document) { Ok(info) => info, Err(error) => { session.restore(snapshot); return Err(error); } };
+                            if session.revision != revision {
+                                keep_edit(recovery_root.as_deref(), &mut recovery_floors, &mut recovery_heads, &mut recovery_locked, id, revision, session, snapshot, original, durable_page.unwrap_or(0), undoing, &mut info)?;
+                                // The pages look the same, so what was drawn of them stays.
+                                if let Some((drawn, _)) = note_documents.get_mut(&id).filter(|(drawn, _)| *drawn == revision) { *drawn = session.revision; }
+                            }
+                            Ok(BookmarkEditResult { view, document: info })
                         })();
                         let _ = reply.send(result);
                     }
@@ -1176,6 +1213,7 @@ impl PdfService {
                     }
                     Request::CompareSource(source, reply) => {
                         if reply.is_closed() { continue; }
+                        // A comparison reads page text only, so it reports page edits and not bookmark or label edits.
                         let result = comparison_session(&sessions, documents.get(&source.id).map(|document| &**document), source).map(|session| crate::compare::Source { pages: session.plan.len(), unsaved: session.dirty() });
                         let _ = reply.send(result);
                     }
@@ -1221,10 +1259,10 @@ impl PdfService {
                             let snapshot = session.snapshot();
                             // Undo and redo only return to states that were already kept for recovery, so they need nothing from the
                             // file on disk and still work after it was moved or changed. A new edit is refused then.
-                            let persist = if matches!(edit, PageEdit::Undo | PageEdit::Redo) { journal_recovery_state } else { persist_recovery_state };
+                            let undoing = matches!(edit, PageEdit::Undo | PageEdit::Redo);
                             session.apply(edit)?;
-                            let info=match documents.get(&id).ok_or_else(||"Document is closed".to_owned()).and_then(|document|current_info(session,original,document)){Ok(info)=>info,Err(error)=>{session.restore(snapshot);return Err(error);}};
-                            let current_page=durable_page.map_or(0,|page|page.min(session.plan.len().saturating_sub(1) as u32));match persist(recovery_root.as_deref(), &mut recovery_floors, session, original, current_page) { Ok(Some(record)) if record.active => { recovery_heads.insert(id,(record.source,record.generation)); }, Ok(Some(_)) => { recovery_heads.remove(&id); }, Ok(None) => {}, Err(error) => { if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED) { if let Some(lock)=record_recovery_lock(recovery_root.as_deref(), &mut recovery_locked, id, requested_revision, session){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{}:{}",lock.requested_revision,lock.committed_revision));} } else { session.restore(snapshot); } return Err(error); } }
+                            let mut info=match documents.get(&id).ok_or_else(||"Document is closed".to_owned()).and_then(|document|current_info(session,original,document)){Ok(info)=>info,Err(error)=>{session.restore(snapshot);return Err(error);}};
+                            keep_edit(recovery_root.as_deref(), &mut recovery_floors, &mut recovery_heads, &mut recovery_locked, id, requested_revision, session, snapshot, original, durable_page.unwrap_or(0), undoing, &mut info)?;
                             note_documents.remove(&id);
                             cache.close(id);
                             Ok(info)
@@ -1247,8 +1285,8 @@ impl PdfService {
                             let document = documents.get(&id).ok_or("Document is closed")?;
                             let crop = checked_displayed_crop(document, spec, rect)?;
                             session.apply(PageEdit::Crop { page: index as usize, crop })?;
-                            let info=match current_info(session,original,document){Ok(info)=>info,Err(error)=>{session.restore(snapshot);return Err(error);}};
-                            let current_page=durable_page.unwrap_or(u32::from(index)).min(session.plan.len().saturating_sub(1) as u32);match persist_recovery_state(recovery_root.as_deref(), &mut recovery_floors, session, original, current_page) { Ok(Some(record)) if record.active => { recovery_heads.insert(id,(record.source,record.generation)); }, Ok(Some(_)) => { recovery_heads.remove(&id); }, Ok(None) => {}, Err(error) => { if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED) { if let Some(lock)=record_recovery_lock(recovery_root.as_deref(), &mut recovery_locked, id, revision, session){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{}:{}",lock.requested_revision,lock.committed_revision));} } else { session.restore(snapshot); } return Err(error); } }
+                            let mut info=match current_info(session,original,document){Ok(info)=>info,Err(error)=>{session.restore(snapshot);return Err(error);}};
+                            keep_edit(recovery_root.as_deref(), &mut recovery_floors, &mut recovery_heads, &mut recovery_locked, id, revision, session, snapshot, original, durable_page.unwrap_or(u32::from(index)), false, &mut info)?;
                             note_documents.remove(&id);
                             cache.close(id);
                             Ok(info)
@@ -1279,8 +1317,8 @@ impl PdfService {
                                 crops.push((page as usize, checked_displayed_crop(document, spec, rect)?));
                             }
                             session.apply(PageEdit::CropMany { crops })?;
-                            let info=match current_info(session,original,document){Ok(info)=>info,Err(error)=>{session.restore(snapshot);return Err(error);}};
-                            let current_page=durable_page.map_or(0,|page|page.min(session.plan.len().saturating_sub(1) as u32));match persist_recovery_state(recovery_root.as_deref(), &mut recovery_floors, session, original, current_page) { Ok(Some(record)) if record.active => { recovery_heads.insert(id,(record.source,record.generation)); }, Ok(Some(_)) => { recovery_heads.remove(&id); }, Ok(None) => {}, Err(error) => { if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED) { if let Some(lock)=record_recovery_lock(recovery_root.as_deref(), &mut recovery_locked, id, revision, session){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{}:{}",lock.requested_revision,lock.committed_revision));} } else { session.restore(snapshot); } return Err(error); } }
+                            let mut info=match current_info(session,original,document){Ok(info)=>info,Err(error)=>{session.restore(snapshot);return Err(error);}};
+                            keep_edit(recovery_root.as_deref(), &mut recovery_floors, &mut recovery_heads, &mut recovery_locked, id, revision, session, snapshot, original, durable_page.unwrap_or(0), false, &mut info)?;
                             note_documents.remove(&id);
                             cache.close(id);
                             Ok(info)
@@ -1305,8 +1343,8 @@ impl PdfService {
                             let document = documents.get(&id).ok_or("Document is closed")?;
                             let before = session.revision;
                             session.apply(PageEdit::ResetCropMany { pages: pages.into_iter().map(usize::from).collect() })?;
-                            let info=match current_info(session,original,document){Ok(info)=>info,Err(error)=>{session.restore(snapshot);return Err(error);}};
-                            let current_page=durable_page.map_or(0,|page|page.min(session.plan.len().saturating_sub(1) as u32));match persist_recovery_state(recovery_root.as_deref(), &mut recovery_floors, session, original, current_page) { Ok(Some(record)) if record.active => { recovery_heads.insert(id,(record.source,record.generation)); }, Ok(Some(_)) => { recovery_heads.remove(&id); }, Ok(None) => {}, Err(error) => { if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED) { if let Some(lock)=record_recovery_lock(recovery_root.as_deref(), &mut recovery_locked, id, revision, session){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{}:{}",lock.requested_revision,lock.committed_revision));} } else { session.restore(snapshot); } return Err(error); } }
+                            let mut info=match current_info(session,original,document){Ok(info)=>info,Err(error)=>{session.restore(snapshot);return Err(error);}};
+                            keep_edit(recovery_root.as_deref(), &mut recovery_floors, &mut recovery_heads, &mut recovery_locked, id, revision, session, snapshot, original, durable_page.unwrap_or(0), false, &mut info)?;
                             if session.revision != before {
                                 note_documents.remove(&id);
                                 cache.close(id);
@@ -1534,8 +1572,8 @@ impl PdfService {
                             if next == session.plan { return current_info(session, original, document).map(|info| DocumentInfo { text_overflow, ..info }); }
                             let rendered = load_note_document(pdfium.as_ref().map_err(Clone::clone)?, document, session, &next)?;
                             session.commit_comments(next);
-                            let info=match current_info(session,original,document){Ok(info)=>info,Err(error)=>{session.restore(snapshot);return Err(error);}};
-                            let current_page=durable_page.map_or(0,|page|page.min(session.plan.len().saturating_sub(1) as u32));match persist_recovery_state(recovery_root.as_deref(), &mut recovery_floors, session, original, current_page) { Ok(Some(record)) if record.active => { recovery_heads.insert(id,(record.source,record.generation)); }, Ok(Some(_)) => { recovery_heads.remove(&id); }, Ok(None) => {}, Err(error) => { if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED) { if let Some(lock)=record_recovery_lock(recovery_root.as_deref(), &mut recovery_locked, id, revision, session){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{}:{}",lock.requested_revision,lock.committed_revision));} } else { session.restore(snapshot); } return Err(error); } }
+                            let mut info=match current_info(session,original,document){Ok(info)=>info,Err(error)=>{session.restore(snapshot);return Err(error);}};
+                            keep_edit(recovery_root.as_deref(), &mut recovery_floors, &mut recovery_heads, &mut recovery_locked, id, revision, session, snapshot, original, durable_page.unwrap_or(0), false, &mut info)?;
                             note_documents.insert(id, (session.revision, rendered)); cache.close(id);
                             Ok(DocumentInfo { text_overflow, ..info })
                         })();
@@ -1615,7 +1653,7 @@ impl PdfService {
                             ensure_copy_capacity(&sessions, bytes.len(), document_limit)?;
                             write_new_file(&path, &bytes)?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
                             sessions.insert(id, (EditSession::new(bytes, info.pages.len()), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1671,7 +1709,7 @@ impl PdfService {
                             };
                             let (document, pages) = prepared.ok_or("New copy output was not validated")?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
                             sessions.insert(id, (EditSession::new(bytes, info.pages.len()), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1699,7 +1737,7 @@ impl PdfService {
                             })?;
                             let (document, pages) = prepared_document.ok_or("Created PDF output was not validated")?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
                             sessions.insert(id, (EditSession::new(prepared.bytes, 1), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1723,7 +1761,7 @@ impl PdfService {
                             ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit)?;
                             write_new_file(&path, &prepared.bytes)?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
                             sessions.insert(id, (EditSession::new(prepared.bytes, info.pages.len()), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1768,7 +1806,7 @@ impl PdfService {
                             write_new_file(&path, &output_bytes)?;
                             let pages = output.page_sizes()?;
                             let new_id = next_id; next_id += 1;
-                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
+                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
                             sessions.insert(new_id, (EditSession::new(output_bytes, info.pages.len()), info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(output));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1785,7 +1823,7 @@ impl PdfService {
                             session.attachments.copy_guard()?;let bytes=crate::text_edit::replace_text_run(&session.source,u32::from(page)+1,&replacement)?;let engine=pdfium.as_ref().map_err(Clone::clone)?;let output=engine.load_from_vec(bytes.clone(),None).map_err(|e|format!("Text replacement output could not be opened: {e}"))?;
                             let after_target=crate::text_edit::inspect_text_run(&bytes,u32::from(page)+1)?;let after=text_replacement_geometry(&output,id,revision,page,after_target)?;if after.target.text!=replacement{return Err("Text replacement extraction does not match the requested text.".into())}
                             verify_text_pixels(original,&output,page,&current.bounds,&after.bounds)?;
-                            if reply.is_closed(){return Err("Text replacement was canceled.".into())} ensure_copy_capacity(&sessions, bytes.len(), document_limit)?; write_new_file(&path,&bytes)?;let pages=output.page_sizes()?;let new_id=next_id;next_id+=1;let info=DocumentInfo{id:new_id,name:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),pages,revision:0,dirty:false,can_undo:false,can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };sessions.insert(new_id,(EditSession::new(bytes,info.pages.len()),info.clone()));documents.insert(new_id,std::rc::Rc::new(output));Ok(SavedCopy{path:path.to_string_lossy().into_owned(),document:info})
+                            if reply.is_closed(){return Err("Text replacement was canceled.".into())} ensure_copy_capacity(&sessions, bytes.len(), document_limit)?; write_new_file(&path,&bytes)?;let pages=output.page_sizes()?;let new_id=next_id;next_id+=1;let info=DocumentInfo{id:new_id,name:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),pages,revision:0,dirty:false,can_undo:false,can_redo: false, text_overflow: None, outside_recovery: None };sessions.insert(new_id,(EditSession::new(bytes,info.pages.len()),info.clone()));documents.insert(new_id,std::rc::Rc::new(output));Ok(SavedCopy{path:path.to_string_lossy().into_owned(),document:info})
                         })();let result=result.map(|saved|{let saved_id=saved.document.id;ReplyLease::new(saved,UnclaimedReply::Document(saved_id),resource_cleanup.clone())});if let Err(Ok(saved))=reply.send(result){documents.remove(&saved.document.id);sessions.remove(&saved.document.id);}
                     }
                     Request::Save(id, pages, path, reply) => {
@@ -1817,7 +1855,7 @@ impl PdfService {
                     Request::Close(id, reply) => {
                         let result = (|| {
                             if let Some((session, original)) = sessions.get(&id) {
-                                if !session.dirty() && recovery_heads.contains_key(&id) { journal_recovery_state(recovery_root.as_deref(), &mut recovery_floors, session, original, 0)?; }
+                                if !session.unsaved() && recovery_heads.contains_key(&id) { journal_recovery_state(recovery_root.as_deref(), &mut recovery_floors, session, original, 0)?; }
                             }
                             documents.remove(&id); sessions.remove(&id); recovery_offers.remove(&id); recovery_blocked.remove(&id); recovery_heads.remove(&id); recovery_locked.remove(&id);
                             note_documents.remove(&id); cache.close(id); page_labels.close(id); Ok(())
@@ -1967,11 +2005,11 @@ impl PdfService {
     pub async fn bookmarks(&self, id: u64, revision: u64) -> Result<BookmarkList, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::Bookmarks(id, revision, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
     }
-    pub async fn edit_bookmarks(&self, id: u64, revision: u64, change: Option<(u64, crate::outline_edit::BookmarkOp)>) -> Result<BookmarkEditResult, String> {
-        let (tx, rx) = oneshot::channel(); self.sender.send(Request::BookmarkEdit(id, revision, change, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
+    pub async fn edit_bookmarks(&self, id: u64, revision: u64, change: Option<(u64, crate::outline_edit::BookmarkOp)>, current_page: u32) -> Result<BookmarkEditResult, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(match change { Some(change) => Request::DurableBookmarkEdit(id, revision, change, current_page, tx), None => Request::BookmarkEdit(id, revision, None, tx) }).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
     }
-    pub async fn edit_page_labels(&self, id: u64, revision: u64, change: Option<(u64, crate::page_label_edit::LabelOp)>) -> Result<PageLabelEditResult, String> {
-        let (tx, rx) = oneshot::channel(); self.sender.send(Request::PageLabelEdit(id, revision, change, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
+    pub async fn edit_page_labels(&self, id: u64, revision: u64, change: Option<(u64, crate::page_label_edit::LabelOp)>, current_page: u32) -> Result<PageLabelEditResult, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(match change { Some(change) => Request::DurablePageLabelEdit(id, revision, change, current_page, tx), None => Request::PageLabelEdit(id, revision, None, tx) }).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
     }
     pub async fn page_labels(&self, id: u64, revision: u64) -> Result<crate::page_labels::DocumentPageLabels, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::PageLabels(id, revision, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
@@ -2264,7 +2302,7 @@ impl From<crate::recovery_store::Unreadable> for RecoveryBlocked {
         Self { kind: name, notice: crate::recovery_store::unreadable_notice(kind) }
     }
 }
-fn recovery_source_identity(bytes: &[u8]) -> Result<crate::recovery_journal::SourceIdentity, String> {
+pub(crate) fn recovery_source_identity(bytes: &[u8]) -> Result<crate::recovery_journal::SourceIdentity, String> {
     let bytes_count = u64::try_from(bytes.len()).map_err(|_| "Recovery source is too large.")?;
     if bytes_count == 0 { return Err("Recovery source is empty.".into()); }
     Ok(crate::recovery_journal::SourceIdentity { bytes: bytes_count, sha256: Sha256::digest(bytes).into() })
@@ -2301,7 +2339,7 @@ pub(crate) fn recovery_record(session: &EditSession, source: crate::recovery_jou
         let text_patches = page.text_patches.iter().map(crate::annotation_freetext_plan::journal::patch).collect::<Result<_, _>>()?;
         Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, deleted, drawings, shapes, patches, text_boxes, text_patches })
     }).collect::<Result<Vec<_>, String>>()?;
-    Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages, marks: crate::fill_journal::sealed(&session.plan, source)?, outline: None, labels: None } })
+    Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages, marks: crate::fill_journal::sealed(&session.plan, source)?, outline: crate::recovery_lists::outline(&session.outline)?, labels: crate::recovery_lists::labels(&session.labels)? } })
 }
 fn accept_recovery_record(floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     if let Some(previous) = floors.get(&record.source) {
@@ -2312,6 +2350,9 @@ fn accept_recovery_record(floors: &mut HashMap<crate::recovery_journal::SourceId
     floors.insert(record.source, record.clone());
     Ok(())
 }
+/// The refusal of any change whose record would pass the size limit (SM7 B14): an edit, an Undo, a Redo or a mark. The record
+/// on disk then still holds exactly what the tab holds. `recoveryNotices.ts` recognizes the text.
+const RECOVERY_FULL: &str = "This change was not made, because the crash-recovery data of this PDF would become too large. Save a copy to keep your edits. Undoing or removing other edits makes room.";
 const RECOVERY_COMMITTED_REOPEN_REQUIRED: &str = "RECOVERY_COMMITTED_REOPEN_REQUIRED";
 #[derive(Clone)]
 struct RecoveryLock { requested_revision: u64, committed_revision: u64, source: crate::recovery_journal::SourceIdentity, generation: u64 }
@@ -2329,7 +2370,7 @@ fn ensure_copy_capacity(sessions: &HashMap<u64, (EditSession, DocumentInfo)>, le
 }
 fn write_recovery_verified(root: &std::path::Path, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     crate::recovery_store::write_recovery_detailed(root, record).map(|_| ()).map_err(|error| {
-        if error.published { format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Recovery was published but could not be verified. Close and reopen this PDF.") } else { error.message }
+        if error.published { format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Recovery was published but could not be verified. Close and reopen this PDF.") } else if error.message == "Recovery record is too large." { RECOVERY_FULL.into() } else { error.message }
     })
 }
 /// `journal_recovery_state` for a new edit: refused when the file on disk is no longer the one this session opened,
@@ -2348,9 +2389,9 @@ fn journal_recovery_state(root: Option<&std::path::Path>, floors: &mut HashMap<c
     let source = recovery_source_identity(&session.source)?;
     let current = read_record_or_notice(root, source)?;
     if let Some(record) = &current { accept_recovery_record(floors, record)?; }
-    if !session.dirty() && current.is_none() { return Ok(None); }
+    if !session.unsaved() && current.is_none() { return Ok(None); }
     let generation = current.as_ref().map_or(Ok(1), |record| record.generation.checked_add(1).ok_or("Recovery generation is exhausted."))?;
-    let record = if session.dirty() {
+    let record = if session.unsaved() {
         recovery_record(session, source, generation, current_page, original.pages.len())?
     } else {
         crate::recovery_journal::RecoveryRecord { active: false, generation, revision: session.revision, current_page: 0, source_pages: u32::try_from(original.pages.len()).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState::default() }
@@ -2360,6 +2401,27 @@ fn journal_recovery_state(root: Option<&std::path::Path>, floors: &mut HashMap<c
     if verified != record { return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Recovery changed after publication. Close and reopen this PDF.")); }
     accept_recovery_record(floors, &verified)?;
     Ok(Some(record))
+}
+/// Records an edit the session has already applied. When that fails the session goes back to `snapshot` and the edit is refused,
+/// unless the record was published but not confirmed: then the tab is locked. `undoing`: Undo and Redo only return to states
+/// that were already kept, so they need nothing from the file on disk.
+#[allow(clippy::too_many_arguments)]
+fn keep_edit(root: Option<&std::path::Path>, floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, heads: &mut HashMap<u64, (crate::recovery_journal::SourceIdentity, u64)>, locks: &mut HashMap<u64, RecoveryLock>, id: u64, requested_revision: u64, session: &mut EditSession, snapshot: crate::editor::EditSessionSnapshot, original: &DocumentInfo, current_page: u32, undoing: bool, info: &mut DocumentInfo) -> Result<(), String> {
+    let current_page = current_page.min(session.plan.len().saturating_sub(1) as u32);
+    let persist = if undoing { journal_recovery_state } else { persist_recovery_state };
+    match persist(root, floors, session, original, current_page) {
+        Ok(Some(record)) => {
+            if record.active { heads.insert(id, (record.source, record.generation)); } else { heads.remove(&id); }
+            session.recorded = Some(session.revision); info.outside_recovery = None;
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(error) if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED) => Err(match record_recovery_lock(root, locks, id, requested_revision, session) {
+            Some(lock) => format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{}:{}", lock.requested_revision, lock.committed_revision),
+            None => error,
+        }),
+        Err(error) => { session.restore(snapshot); Err(error) }
+    }
 }
 fn recovery_checkpoint_current(root: &std::path::Path, head: Option<&(crate::recovery_journal::SourceIdentity, u64)>, session: &EditSession, original: &DocumentInfo, current_page: u32) -> Result<bool, String> {
     let source = recovery_source_identity(&session.source)?;
@@ -2435,10 +2497,16 @@ pub(crate) fn restore_recovery_session(session: &mut EditSession, record: &crate
     // function stays complete on its own (its tests call it directly), and the extra pass runs only when shapes, text boxes or
     // marks are present.
     if crate::fill_write::has_items(&plan) || plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty() || !page.text_boxes.is_empty() || !page.text_patches.is_empty()) { session.verify_plan(&plan)?; }
-    if plan == session.plan { return Err("Recovery record contains no unsaved edits.".into()); }
-    session.revision = record.revision.checked_sub(1).ok_or("Recovery revision is invalid.")?;
+    let (outline, labels) = (record.edit_state.outline.as_ref(), record.edit_state.labels.as_ref());
+    crate::recovery_lists::fits_plan(labels, &plan, session.plan.len())?;
+    if plan == session.plan && outline.is_none() && labels.is_none() { return Err("Recovery record contains no unsaved edits.".into()); }
+    let before = record.revision.checked_sub(1).ok_or("Recovery revision is invalid.")?;
+    crate::recovery_lists::restore(session, outline, labels, record.source_pages as usize)?;
+    // Page steps and list steps are undone apart, so unchanged pages get no step.
+    session.revision = if plan == session.plan { record.revision } else { before };
     session.commit_comments(plan);
     if session.revision != record.revision { return Err("Recovery revision could not be restored.".into()); }
+    session.recorded = Some(record.revision);
     Ok(())
 }
 type RenderKey=(u64,u16,i32,u64);
@@ -2660,12 +2728,15 @@ fn current_info(session: &EditSession, original: &DocumentInfo, document: &Engin
         let size = &original.pages[spec.source];
         Ok(if spec.turns % 2 == 0 { size.clone() } else { PageSize { width: size.height, height: size.width } })
     }).collect::<Result<_, String>>()?;
-    info.revision = session.revision; info.dirty = session.unsaved(); info.outside_recovery = session.overlay_at_risk().then(|| if session.dirty() { OutsideRecovery::Also } else { OutsideRecovery::Only }); info.overlay_version = Some(session.overlay_version()).filter(|version| *version > 0); info.can_undo = session.can_undo(); info.can_redo = session.can_redo(); Ok(info)
+    info.revision = session.revision; info.dirty = session.unsaved(); info.outside_recovery = session.overlay_at_risk().then(|| if session.dirty() { OutsideRecovery::Also } else { OutsideRecovery::Only }); info.can_undo = session.can_undo(); info.can_redo = session.can_redo(); Ok(info)
 }
 
 #[cfg(test)]
 #[path = "recovery_restart_tests.rs"]
 mod recovery_restart_tests;
+#[cfg(test)]
+#[path = "recovery_lists_service_tests.rs"]
+mod recovery_lists_service_tests;
 #[cfg(test)]
 #[path = "attachments_service_tests.rs"]
 mod attachments_service_tests;

@@ -48,7 +48,7 @@ import RecoveryOfferDialog from './RecoveryOfferDialog';
 import RecoveryBlockedBanner from './RecoveryBlockedBanner';
 import NoCrashRecoveryStatus, { NoCrashRecoveryMark } from './NoCrashRecovery';
 import { afterUpdate, withoutUnprotected, type UnprotectedDocs } from './recoveryUnprotected';
-import { DISCARD_UNCONFIRMED_NOTICE, OWNER_UNLOCKED_NOTICE, showsQuarantineFolder, neverInRecovery, withoutCrashRecovery } from './recoveryNotices';
+import { DISCARD_UNCONFIRMED_NOTICE, OWNER_UNLOCKED_NOTICE, showsQuarantineFolder, withoutCrashRecovery, NO_CRASH_RECOVERY, PARTLY_NO_CRASH_RECOVERY } from './recoveryNotices';
 import { withoutBlocked } from './recoveryBlocked';
 import type { TextHighlightSelection, TextHighlightSelectionSource } from './textHighlightSelection';
 import { addMark, markCount, newRedactionDraft, redactionRequest, type RedactionDraft } from './redaction';
@@ -123,7 +123,6 @@ export default function App() {
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   const [ownerUnlocks, setOwnerUnlocks] = useState(0);
-  const [labelsEpoch, setLabelsEpoch] = useState(0);
   const [labelsPending, setLabelsPending] = useState<Record<number, boolean>>({});
   const [pageTextOpen, setPageTextOpen] = useState(false);
   const [pageOcrTarget, setPageOcrTarget] = useState<PageOcrTarget | null>(null);
@@ -301,7 +300,7 @@ export default function App() {
     if (viewerShown && target.page !== page) setTarget(value => ({ page, token: value.token + 1 }));
   }
   const lacksRecovery = (document: DocumentInfo) => document.id in unprotectedDocs || document.id in recoveryBlockedDocs || document.outside_recovery === 'only';
-  const partlyLacksRecovery = (document: DocumentInfo) => document.outside_recovery === 'also' && !lacksRecovery(document);
+  const recoveryMark = (document: DocumentInfo) => lacksRecovery(document) ? NO_CRASH_RECOVERY : document.outside_recovery === 'also' ? PARTLY_NO_CRASH_RECOVERY : null;
   const onScreen = view === 'document' ? doc?.id : undefined;
   const receiveSearch = useCallback((search: ActiveSearch | null) => setActiveSearch(search), []);
   const closeSearch = useCallback(() => { setSearchOpen(false); setActiveSearch(null); }, []);
@@ -358,7 +357,7 @@ export default function App() {
     return () => { disposed = true; };
   }, [doc?.id, doc?.revision, formsOpen, formsRequest]);
   const formFields = formsLoad.request === formsRequest ? formsLoad.fields : null;
-  const pageLabelsRequest = doc ? `${doc.id}:${doc.revision}:${labelsEpoch}` : '';
+  const pageLabelsRequest = doc ? `${doc.id}:${doc.revision}` : '';
   useEffect(() => {
     if (!doc || typeof documentPageLabels !== 'function') { setPageLabelsLoad({ request: '', labels: null }); return; }
     let disposed = false;
@@ -371,7 +370,7 @@ export default function App() {
       setPageLabelsLoad({ request: pageLabelsRequest, labels: snapshot });
     }).catch(() => {});
     return () => { disposed = true; };
-  }, [doc?.id, doc?.revision, doc?.pages.length, pageLabelsRequest, labelsEpoch]);
+  }, [doc?.id, doc?.revision, doc?.pages.length, pageLabelsRequest]);
   const pageLabels = pageLabelsLoad.request === pageLabelsRequest ? pageLabelsLoad.labels : null;
   // A viewing-only reason is about one PDF: it shows while that PDF is the chosen one.
   const viewOnlyReasons = useRef(new Map<number, string>());
@@ -523,7 +522,7 @@ export default function App() {
   const recreateRecovery = async (list: { id: number; revision: number; name: string }[]) => {
     for (const { id, revision, name } of list) {
       let kept = false;
-      try { await checkpointRecovery(id, revision, readingPages.current.get(id) ?? 0); kept = true; } catch (reason) { if (neverInRecovery(reason)) continue; }
+      try { await checkpointRecovery(id, revision, readingPages.current.get(id) ?? 0); kept = true; } catch { }
       if (!mounted.current) continue;
       setUnprotectedDocs(current => kept ? withoutUnprotected(current, [id]) : current[id]?.until === 'closed' ? current : { ...current, [id]: { notice: withoutCrashRecovery([name]), revision, until: 'journaled', edits: true } });
     }
@@ -616,11 +615,15 @@ export default function App() {
     else if (!overlayEdits.current.size) void getCurrentWindow().destroy();
   };
   const trackOverlayEdit = (id: number) => (sending: boolean) => {
+    setBusy(sending);
     const count = (overlayEdits.current.get(id) ?? 0) + (sending ? 1 : -1);
     if (count > 0) overlayEdits.current.set(id, count); else overlayEdits.current.delete(id);
   };
+  // A bookmark or label reply can arrive after its panel closed, and a save reply after a later edit: an older one is ignored.
   const updateDocument = (info: DocumentInfo) => {
-    const pageCount = latest.current.documents.find(document => document.id === info.id)?.pages.length;
+    const shown = latest.current.documents.find(document => document.id === info.id);
+    if (shown && olderReply(info, shown)) return;
+    const pageCount = shown?.pages.length;
     setUnprotectedDocs(current => afterUpdate(current, info));
     setDocuments(list => list.map(document => document.id === info.id && !olderReply(info, document) ? info : document));
     // With the same number of pages the Viewer keeps its own place. Otherwise it goes to the page with the same number.
@@ -628,8 +631,9 @@ export default function App() {
     const next = clampPage(readingPages.current.get(info.id) ?? 0, info.pages.length); readingPages.current.set(info.id, next);
     if (latest.current.active === info.id) { setPage(next); setTarget(value => ({ page: next, token: value.token + 1 })); }
   };
-  // Bookmark and label replies can arrive after their panel closed, so one for an older revision is ignored.
-  const applyOverlayEdit = (info: DocumentInfo) => setDocuments(list => list.map(document => document.id === info.id && document.revision === info.revision && !olderReply(info, document) ? info : document));
+  const overlayFailure = (id: number) => (revision: number, reason: unknown) => handleCommittedRecoveryFailure(id, revision, reason);
+  // An edit raises the revision, which would end these.
+  const overlaysBlocked = busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen;
   const edit = async (action: PageEdit): Promise<boolean> => {
     if (!doc || busy || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return false;
     setBusy(true); setError(''); setNotice('');
@@ -1035,7 +1039,7 @@ export default function App() {
       <div className={s.appMark}><Files size={21} /></div>
       <button ref={menuButton} className={s.menuButton} onClick={() => setMenu(v => !v)} aria-expanded={menu} aria-controls="app-menu"><Menu size={17} /> Menu</button>
       <button className={`${s.homeTab} ${view === 'home' ? s.selectedTab : ''}`} aria-label="Home" aria-current={view === 'home' ? 'page' : undefined} disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setView('home'); }}><Home size={19} /></button>
-      <div className={s.documentTabs}>{documents.map(document => <div key={document.id} className={`${s.documentTab} ${view === 'document' && active === document.id ? s.selectedTab : ''}`}><button aria-current={view === 'document' && active === document.id ? 'page' : undefined} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={() => activate(document.id)}><File size={15} /><span>{document.name}{document.dirty || texts.unsavedIn === document.id ? ' *' : ''}</span>{(lacksRecovery(document) || partlyLacksRecovery(document)) && <NoCrashRecoveryMark className={s.tabMark} partly={partlyLacksRecovery(document)} />}</button><IconButton icon={X} label={`Close ${document.name}`} disabled={busy || !!redactionDraft || newCopyModalOpen} penClose onClick={() => void close(document.id)} /></div>)}</div>
+      <div className={s.documentTabs}>{documents.map(document => <div key={document.id} className={`${s.documentTab} ${view === 'document' && active === document.id ? s.selectedTab : ''}`}><button aria-current={view === 'document' && active === document.id ? 'page' : undefined} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={() => activate(document.id)}><File size={15} /><span>{document.name}{document.dirty || texts.unsavedIn === document.id ? ' *' : ''}</span>{recoveryMark(document) && <NoCrashRecoveryMark className={s.tabMark} label={recoveryMark(document)!} />}</button><IconButton icon={X} label={`Close ${document.name}`} disabled={busy || !!redactionDraft || newCopyModalOpen} penClose onClick={() => void close(document.id)} /></div>)}</div>
       <button className={s.createButton} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchCreate} title="Create a PDF from an image"><Plus size={17} /> Create</button>
       <span className={s.windowTitle}>PDF Workstation</span>
     </header>
@@ -1090,7 +1094,7 @@ export default function App() {
     </div>
     {(error || notice || lostDrawing) && <div className={`${s.banner} ${error || lostDrawing ? s.error : ''}`} data-pen-passthrough="" role={error || lostDrawing ? 'alert' : 'status'}><span>{[error || notice, lostDrawing].filter(Boolean).join(' ')}</span>{error && showsQuarantineFolder(error) && <button onClick={revealQuarantine}>Show quarantine folder</button>}<IconButton icon={X} label="Dismiss message" onClick={() => { setError(''); setNotice(''); setLostDrawing(''); }} /></div>}
     {startWait && <div className={s.banner} role="status">Getting crash recovery ready. This usually takes less than 15 seconds.</div>}
-    <NoCrashRecoveryStatus className={s.banner} hiddenClassName={s.visuallyHidden} notice={onScreen === undefined ? undefined : unprotectedDocs[onScreen]?.notice} others={documents.filter(document => document.id !== onScreen && lacksRecovery(document)).map(document => document.name)} partly={documents.filter(document => document.id !== onScreen && partlyLacksRecovery(document)).map(document => document.name)} />
+    <NoCrashRecoveryStatus className={s.banner} hiddenClassName={s.visuallyHidden} notice={onScreen === undefined ? undefined : unprotectedDocs[onScreen]?.notice} others={[NO_CRASH_RECOVERY, PARTLY_NO_CRASH_RECOVERY].map(label => ({ label, names: documents.filter(document => document.id !== onScreen && recoveryMark(document) === label).map(document => document.name) }))} />
     {doc && recoveryBlockedDocs[doc.id] && <RecoveryBlockedBanner className={s.banner} notice={recoveryBlockedDocs[doc.id].notice} busy={busy} setAside={() => void setAside(doc.id)} showFolder={revealQuarantine} />}
     <main className={s.main}>
       {view === 'home' ? <>
@@ -1110,9 +1114,9 @@ export default function App() {
         {!organizing && redactionDraft && doc && <RedactPanel document={doc} draft={redactionDraft} page={clampPage(page, doc.pages.length)} busy={busy} change={setRedactionDraft} go={go} apply={() => void applyRedaction()} close={() => leaveRedaction('close')} />}
         {!organizing && compareOpen && <ComparePanel documents={documents} activeId={active} blocked={busy || !!redactionDraft || modalOpen} show={showPage} close={() => setCompareOpen(false)} />}
         {!organizing && commentsOpen && doc && <CommentsPanel key={`${doc.id}-${doc.revision}`} document={doc} page={page} annotations={annotations} error={annotationsLoad.request === annotationsRequest ? annotationsLoad.error : ''} selectedId={commentEditor?.kind === 'edit' ? commentEditor.annotation.id : null} onAddComment={addCommentOnCurrentPage} onAddHighlight={addHighlightOnCurrentPage} onSelect={selectAnnotation} onSelectDrawing={drawing => { go(drawing.page); pen.select(drawing); }} onSelectShape={(key, shapePage) => { go(shapePage); shapes.selectKey(key); }} onSelectTextBox={(key, boxPage) => { go(boxPage); texts.selectKey(key); }} close={() => setCommentsOpen(false)} />}
-        {!organizing && bookmarksOpen && <BookmarksPanel key={`${doc.id}-${doc.revision}`} document={doc} page={clampPage(page, doc.pages.length)} go={go} close={() => setBookmarksOpen(false)} onDocument={applyOverlayEdit} onSending={trackOverlayEdit(doc.id)} />}
+        {!organizing && bookmarksOpen && <BookmarksPanel key={doc.id} document={doc} blocked={overlaysBlocked} onFailure={overlayFailure(doc.id)} page={clampPage(page, doc.pages.length)} go={go} close={() => setBookmarksOpen(false)} onDocument={updateDocument} onSending={trackOverlayEdit(doc.id)} />}
         {!organizing && searchOpen && !bookmarksOpen && <SearchPanel key={`${doc.id}-${doc.revision}`} document={doc} go={go} close={closeSearch} onHighlights={receiveSearch} />}
-        {!organizing && nav && !searchOpen && !bookmarksOpen && labelsOpen && <PageLabelsPanel key={`${doc.id}-${doc.revision}`} document={doc} page={clampPage(page, doc.pages.length)} close={() => setLabelsOpen(false)} onDocument={applyOverlayEdit} onSending={trackOverlayEdit(doc.id)} onChanged={() => setLabelsEpoch(value => value + 1)} onPending={pending => setLabelsPending(current => current[doc.id] === pending ? current : { ...current, [doc.id]: pending })} />}
+        {!organizing && nav && !searchOpen && !bookmarksOpen && labelsOpen && <PageLabelsPanel key={doc.id} document={doc} blocked={overlaysBlocked} onFailure={overlayFailure(doc.id)} page={clampPage(page, doc.pages.length)} close={() => setLabelsOpen(false)} onDocument={updateDocument} onSending={trackOverlayEdit(doc.id)} onPending={pending => setLabelsPending(current => current[doc.id] === pending ? current : { ...current, [doc.id]: pending })} />}
         {!organizing && nav && !searchOpen && !bookmarksOpen && !labelsOpen && attachmentsOpen && <AttachmentsPanel key={`${doc.id}-${ownerUnlocks}`} document={doc} blocked={busy} close={() => setAttachmentsOpen(false)} onBusy={setBusy} onClosedResult={(message, failed) => (failed ? setError : setNotice)(message)} />}
         {!organizing && nav && !searchOpen && !bookmarksOpen && !labelsOpen && !attachmentsOpen && <aside className={s.pagesPanel} aria-label="Pages"><div className={s.panelHeading}><h2>Pages</h2><IconButton icon={X} label="Close pages" onClick={() => setNav(false)} /></div><button onClick={() => setBookmarksOpen(true)}>Bookmarks</button><button onClick={() => setLabelsOpen(true)}>Page labels</button><button onClick={() => setAttachmentsOpen(true)}>Attachments</button><PageList key={`${doc.id}:${doc.revision}:${doc.pages.length}`} document={doc} page={page} pageLabels={pageLabels} go={go} /></aside>}
         <aside className={s.rightRail} aria-label="Panels and page controls"><div><IconButton icon={MessageSquare} label="Comments" active={commentsOpen} disabled={busy || !!redactionDraft} onClick={() => { closeSearch(); setBookmarksOpen(false); setOrganizing(false); setCommentsOpen(value => !value); }} /><IconButton icon={Bookmark} label="Bookmarks" active={bookmarksOpen} onClick={() => { closeSearch(); setCommentsOpen(false); setOrganizing(false); setBookmarksOpen(v => !v); }} /><IconButton icon={Files} label="Pages" active={nav && !bookmarksOpen && !searchOpen} onClick={() => { closeSearch(); setCommentsOpen(false); setBookmarksOpen(false); setNav(v => !v); }} /></div><div className={s.pageControls}><IconButton icon={ChevronLeft} label="Previous page" disabled={page === 0} onClick={() => go(page - 1)} /><input aria-label="Page number" key={`${doc.id}-${page}`} type="number" min={1} max={doc.pages.length} defaultValue={page + 1} onKeyDown={e => { if (e.key === 'Enter') go(Number(e.currentTarget.value) - 1); }} onBlur={e => go(Number(e.currentTarget.value) - 1)} /><span className={s.pageCount}>/ {doc.pages.length}</span><IconButton icon={ChevronRight} label="Next page" disabled={page === doc.pages.length - 1} onClick={() => go(page + 1)} /><span className={s.horizontalDivider} /><IconButton icon={RotateCw} label="Rotate view" disabled /><IconButton icon={Maximize} label="Fit width" active={fit === 'width'} onClick={() => setFit('width')} /><IconButton icon={Minimize2} label="Fit page" active={fit === 'page'} onClick={selectPageFit} /><IconButton icon={ZoomIn} label="Zoom in" onClick={() => changeZoom(zoom + 25)} /><IconButton icon={ZoomOut} label="Zoom out" onClick={() => changeZoom(zoom - 25)} /></div></aside>

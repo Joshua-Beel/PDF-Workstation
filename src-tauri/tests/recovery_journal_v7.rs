@@ -94,13 +94,13 @@ fn version_7_is_stamped_exactly_when_a_list_is_there() {
     assert!(decode(&frame(&json(&record()), 7)).unwrap_err().contains("does not match"));
 }
 
-/// B2: a reader that restores less than this refuses the version by its number, this build's own reader included.
+/// B2: a reader that restores less than this refuses the version by its number. This build restores all of it.
 #[test]
 fn readers_of_earlier_versions_refuse_it_as_newer() {
     let bytes = encode_recovery(&both()).unwrap();
     for newest in [2, 3, 4, 5, 6] { assert_eq!(decode_format(&bytes, identity(), newest).unwrap_err(), "Recovery record version is unsupported.", "reads up to {newest}"); }
-    assert_eq!(decode_recovery(&bytes, identity(), None, 0).unwrap_err(), "Recovery record version is unsupported.");
-    assert_eq!((header_version(&bytes), NEWEST_VERSION), (Some(7), 6));
+    assert!(decode_recovery(&bytes, identity(), None, 0).unwrap() == both());
+    assert_eq!((header_version(&bytes), NEWEST_VERSION), (Some(7), 7));
 }
 
 /// B3, B4: what a record says of the PDF's own bookmarks and ranges is a number or a page, never a text.

@@ -60,7 +60,7 @@ pub struct EditView {
     pub changed: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct OutlineEdits {
     baseline: Option<Result<Vec<Entry>, String>>,
     current: Vec<Entry>,
@@ -354,6 +354,17 @@ impl OutlineEdits {
     pub fn changed(&self) -> bool { matches!(&self.baseline, Some(Ok(baseline)) if *baseline != self.current) }
     /// The entries to write into a copy, when they differ from the source outline.
     pub fn pending(&self) -> Option<&[Entry]> { self.changed().then_some(self.current.as_slice()) }
+    /// The PDF's own bookmarks, once they have been read and can be edited.
+    pub(crate) fn own(&self) -> Option<&[Entry]> { self.baseline.as_ref()?.as_deref().ok() }
+    /// Takes `entries` from a recovery record as one edit of the PDF's own list, so one Undo returns to that list.
+    pub(crate) fn put_back(&mut self, entries: Vec<Entry>, next_uid: u32) -> Result<(), String> {
+        let Some(own) = self.own() else { return Err("Bookmarks have not been loaded.".into()) };
+        valid_structure(&entries)?;
+        if own == entries { return Err("The bookmarks are not edited.".into()); }
+        (self.undo, self.redo) = ([own.to_vec()].into(), Vec::new());
+        (self.current, self.next_uid) = (entries, next_uid); self.version += 1;
+        Ok(())
+    }
     fn find(&self, uid: u32) -> Result<usize, String> { self.current.iter().position(|entry| entry.uid == uid).ok_or_else(|| "That bookmark no longer exists.".to_owned()) }
 
     pub fn view(&self, plan: &[PageSpec]) -> EditView {
