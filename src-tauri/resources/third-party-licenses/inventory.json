@@ -3,7 +3,7 @@
   "target": "x86_64-pc-windows-msvc",
   "coverage": "Conservative resolved Cargo Windows graph, including build/auxiliary packages, plus non-development npm lock entries. Runtime-candidate is not proof of linked code. PDFium notices are packaged separately. Five exact MPL-2.0 crate source archives are packaged with verified locations and hashes. PDF Workstation itself is MIT-licensed; this collection records third-party notices and is not a legal licensing review. The ocr-engine records cover the Tesseract engine, Leptonica and the English model packaged under resources/ocr/ by an installer built with an OCR setup root; their license texts are checked against scripts/ocr/pins.json. The vendored-data record covers data taken from outside any package and compiled into the application; its notice text is checked against a hash pinned in scripts/dependency-notices.mjs.",
   "inputHashes": {
-    "src-tauri/Cargo.lock": "c5f4ede970bc7055a0643412aac069aea85df37df3acf24f3f993bf210006c02",
+    "src-tauri/Cargo.lock": "92e8acba0c55fdcc08b2cfe2b82889ea1620795b4ed02b7aafcf5308b588b058",
     "src-tauri/Cargo.toml": "19cd7cbbb2357c8ed24acb52b26588abee0721532931d343d4fdc60c29719aa9",
     "package-lock.json": "a0da5cf71a8785ee6abdbd1efbd3c4cc5fc58f936adbd2e3f12925e7bfb3c8cd",
     "package.json": "587d232633ae2b0ec2fde6e4ef15ffbf6504c8a1e96d56fb9dc90aa4e542dffb",
@@ -645,7 +645,7 @@
     {
       "ecosystem": "cargo",
       "name": "cookie",
-      "version": "0.18.2",
+      "version": "0.18.4",
       "license": "MIT OR Apache-2.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "scope": "runtime-candidate",
@@ -1543,7 +1543,7 @@
     {
       "ecosystem": "cargo",
       "name": "form_urlencoded",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "license": "MIT OR Apache-2.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "scope": "runtime-candidate",
@@ -3577,7 +3577,7 @@
     {
       "ecosystem": "cargo",
       "name": "rustls-webpki",
-      "version": "0.103.15",
+      "version": "0.103.17",
       "license": "ISC",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "scope": "runtime-candidate",
@@ -3822,7 +3822,7 @@
     {
       "ecosystem": "cargo",
       "name": "serde_json",
-      "version": "1.0.151",
+      "version": "1.0.157",
       "license": "MIT OR Apache-2.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "scope": "runtime-candidate",
@@ -5340,7 +5340,7 @@
     {
       "ecosystem": "cargo",
       "name": "url",
-      "version": "2.5.8",
+      "version": "2.5.9",
       "license": "MIT OR Apache-2.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "scope": "runtime-candidate",

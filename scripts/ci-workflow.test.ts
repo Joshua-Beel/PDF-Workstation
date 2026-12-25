@@ -159,7 +159,7 @@ describe('pinned Rust toolchain', () => {
   it('installs one explicit toolchain version in every workflow that installs Rust', () => {
     const files = readdirSync('.github/workflows').filter((name) => /\.ya?ml$/.test(name));
     const installers = files.filter((name) => readFileSync(join('.github/workflows', name), 'utf8').includes('dtolnay/rust-toolchain@'));
-    expect(installers.sort()).toEqual(['ci.yml', 'ocr-signed-artifact.yml', 'release.yml', 'windows-validation.yml']);
+    expect(installers.sort()).toEqual(['ci.yml', 'dependency-audit.yml', 'ocr-signed-artifact.yml', 'release.yml', 'windows-validation.yml']);
     for (const name of installers) {
       const text = readFileSync(join('.github/workflows', name), 'utf8').replace(/\r\n?/g, '\n');
       expect(text.match(/dtolnay\/rust-toolchain@/g), name).toHaveLength(1);

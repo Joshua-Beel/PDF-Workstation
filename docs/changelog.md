@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Rust packages with published security notices, and a check for them (SM5; branch `sm5/dependency-updates`; lockfile, notices and workflows; source build and tests).
+  - **Updated:** `cookie` 0.18.2 to 0.18.4, `rustls-webpki` 0.103.15 to 0.103.17, `serde_json` 1.0.151 to 1.0.157, `url` 2.5.8 to 2.5.9 (with `form_urlencoded` 1.2.2 to 1.2.3) and `webpki-root-certs` 1.0.9 to 1.0.12. `cargo audit` listed seven notices in these five packages and now lists none; its warnings about unmaintained, unsound or yanked packages remain.
+  - **Check:** `.github/workflows/dependency-audit.yml` runs `cargo audit` with a pinned version on pushes and pull requests, every week, and on request. It is separate from `ci.yml`, so a new notice does not hold up other work, and it fails visibly.
+  - **Releases:** `release.yml` runs the same check first and builds nothing when it fails. `.cargo/audit.toml` holds any exception, each with its reason and a review date; it is empty now. `docs/releases.md` says to run the check before the tag.
+  - **Not run:** the workflows themselves have not run on GitHub yet.
+  - **Results:** a debug build, 218 native tests around recovery, updating, unlocking, forms and the PDF worker (0 failed, 23 ignored), the notices check (369 packages, none left to review) and the workflow tests passed.
+
 - Shape bugs from the first trial in the running app (SM3; branch `sm3/shape-trial-fixes`). Tests for the first two faults failed before the change.
   - **Picking a saved line:** after a reopen, only the edges of an arrow's box selected it, and a click on the arrow opened a new comment. The annotation list now carries a line's two ends, and the page hit-tests along them.
   - **Wider saved arrow:** a restyle refused with "would not fit its rectangle". One of the app's own shapes, exactly as saved, is now written again with a `/Rect` fitted to the new line or head (within SM7 M4; a growth for SM7 to review). Another app's shape keeps its `/Rect`, and the refusal now says that.
