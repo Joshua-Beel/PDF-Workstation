@@ -37,6 +37,9 @@ $probes = @(
   'service::fill_service_tests::nothing_readable_of_a_signature_is_left_after_save_undo_discard_close_or_a_failure',
   'service::fill_service_tests::marks_and_text_boxes_are_recovered_together_after_every_edit',
   'service::fill_service_tests::marks_that_cannot_be_decrypted_open_the_pdf_view_only_with_a_notice',
+  'service::fill_service_tests::marks_are_placed_changed_and_checked_through_the_commands',
+  'service::fill_service_tests::protected_and_signed_files_refuse_marks_through_the_command',
+  'service::fill_service_tests::every_other_command_shows_the_marks_or_refuses',
   'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations'
 )
 

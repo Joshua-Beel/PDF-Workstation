@@ -24,8 +24,11 @@ pub(super) fn kinds() -> Vec<(u16, FillKind)> {
     kinds
 }
 pub(super) fn place(service: &PdfService, info: &DocumentInfo, page: u16, kind: FillKind) -> Result<DocumentInfo, String> {
-    let mutation = CommentMutation::PlaceMark { page, x: 0.2, y: 0.2 + f64::from(info.revision as u32 % 9) * 0.07, width: 0.4, height: 0.05, colour: [0.0, 0.0, 0.6], kind };
-    direct(service, |reply| Request::DurableComment(info.id, info.revision, mutation, u32::from(page), reply))
+    direct(service, |reply| Request::DurableComment(info.id, info.revision, CommentMutation::PlaceMark(page, mark_at(0.2 + f64::from(info.revision as u32 % 9) * 0.07, kind)), u32::from(page), reply))
+}
+fn mark_at(y: f64, kind: FillKind) -> crate::fill_input::NewMark {
+    let text = matches!(kind, FillKind::Text(_) | FillKind::Signature(Signature::Text(_)));
+    crate::fill_input::NewMark { x: 0.2, y, size: (!text).then_some((0.4, 0.05)), colour: [0.0, 0.0, 0.6], kind }
 }
 pub(super) fn direct<T>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) -> Result<T, String> {
     let (reply, receiver) = oneshot::channel();
@@ -71,6 +74,12 @@ fn fixture_of(source: Vec<u8>) -> Fixture {
     Fixture { recovery, path, identity: recovery_source_identity(&source).unwrap(), service, folder }
 }
 impl Fixture {
+    /// Another PDF in the same service, with no recovery record: PDFium can be bound only once in a process. The tab
+    /// that was open must be closed.
+    fn turn_to(&mut self, source: &[u8]) {
+        for entry in std::fs::read_dir(&self.recovery).unwrap() { let path = entry.unwrap().path(); if path.extension().is_some_and(|extension| extension == "smacrec") { std::fs::remove_file(path).unwrap(); } }
+        std::fs::write(&self.path, source).unwrap(); self.identity = recovery_source_identity(source).unwrap();
+    }
     /// The tab, whether edits were offered, and why the PDF opened view-only.
     fn open(&self) -> (DocumentInfo, bool, Option<&'static str>) {
         match direct(&self.service, |reply| Request::BeginOpen(self.path.clone(), reply)).unwrap().accept() {
@@ -151,7 +160,7 @@ fn marks_and_text_boxes_are_recovered_together_after_every_edit() {
     let fixture = fixture_of(source.clone()); let service = &fixture.service;
     let own = |text: &str| CommentMutation::CreateTextBox(0, serde_json::from_value(serde_json::json!({ "rect": { "x": 0.1, "y": 0.6, "width": 0.3, "height": 0.1 }, "text": text })).unwrap());
     let shape = || CommentMutation::CreateShape(0, serde_json::from_value(serde_json::json!({ "kind": "square", "rect": { "x": 0.6, "y": 0.6, "width": 0.3, "height": 0.2 }, "stroke": [1, 0, 0], "width": 1, "opacity": 1 })).unwrap());
-    let mark = |kind: usize, y: f64| CommentMutation::PlaceMark { page: 0, x: 0.2, y, width: 0.4, height: 0.05, colour: [0.0, 0.0, 0.6], kind: kinds().remove(kind).1 };
+    let mark = |kind: usize, y: f64| CommentMutation::PlaceMark(0, mark_at(y, kinds().remove(kind).1));
     let edit = |info: &DocumentInfo, mutation| direct(service, |reply| Request::DurableComment(info.id, info.revision, mutation, 0, reply));
     let render = |info: &DocumentInfo| direct(service, |reply| Request::Render(info.id, 0, 480, reply)).unwrap();
     let steps = vec![
@@ -211,4 +220,152 @@ fn marks_that_cannot_be_decrypted_open_the_pdf_view_only_with_a_notice() {
     assert_eq!(kept.len(), 1); assert_eq!(std::fs::read(&kept[0]).unwrap(), bytes);
     place(service, &info, 0, kinds().remove(0).1).unwrap();
     assert!(fixture.record().active);
+}
+
+/// How long a whole edit takes, with its recovery record, in a PDF that already has signatures. The last rows are an
+/// edit that touches no mark. Run alone in a release build.
+#[test]
+#[ignore = "a measurement to run by hand in a release build"]
+fn time_of_a_whole_edit_with_signatures() {
+    let noise = |seed: u32, width: u32, height: u32| {
+        let mut seed = seed;
+        let rgba: Vec<u8> = (0..width * height).flat_map(|_| { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; [seed as u8, (seed >> 8) as u8, (seed >> 16) as u8, 255] }).collect();
+        FillKind::Signature(Signature::Image(Arc::new(FillImage::from_rgba(width, height, &rgba).unwrap())))
+    };
+    let drawing = || FillKind::Signature(Signature::Strokes(Arc::new(Strokes::new((0..4).map(|stroke| (0..150).map(|point| (point as f32 / 150.0, (point * (stroke + 3) % 97) as f32 / 97.0)).collect()).collect(), 2.0).unwrap())));
+    let cases: Vec<(&str, Vec<FillKind>)> = vec![("no signature", vec![]), ("one drawn signature", vec![drawing()]), ("one picture of 0.4 MB", vec![noise(5, 480, 270)]), ("four pictures of 0.9 MB", (1..5).map(|seed| noise(seed, 640, 480)).collect())];
+    let mut fixture = fixture(); let source = std::fs::read(&fixture.path).unwrap();
+    for (label, kinds) in cases {
+        fixture.turn_to(&source); let service = &fixture.service; let (mut info, _, _) = fixture.open();
+        for kind in kinds { info = place(service, &info, 0, kind).unwrap(); }
+        let mut best = [std::time::Duration::MAX; 2];
+        for _ in 0..4 {
+            let started = std::time::Instant::now(); info = place(service, &info, 1, FillKind::Mark { mark: Mark::Tick, width: 1.5 }).unwrap(); best[0] = best[0].min(started.elapsed());
+            let started = std::time::Instant::now(); info = direct(service, |reply| Request::DurableEdit(info.id, PageEdit::Rotate { pages: vec![2], clockwise: true }, 0, reply)).unwrap(); best[1] = best[1].min(started.elapsed());
+        }
+        println!("{label}: record {:.2} MB, tick {:.0?}, rotation {:.0?}", fixture.record_bytes().len() as f64 / 1e6, best[0], best[1]);
+        direct(service, |reply| Request::Close(info.id, reply)).unwrap();
+    }
+}
+
+fn list(service: &PdfService, info: &DocumentInfo, check: bool) -> crate::fill_input::MarkList { direct(service, |reply| Request::Marks(info.id, info.revision, check, reply)).unwrap() }
+/// A mark as the window sends it, through the same steps as the command.
+fn command(service: &PdfService, info: &DocumentInfo, page: u16, mark: serde_json::Value) -> Result<DocumentInfo, String> {
+    let mark = serde_json::from_value::<crate::fill_input::MarkInput>(mark).unwrap().resolve(&crate::signature_picture::SignaturePictures::default())?;
+    tauri::async_runtime::block_on(service.place_mark(info.id, info.revision, page, mark, u32::from(page)))
+}
+fn update(service: &PdfService, info: &DocumentInfo, id: &str, change: serde_json::Value) -> Result<DocumentInfo, String> { tauri::async_runtime::block_on(service.update_mark(info.id, info.revision, id.into(), serde_json::from_value(change).unwrap(), 0)) }
+fn text(x: f64, y: f64, text: &str) -> serde_json::Value { serde_json::json!({ "x": x, "y": y, "colour": [0, 0, 0.6], "kind": { "text": { "text": text, "size": 12 } } }) }
+
+/// The commands: place, list, change, delete, undo; a stale revision and a refusal change nothing; a form, whose
+/// comments are refused, takes marks; the warnings before a save.
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn marks_are_placed_changed_and_checked_through_the_commands() {
+    let block = tauri::async_runtime::block_on::<std::pin::Pin<Box<dyn std::future::Future<Output = Result<DocumentInfo, String>>>>>;
+    let form = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/reportlab-mixed-fields.pdf")).unwrap();
+    let mut fixture = fixture();
+    for (name, source, comments) in [("sample", std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/welcome.pdf")).unwrap(), true), ("form", form, false)] {
+        fixture.turn_to(&source); let service = &fixture.service; let (info, _, _) = fixture.open();
+        assert_eq!(direct(service, |reply| Request::Annotations(info.id, 0, reply)).unwrap().status == "supported", comments, "{name}");
+        let empty = list(service, &info, true); assert_eq!((empty.reason, empty.unprotected, empty.marks.len()), (None, false, 0));
+        let placed = command(service, &info, 0, text(0.2, 0.3, "Typed")).unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(placed.dirty && placed.can_undo && fixture.record().edit_state.marks.is_some());
+        let mark = list(service, &placed, false).marks.remove(0); let rect = mark.rect.unwrap();
+        assert_eq!((mark.kind, mark.text.as_deref(), mark.page), ("text", Some("Typed"), 0)); assert!((rect.x - 0.2).abs() < 1e-4 && (rect.y - 0.3).abs() < 1e-4);
+        // Refused: a stale revision, a mark that is gone, text off the page. The plan, the revision and the record stay.
+        let record = fixture.record_bytes();
+        for refused in [command(service, &info, 0, text(0.2, 0.3, "x")), update(service, &info, &mark.id, serde_json::json!({ "text": "x" })), update(service, &placed, "gone", serde_json::json!({ "text": "x" })), command(service, &placed, 0, text(0.99, 0.3, "Too long")), command(service, &placed, 99, text(0.2, 0.3, "x")), update(service, &placed, &mark.id, serde_json::json!({ "line": 2 }))] { assert!(refused.is_err()); }
+        direct(service, |reply| Request::CheckRevision(info.id, placed.revision, reply)).unwrap(); assert_eq!(fixture.record_bytes(), record);
+        // A turned page: the mark turns with it, and moves as the page is shown.
+        let turned = direct(service, |reply| Request::DurableEdit(info.id, PageEdit::Rotate { pages: vec![0], clockwise: true }, 0, reply)).unwrap();
+        assert_eq!(list(service, &turned, false).marks[0].turned, 1);
+        let moved = update(service, &turned, &mark.id, serde_json::json!({ "x": 0.5, "y": 0.1, "text": "Longer text" })).unwrap();
+        let now = list(service, &moved, false).marks.remove(0); assert_eq!((now.id.as_str(), now.text.as_deref()), (mark.id.as_str(), Some("Longer text"))); assert!((now.rect.unwrap().x - 0.5).abs() < 1e-4);
+        assert_eq!(direct(service, |reply| Request::MarkCheck(info.id, moved.revision, reply)).unwrap(), crate::fill_input::MarkCheck { marks: 1, notices: Vec::new() });
+        let cropped = direct(service, |reply| Request::DurableCrop(info.id, 0, moved.revision, CropRect { x: 0.0, y: 0.5, width: 1.0, height: 0.5 }, 0, reply)).unwrap();
+        let check = direct(service, |reply| Request::MarkCheck(info.id, cropped.revision, reply)).unwrap(); assert_eq!((check.marks, check.notices[0].kind, check.notices[0].page), (1, "hidden", 0), "{name}");
+        assert!(direct(service, |reply| Request::MarkCheck(info.id, moved.revision, reply)).is_err() && direct(service, |reply| Request::Marks(info.id, moved.revision, false, reply)).is_err(), "stale");
+        let copy = fixture.folder.path().join("copy.pdf"); direct(service, |reply| Request::SaveAt(info.id, cropped.revision, None, copy.clone(), reply)).unwrap();
+        assert!(std::fs::read(&copy).unwrap().windows(19).any(|part| part == b"PdfWorkstationMarks") && std::fs::read(&fixture.path).unwrap() == source);
+        // A saved copy leaves the marks in recovery (A-20); deleting the mark removes it there too.
+        assert!(fixture.record().edit_state.marks.is_some());
+        let deleted = block(Box::pin({ let service = service.clone(); let id = mark.id.clone(); let (doc, revision) = (info.id, cropped.revision); async move { service.delete_mark(doc, revision, id, 0).await } })).unwrap();
+        assert!(list(service, &deleted, false).marks.is_empty() && fixture.record().edit_state.marks.is_none());
+        direct(service, |reply| Request::Close(info.id, reply)).unwrap();
+        std::fs::remove_file(copy).unwrap();
+    }
+}
+
+/// A-1, A-2, A-13: a file that cannot take marks says why before anything is placed and again when it is tried; its
+/// plan, revision and recovery folder stay as they were. A PDF unlocked with its owner password can take them.
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn protected_and_signed_files_refuse_marks_through_the_command() {
+    let welcome = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/welcome.pdf")).unwrap();
+    let changed = |change: &dyn Fn(&mut lopdf::Document)| { let mut document = lopdf::Document::load_mem(&welcome).unwrap(); change(&mut document); let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap(); bytes };
+    use lopdf::{dictionary, Object};
+    let locked = changed(&|document| {
+        document.trailer.set("ID", vec![Object::string_literal("fill-test-id"), Object::string_literal("fill-test-id")]);
+        let version = lopdf::EncryptionVersion::V2 { document: &*document, owner_password: "owner", user_password: "", key_length: 128, permissions: lopdf::Permissions::PRINTABLE };
+        let state = lopdf::EncryptionState::try_from(version).unwrap(); document.encrypt(&state).unwrap();
+    });
+    let form = |form: lopdf::Dictionary| changed(&move |document| document.catalog_mut().unwrap().set("AcroForm", form.clone()));
+    let mut fixture = fixture();
+    for (name, source, reason) in [
+        ("encrypted", locked.clone(), "Encrypted"),
+        ("signed", form(dictionary! { "Fields" => vec![dictionary! { "FT" => "Sig", "V" => dictionary! { "Type" => "Sig" } }.into()] }), "Signed or certified"),
+        ("append only", form(dictionary! { "Fields" => Object::Array(Vec::new()), "SigFlags" => 3 }), "Signed or certified"),
+        ("certified", changed(&|document| document.catalog_mut().unwrap().set("Perms", dictionary! {})), "Signed or certified"),
+        ("XFA", form(dictionary! { "Fields" => Object::Array(Vec::new()), "XFA" => Object::string_literal("x") }), "XFA"),
+        ("PDF/A", changed(&|document| document.catalog_mut().unwrap().set("OutputIntents", vec![dictionary! { "S" => "GTS_PDFA1" }.into()])), "PDF/A"),
+    ] {
+        fixture.turn_to(&source); let service = &fixture.service; let (info, _, _) = fixture.open();
+        let before = direct(service, |reply| Request::Render(info.id, 0, 300, reply)).unwrap();
+        let listed = list(service, &info, true); assert!(listed.reason.as_ref().is_some_and(|text| text.contains(reason)), "{name}: {:?}", listed.reason);
+        assert_eq!(command(service, &info, 0, text(0.2, 0.3, "Refused")).err(), listed.reason, "{name}");
+        direct(service, |reply| Request::CheckRevision(info.id, 0, reply)).unwrap();
+        assert!(list(service, &info, false).marks.is_empty() && direct(service, |reply| Request::Render(info.id, 0, 300, reply)).unwrap() == before, "{name}");
+        assert!(!std::fs::read_dir(&fixture.recovery).unwrap().any(|entry| entry.unwrap().path().extension().is_some_and(|extension| extension == "smacrec")), "{name}");
+        assert_eq!(std::fs::read(&fixture.path).unwrap(), source);
+        direct(service, |reply| Request::Close(info.id, reply)).unwrap();
+    }
+    fixture.turn_to(&locked); let service = &fixture.service; let (info, _, _) = fixture.open();
+    tauri::async_runtime::block_on(service.owner_unlock(info.id, 0, "owner".into())).unwrap();
+    let listed = list(service, &info, true); assert_eq!((listed.reason, listed.unprotected), (None, true));
+    let placed = command(service, &info, 0, text(0.2, 0.3, "Unlocked")).unwrap(); assert!(placed.dirty);
+    assert!(!std::fs::read_dir(&fixture.recovery).unwrap().any(|entry| entry.unwrap().path().extension().is_some_and(|extension| extension == "smacrec")), "no recovery for an unlocked file");
+}
+
+/// A-4 through the real commands: what works from the rendered page shows the marks, what works from the file refuses,
+/// and the large OCR job refuses to start or resume before it makes a folder (F1).
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn every_other_command_shows_the_marks_or_refuses() {
+    use crate::{ocr::OcrPageRequest, ocr_process::{OcrCancellation, OcrOperation}};
+    let fixture = fixture(); let service = &fixture.service; let (info, _, _) = fixture.open();
+    let page_image = |info: &DocumentInfo, name: &str| { let path = fixture.folder.path().join(name); direct(service, |reply| Request::ExportPageImage(info.id, info.revision, 0, 72, PageImageFormat::Png, path.clone(), reply)).unwrap(); std::fs::read(path).unwrap() };
+    let printed = |info: &DocumentInfo| { let snapshot = direct(service, |reply| Request::BeginPrint(info.id, info.revision, reply)).unwrap(); let bitmap = service.print_render_blocking(snapshot.token, 0, 300, 400).unwrap().bgra; direct(service, |reply| Request::EndPrint(snapshot.token, reply)).unwrap(); bitmap };
+    let raster = |info: &DocumentInfo| { let cancellation = OcrCancellation::default(); let operation = OcrOperation::try_begin(&cancellation).unwrap(); let raster = direct(service, |reply| Request::OcrRaster(OcrPageRequest { document_id: info.id, revision: info.revision, page: 0 }, cancellation, operation.worker_hold(), reply)); drop(operation); raster.map(|raster| raster.p6) };
+    let large = |info: &DocumentInfo| { let cancellation = OcrCancellation::default(); let operation = OcrOperation::try_begin(&cancellation).unwrap(); let raster = direct(service, |reply| Request::OcrJobRaster(OcrPageRequest { document_id: info.id, revision: info.revision, page: 0 }, cancellation, operation.worker_hold(), reply)); drop(operation); raster.map(|_| ()) };
+    let redacted = |info: &DocumentInfo| { let mut plan = service.redaction_plan_blocking(info.id, info.revision, vec![serde_json::from_value(serde_json::json!({ "page": 0, "rectangles": [{ "x": 1, "y": 1, "width": 5, "height": 5 }] })).unwrap()], None).unwrap(); service.redaction_page_blocking(info.id, info.revision, 0, plan.pages.remove(0)).unwrap().pixels_sha256() };
+    let jobs_folder = fixture.folder.path().join("ocr-jobs");
+    let jobs = crate::large_ocr_commands::LargeOcrJobs::new(service.clone(), fixture.folder.path().join("no-resources"), jobs_folder.clone());
+    let start = |info: &DocumentInfo| tauri::async_runtime::block_on(crate::large_ocr_source(&jobs, info.id, info.revision)).map(|_| ());
+    let before = (page_image(&info, "before.png"), printed(&info), raster(&info).unwrap(), redacted(&info));
+    start(&info).unwrap(); large(&info).unwrap();
+
+    let marked = command(service, &info, 0, text(0.2, 0.3, "Shown everywhere")).unwrap();
+    assert!(page_image(&marked, "after.png") != before.0, "page image"); assert!(printed(&marked) != before.1, "print");
+    assert!(raster(&marked).unwrap() != before.2, "OCR of a page"); assert!(redacted(&marked) != before.3, "redaction");
+    assert_eq!(start(&marked).unwrap_err(), crate::editor::MARKS_JOB_REFUSAL); assert_eq!(large(&marked).unwrap_err(), crate::editor::MARKS_JOB_REFUSAL);
+    assert!(!jobs_folder.exists() || std::fs::read_dir(&jobs_folder).unwrap().next().is_none(), "no job folder");
+    let refused = |result: Result<(), String>, reason: &str| { let error = result.unwrap_err(); assert!(error.contains(reason), "{reason}: {error}"); };
+    refused(direct(service, |reply| Request::InspectTextReplacement(info.id, marked.revision, 0, reply)).map(|_| ()), "unedited");
+    refused(direct(service, |reply| Request::InspectImageReplacement(info.id, marked.revision, 0, reply)).map(|_| ()), "unedited");
+    let fields = direct(service, |reply| Request::FormFields(info.id, marked.revision, reply)).unwrap(); assert!(fields.status != "supported");
+
+    // Undone, everything is as it was.
+    let undone = direct(service, |reply| Request::DurableEdit(info.id, PageEdit::Undo, 0, reply)).unwrap();
+    start(&undone).unwrap(); large(&undone).unwrap(); assert!(printed(&undone) == before.1);
 }

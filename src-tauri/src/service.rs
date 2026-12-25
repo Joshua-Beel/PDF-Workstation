@@ -16,11 +16,9 @@ pub struct CropInsets { pub top: f64, pub right: f64, pub bottom: f64, pub left:
 #[derive(Clone, Copy, Deserialize)]
 pub struct CombineSource { pub id: u64, pub revision: u64 }
 enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String), MoveDrawing(String, f64, f64), RestyleDrawing(String, crate::drawing_input::DrawingStyleInput), CreateShape(u16, crate::shape_input::ShapeInput), UpdateShape(String, crate::shape_input::ShapeInput), DeleteShape(String), MoveOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, f64, f64), RestyleOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, crate::shape_input::ShapeStyleInput), CreateTextBox(u16, crate::freetext_input::TextBoxInput), UpdateTextBox(String, crate::freetext_input::TextBoxInput), DeleteTextBox(String), MoveOtherTextBox(u16, crate::annotation_shape_survey::AnnotationRef, f64, f64), EditOtherTextBox(u16, crate::annotation_shape_survey::AnnotationRef, crate::freetext_input::TextBoxEditInput),
-    /// A mark in an upright box given as shares of the page as shown, and the removal of one. No app command sends these yet.
-    #[allow(dead_code)]
-    PlaceMark { page: u16, x: f64, y: f64, width: f64, height: f64, colour: [f32; 3], kind: crate::fill_items::FillKind },
-    #[allow(dead_code)]
-    DeleteMark(String) }
+    /// Fill & Sign: text, ticks and signatures placed on a page. They need no annotation support from the file.
+    PlaceMark(u16, crate::fill_input::NewMark), ChangeMark(String, crate::fill_input::MarkChange), DeleteMark(String) }
+impl CommentMutation { fn is_mark(&self) -> bool { matches!(self, Self::PlaceMark(..) | Self::ChangeMark(..) | Self::DeleteMark(_)) } }
 
 #[derive(Clone, Serialize)]
 pub struct DocumentInfo { pub(crate) id: u64, name: String, path: String, pub(crate) pages: Vec<PageSize>, pub(crate) revision: u64, dirty: bool, can_undo: bool, can_redo: bool,
@@ -204,6 +202,9 @@ enum Request {
     DurableResetCrops(u64, Vec<u16>, u64, u32, Reply<DocumentInfo>),
     Comments(u64, u64, Reply<crate::comments::CommentList>),
     Annotations(u64, u64, Reply<crate::comments::AnnotationList>),
+    /// The marks placed on the document; with `true`, also why it cannot take any.
+    Marks(u64, u64, bool, Reply<crate::fill_input::MarkList>),
+    MarkCheck(u64, u64, Reply<crate::fill_input::MarkCheck>),
     OtherTextBox(u64, u64, u16, crate::annotation_shape_survey::AnnotationRef, Reply<crate::freetext_input::TextBoxValues>),
     Comment(u64, u64, CommentMutation, Reply<DocumentInfo>),
     DurableComment(u64, u64, CommentMutation, u32, Reply<DocumentInfo>),
@@ -666,6 +667,7 @@ impl PdfService {
                             let document = documents.get(&id).ok_or("Document is closed")?;
                             if session.revision != revision { return Err("Document changed. Start searchable OCR again.".into()); }
                             session.unlocked_job_guard()?;
+                            session.marks_job_guard()?;
                             if !document.is_unprotected() { return Err("Searchable OCR of encrypted or restricted PDFs is not supported in this build.".into()); }
                             session.page_image_export_guard()?;
                             session.overlay_guard()?;
@@ -695,6 +697,7 @@ impl PdfService {
                             let original = documents.get(&request.document_id).ok_or("Document is closed")?;
                             if session.revision != request.revision { return Err("Document changed. Start OCR again.".into()); }
                             session.unlocked_job_guard()?;
+                            session.marks_job_guard()?;
                             if !original.is_unprotected() { return Err("OCR of encrypted or restricted PDFs is not supported in this build.".into()); }
                             session.page_image_export_guard()?;
                             text_extraction_permission(session, &**original)?;
@@ -1366,6 +1369,27 @@ impl PdfService {
                         })();
                         let _ = reply.send(result);
                     }
+                    Request::Marks(id, revision, check, reply) => {
+                        if reply.is_closed() { continue; }
+                        let result = (|| {
+                            let session = &sessions.get(&id).ok_or("Document is closed")?.0;
+                            if session.revision != revision { return Err("Document changed. Refresh the marks.".into()); }
+                            let document = documents.get(&id).ok_or("Document is closed")?;
+                            let marks = session.plan.iter().enumerate().filter(|(_, spec)| !spec.fills.is_empty())
+                                .flat_map(|(page, spec)| crate::fill_input::listed(crate::pdf_engine::planned_frame(&**document, spec).ok().as_ref(), page, spec)).collect();
+                            Ok(crate::fill_input::MarkList { document_id: id, revision, reason: if check { session.fill_reason().map(str::to_owned) } else { None }, unprotected: session.owner_unlocked(), marks })
+                        })();
+                        let _ = reply.send(result);
+                    }
+                    Request::MarkCheck(id, revision, reply) => {
+                        if reply.is_closed() { continue; }
+                        let result = (|| {
+                            let session = &sessions.get(&id).ok_or("Document is closed")?.0;
+                            if session.revision != revision { return Err("Document changed. Refresh the marks.".into()); }
+                            Ok(crate::fill_input::MarkCheck { marks: session.plan.iter().map(|spec| spec.fills.len()).sum(), notices: session.fill_notices()?.into_iter().map(Into::into).collect() })
+                        })();
+                        let _ = reply.send(result);
+                    }
                     Request::OtherTextBox(id, revision, page, object, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
@@ -1387,7 +1411,7 @@ impl PdfService {
                             ensure_recovery_owner(recovery_root.as_deref(),&mut recovery_sessions,&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let snapshot = session.snapshot();
                             if session.revision != revision { return Err("Document changed. Refresh comments.".into()); }
-                            if let Some(reason) = session.comments_reason() { return Err(reason.to_owned()); }
+                            if let Some(reason) = session.comments_reason().filter(|_| !mutation.is_mark()) { return Err(reason.to_owned()); }
                             let document = documents.get(&id).ok_or("Document is closed")?;
                             let mut text_overflow = None;
                             let next = match mutation {
@@ -1491,10 +1515,15 @@ impl PdfService {
                                     text_overflow = overflow;
                                     next
                                 }
-                                CommentMutation::PlaceMark { page, x, y, width, height, colour, kind } => {
+                                CommentMutation::PlaceMark(page, mark) => {
                                     let spec = session.plan.get(usize::from(page)).ok_or("Page is out of range")?;
-                                    let (rect, turns) = crate::fill_items::place(&crate::pdf_engine::planned_frame(&**document, spec)?, x, y, width, height)?;
-                                    session.proposed_fill(usize::from(page), rect, turns, colour, kind)?
+                                    let (rect, turns) = mark.placed(&crate::pdf_engine::planned_frame(&**document, spec)?)?;
+                                    session.proposed_fill(usize::from(page), rect, turns, mark.colour, mark.kind)?
+                                }
+                                CommentMutation::ChangeMark(mark_id, change) => {
+                                    let (page, current) = session.fill(&mark_id)?;
+                                    let changed = change.applied(&crate::pdf_engine::planned_frame(&**document, &session.plan[page])?, current)?;
+                                    session.proposed_fill_update(&mark_id, |item| *item = changed)?
                                 }
                                 CommentMutation::DeleteMark(mark_id) => session.proposed_fill_delete(&mark_id)?,
                             };
@@ -2056,6 +2085,18 @@ impl PdfService {
     }
     pub async fn edit_other_text_box(&self, id: u64, revision: u64, page: u16, object: crate::annotation_shape_survey::AnnotationRef, edit: crate::freetext_input::TextBoxEditInput, current_page: u32) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::EditOtherTextBox(page, object, edit), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn place_mark(&self, id: u64, revision: u64, page: u16, mark: crate::fill_input::NewMark, current_page: u32) -> Result<DocumentInfo, String> { self.change_marks(id, revision, CommentMutation::PlaceMark(page, mark), current_page).await }
+    pub async fn update_mark(&self, id: u64, revision: u64, mark_id: String, change: crate::fill_input::MarkChange, current_page: u32) -> Result<DocumentInfo, String> { self.change_marks(id, revision, CommentMutation::ChangeMark(mark_id, change), current_page).await }
+    pub async fn delete_mark(&self, id: u64, revision: u64, mark_id: String, current_page: u32) -> Result<DocumentInfo, String> { self.change_marks(id, revision, CommentMutation::DeleteMark(mark_id), current_page).await }
+    async fn change_marks(&self, id: u64, revision: u64, mutation: CommentMutation, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, mutation, current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn marks(&self, id: u64, revision: u64, check: bool) -> Result<crate::fill_input::MarkList, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::Marks(id, revision, check, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn check_marks(&self, id: u64, revision: u64) -> Result<crate::fill_input::MarkCheck, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::MarkCheck(id, revision, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     pub async fn other_text_box(&self, id: u64, revision: u64, page: u16, object: crate::annotation_shape_survey::AnnotationRef) -> Result<crate::freetext_input::TextBoxValues, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::OtherTextBox(id, revision, page, object, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
@@ -2661,7 +2702,7 @@ mod tests {
     macro_rules! accepted_reply_values {
         ($($value:ty),* $(,)?) => { $(impl TestReplyValue for $value { type Accepted = Self; fn accept(self) -> Self { self } })* };
     }
-    accepted_reply_values!((), crate::freetext_input::TextBoxValues, Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, crate::redaction_job::RedactionPlan, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields);
+    accepted_reply_values!((), crate::fill_input::MarkList, crate::fill_input::MarkCheck, crate::freetext_input::TextBoxValues, Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, crate::redaction_job::RedactionPlan, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields);
     fn call<T: TestReplyValue>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) -> Result<T::Accepted, String> {
         let (tx, rx) = oneshot::channel(); service.sender.send(request(tx)).unwrap(); rx.blocking_recv().unwrap().map(TestReplyValue::accept)
     }

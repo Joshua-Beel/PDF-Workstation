@@ -450,6 +450,7 @@ impl PageFrame {
     }
 
     pub(crate) fn turns(&self) -> u8 { self.turns }
+    pub(crate) fn visible(&self) -> CropBox { self.visible }
 
     fn size(&self) -> (f64, f64) { (f64::from(self.visible.right) - f64::from(self.visible.left), f64::from(self.visible.top) - f64::from(self.visible.bottom)) }
 

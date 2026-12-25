@@ -101,7 +101,7 @@ impl CropBox {
         [self.left, self.bottom, self.right, self.top].iter().all(|value| value.is_finite())
             && self.right > self.left && self.top > self.bottom
     }
-    fn contains(self, other: Self) -> bool {
+    pub(crate) fn contains(self, other: Self) -> bool {
         other.left >= self.left && other.bottom >= self.bottom && other.right <= self.right && other.top <= self.top
     }
     pub fn validate_within(self, visible: Self) -> Result<(), String> {
@@ -204,9 +204,12 @@ pub struct EditSession {
     pub(crate) attachments: crate::attachments::SessionAttachments,
     /// What placing and previewing marks need not read again. Saving reads everything again.
     fill_pages: std::sync::Mutex<crate::fill_write::KnownPages>,
+    fill_reason: std::sync::OnceLock<Option<String>>,
     /// The document that the last placement wrote and serialized, until its preview takes it.
     placed: std::sync::Mutex<Option<Placed>>,
 }
+/// Draft wording, for Joshua to confirm.
+pub(crate) const MARKS_JOB_REFUSAL: &str = "Save a copy first, then OCR that copy: this OCR job keeps page images on this PC while it runs, and they would show the text, marks or signatures you added.";
 /// A serialized copy with exactly `plan`'s annotations and marks, made at `revision`.
 struct Placed { revision: u64, plan: Vec<PageSpec>, bytes: Vec<u8> }
 /// Locks a value that is changed in one step, so one left by a panic is still whole.
@@ -262,7 +265,7 @@ impl EditSession {
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
         let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() }).collect();
         let original_size = source.len();
-        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), placed: Default::default() }
+        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), fill_reason: Default::default(), placed: Default::default() }
     }
     /// Marks a session built from the decrypted copy a correct owner password produced. Its `source` no longer matches the file on disk.
     pub(crate) fn mark_owner_unlocked(&mut self, original_size: usize) { self.original_size = original_size; self.owner_unlocked = true; }
@@ -271,6 +274,11 @@ impl EditSession {
     /// the decrypted pages on disk without the user choosing a destination. An unlocked copy saved by the user is an ordinary file.
     pub(crate) fn unlocked_job_guard(&self) -> Result<(), String> {
         if self.owner_unlocked { Err("Save an unlocked copy first, then OCR that copy: OCR of a document unlocked with the owner password would write its pages to temporary storage.".into()) } else { Ok(()) }
+    }
+    /// The large OCR job keeps page images in a work folder in app data that outlives the app. They would show unsaved
+    /// marks and signatures, which are otherwise kept only encrypted (SM7 F1). A saved copy is an ordinary file.
+    pub(crate) fn marks_job_guard(&self) -> Result<(), String> {
+        if crate::fill_write::has_items(&self.plan) { Err(MARKS_JOB_REFUSAL.into()) } else { Ok(()) }
     }
     pub(crate) fn original_size(&self) -> usize { self.original_size }
     pub fn dirty(&self) -> bool { self.plan != self.saved }
@@ -615,8 +623,7 @@ impl EditSession {
     /// The plan with one new mark on `page`. `rect` is in source space, as `fill_items::place` gives it, and must be
     /// visible. The mark is written into a copy of the source first, so a file or page that cannot take it is refused
     /// here and not when saving. Unlike a comment this does not need `comments_reason` to be empty: forms and tagged
-    /// files can take marks. No command reaches this yet.
-    #[allow(dead_code)]
+    /// files can take marks.
     pub(crate) fn proposed_fill(&self, page: usize, rect: CropBox, turns: u8, colour: [f32; 3], kind: crate::fill_items::FillKind) -> Result<Vec<PageSpec>, String> {
         let mut next = self.plan.clone();
         let spec = next.get_mut(page).ok_or("Page is out of range")?;
@@ -624,7 +631,6 @@ impl EditSession {
         self.check_fills(&next, Some((page, rect)))?; Ok(next)
     }
     /// The plan with the mark `id` changed by `change`; its ID stays. An unchanged mark keeps the current plan.
-    #[allow(dead_code)]
     pub(crate) fn proposed_fill_update(&self, id: &str, change: impl FnOnce(&mut crate::fill_items::FillItem)) -> Result<Vec<PageSpec>, String> {
         let (page, position) = self.find_fill(id)?;
         let mut next = self.plan.clone();
@@ -634,11 +640,16 @@ impl EditSession {
         let rect = next[page].fills[position].rect;
         self.check_fills(&next, (rect != self.plan[page].fills[position].rect).then_some((page, rect)))?; Ok(next)
     }
-    #[allow(dead_code)]
     pub(crate) fn proposed_fill_delete(&self, id: &str) -> Result<Vec<PageSpec>, String> {
         let (page, position) = self.find_fill(id)?;
         let mut next = self.plan.clone();
         next[page].fills.remove(position); Ok(next)
+    }
+    /// The mark `id` and the plan page that holds it.
+    pub(crate) fn fill(&self, id: &str) -> Result<(usize, &crate::fill_items::FillItem), String> { self.find_fill(id).map(|(page, position)| (page, &self.plan[page].fills[position])) }
+    /// Why no page of this PDF can take marks. The source does not change, so it is looked for once.
+    pub(crate) fn fill_reason(&self) -> Option<&str> {
+        self.fill_reason.get_or_init(|| self.load_numbered().and_then(|(document, _)| { check_supported(&document, false, false)?; crate::fill_write::refuse_document(&document) }).err()).as_deref()
     }
     fn find_fill(&self, id: &str) -> Result<(usize, usize), String> {
         self.plan.iter().enumerate()
@@ -664,8 +675,8 @@ impl EditSession {
     pub(crate) fn fill_pages_for_test<T>(&self, work: impl FnOnce(&mut crate::fill_write::KnownPages) -> T) -> T { work(&mut locked(&self.fill_pages)) }
     /// Marks of the current plan the user should be told about before saving: hidden by a crop, or under a form field
     /// or annotation.
-    #[allow(dead_code)]
     pub(crate) fn fill_notices(&self) -> Result<Vec<crate::fill_write::FillNotice>, String> {
+        if !crate::fill_write::has_items(&self.plan) { return Ok(Vec::new()); }
         let mut document = self.load_source()?;
         self.write_overlays(&mut document, &self.plan, true)?;
         let pages: Vec<ObjectId> = document.get_pages().into_values().collect();

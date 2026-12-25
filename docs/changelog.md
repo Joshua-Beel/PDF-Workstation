@@ -2,6 +2,17 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Fill & Sign is wired in the back end: commands, checks and the signature picture reader (SM3; branch `sm3/fill-sign-wiring`; source build). The interface has no tool yet and the running app was not exercised.
+  - **Commands:** `document_marks`, `check_marks`, `place_mark`, `update_mark`, `delete_mark`, and `choose_signature_picture`, `signature_picture_preview`, `forget_signature_picture`. Every value from the window is checked in Rust, and unknown fields are refused. Text gets a box of the size it needs; a line that does not fit on the page is refused.
+  - **Refusals before anything is placed:** `document_marks` says why a PDF cannot take marks: signed or certified, encrypted, an XFA form, PDF/A, or a file that opens for viewing only. A refused mark leaves the edits and the revision as they were. After an owner unlock marks are allowed, and the answer says that the copy is unprotected.
+  - **Warnings before saving:** `check_marks` lists marks that a crop hides wholly or partly, and marks that a form field or annotation touches and may cover.
+  - **Large-document OCR** does not start or resume while the document has marks, because its page images stay in app data after the app closes and would show them.
+  - **Signature pictures:** one PNG or JPEG of at most 10 MB, a single still picture, scaled down to at most 1,200 pixels a side. Only its pixels are kept: no file name, path or metadata, and errors name none. One picture is held in memory at a time. The held picture is not written to disk; once placed, it is kept in the encrypted recovery record like other marks.
+  - **Recovery:** a picture from a recovery record is compressed again, so bytes from the record never reach a saved file.
+  - **Tests:** new unit tests cover input limits, boxes and changes on turned pages, and picture limits and metadata. Three new service probes place, change, check and undo marks through the commands; try signed, encrypted and unlocked files; and run saving, printing, page images, OCR, redaction and the page tools with marks. `scripts/run-ignored-probes.ps1` and its contract test now hold 36.
+  - **Cost:** not measured yet. Every edit still seals all marks again for the recovery record; `time_of_a_whole_edit_with_signatures` measures it and is run by hand in a release build.
+  - **Results:** 286 targeted native tests, all 36 ignored probes each run alone, the probe-list contract tests (20), and `npx tsc --noEmit` clean. The full suites were not run.
+
 - Merge of `sm3/fill-sign-a2-recovery` into `sm0/integration-g` on `sm3/text-and-marks` (SM3; source build). Text boxes and page marks are kept together from here on. Still no button or command reaches the marks, and the running app was not exercised.
   - **Recovery versions:** a record with marks is version 6, whatever else it holds; with text boxes or text box changes but no marks it is version 5. Records without either keep their version and bytes. This build reads all of them, and any other version number on the same content is refused.
   - **Restore:** marks, text boxes, changed text boxes, shapes and changed shapes come back together after one check through the writer, or not at all.
