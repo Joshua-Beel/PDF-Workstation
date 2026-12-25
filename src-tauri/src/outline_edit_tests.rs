@@ -260,7 +260,7 @@ fn split_writes_added_bookmarks_into_the_part_that_holds_their_page() {
 }
 
 const OVERLAY_REFUSAL: &str = "Save a copy with your bookmark and page-label edits first, or discard them.";
-fn rect() -> Vec<crate::raster_redaction::RasterRedactionRect> { vec![crate::raster_redaction::RasterRedactionRect { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }] }
+fn marks() -> Vec<crate::redaction_job::PageMarks> { vec![crate::redaction_job::PageMarks { page: 0, rectangles: vec![crate::raster_redaction::RasterRedactionRect { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }] }] }
 
 #[test]
 fn every_overlay_guarded_operation_refuses_while_only_a_bookmark_edit_is_pending_and_undo_lifts_it() {
@@ -274,10 +274,10 @@ fn every_overlay_guarded_operation_refuses_while_only_a_bookmark_edit_is_pending
     assert_eq!(error, OVERLAY_REFUSAL);
     let error = direct(&service, |reply| Request::FillFormCopy(info.id, info.revision, Vec::new(), folder.path().join("form-copy.pdf"), reply)).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
-    let error = direct(&service, |reply| Request::PreflightRasterRedaction(info.id, info.revision, 0, rect(), reply)).err().unwrap();
+    let error = direct(&service, |reply| Request::PlanRedaction(info.id, info.revision, marks(), None, reply)).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
     let target = folder.path().join("redacted.pdf");
-    let error = direct(&service, |reply| Request::RasterRedact(info.id, info.revision, 0, rect(), target.clone(), reply)).err().unwrap();
+    let error = crate::redaction_job::tests::redact(&service, info.id, info.revision, marks(), &target).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
     assert!(!target.exists());
     #[cfg(windows)]
@@ -294,6 +294,6 @@ fn every_overlay_guarded_operation_refuses_while_only_a_bookmark_edit_is_pending
 
     let undone = edit(&service, &info, changed.view.version, BookmarkOp::Undo).unwrap();
     assert!(!undone.view.changed && !undone.document.dirty);
-    let outcome = direct(&service, |reply| Request::PreflightRasterRedaction(info.id, info.revision, 0, rect(), reply));
+    let outcome = direct(&service, |reply| Request::PlanRedaction(info.id, info.revision, marks(), None, reply));
     assert!(outcome.is_ok(), "{outcome:?}");
 }

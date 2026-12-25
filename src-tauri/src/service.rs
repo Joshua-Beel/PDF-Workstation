@@ -18,7 +18,7 @@ pub struct CombineSource { pub id: u64, pub revision: u64 }
 enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String), MoveDrawing(String, f64, f64), RestyleDrawing(String, crate::drawing_input::DrawingStyleInput), CreateShape(u16, crate::shape_input::ShapeInput), UpdateShape(String, crate::shape_input::ShapeInput), DeleteShape(String), MoveOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, f64, f64), RestyleOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, crate::shape_input::ShapeStyleInput) }
 
 #[derive(Clone, Serialize)]
-pub struct DocumentInfo { id: u64, name: String, path: String, pages: Vec<PageSize>, revision: u64, dirty: bool, can_undo: bool, can_redo: bool }
+pub struct DocumentInfo { pub(crate) id: u64, name: String, path: String, pub(crate) pages: Vec<PageSize>, pub(crate) revision: u64, dirty: bool, can_undo: bool, can_redo: bool }
 impl DocumentInfo {
     #[cfg(all(test, windows))]
     pub(crate) fn ocr_request(&self, page: u16) -> crate::ocr::OcrPageRequest {
@@ -26,14 +26,12 @@ impl DocumentInfo {
     }
 }
 #[derive(Serialize)]
-pub struct SavedCopy { path: String, document: DocumentInfo }
+pub struct SavedCopy { pub path: String, pub document: DocumentInfo }
 #[allow(dead_code)]
 #[derive(Serialize)]
 pub struct RecoveredDocument { pub document: DocumentInfo, pub current_page: u32 }
 #[derive(Debug)]
 pub struct PageImagePreflight { pub suggested_name: String }
-#[derive(Debug)]
-pub struct RasterRedactionPreflight { pub suggested_name: String }
 #[derive(Debug)]
 pub struct SearchableOcrPreflight { pub suggested_name: String, pub page_count: usize }
 #[derive(Debug, Serialize)]
@@ -142,8 +140,9 @@ enum Request {
     EndPrint(u64, Reply<()>),
     PreflightPageImage(u64, u64, u16, u16, PageImageFormat, Reply<PageImagePreflight>),
     ExportPageImage(u64, u64, u16, u16, PageImageFormat, PathBuf, Reply<PageImageReceipt>),
-    PreflightRasterRedaction(u64, u64, u16, Vec<crate::raster_redaction::RasterRedactionRect>, Reply<RasterRedactionPreflight>),
-    RasterRedact(u64, u64, u16, Vec<crate::raster_redaction::RasterRedactionRect>, PathBuf, Reply<ReplyLease<SavedCopy>>),
+    PlanRedaction(u64, u64, Vec<crate::redaction_job::PageMarks>, Option<PathBuf>, Reply<crate::redaction_job::RedactionPlan>),
+    RedactPage(u64, u64, u32, crate::raster_redaction::RedactionPage, Reply<crate::raster_redaction::BlackedPage>),
+    PublishRedaction(crate::redaction_job::FinishedRedaction, Reply<ReplyLease<SavedCopy>>),
     #[cfg(windows)]
     PreflightSearchableOcr(u64, u64, Reply<SearchableOcrPreflight>),
     #[cfg(windows)]
@@ -439,74 +438,72 @@ impl PdfService {
                         if reply.is_closed() { continue; }
                         let _ = reply.send(match sessions.get(&id) { None => Err("Document is closed".into()), Some((session, _)) if session.revision != revision => Err(STALE_PAGE_PLAN.into()), Some(_) => Ok(()) });
                     }
-                    Request::PreflightRasterRedaction(id, revision, page, rectangles, reply) => {
+                    Request::PlanRedaction(id, revision, marks, destination, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
                             let (session, info) = sessions.get(&id).ok_or("Document is closed")?;
                             let document = documents.get(&id).ok_or("Document is closed")?;
-                            let _ = checked_raster_redaction_request(session, document, revision, page, &rectangles)?;
-                            let source_path = PathBuf::from(&info.path);
-                            let stem = source_path.file_stem().filter(|stem| !stem.is_empty()).unwrap_or_default().to_string_lossy().into_owned();
-                            let stem = if stem.is_empty() { "document".to_owned() } else { stem };
-                            Ok(RasterRedactionPreflight { suggested_name: format!("{stem}-redacted.pdf") })
+                            if session.revision != revision { return Err(STALE_REDACTION.into()); }
+                            if session.owner_unlocked() { return Err("Save an unlocked copy first, then redact that copy: redaction of a document unlocked with the owner password would write its pages to temporary storage.".into()); }
+                            if !document.is_unprotected() { return Err("Redaction of encrypted or restricted PDFs is not supported in this build.".into()); }
+                            session.page_image_export_guard()?;
+                            session.overlay_guard()?;
+                            if let Some(destination) = &destination { ensure_not_open(&sessions, destination)?; }
+                            ensure_copy_capacity(&sessions, 0, document_limit)?;
+                            let open = sessions.values().map(|(session, _)| session.source.len() as u64).sum::<u64>();
+                            let size_cap = crate::open_limits::MAX_OPEN_SOURCE_BYTES.min(crate::open_limits::MAX_OPEN_SOURCE_TOTAL.saturating_sub(open));
+                            if session.plan.len() > crate::redaction_job::MAX_PAGES { return Err("Redaction supports 1 to 4,096 current pages.".into()); }
+                            let sizes = session.plan.iter().map(|spec| document.planned_page_size(spec)).collect::<Result<Vec<_>, _>>()?;
+                            let pages = crate::redaction_job::plan_pages(&sizes, &marks)?;
+                            let stem = PathBuf::from(&info.path).file_stem().filter(|stem| !stem.is_empty()).map_or_else(|| "document".to_owned(), |stem| stem.to_string_lossy().into_owned());
+                            Ok(crate::redaction_job::RedactionPlan { pages, size_cap, suggested_name: format!("{stem}-redacted.pdf") })
                         })();
                         let _ = reply.send(result);
                     }
-                    Request::RasterRedact(id, revision, page, rectangles, path, reply) => {
+                    Request::RedactPage(id, revision, index, page, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
                             let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
+                            if session.revision != revision { return Err(STALE_REDACTION.into()); }
                             let original = documents.get(&id).ok_or("Document is closed")?;
-                            let plan = checked_raster_redaction_request(session, original, revision, page, &rectangles)?;
-                            if reply.is_closed() { return Err("Redaction was canceled.".into()); }
-                            let engine = pdfium.as_ref().map_err(Clone::clone)?;
-                            let mut redaction_note_documents = HashMap::new();
-                            let document = note_document(engine, original, session, &mut redaction_note_documents, id)?;
-                            let mut raster_pages = Vec::with_capacity(plan.pages.len());
-                            for (index, raster) in plan.pages.iter().enumerate() {
-                                if reply.is_closed() { return Err("Redaction was canceled.".into()); }
-                                let mut bgra = vec![0; crate::pdf_engine::bgra_len(raster.dimensions.width, raster.dimensions.height).ok_or("The redaction bitmap size is out of range.")?];
-                                document.render_bgra_into(PageTarget::Planned(&raster.spec), RenderMode::Viewer, raster.dimensions.width, raster.dimensions.height, &mut bgra).map_err(|error| match error {
-                                    RenderError::Page(error) => error,
-                                    RenderError::Render(error) => format!("Could not render redaction page {}: {error}", index + 1),
-                                    RenderError::Format(error) => format!("Could not inspect the redaction bitmap: {error}"),
-                                    RenderError::Layout => "Unexpected redaction bitmap layout.".into(),
-                                })?;
-                                let rgb = crate::page_image::bgra_to_rgb(raster.dimensions, &bgra, PageImageFormat::Png)?;
-                                raster_pages.push(crate::raster_redaction::RasterRedactionPage {
-                                    page_width: raster.page_width,
-                                    page_height: raster.page_height,
-                                    image_width: raster.dimensions.width,
-                                    image_height: raster.dimensions.height,
-                                    rgb,
-                                    rectangles: if index == usize::from(page) { rectangles.clone() } else { Vec::new() },
-                                });
+                            let spec = session.plan.get(index as usize).ok_or("Redaction page is out of range.")?;
+                            if original.planned_page_size(spec)? != (page.page_width, page.page_height) { return Err(STALE_REDACTION.into()); }
+                            let dimensions = crate::page_image::dimensions(page.page_width, page.page_height, 150, PageImageFormat::Png)?;
+                            if (dimensions.width, dimensions.height) != (page.image_width, page.image_height) { return Err(STALE_REDACTION.into()); }
+                            let document = note_document(pdfium.as_ref().map_err(Clone::clone)?, original, session, &mut note_documents, id)?;
+                            crate::raster_redaction::render_blacked(&page, || {
+                                let mut bgra = vec![0; crate::pdf_engine::bgra_len(dimensions.width, dimensions.height).ok_or("the bitmap size is out of range.")?];
+                                document.render_bgra_into(PageTarget::Planned(spec), RenderMode::Viewer, dimensions.width, dimensions.height, &mut bgra).map_err(|error| render_message(error, "unexpected bitmap layout."))?;
+                                crate::page_image::bgra_to_rgb(dimensions, &bgra, PageImageFormat::Png)
+                            }).map_err(|error| format!("Could not redact page {}: {error} Nothing was saved.", index + 1))
+                        })();
+                        let _ = reply.send(result);
+                    }
+                    Request::PublishRedaction(finished, reply) => {
+                        if reply.is_closed() { continue; }
+                        let result = (|| {
+                            let (session, _) = sessions.get(&finished.id).ok_or("Document is closed")?;
+                            if session.revision != finished.revision { return Err(STALE_REDACTION.into()); }
+                            ensure_not_open(&sessions, &finished.destination)?;
+                            let bytes = crate::editor::SourceBytes::from(finished.read_checked()?);
+                            ensure_copy_capacity(&sessions, bytes.len(), document_limit)?;
+                            let failed = |what: String| format!("The redacted copy did not reopen correctly ({what}). Nothing was saved.");
+                            let parsed = crate::pdf_load::load_for_open(&bytes)?;
+                            let check = pdfium.as_ref().map_err(Clone::clone)?.load_shared(&bytes, None).map_err(|error| failed(error.to_string()))?;
+                            let pages = check.page_sizes().map_err(failed)?;
+                            if pages.len() != finished.pages.len() || pages.iter().zip(&finished.pages).any(|(page, planned)| (page.width - planned.page_width).abs() > 0.01 || (page.height - planned.page_height).abs() > 0.01) { return Err(failed("page sizes".into())); }
+                            for index in 0..pages.len() {
+                                if index % 64 == 0 { finished.control.check()?; }
+                                if !check.visible_text(PageTarget::Source(index)).is_ok_and(|text| text.is_empty()) { return Err(failed(format!("text on page {}", index + 1))); }
                             }
-                            let prepared = crate::raster_redaction::redact_raster_pages(raster_pages)?;
-                            crate::sanitization::verify_clean_raster_pdf(&prepared.bytes, plan.pages.len())?;
-                            let check = engine.load_from_vec(prepared.bytes.clone(), None).map_err(|error| format!("Redacted output validation failed: {error}"))?;
-                            if check.page_count() != plan.pages.len() { return Err("Redacted output page count validation failed.".into()); }
-                            for (index, raster) in plan.pages.iter().enumerate() {
-                                let mut bgra = vec![0; crate::pdf_engine::bgra_len(raster.dimensions.width, raster.dimensions.height).ok_or("The redaction bitmap size is out of range.")?];
-                                check.render_bgra_into(PageTarget::Source(index), RenderMode::Plain, raster.dimensions.width, raster.dimensions.height, &mut bgra).map_err(|error| match error {
-                                    RenderError::Page(error) => format!("Could not reopen redacted page {}: {error}", index + 1),
-                                    RenderError::Render(error) | RenderError::Format(error) => format!("Could not render reopened redacted page {}: {error}", index + 1),
-                                    RenderError::Layout => "Reopened redaction render dimensions differ from the plan.".into(),
-                                })?;
-                            }
-                            let parsed = lopdf::Document::load_mem(&prepared.bytes).map_err(|error| format!("Could not inspect redacted output text: {error}"))?;
-                            for page_number in 1..=plan.pages.len() as u32 {
-                                if !parsed.extract_text(&[page_number]).map_err(|error| format!("Could not inspect redacted page text: {error}"))?.is_empty() { return Err("Redacted output unexpectedly retains extractable text.".into()); }
-                            }
-                            if reply.is_closed() { return Err("Redaction was canceled.".into()); }
-                            ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit)?;
-                            write_new_file(&path, &prepared.bytes)?;
-                            let pages = check.page_sizes()?;
+                            let copy = EditSession::opened(bytes, parsed, pages.len(), None);
+                            finished.publish()?;
+                            let path = &finished.destination;
                             let new_id = next_id; next_id += 1;
                             let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false };
-                            sessions.insert(new_id, (EditSession::new(prepared.bytes, info.pages.len()), info.clone()));
+                            sessions.insert(new_id, (copy, info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(check));
-                            Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
+                            Ok(SavedCopy { path: info.path.clone(), document: info })
                         })();
                         let result = result.map(|saved| { let cleanup = UnclaimedReply::Document(saved.document.id); ReplyLease::new(saved, cleanup, resource_cleanup.clone()) });
                         if let Err(Ok(saved)) = reply.send(result) { documents.remove(&saved.document.id); sessions.remove(&saved.document.id); }
@@ -1680,11 +1677,17 @@ impl PdfService {
     pub async fn export_page_image(&self, id: u64, revision: u64, page: u16, dpi: u16, format: PageImageFormat, path: PathBuf) -> Result<PageImageReceipt, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::ExportPageImage(id, revision, page, dpi, format, path, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
-    pub async fn preflight_raster_redaction(&self, id: u64, revision: u64, page: u16, rectangles: Vec<crate::raster_redaction::RasterRedactionRect>) -> Result<RasterRedactionPreflight, String> {
-        let (tx, rx) = oneshot::channel(); self.sender.send(Request::PreflightRasterRedaction(id, revision, page, rectangles, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    pub(crate) async fn redaction_plan(&self, id: u64, revision: u64, marks: Vec<crate::redaction_job::PageMarks>, destination: Option<PathBuf>) -> Result<crate::redaction_job::RedactionPlan, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::PlanRedaction(id, revision, marks, destination, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
-    pub async fn raster_redact(&self, id: u64, revision: u64, page: u16, rectangles: Vec<crate::raster_redaction::RasterRedactionRect>, path: PathBuf) -> Result<SavedCopy, String> {
-        let (tx, rx) = oneshot::channel(); self.sender.send(Request::RasterRedact(id, revision, page, rectangles, path, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?.map(ReplyLease::accept)
+    pub(crate) fn redaction_plan_blocking(&self, id: u64, revision: u64, marks: Vec<crate::redaction_job::PageMarks>, destination: Option<PathBuf>) -> Result<crate::redaction_job::RedactionPlan, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::PlanRedaction(id, revision, marks, destination, tx)).map_err(|error| error.to_string())?; rx.blocking_recv().map_err(|error| error.to_string())?
+    }
+    pub(crate) fn redaction_page_blocking(&self, id: u64, revision: u64, index: u32, page: crate::raster_redaction::RedactionPage) -> Result<crate::raster_redaction::BlackedPage, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::RedactPage(id, revision, index, page, tx)).map_err(|error| error.to_string())?; rx.blocking_recv().map_err(|error| error.to_string())?
+    }
+    pub(crate) fn publish_redaction_blocking(&self, finished: crate::redaction_job::FinishedRedaction) -> Result<SavedCopy, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::PublishRedaction(finished, tx)).map_err(|error| error.to_string())?; rx.blocking_recv().map_err(|error| error.to_string())?.map(ReplyLease::accept)
     }
     #[cfg(windows)]
     pub(crate) async fn preflight_searchable_ocr(&self, id: u64, revision: u64) -> Result<SearchableOcrPreflight, String> {
@@ -1971,44 +1974,11 @@ fn checked_page_image_request(session: &EditSession, document: &EngineDoc<'_>, r
     Ok((dimensions, spec))
 }
 
-struct RasterRedactionPagePlan {
-    spec: PageSpec,
-    dimensions: crate::page_image::RasterDimensions,
-    page_width: f32,
-    page_height: f32,
-}
+const STALE_REDACTION: &str = "Document changed. Start redaction again. Nothing was saved.";
 
-struct RasterRedactionPlan {
-    pages: Vec<RasterRedactionPagePlan>,
-}
-
-fn checked_raster_redaction_request(
-    session: &EditSession,
-    document: &EngineDoc<'_>,
-    revision: u64,
-    selected_page: u16,
-    rectangles: &[crate::raster_redaction::RasterRedactionRect],
-) -> Result<RasterRedactionPlan, String> {
-    if session.revision != revision { return Err("Document changed. Start redaction again.".into()); }
-    if !document.is_unprotected() {
-        return Err("Redaction of encrypted or restricted PDFs is not supported in this build.".into());
-    }
-    session.page_image_export_guard()?;
-    session.overlay_guard()?;
-    if session.plan.is_empty() || session.plan.len() > 4_096 { return Err("Raster redaction supports 1 to 4,096 current pages.".into()); }
-    if usize::from(selected_page) >= session.plan.len() { return Err("Redaction page is out of range.".into()); }
-    let mut pages = Vec::with_capacity(session.plan.len());
-    let mut total_pixels = 0u64;
-    for spec in &session.plan {
-        let (page_width, page_height) = document.planned_page_size(spec)?;
-        let dimensions = crate::page_image::dimensions(page_width, page_height, 150, PageImageFormat::Png)?;
-        total_pixels = total_pixels.checked_add(u64::from(dimensions.width) * u64::from(dimensions.height)).ok_or("The redaction pixel count is out of range.")?;
-        if total_pixels > 32_000_000 { return Err("The redacted copy exceeds the 32 megapixel aggregate limit at 150 DPI.".into()); }
-        pages.push(RasterRedactionPagePlan { spec: spec.clone(), dimensions, page_width, page_height });
-    }
-    let selected = &pages[usize::from(selected_page)];
-    crate::raster_redaction::validate_displayed_rectangles(selected.page_width, selected.page_height, selected.dimensions.width, selected.dimensions.height, rectangles)?;
-    Ok(RasterRedactionPlan { pages })
+/// A redacted copy may not take the name of a file that is open here, even one that was deleted since.
+fn ensure_not_open(sessions: &HashMap<u64, (EditSession, DocumentInfo)>, destination: &std::path::Path) -> Result<(), String> {
+    if sessions.values().any(|(_, info)| crate::redaction_job::same_path(std::path::Path::new(&info.path), destination)) { Err("That file is open in PDF Workstation. Choose a new filename for the redacted copy.".into()) } else { Ok(()) }
 }
 
 #[cfg(windows)]
@@ -2442,7 +2412,7 @@ mod tests {
     macro_rules! accepted_reply_values {
         ($($value:ty),* $(,)?) => { $(impl TestReplyValue for $value { type Accepted = Self; fn accept(self) -> Self { self } })* };
     }
-    accepted_reply_values!((), Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, RasterRedactionPreflight, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields);
+    accepted_reply_values!((), Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, crate::redaction_job::RedactionPlan, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields);
     fn call<T: TestReplyValue>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) -> Result<T::Accepted, String> {
         let (tx, rx) = oneshot::channel(); service.sender.send(request(tx)).unwrap(); rx.blocking_recv().unwrap().map(TestReplyValue::accept)
     }
@@ -5692,30 +5662,22 @@ mod tests {
         let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll"));
         let info = call(&service, |reply| Request::Open(source_path.clone(), reply)).unwrap();
         let rectangles = vec![crate::raster_redaction::RasterRedactionRect { x: 0.0, y: 0.0, width: 72.0, height: 72.0 }];
-        let preflight = call(&service, |reply| Request::PreflightRasterRedaction(info.id, info.revision, 0, rectangles.clone(), reply)).unwrap();
+        let preflight = call(&service, |reply| Request::PlanRedaction(info.id, info.revision, redaction_marks(0, rectangles.clone()), None, reply)).unwrap();
         assert_eq!(preflight.suggested_name, "welcome-redacted.pdf");
-        assert!(call(&service, |reply| Request::PreflightRasterRedaction(info.id, info.revision + 1, 0, rectangles.clone(), reply)).unwrap_err().contains("changed"));
-        assert!(call(&service, |reply| Request::PreflightRasterRedaction(info.id, info.revision, 6, rectangles.clone(), reply)).is_err());
-        assert!(call(&service, |reply| Request::PreflightRasterRedaction(info.id, info.revision, 0, Vec::new(), reply)).is_err());
+        assert!(call(&service, |reply| Request::PlanRedaction(info.id, info.revision + 1, redaction_marks(0, rectangles.clone()), None, reply)).unwrap_err().contains("changed"));
+        assert!(call(&service, |reply| Request::PlanRedaction(info.id, info.revision, redaction_marks(6, rectangles.clone()), None, reply)).is_err());
+        assert!(call(&service, |reply| Request::PlanRedaction(info.id, info.revision, redaction_marks(0, Vec::new()), None, reply)).is_err());
 
         let output = folder.path().join("redacted.pdf");
-        let saved = call(&service, |reply| Request::RasterRedact(info.id, info.revision, 0, rectangles.clone(), output.clone(), reply)).unwrap();
+        let saved = crate::redaction_job::tests::redact(&service, info.id, info.revision, redaction_marks(0, rectangles.clone()), &output).unwrap();
         assert_eq!(saved.document.pages.len(), info.pages.len());
         assert_eq!(PathBuf::from(&saved.path), output);
         let output_bytes = std::fs::read(&output).unwrap();
-        crate::sanitization::verify_clean_raster_pdf(&output_bytes, info.pages.len()).unwrap();
         let parsed = lopdf::Document::load_mem(&output_bytes).unwrap();
         for page_number in 1..=info.pages.len() as u32 { assert_eq!(parsed.extract_text(&[page_number]).unwrap(), ""); }
 
-        let page_ids = parsed.get_pages();
-        let image_rgb = |page_number: u32| {
-            let page = parsed.get_dictionary(page_ids[&page_number]).unwrap();
-            let image_id = page.get(b"Resources").unwrap().as_dict().unwrap().get(b"XObject").unwrap().as_dict().unwrap().get(b"Image").unwrap().as_reference().unwrap();
-            let image = parsed.get_object(image_id).unwrap().as_stream().unwrap();
-            let width = image.dict.get(b"Width").unwrap().as_i64().unwrap() as u32;
-            let height = image.dict.get(b"Height").unwrap().as_i64().unwrap() as u32;
-            (width, height, image.decompressed_content().unwrap())
-        };
+        let images = crate::redaction_job::tests::page_images(&output_bytes);
+        let image_rgb = |page_number: usize| images[page_number - 1].clone();
         let (width, height, first_rgb) = image_rgb(1);
         let source_rgb = |physical_page: u16, path: PathBuf| {
             let receipt = call(&service, |reply| Request::ExportPageImage(info.id, info.revision, physical_page, 150, PageImageFormat::Png, path.clone(), reply)).unwrap();
@@ -5743,7 +5705,7 @@ mod tests {
         assert_eq!(second_rgb, second_source_rgb, "unselected pages must retain their complete rendered pixels");
         assert_eq!(std::fs::read(source_path).unwrap(), source_bytes);
         let existing = output_bytes.clone();
-        assert!(call(&service, |reply| Request::RasterRedact(info.id, info.revision, 0, rectangles, output.clone(), reply)).is_err());
+        assert!(crate::redaction_job::tests::redact(&service, info.id, info.revision, redaction_marks(0, rectangles), &output).is_err());
         assert_eq!(std::fs::read(&output).unwrap(), existing);
         call(&service, |reply| Request::Close(saved.document.id, reply)).unwrap();
         call(&service, |reply| Request::Close(info.id, reply)).unwrap();
@@ -5803,11 +5765,8 @@ mod tests {
             let print_png = folder.path().join(format!("{name}-print.png"));
             call(&service, |reply| Request::ExportPageImage(info.id, info.revision, 0, 150, PageImageFormat::Png, print_png.clone(), reply)).unwrap();
             let output = folder.path().join(format!("{name}-redacted.pdf"));
-            let saved = call(&service, |reply| Request::RasterRedact(info.id, info.revision, 0, rectangles.clone(), output.clone(), reply)).unwrap();
-            let parsed = lopdf::Document::load_mem(&std::fs::read(&output).unwrap()).unwrap();
-            let page = parsed.get_dictionary(parsed.get_pages()[&1]).unwrap();
-            let image_id = page.get(b"Resources").unwrap().as_dict().unwrap().get(b"XObject").unwrap().as_dict().unwrap().get(b"Image").unwrap().as_reference().unwrap();
-            let rgb = parsed.get_object(image_id).unwrap().as_stream().unwrap().decompressed_content().unwrap();
+            let saved = crate::redaction_job::tests::redact(&service, info.id, info.revision, redaction_marks(0, rectangles.clone()), &output).unwrap();
+            let rgb = redacted_images(&output).remove(0);
             runs.push((image::load_from_memory(&view).unwrap().to_rgb8().into_raw(), std::fs::read(print_png).unwrap(), rgb));
             call(&service, |reply| Request::Close(saved.document.id, reply)).unwrap();
             call(&service, |reply| Request::Close(info.id, reply)).unwrap();
@@ -5861,13 +5820,9 @@ mod tests {
     }
 
     /// The redacted copy's page images, in page order.
+    fn redaction_marks(page: u32, rectangles: Vec<crate::raster_redaction::RasterRedactionRect>) -> Vec<crate::redaction_job::PageMarks> { vec![crate::redaction_job::PageMarks { page, rectangles }] }
     fn redacted_images(path: &std::path::Path) -> Vec<Vec<u8>> {
-        let parsed = lopdf::Document::load_mem(&std::fs::read(path).unwrap()).unwrap();
-        parsed.get_pages().values().map(|page| {
-            let page = parsed.get_dictionary(*page).unwrap();
-            let image = page.get(b"Resources").unwrap().as_dict().unwrap().get(b"XObject").unwrap().as_dict().unwrap().get(b"Image").unwrap().as_reference().unwrap();
-            parsed.get_object(image).unwrap().as_stream().unwrap().decompressed_content().unwrap()
-        }).collect()
+        crate::redaction_job::tests::page_images(&std::fs::read(path).unwrap()).into_iter().map(|(_, _, rgb)| rgb).collect()
     }
 
     /// Raster redaction through the helper (RenderMode::Viewer into an app-owned section) produces exactly
@@ -5905,7 +5860,7 @@ mod tests {
                 info = call(&service, |reply| Request::Comment(info.id, info.revision, CommentMutation::CreateHighlight(0, CropRect { x: 0.1, y: 0.1, width: 0.3, height: 0.1 }, Some("redaction overlay".into())), reply)).unwrap();
             }
             let output = folder.join(format!("{side}-{name}-redacted.pdf"));
-            let saved = call(&service, |reply| Request::RasterRedact(info.id, info.revision, 0, rectangles.clone(), output.clone(), reply)).unwrap();
+            let saved = crate::redaction_job::tests::redact(&service, info.id, info.revision, redaction_marks(0, rectangles.clone()), &output).unwrap();
             images.push(redacted_images(&output).concat());
             std::fs::write(folder.join(format!("{side}-{name}.images")), images.last().unwrap()).unwrap();
             call(&service, |reply| Request::Close(saved.document.id, reply)).unwrap();
@@ -6088,11 +6043,8 @@ mod tests {
         assert_ne!(before.as_raw(), view.as_raw(), "the session comment must draw in the viewer");
         let mark = crate::raster_redaction::RasterRedactionRect { x: page_width - 20.0, y: page_height - 20.0, width: 20.0, height: 20.0 };
         let output = folder.path().join("noted-redacted.pdf");
-        let saved = call(&service, |reply| Request::RasterRedact(info.id, info.revision, 0, vec![mark], output.clone(), reply)).unwrap();
-        let parsed = lopdf::Document::load_mem(&std::fs::read(&output).unwrap()).unwrap();
-        let page = parsed.get_dictionary(parsed.get_pages()[&1]).unwrap();
-        let image_id = page.get(b"Resources").unwrap().as_dict().unwrap().get(b"XObject").unwrap().as_dict().unwrap().get(b"Image").unwrap().as_reference().unwrap();
-        let rgb = parsed.get_object(image_id).unwrap().as_stream().unwrap().decompressed_content().unwrap();
+        let saved = crate::redaction_job::tests::redact(&service, info.id, info.revision, redaction_marks(0, vec![mark]), &output).unwrap();
+        let rgb = redacted_images(&output).remove(0);
         let mark_top = ((page_height - 20.0) * dimensions.height as f32 / page_height).floor() as usize - 1;
         let row = dimensions.width as usize * 3;
         assert_eq!(&rgb[..mark_top * row], &view.as_raw()[..mark_top * row], "outside the mark the copy must equal the viewer render");
@@ -6954,7 +6906,7 @@ mod tests {
     }
 
     #[test]
-    fn raster_redaction_preflight_refuses_protected_and_aggregate_oversize_sources() {
+    fn raster_redaction_preflight_accepts_long_documents_and_refuses_protected_sources() {
         use lopdf::dictionary;
         let _print_guard = print_test_lock();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -6962,7 +6914,7 @@ mod tests {
         let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll"));
         let rectangles = vec![crate::raster_redaction::RasterRedactionRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }];
         let large = call(&service, |reply| Request::Open(root.join("../test-corpus/synthetic-scan-98.pdf"), reply)).unwrap();
-        assert!(call(&service, |reply| Request::PreflightRasterRedaction(large.id, 0, 0, rectangles.clone(), reply)).unwrap_err().contains("aggregate"));
+        assert!(call(&service, |reply| Request::PlanRedaction(large.id, 0, redaction_marks(0, rectangles.clone()), None, reply)).unwrap().pages.len() == 98);
         call(&service, |reply| Request::Close(large.id, reply)).unwrap();
         for kind in ["certified", "signature"] {
             let mut pdf = lopdf::Document::load(root.join("resources/welcome.pdf")).unwrap();
@@ -6970,7 +6922,7 @@ mod tests {
             else { pdf.add_object(dictionary! { "Type" => "Sig" }); }
             let path = folder.path().join(format!("redaction-{kind}.pdf")); pdf.save(&path).unwrap();
             let protected = call(&service, |reply| Request::Open(path, reply)).unwrap();
-            assert!(call(&service, |reply| Request::PreflightRasterRedaction(protected.id, 0, 0, rectangles.clone(), reply)).unwrap_err().contains("Signed or certified"));
+            assert!(call(&service, |reply| Request::PlanRedaction(protected.id, 0, redaction_marks(0, rectangles.clone()), None, reply)).unwrap_err().contains("Signed or certified"));
             call(&service, |reply| Request::Close(protected.id, reply)).unwrap();
         }
         for (kind, user_password, permissions) in [("encrypted", "reader", lopdf::Permissions::all()), ("restricted", "", lopdf::Permissions::empty())] {
@@ -6984,7 +6936,7 @@ mod tests {
                 OpenResult::Opened { document, .. } => document,
                 OpenResult::PasswordRequired { request_id, .. } => match call(&service, |reply| Request::Unlock(request_id, user_password.to_owned(), reply)).unwrap() { OpenResult::Opened { document, .. } => document, _ => panic!("{kind} did not unlock") },
             };
-            assert!(call(&service, |reply| Request::PreflightRasterRedaction(protected.id, 0, 0, rectangles.clone(), reply)).unwrap_err().contains("encrypted or restricted"));
+            assert!(call(&service, |reply| Request::PlanRedaction(protected.id, 0, redaction_marks(0, rectangles.clone()), None, reply)).unwrap_err().contains("encrypted or restricted"));
             call(&service, |reply| Request::Close(protected.id, reply)).unwrap();
         }
     }
@@ -7320,8 +7272,8 @@ mod tests {
 
         let redaction_source=root.join("redaction-source.pdf"); let redaction_bytes=include_bytes!("../resources/welcome.pdf"); create_new(&redaction_source,redaction_bytes);
         let redaction=call(&service,|reply|Request::Open(redaction_source.clone(),reply)).unwrap(); let rectangles=vec![crate::raster_redaction::RasterRedactionRect{x:0.0,y:0.0,width:72.0,height:72.0}];
-        let redaction_output=root.join("redaction-output.pdf"); let redacted=call(&service,|reply|Request::RasterRedact(redaction.id,0,0,rectangles,redaction_output.clone(),reply)).unwrap();
-        let redacted_bytes=std::fs::read(&redaction_output).unwrap(); crate::sanitization::verify_clean_raster_pdf(&redacted_bytes,redaction.pages.len()).unwrap(); assert_eq!(std::fs::read(&redaction_source).unwrap(),redaction_bytes);
+        let redaction_output=root.join("redaction-output.pdf"); let redacted=crate::redaction_job::tests::redact(&service, redaction.id, 0, redaction_marks(0, rectangles), &redaction_output).unwrap();
+        let redacted_bytes=std::fs::read(&redaction_output).unwrap(); assert_eq!(crate::redaction_job::tests::page_images(&redacted_bytes).len(),redaction.pages.len()); assert_eq!(std::fs::read(&redaction_source).unwrap(),redaction_bytes);
         let image=render_rgb(&service,redacted.document.id,0,redacted.document.pages[0].width.ceil() as u32);
         assert!((8..32).all(|y|(8..32).all(|x|image.get_pixel(x,y).0.iter().all(|channel|*channel<8))), "redacted interior must render black in PDFium");
         cases.push(case("native-redaction","raster-copy",&root,&redaction_source,&redaction_output,0,[redacted.document.pages[0].width,redacted.document.pages[0].height],&image,[8,8,32,32]));

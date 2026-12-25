@@ -45,7 +45,7 @@ import RecoveryBlockedBanner from './RecoveryBlockedBanner';
 import { showsQuarantineFolder } from './recoveryNotices';
 import { withoutBlocked } from './recoveryBlocked';
 import type { TextHighlightSelection, TextHighlightSelectionSource } from './textHighlightSelection';
-import { appendRedaction, type RedactionDraft } from './redaction';
+import { addMark, markCount, newRedactionDraft, redactionRequest, type RedactionDraft } from './redaction';
 import { readPreferences, savePreferences, type FitMode } from './preferences';
 
 import { readRecentFiles, saveRecentFiles, rememberFile } from './recentFiles';
@@ -58,6 +58,21 @@ const icons: Record<string, LucideIcon> = { 'Create a PDF': FilePlus2, 'Combine 
 function IconButton({ icon: Icon, label, onClick, onPointerDown, disabled = false, active, penSurface = false, penClose = false, penSave = false }: { icon: LucideIcon; label: string; onClick?: () => void; onPointerDown?: () => void; disabled?: boolean; active?: boolean; penSurface?: boolean; penClose?: boolean; penSave?: boolean }) {
   return <button className={`${s.iconButton} ${active ? s.activeIcon : ''}`} aria-pressed={active} aria-label={label} title={disabled && !onClick ? `${label} — not implemented yet` : label} onPointerDown={onPointerDown} onClick={onClick} disabled={disabled} data-pen-surface={penSurface ? '' : undefined} data-pen-close={penClose ? '' : undefined} data-pen-saves={penSave ? '' : undefined}><Icon size={19} strokeWidth={1.7} /></button>;
 }
+/** What follows once the redaction panel is left: nothing, the Select tool or the Pan tool. */
+type LeaveRedaction = 'close' | 'select' | 'pan';
+const MARKS_KEEP_OPEN = 'Unapplied redaction marks would be lost. Create the redacted copy, or press Esc to discard the marks, before closing.';
+/** What closing would lose or interrupt. Closing the window, closing a tab and installing an update all ask `closeBlocker`. */
+type CloseBlocker = 'locked' | 'live-drawing' | 'busy' | 'refused-drawing' | 'held-drawing' | 'marks' | 'sending' | 'edits';
+const UPDATE_REFUSED: Record<CloseBlocker, string> = {
+  locked: 'Close the recovery-locked PDF before updating.',
+  'live-drawing': 'Finish or undo the drawing in progress before updating.',
+  busy: 'Finish the current operation or dialog before updating.',
+  sending: 'Finish the current operation or dialog before updating.',
+  'refused-drawing': 'A drawing could not be saved. Finish or undo it before updating.',
+  'held-drawing': 'Finish or undo the drawing in progress before updating.',
+  marks: 'Unapplied redaction marks would be lost. Create the redacted copy, or close Software updates and press Esc to discard the marks, before updating.',
+  edits: 'Save a copy of every edited document or discard those edits before updating.',
+};
 type AnnotationsLoad = { request: string; annotations: DocumentAnnotations | null; error: string };
 type FormsLoad = { request: string; fields: DocumentFormFields | null; error: string };
 type PageLabelsLoad = { request: string; labels: DocumentPageLabels | null };
@@ -78,7 +93,7 @@ function shareRequest<T>(requests: Map<string, Promise<T>>, key: string, start: 
 }
 
 // Every dialog here is a <dialog>, so one that the app state does not list is still found on screen.
-const dialogOnScreen = () => !!globalThis.document?.querySelector?.('dialog[open]');
+const dialogOnScreen = (selector = 'dialog[open]') => !!globalThis.document?.querySelector?.(selector);
 
 export default function App() {
   const [preferences] = useState(readPreferences);
@@ -142,6 +157,8 @@ export default function App() {
   const [penMode, setPenMode] = useState(false);
   const [shapeMode, setShapeMode] = useState(false);
   const [redactionDraft, setRedactionDraft] = useState<RedactionDraft | null>(null);
+  const markedAreas = redactionDraft ? markCount(redactionDraft) : 0;
+  const [discardMarks, setDiscardMarks] = useState<LeaveRedaction | null>(null);
   const [annotationsLoad, setAnnotationsLoad] = useState<AnnotationsLoad>({ request: '', annotations: null, error: '' });
   const [pageLabelsLoad, setPageLabelsLoad] = useState<PageLabelsLoad>({ request: '', labels: null });
   const [commentEditor, setCommentEditor] = useState<AnnotationDraft | null>(null);
@@ -164,7 +181,8 @@ export default function App() {
   const windowDiscarding = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const modalOpen = recoveryLocked.size > 0 || recoveryOffer !== null || updatesOpen || pageTextOpen || pageOcrTarget !== null || searchableOcrTarget !== null || newCopyModalOpen || printOpen || propertiesOpen || noticesOpen || passwordRequest !== null || pendingClose !== null || discardDrawing !== null || createOpen || pageImageTarget !== null || combineOpen || insertOpen || replaceOpen || formsOpen || commentEditor !== null;
+  const modalBesidesUpdates = discardMarks !== null || recoveryLocked.size > 0 || recoveryOffer !== null || pageTextOpen || pageOcrTarget !== null || searchableOcrTarget !== null || newCopyModalOpen || printOpen || propertiesOpen || noticesOpen || passwordRequest !== null || pendingClose !== null || discardDrawing !== null || createOpen || pageImageTarget !== null || combineOpen || insertOpen || replaceOpen || formsOpen || commentEditor !== null;
+  const modalOpen = modalBesidesUpdates || updatesOpen;
   useLayoutEffect(() => {
     if (modalOpen && !modalWasOpen.current) {
       modalReturnFocus.current = lastWorkspaceFocus.current;
@@ -192,24 +210,44 @@ export default function App() {
     }).catch(() => { if (!disposed) setOcr(unavailableOcr('OCR is unavailable in this build.')); });
     return () => { disposed = true; };
   }, []);
-  const latest = useRef({ documents, busy, active, dialogOpen: false, recoveryLocked: false, unsavedMarks: false, drawing: null as 'held' | 'refused' | null, liveDrawing: false });
+  const latest = useRef({ documents, busy, active, dialogOpen: false, dialogBesidesUpdates: false, recoveryLocked: false, unsavedMarks: false, drawing: null as 'held' | 'refused' | null, liveDrawing: false });
   latest.current = {
     documents, busy, active, liveDrawing: false,
     dialogOpen: modalOpen,
+    dialogBesidesUpdates: modalBesidesUpdates,
     recoveryLocked: recoveryLocked.size > 0,
-    unsavedMarks: !!redactionDraft?.rectangles.length,
+    unsavedMarks: markedAreas > 0,
     drawing: null,
+  };
+  /** Reads only refs, so that every caller sees the state at the moment it asks. With `tab`, only what closing that tab would lose. */
+  const closeBlocker = (busyNow: boolean, dialogNow: boolean, tab?: number): CloseBlocker | null => {
+    const now = latest.current;
+    if (tab === undefined && now.recoveryLocked) return 'locked';
+    // A shape or pen stroke still under the pointer; released strokes that wait or failed come below.
+    if (now.liveDrawing) return 'live-drawing';
+    if (busyNow || dialogNow || closingDocument.current !== null) return 'busy';
+    if (tab === undefined ? now.drawing : pen.holds(tab)) return now.drawing === 'refused' ? 'refused-drawing' : 'held-drawing';
+    if (now.unsavedMarks) return 'marks';
+    if (tab === undefined ? overlayEdits.current.size : overlayEdits.current.has(tab)) return 'sending';
+    return now.documents.some(document => document.dirty && (tab === undefined || document.id === tab)) ? 'edits' : null;
+  };
+  /** Why an update cannot be installed now. `downloading` leaves out the busy state the update itself sets. */
+  const updateBlocked = (downloading = false) => {
+    const blocker = closeBlocker(!downloading && latest.current.busy, latest.current.dialogBesidesUpdates || dialogOnScreen('dialog[open]:not([aria-labelledby="updates-title"])'));
+    return blocker && UPDATE_REFUSED[blocker];
   };
   useEffect(() => {
     if (!native) return;
     const unlisten = getCurrentWindow().onCloseRequested(event => {
-      if (latest.current.liveDrawing && !latest.current.recoveryLocked) { event.preventDefault(); setNotice(DRAWING_CLOSE_REFUSED); }
-      else if (latest.current.busy || closingDocument.current !== null || latest.current.dialogOpen || dialogOnScreen() || latest.current.recoveryLocked) { event.preventDefault(); setNotice(latest.current.recoveryLocked ? 'Close the recovery-locked PDF before closing the window.' : 'Finish the current operation or dialog before closing.'); }
-      else if (latest.current.drawing === 'refused') { event.preventDefault(); setDiscardDrawing('window'); }
-      else if (latest.current.drawing) { event.preventDefault(); setNotice('Finish or undo the drawing in progress before closing.'); }
-      else if (latest.current.unsavedMarks) { event.preventDefault(); setNotice('Unapplied redaction marks would be lost. Create the redacted copy, or press Esc to discard the marks, before closing the window.'); }
-      else if (overlayEdits.current.size) { event.preventDefault(); setNotice('Finish the current operation or dialog before closing.'); }
-      else if (latest.current.documents.some(document => document.dirty)) { event.preventDefault(); setPendingClose('window'); }
+      const blocker = closeBlocker(latest.current.busy, latest.current.dialogOpen || dialogOnScreen());
+      if (!blocker) return;
+      event.preventDefault();
+      if (blocker === 'locked') setNotice('Close the recovery-locked PDF before closing the window.');
+      else if (blocker === 'busy' || blocker === 'sending') setNotice('Finish the current operation or dialog before closing.');
+      else if (blocker === 'refused-drawing') setDiscardDrawing('window');
+      else if (blocker === 'live-drawing' || blocker === 'held-drawing') setNotice(DRAWING_CLOSE_REFUSED);
+      else if (blocker === 'marks') { setError(''); setNotice(MARKS_KEEP_OPEN); }
+      else setPendingClose('window');
     });
     return () => { void unlisten.then(stop => stop()); };
   }, []);
@@ -235,11 +273,11 @@ export default function App() {
   const annotations = annotationsLoad.request === annotationsRequest ? annotationsLoad.annotations : null;
   const pen = usePenTool({ doc, busy, annotations, active: penMode, setActive: setPenMode, otherToolActive: hand || commentMode || highlightMode || !!redactionDraft || organizing || view !== 'document', selecting: commentMode && !hand && !highlightMode && !redactionDraft, mutate: operation => mutateAnnotation(operation), report: setError, lost: setLostDrawing, locked: recoveryLocked, openDocuments: documents });
   const shapes = useShapeTool({ doc, busy, annotations, active: shapeMode, setActive: setShapeMode, otherToolActive: hand || commentMode || highlightMode || !!redactionDraft || organizing || view !== 'document', selecting: commentMode && !hand && !highlightMode && !redactionDraft, loadError: annotationsLoad.request === annotationsRequest ? annotationsLoad.error : '', mutate: operation => mutateAnnotation(operation), report: setError });
-  if (pen.selected || shapes.selected) latest.current.dialogOpen = true;
+  if (pen.selected || shapes.selected) latest.current.dialogOpen = latest.current.dialogBesidesUpdates = true;
   // A stroke or shape under the pointer only: held and failed pen drawings are handled below.
   if (pen.stroking || shapes.drawing) latest.current.dialogOpen = true;
   latest.current.liveDrawing = shapes.drawing || pen.stroking;
-  latest.current.drawing =!pen.pending ? null : pen.failed ? 'refused' : 'held';
+  latest.current.drawing = !pen.pending ? null : pen.failed ? 'refused' : 'held';
   const formsRequest = doc ? `${doc.id}:${doc.revision}` : '';
   useEffect(() => {
     if (!doc || !formsOpen) { setFormsLoad({ request: '', fields: null, error: '' }); return; }
@@ -308,6 +346,7 @@ export default function App() {
   }, [busy, recoveryOffer, searchableOcrTarget, newCopyModalOpen]);
   const reopen = async (path: string) => {
     if (busy || recoveryOffer || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
+    if (markedAreas) { setNotice('Finish the current operation or dialog before opening another PDF.'); return; }
     const existing = documents.find(document => document.path === path);
     if (existing) { activate(existing.id); return; }
     setBusy(true); setError('');
@@ -401,11 +440,17 @@ export default function App() {
   }
   const close = async (id: number, discard = false) => {
     const locked = recoveryLocked.has(id);
-    if (!locked && latest.current.liveDrawing) { setNotice(DRAWING_CLOSE_REFUSED); return; }
-    if (busy || recoveryOffer && (!locked || recoveryOffer.document.id !== id) || redactionDraft || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
-    if (!locked && overlayEdits.current.has(id)) { setNotice('Finish the current operation or dialog before closing.'); return; }
-    if (!locked && pen.holds(id)) { setDiscardDrawing(id); return; }
-    if (!discard && !locked && documents.find(document => document.id === id)?.dirty) { setPendingClose(id); return; }
+    const dialog = !!recoveryOffer && (!locked || recoveryOffer.document.id !== id) || !!redactionDraft && (locked || !markedAreas) || !!searchableOcrTarget || newCopyModalOpen;
+    // A recovery-locked tab takes no more edits, so only a running operation holds it.
+    const blocker = !locked ? closeBlocker(busy, dialog, id) : busy || dialog || closingDocument.current !== null ? 'busy' : null;
+    if (blocker && !(blocker === 'edits' && discard)) {
+      if (blocker === 'live-drawing') setNotice(DRAWING_CLOSE_REFUSED);
+      else if (blocker === 'refused-drawing' || blocker === 'held-drawing') setDiscardDrawing(id);
+      else if (blocker === 'marks') { setError(''); setNotice(MARKS_KEEP_OPEN); }
+      else if (blocker === 'sending') setNotice('Finish the current operation or dialog before closing.');
+      else if (blocker === 'edits') setPendingClose(id);
+      return;
+    }
     if (pageOcrTarget?.id === id) setPageOcrTarget(null);
     closingDocument.current = id; setBusy(true); setError('');
     try {
@@ -458,8 +503,10 @@ export default function App() {
     setDiscardDrawing(null);
     pen.discard(target === 'window' ? undefined : target);
     if (target !== 'window') void close(target);
+    // Asked for on their own: the question about edits does not mention marks.
+    else if (markedAreas) { setError(''); setNotice(MARKS_KEEP_OPEN); }
     else if (documents.some(document => document.dirty)) setPendingClose('window');
-    else if (!redactionDraft?.rectangles.length && !overlayEdits.current.size) void getCurrentWindow().destroy();
+    else if (!overlayEdits.current.size) void getCurrentWindow().destroy();
   };
   const trackOverlayEdit = (id: number) => (sending: boolean) => {
     const count = (overlayEdits.current.get(id) ?? 0) + (sending ? 1 : -1);
@@ -600,12 +647,12 @@ export default function App() {
     closeSearch(); setBookmarksOpen(false); setOrganizing(false); setView('document'); setCommentsOpen(true);
   };
   const launchCommentMode = () => {
-    if (newCopyModalOpen) return;
-    launchComments(); setRedactionDraft(null); setHand(false); setHighlightMode(false); setCommentMode(true);
+    if (redactionDraft || newCopyModalOpen) return;
+    launchComments(); setHand(false); setHighlightMode(false); setCommentMode(true);
   };
   const launchHighlightMode = () => {
-    if (newCopyModalOpen) return;
-    launchComments(); setRedactionDraft(null); setHand(false); setCommentMode(false); setHighlightMode(true);
+    if (redactionDraft || newCopyModalOpen) return;
+    launchComments(); setHand(false); setCommentMode(false); setHighlightMode(true);
   };
   const launchPen = () => {
     if (penMode) { setPenMode(false); return; }
@@ -619,20 +666,27 @@ export default function App() {
   };
   const launchRedaction = () => {
     if (!doc || busy || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
-    const currentPage = clampPage(page, doc.pages.length);
     retainedTextHighlightSelection.current=null; pointerTextHighlightSelection.current=null; setTextHighlightSelection(null);
     setMenu(false); setOrganizing(false); setView('document'); closeSearch(); setBookmarksOpen(false); setCommentsOpen(false); setCommentEditor(null); setCommentMode(false); setHighlightMode(false); setHand(false);
-    setRedactionDraft({ id: doc.id, revision: doc.revision, page: currentPage, rectangles: [] });
+    setRedactionDraft(newRedactionDraft(doc));
+  };
+  const leaveRedaction = (next: LeaveRedaction, discard = false) => {
+    if (redactionDraft && busy) return;
+    if (markedAreas && !discard) { setDiscardMarks(next); return; }
+    setDiscardMarks(null); setRedactionDraft(null);
+    if (next === 'close') return;
+    setHand(next === 'pan'); setCommentMode(false); setHighlightMode(false);
+    if (next === 'select') { setPenMode(false); setShapeMode(false); }
   };
   const addRedaction = (redactionPage: number, rect: RasterRedactionRect) => {
-    if (!busy) setRedactionDraft(draft => appendRedaction(draft, doc, redactionPage, rect));
+    if (!busy) setRedactionDraft(draft => addMark(draft, doc, redactionPage, rect));
   };
   const applyRedaction = async () => {
     const draft = redactionDraft;
-    if (!draft || !doc || busy || closingDocument.current !== null || draft.id !== doc.id || draft.revision !== doc.revision || draft.page < 0 || draft.page >= doc.pages.length || draft.rectangles.length < 1 || draft.rectangles.length > 256) { setError('The document changed. Start redaction again.'); return; }
+    if (!draft || !doc || busy || closingDocument.current !== null || draft.id !== doc.id || draft.revision !== doc.revision) { setError('The document changed. Start redaction again.'); return; }
     setBusy(true); setError(''); setNotice('');
     try {
-      const result = await redactDocument(draft);
+      const result = await redactDocument(redactionRequest(draft));
       if (result) { setRedactionDraft(null); opened(result.document, false); }
     } catch (reason) { setError(String(reason)); }
     finally { setBusy(false); }
@@ -796,13 +850,13 @@ export default function App() {
       if (event.key === 'Escape' && menu) { event.preventDefault(); setMenu(false); menuButton.current?.focus(); return; }
       // Behind the open Menu, page keys and zoom do nothing; another Ctrl shortcut closes it and runs.
       if (menu) { if (!event.ctrlKey) return; if (['+', '=', '-', '_', '0', '1', '2'].includes(event.key)) { event.preventDefault(); return; } setMenu(false); }
-      if (redactionDraft && event.ctrlKey) { event.preventDefault(); return; }
+      if (redactionDraft && (busy || event.ctrlKey)) { if (event.ctrlKey) event.preventDefault(); return; }
       if (event.ctrlKey && event.key.toLowerCase() === 'o') { event.preventDefault(); void open(); }
       if (event.ctrlKey && event.key.toLowerCase() === 'f' && doc) { event.preventDefault(); setView('document'); setOrganizing(false); setSearchOpen(true); return; }
       if (event.ctrlKey && event.key.toLowerCase() === 'p' && doc) { event.preventDefault(); if (!busy) setPrintOpen(true); return; }
       if (event.ctrlKey && event.key.toLowerCase() === 'd' && doc) { event.preventDefault(); if (!busy) setPropertiesOpen(true); return; }
       if (event.key === 'Escape' && searchOpen) { closeSearch(); return; }
-      if (event.key === 'Escape' && (commentsOpen || commentMode || highlightMode || penMode || shapeMode || redactionDraft)) { setCommentsOpen(false); setCommentMode(false); setHighlightMode(false); setPenMode(false); setShapeMode(false); setRedactionDraft(null); return; }
+      if (event.key === 'Escape' && (commentsOpen || commentMode || highlightMode || penMode || shapeMode || redactionDraft)) { event.preventDefault(); setCommentsOpen(false); setCommentMode(false); setHighlightMode(false); setPenMode(false); setShapeMode(false); leaveRedaction('close'); return; }
       if ((event.target as HTMLElement).matches('input,select,textarea') || (event.target as HTMLElement).isContentEditable) return;
       if (event.key === 'F4') { event.preventDefault(); event.shiftKey ? setToolsOpen(v => !v) : setNav(v => !v); }
       if (event.ctrlKey && event.key === '2') { event.preventDefault(); setFit('width'); }
@@ -817,7 +871,7 @@ export default function App() {
       if (event.key === 'PageUp') { event.preventDefault(); go(page - 1); }
       if (event.key === 'Home') { event.preventDefault(); go(0); }
       if (event.key === 'End') { event.preventDefault(); go(doc.pages.length - 1); }
-      if (event.key.toLowerCase() === 'h' && !event.ctrlKey) { setHand(true); setCommentMode(false); setHighlightMode(false); setRedactionDraft(null); }
+      if (event.key.toLowerCase() === 'h' && !event.ctrlKey) leaveRedaction('pan');
       if (event.key.toLowerCase() === 'd' && !event.ctrlKey && !event.altKey && !event.metaKey && !organizing) { event.preventDefault(); launchPen(); }
       if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.altKey && !event.metaKey && !organizing) { event.preventDefault(); launchShapes(); }
       if (event.ctrlKey && event.key === 'Tab') { event.preventDefault(); const i = documents.findIndex(d => d.id === active); activate(documents[(i + 1) % documents.length].id); }
@@ -869,7 +923,7 @@ export default function App() {
       <button disabled={busy || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) { setMenu(false); setNoticesOpen(true); } }}>Third-party notices…</button>
       <button onClick={() => { setNotice(buildSummary(ocr.available)); setMenu(false); }}>About this build</button>
     </div>}
-    {updatesOpen && <Updates dirty={documents.some(document => document.dirty)} busy={busy} setBusy={setBusy} close={() => setUpdatesOpen(false)} />}
+    {updatesOpen && <Updates blocked={updateBlocked} setBusy={setBusy} close={() => setUpdatesOpen(false)} />}
     {recoveryOffer && <RecoveryOfferDialog name={recoveryOffer.document.name} revision={recoveryOffer.offer.revision} busy={busy} error={recoveryChoiceError} keep={() => void chooseRecovery(true)} original={() => void chooseRecovery(false)} />}
     {pageTextOpen && doc && <PageText key={`${doc.id}-${doc.revision}-${page}`} document={doc} page={page} close={() => setPageTextOpen(false)} />}
     {pageOcrTarget && <PageOcrDialog key={`${pageOcrTarget.id}-${pageOcrTarget.revision}-${pageOcrTarget.page}`} target={pageOcrTarget} setBusy={setBusy} close={() => setPageOcrTarget(null)} />}
@@ -914,17 +968,18 @@ export default function App() {
       </> : view === 'tools' ? <section className={s.toolsCatalog}><div className={s.catalogHeading}><div><p className={s.eyebrow}>THE COMPLETE WORKSPACE</p><h1>All tools</h1><p>{workingSummary(ocr.available)} Other advanced tools are planned for later milestones.</p></div><label className={s.search}><Search size={16} /><input aria-label="Search tools" placeholder="Find a tool" value={query} onChange={e => setQuery(e.target.value)} /></label></div>{toolGroups.map(group => <section key={group.name}><h2>{group.name}</h2><div className={s.catalogGrid}>{group.tools.filter(name => name.toLowerCase().includes(query.toLowerCase())).map((name, i) => <div className={s.catalogCard} key={name}>{toolRow(name, i)}<span className={s.planned}>{toolWorks(name, ocr.available) ? 'Available' : 'Not available yet'}</span></div>)}</div></section>)}</section> : doc ? <>
         {toolsOpen && <aside className={s.toolsPanel} aria-label="All tools"><div className={s.panelHeading}><h2>All tools</h2><IconButton icon={PanelLeftClose} label="Collapse all tools" disabled={newCopyModalOpen} onClick={() => {if(!newCopyModalOpen)setToolsOpen(false);}} /></div>{['Export a PDF', 'Edit a PDF', 'Create a PDF', 'Combine files', 'Organize pages', 'Comment', 'Fill forms', 'Redact a PDF', 'Scan & OCR', 'Protect a PDF', 'Compress a PDF'].map(toolRow)}<button className={s.textButton} disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setView('tools'); }}>View all tools <ChevronRight size={15} /></button><div className={s.panelNote}>Working now: {workingTools(ocr.available)}. More tools are in development.</div></aside>}
         {!organizing && <h1 className={s.srOnly}>{doc.name}</h1>}
-        {organizing ? <Organizer key={doc.id} document={doc} currentPage={page} pageLabels={pageLabels} labelEditsPending={!!labelsPending[doc.id]} busy={busy} edit={edit} save={save} split={split} crop={crop} resetCrop={resetCrop} insert={launchInsert} replace={launchReplace} close={() => setOrganizing(false)} /> : <div className={s.documentArea}><Viewer key={`${doc.id}-${doc.revision}`} document={doc} zoom={zoom} fit={fit} target={target} onPage={trackPage} onView={applyDestinationView} hand={hand} search={activeSearch} annotations={annotations?.status === 'supported' ? annotations.annotations : []} commentMode={commentMode} highlightMode={highlightMode} redactionPage={redactionDraft?.page ?? null} redactions={redactionDraft?.rectangles ?? []} annotationAvailable={annotations?.status === 'supported'} annotationInteractive={commentMode && !hand && !highlightMode && !redactionDraft} onCommentCreate={beginComment} onHighlightCreate={beginHighlight} onRedactionCreate={addRedaction} onAnnotationSelect={selectAnnotation} onTextSelection={receiveTextHighlightSelection} pen={pen.view} shapes={shapes.view} /><PenOptions pen={pen} /><ShapeOptions shapes={shapes} /><div className={s.quickToolbar}><IconButton icon={MousePointer2} label="Select text on page" disabled={newCopyModalOpen} active={!hand && !commentMode && !highlightMode && !penMode && !shapeMode && !redactionDraft} onClick={() => { if (newCopyModalOpen) return; setHand(false); setCommentMode(false); setHighlightMode(false); setPenMode(false); setShapeMode(false); setRedactionDraft(null); }} /><IconButton icon={Highlighter} label="Highlight selected text" disabled={busy || !!redactionDraft || newCopyModalOpen || !textHighlightSelection || annotations?.status !== 'supported'} onPointerDown={captureTextHighlightSelection} onClick={beginTextHighlight} /><IconButton icon={Hand} label="Pan document" disabled={newCopyModalOpen} active={hand} onClick={() => { if (newCopyModalOpen) return; setHand(true); setCommentMode(false); setHighlightMode(false); setRedactionDraft(null); }} /><IconButton icon={Type} label="Read and copy page text" disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setPageTextOpen(true); }} /><span className={s.horizontalDivider} /><IconButton icon={MessageSquare} label="Add comment" active={commentMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchCommentMode} /><IconButton icon={Highlighter} label="Add area highlight" active={highlightMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchHighlightMode} /><IconButton icon={Pencil} label="Draw (D)" active={penMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchPen} /><IconButton icon={Shapes} label="Draw shapes (S)" active={shapeMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchShapes} /><IconButton icon={Type} label="Fill existing fields" disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchForms} /><IconButton icon={Signature} label="Add signature" disabled /><span className={s.horizontalDivider} /><IconButton icon={MoreHorizontal} label="Customize quick tools" disabled /></div></div>}
-        {!organizing && redactionDraft && doc && <RedactPanel page={redactionDraft.page} rectangles={redactionDraft.rectangles} busy={busy} remove={index => setRedactionDraft(draft => draft ? { ...draft, rectangles: draft.rectangles.filter((_, current) => current !== index) } : null)} clear={() => setRedactionDraft(draft => draft ? { ...draft, rectangles: [] } : null)} apply={() => void applyRedaction()} close={() => setRedactionDraft(null)} />}
+        {organizing ? <Organizer key={doc.id} document={doc} currentPage={page} pageLabels={pageLabels} labelEditsPending={!!labelsPending[doc.id]} busy={busy} edit={edit} save={save} split={split} crop={crop} resetCrop={resetCrop} insert={launchInsert} replace={launchReplace} close={() => setOrganizing(false)} /> : <div className={s.documentArea}><Viewer key={`${doc.id}-${doc.revision}`} document={doc} zoom={zoom} fit={fit} target={target} onPage={trackPage} onView={applyDestinationView} hand={hand} search={activeSearch} annotations={annotations?.status === 'supported' ? annotations.annotations : []} commentMode={commentMode} highlightMode={highlightMode} redactions={redactionDraft?.pages ?? null} annotationAvailable={annotations?.status === 'supported'} annotationInteractive={commentMode && !hand && !highlightMode && !redactionDraft} onCommentCreate={beginComment} onHighlightCreate={beginHighlight} onRedactionCreate={addRedaction} onAnnotationSelect={selectAnnotation} onTextSelection={receiveTextHighlightSelection} pen={pen.view} shapes={shapes.view} /><PenOptions pen={pen} /><ShapeOptions shapes={shapes} /><div className={s.quickToolbar}><IconButton icon={MousePointer2} label="Select text on page" disabled={newCopyModalOpen || busy && !!redactionDraft} active={!hand && !commentMode && !highlightMode && !penMode && !shapeMode && !redactionDraft} onClick={() => { if (!newCopyModalOpen) leaveRedaction('select'); }} /><IconButton icon={Highlighter} label="Highlight selected text" disabled={busy || !!redactionDraft || newCopyModalOpen || !textHighlightSelection || annotations?.status !== 'supported'} onPointerDown={captureTextHighlightSelection} onClick={beginTextHighlight} /><IconButton icon={Hand} label="Pan document" disabled={newCopyModalOpen || busy && !!redactionDraft} active={hand} onClick={() => { if (!newCopyModalOpen) leaveRedaction('pan'); }} /><IconButton icon={Type} label="Read and copy page text" disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setPageTextOpen(true); }} /><span className={s.horizontalDivider} /><IconButton icon={MessageSquare} label="Add comment" active={commentMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchCommentMode} /><IconButton icon={Highlighter} label="Add area highlight" active={highlightMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchHighlightMode} /><IconButton icon={Pencil} label="Draw (D)" active={penMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchPen} /><IconButton icon={Shapes} label="Draw shapes (S)" active={shapeMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchShapes} /><IconButton icon={Type} label="Fill existing fields" disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchForms} /><IconButton icon={Signature} label="Add signature" disabled /><span className={s.horizontalDivider} /><IconButton icon={MoreHorizontal} label="Customize quick tools" disabled /></div></div>}
+        {!organizing && redactionDraft && doc && <RedactPanel document={doc} draft={redactionDraft} page={clampPage(page, doc.pages.length)} busy={busy} change={setRedactionDraft} go={go} apply={() => void applyRedaction()} close={() => leaveRedaction('close')} />}
         {!organizing && commentsOpen && doc && <CommentsPanel key={`${doc.id}-${doc.revision}`} document={doc} page={page} annotations={annotations} error={annotationsLoad.request === annotationsRequest ? annotationsLoad.error : ''} selectedId={commentEditor?.kind === 'edit' ? commentEditor.annotation.id : null} onAddComment={addCommentOnCurrentPage} onAddHighlight={addHighlightOnCurrentPage} onSelect={selectAnnotation} onSelectDrawing={drawing => { go(drawing.page); pen.select(drawing); }} onSelectShape={(key, shapePage) => { go(shapePage); shapes.selectKey(key); }} close={() => setCommentsOpen(false)} />}
         {!organizing && bookmarksOpen && <BookmarksPanel key={`${doc.id}-${doc.revision}`} document={doc} page={clampPage(page, doc.pages.length)} go={go} close={() => setBookmarksOpen(false)} onDocument={applyOverlayEdit} onSending={trackOverlayEdit(doc.id)} />}
         {!organizing && searchOpen && !bookmarksOpen && <SearchPanel key={`${doc.id}-${doc.revision}`} document={doc} go={go} close={closeSearch} onHighlights={receiveSearch} />}
         {!organizing && nav && !searchOpen && !bookmarksOpen && labelsOpen && <PageLabelsPanel key={`${doc.id}-${doc.revision}`} document={doc} page={clampPage(page, doc.pages.length)} close={() => setLabelsOpen(false)} onDocument={applyOverlayEdit} onSending={trackOverlayEdit(doc.id)} onChanged={() => setLabelsEpoch(value => value + 1)} onPending={pending => setLabelsPending(current => current[doc.id] === pending ? current : { ...current, [doc.id]: pending })} />}
         {!organizing && nav && !searchOpen && !bookmarksOpen && !labelsOpen && <aside className={s.pagesPanel} aria-label="Pages"><div className={s.panelHeading}><h2>Pages</h2><IconButton icon={X} label="Close pages" onClick={() => setNav(false)} /></div><button onClick={() => setBookmarksOpen(true)}>Bookmarks</button><button onClick={() => setLabelsOpen(true)}>Page labels</button><PageList key={`${doc.id}:${doc.revision}:${doc.pages.length}`} document={doc} page={page} pageLabels={pageLabels} go={go} /></aside>}
-        <aside className={s.rightRail} aria-label="Panels and page controls"><div><IconButton icon={MessageSquare} label="Comments" active={commentsOpen} disabled={busy} onClick={() => { closeSearch(); setBookmarksOpen(false); setOrganizing(false); setCommentsOpen(value => !value); }} /><IconButton icon={Bookmark} label="Bookmarks" active={bookmarksOpen} onClick={() => { closeSearch(); setCommentsOpen(false); setOrganizing(false); setBookmarksOpen(v => !v); }} /><IconButton icon={Files} label="Pages" active={nav && !bookmarksOpen && !searchOpen} onClick={() => { closeSearch(); setCommentsOpen(false); setBookmarksOpen(false); setNav(v => !v); }} /></div><div className={s.pageControls}><IconButton icon={ChevronLeft} label="Previous page" disabled={page === 0} onClick={() => go(page - 1)} /><input aria-label="Page number" key={`${doc.id}-${page}`} type="number" min={1} max={doc.pages.length} defaultValue={page + 1} onKeyDown={e => { if (e.key === 'Enter') go(Number(e.currentTarget.value) - 1); }} onBlur={e => go(Number(e.currentTarget.value) - 1)} /><span className={s.pageCount}>/ {doc.pages.length}</span><IconButton icon={ChevronRight} label="Next page" disabled={page === doc.pages.length - 1} onClick={() => go(page + 1)} /><span className={s.horizontalDivider} /><IconButton icon={RotateCw} label="Rotate view" disabled /><IconButton icon={Maximize} label="Fit width" active={fit === 'width'} onClick={() => setFit('width')} /><IconButton icon={Minimize2} label="Fit page" active={fit === 'page'} onClick={selectPageFit} /><IconButton icon={ZoomIn} label="Zoom in" onClick={() => changeZoom(zoom + 25)} /><IconButton icon={ZoomOut} label="Zoom out" onClick={() => changeZoom(zoom - 25)} /></div></aside>
+        <aside className={s.rightRail} aria-label="Panels and page controls"><div><IconButton icon={MessageSquare} label="Comments" active={commentsOpen} disabled={busy || !!redactionDraft} onClick={() => { closeSearch(); setBookmarksOpen(false); setOrganizing(false); setCommentsOpen(value => !value); }} /><IconButton icon={Bookmark} label="Bookmarks" active={bookmarksOpen} onClick={() => { closeSearch(); setCommentsOpen(false); setOrganizing(false); setBookmarksOpen(v => !v); }} /><IconButton icon={Files} label="Pages" active={nav && !bookmarksOpen && !searchOpen} onClick={() => { closeSearch(); setCommentsOpen(false); setBookmarksOpen(false); setNav(v => !v); }} /></div><div className={s.pageControls}><IconButton icon={ChevronLeft} label="Previous page" disabled={page === 0} onClick={() => go(page - 1)} /><input aria-label="Page number" key={`${doc.id}-${page}`} type="number" min={1} max={doc.pages.length} defaultValue={page + 1} onKeyDown={e => { if (e.key === 'Enter') go(Number(e.currentTarget.value) - 1); }} onBlur={e => go(Number(e.currentTarget.value) - 1)} /><span className={s.pageCount}>/ {doc.pages.length}</span><IconButton icon={ChevronRight} label="Next page" disabled={page === doc.pages.length - 1} onClick={() => go(page + 1)} /><span className={s.horizontalDivider} /><IconButton icon={RotateCw} label="Rotate view" disabled /><IconButton icon={Maximize} label="Fit width" active={fit === 'width'} onClick={() => setFit('width')} /><IconButton icon={Minimize2} label="Fit page" active={fit === 'page'} onClick={selectPageFit} /><IconButton icon={ZoomIn} label="Zoom in" onClick={() => changeZoom(zoom + 25)} /><IconButton icon={ZoomOut} label="Zoom out" onClick={() => changeZoom(zoom - 25)} /></div></aside>
       </> : null}
     </main>
     <footer className={s.statusbar}><span style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{view === 'document' && doc ? (() => { const currentPage = clampPage(page, doc.pages.length); const label = pageLabelFor(pageLabels, currentPage); return <>Page {currentPage + 1}{label !== null && <> · Label: {pageLabelDescription(label)}</>} · {(doc.pages[currentPage].width / 72).toFixed(2)} × {(doc.pages[currentPage].height / 72).toFixed(2)} in</>; })() : 'PDF Workstation'}</span><span aria-live="polite">{busy ? 'Working…' : view === 'document' && doc ? `${doc.name} · ${doc.dirty ? 'Unsaved changes' : 'Source preserved'}` : 'Files stay on your computer'}</span>{view === 'document' ? <select aria-label="Zoom" value={fit === 'none' ? zoom : fit} onChange={e => e.target.value === 'width' ? setFit('width') : e.target.value === 'page' ? selectPageFit() : changeZoom(Number(e.target.value))}><option value="width">Fit width</option><option value="page">Fit page</option>{Array.from(new Set([10,25,50,75,100,125,150,200,300,400,zoom])).sort((a,b) => a-b).map(z => <option value={z} key={z}>{z}%</option>)}</select> : <span>Local workspace</span>}</footer>
+    {discardMarks !== null && <ConfirmDialog title="Discard unsaved edits?" message={`${markedAreas === 1 ? 'The marked area' : `The ${markedAreas.toLocaleString('en-US')} marked areas`} will be lost. Your original PDF has not been modified.`} confirmLabel="Discard and close" onCancel={() => setDiscardMarks(null)} onConfirm={() => leaveRedaction(discardMarks, true)} />}
     {discardDrawing !== null && <ConfirmDialog title="Discard unsaved edits?" message="All drawings that have not been saved will be lost, including any you have not finished. Your original PDF has not been modified." confirmLabel="Discard and close" onCancel={() => setDiscardDrawing(null)} onConfirm={confirmDiscardDrawing} />}
     {recoveryLocked.size > 0 ? (() => { const locked = documents.find(document => recoveryLocked.has(document.id)); return locked ? <ConfirmDialog title="Recovery confirmation failed" message="This PDF is locked because an edit may already be saved in recovery. Close it, then reopen the source PDF and choose Keep recovered edits or Open original." confirmLabel="Retry closing tab" onCancel={() => setError('Close this recovery-locked PDF before continuing.')} onConfirm={() => void close(locked.id)} /> : null; })() : pendingClose !== null && <ConfirmDialog title="Discard unsaved edits?" message="Edits that are not in a saved copy will be lost. Save a copy before closing to keep your changes. Your original PDF has not been modified." confirmLabel="Discard and close" onCancel={() => setPendingClose(null)} onConfirm={() => { const pending = pendingClose; if (pending === 'window') void discardAndCloseWindow(); else { setPendingClose(null); void close(pending, true); } }} />}
   </div>;

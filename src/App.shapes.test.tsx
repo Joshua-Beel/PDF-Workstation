@@ -72,8 +72,10 @@ it('refuses to close the window or the tab with the ruled text while a shape is 
   await act(async () => closing.handler!({ preventDefault }));
   expect(preventDefault).toHaveBeenCalledOnce();
   expect(JSON.stringify(ui.toJSON())).toContain('Finish or undo the drawing in progress before closing.');
+  await act(async () => labelled(ui, 'Dismiss message').props.onClick());
   await key('w', { ctrlKey: true });
   expect(ui.root.findByType(Viewer).props.document.id).toBe(1);
+  expect(JSON.stringify(ui.toJSON())).toContain('Finish or undo the drawing in progress before closing.');
   await act(async () => view(ui)!.onDrawing(false));
   preventDefault.mockClear();
   await act(async () => closing.handler!({ preventDefault }));

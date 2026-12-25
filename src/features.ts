@@ -26,7 +26,7 @@ export const features: Feature[] = [
   { name: 'Fill forms (supported fields only)', tool: 'Fill forms', docs: ['Fill forms'] },
   { name: 'raster redaction', tool: 'Redact a PDF', docs: ['Raster redaction'] },
   { name: 'strict text and image replacement', docs: ['Replace strict text in a new copy', 'Replace a strict full-page image in a new copy'] },
-  { name: 'OCR', tool: 'Scan & OCR', ocr: true, docs: ['Current-page OCR', 'Searchable OCR copy', 'Searchable OCR copy of a large document'] },
+  { name: 'OCR', tool: 'Scan & OCR', ocr: true, docs: ['Current-page OCR', 'Searchable OCR copy', 'OCR changes since 0.3.1', 'Searchable OCR copy of a large document'] },
   { name: 'themes and recent files', docs: ['Workspace'] },
 ];
 

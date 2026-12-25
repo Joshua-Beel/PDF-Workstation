@@ -48,7 +48,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Replace a strict full-page image in a new copy (source build); installed-app behaviour unverified.
 - Replace strict text in a new copy (in the 0.3.1 installer): one Helvetica run in a very narrow file profile, same length and width; installed-app behaviour unverified.
 - Export the current page as PNG or JPEG at 72, 150 or 300 DPI (in 0.3.1; the installed check covered PNG at 150 DPI). [Guide](docs/tools/export-page-image.md)
-- Raster redaction of rectangles on one page into a fully rasterized new copy (source build). [Guide](docs/tools/redaction.md)
+- Raster redaction: mark areas on any number of pages and save a new copy that is one picture per page (source build). [Guide](docs/tools/redaction.md)
 
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
 - Comments and highlights: sticky notes and area highlights (in 0.3.1; installed check: add, save a copy, reopen); selected-text highlights (source build). [Guide](docs/tools/comments.md)
@@ -76,7 +76,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 
 ## What's still missing
 
-- Not ready yet: general image conversion, arbitrary text and image editing, OCR checked on real documents, signatures, form preparation, content-preserving or multi-page redaction, replies, author identity, and foreign-annotation interchange.
+- Not ready yet: general image conversion, arbitrary text and image editing, OCR checked on real documents, signatures, form preparation, content-preserving redaction, replies, author identity, and foreign-annotation interchange.
 - Saving always writes a new copy; some page operations are blocked on signed, form, tagged, bookmarked or annotated files ([Organize Pages guide](docs/tools/organize-pages.md)).
 - Printing is unverified on physical paper and non-Microsoft drivers; more real-document testing is needed.
 - Per-tool limits: [Known limits](docs/features.md#known-limits). Priorities: [Known gaps](docs/gaps.md) and the [development roadmap](docs/development-roadmap.md).
@@ -124,6 +124,13 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Closing the window, closing a tab and installing an update now share one check, which covers shapes and pen strokes under the pointer (SM2; source build).
+- Escape now asks before dropping redaction marks; the same key press used to cancel its own question (SM2; source build).
+- Installing an update is refused, with the reason, whenever closing the window would be refused or asked about (SM2; source build).
+- The window stays open, and says why, while any page has unapplied redaction marks (SM2; source build).
+- Redaction: marks work on every page on screen, are never dropped without a question, and a failed save no longer names the folder (SM2; source build).
+- Redaction memory measured: private bytes stay flat over 98 and 1,500 synthetic pages (SM2; release test build, documentation only).
+- Redaction marks on many pages, saved as an image-only new copy that is checked from disk before it gets its name (SM2; source build, not exercised in the running app).
 - Crash recovery now removes its own leftover temporary files; saved recovery data is not touched (SM5; source build).
 - Text boxes (groundwork, not wired): review fixes. Text with no colour of its own is black over a fill; spaces no longer add, indent or split lines (SM3; source and tests).
 - Text boxes (groundwork, not wired): real Adobe widths for the 12 Latin standard fonts now drive line breaks, alignment and overflow detection (SM3; source and tests).

@@ -126,6 +126,37 @@ it('warns before the window closes over unapplied redaction marks', async () => 
   act(() => ui.unmount());
 });
 
+it('keeps the window open over marks that are only on a page other than the current one, and asks once', async () => {
+  const ui = await start(false);
+  await act(async () => ui.root.findByProps({ title: 'Permanently blank marked areas in a rasterized copy' }).props.onClick());
+  act(() => viewer(ui).props.onRedactionCreate(1, { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }));
+  expect(shown(ui)).toContain('No areas on this page.');
+  expect(await closeWindow()).toBe(true);
+  expect(shown(ui)).toContain('Unapplied redaction marks would be lost.');
+  expect(shown(ui)).not.toContain('Discard unsaved edits?');
+  expect(viewer(ui).props.redactions[1]).toHaveLength(1);
+  await act(async () => button(ui, 'Close redaction').props.onClick());
+  expect(ui.root.findAllByType('h2').filter(item => item.children.join('') === 'Discard unsaved edits?')).toHaveLength(1);
+  await press(ui, 'Discard and close');
+  expect(shown(ui)).not.toContain('Discard unsaved edits?');
+  expect(await closeWindow()).toBe(false);
+  act(() => ui.unmount());
+});
+
+it('does not drop marks, or ask about them under another question, when a refused drawing is discarded with the window', async () => {
+  const ui = await start(); await refused(ui);
+  vi.mocked(createDrawing).mockResolvedValue(document(1));
+  await act(async () => ui.root.findByProps({ title: 'Permanently blank marked areas in a rasterized copy' }).props.onClick());
+  act(() => viewer(ui).props.onRedactionCreate(1, { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }));
+  expect(await closeWindow()).toBe(true);
+  await press(ui, 'Discard and close');
+  expect(shown(ui)).toContain('Unapplied redaction marks would be lost.');
+  expect(shown(ui)).not.toContain('Discard unsaved edits?');
+  expect(viewer(ui).props.redactions[1]).toHaveLength(1);
+  expect(shell.destroy).not.toHaveBeenCalled();
+  act(() => ui.unmount());
+});
+
 it('lets the quarantine button in the error banner through while a drawing is refused', async () => {
   const ui = await start(); await refused(ui);
   expect(ui.root.findByProps({ role: 'alert' }).props['data-pen-passthrough']).toBe('');

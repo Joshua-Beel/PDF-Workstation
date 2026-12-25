@@ -73,7 +73,7 @@ it('keeps redaction marks by refusing a drop while any are unapplied', async () 
   await act(async () => { ui.root.findByProps({ title: 'Permanently blank marked areas in a rasterized copy' }).props.onClick(); await settle(); });
   act(() => ui.root.findByType(Viewer).props.onRedactionCreate(0, { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }));
   await drop(['C:/docs/other.pdf']);
-  expect(reopenDocument).toHaveBeenCalledOnce(); expect(ui.root.findByType(Viewer).props.redactions).toHaveLength(1);
+  expect(reopenDocument).toHaveBeenCalledOnce(); expect(ui.root.findByType(Viewer).props.redactions[0]).toHaveLength(1);
   expect(JSON.stringify(ui.toJSON())).toContain('Finish the current operation or dialog'); act(() => ui.unmount());
 });
 it('refuses a drop while an Organizer dialog is open', async () => {

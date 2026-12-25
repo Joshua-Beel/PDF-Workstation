@@ -114,7 +114,10 @@ export type PageImageExportRequest = { id: number; revision: number; page: numbe
 export type PageImageExport = { path: string; documentId: number; revision: number; page: number; dpi: number; width: number; height: number; format: PageImageFormat };
 export const exportPageImage = (request: PageImageExportRequest) => invoke<PageImageExport | null>('export_page_image', request);
 export type RasterRedactionRect = { x: number; y: number; width: number; height: number };
-export type RedactDocumentRequest = { id: number; revision: number; page: number; rectangles: RasterRedactionRect[] };
+export type RedactDocumentRequest = { id: number; revision: number; pages: { page: number; rectangles: RasterRedactionRect[] }[] };
+export type RedactionProgress = { phase: 'pages' | 'checking' | 'saving'; pagesDone: number; pageCount: number; bytesWritten: number; projectedBytes: number | null };
+export const redactionProgress = () => invoke<RedactionProgress | null>('redaction_progress');
+export const cancelRedaction = () => invoke<boolean>('cancel_redaction');
 export const redactDocument = (request: RedactDocumentRequest) => invoke<SavedCopy | null>('redact_document', request);
 export type FormTextField = { kind: 'text'; fieldId: string; name: string; label?: string | null; page: number; value: string; maxLength: number | null };
 export type FormCheckboxField = { kind: 'checkbox'; fieldId: string; name: string; label?: string | null; page: number; checked: boolean };

@@ -10,6 +10,6 @@ window.__TAURI_INTERNALS__={invoke:async command=>{
 }};
 const[{default:Updates},React,{createRoot}]=await Promise.all([import('./Updates.tsx'),import('react'),import('react-dom/client')]);
 const root=createRoot(document.getElementById('root'));
-root.render(React.createElement(Updates,{dirty:false,busy:false,setBusy:()=>{},close:()=>{}}));
+root.render(React.createElement(Updates,{blocked:()=>null,setBusy:()=>{},close:()=>{}}));
 setTimeout(()=>{document.body.dataset.unmounted='true';root.unmount()},50);
 </script></body></html>
