@@ -917,7 +917,7 @@ export default function App() {
       if (event.ctrlKey && event.key.toLowerCase() === 'p' && doc) { event.preventDefault(); if (!busy) setPrintOpen(true); return; }
       if (event.ctrlKey && event.key.toLowerCase() === 'd' && doc) { event.preventDefault(); if (!busy) setPropertiesOpen(true); return; }
       if (event.key === 'Escape' && searchOpen) { closeSearch(); return; }
-      if (event.key === 'Escape' && (commentsOpen || commentMode || highlightMode || penMode || shapeMode || redactionDraft)) { event.preventDefault(); setCommentsOpen(false); setCommentMode(false); setHighlightMode(false); setPenMode(false); setShapeMode(false); leaveRedaction('close'); return; }
+      if (event.key === 'Escape' && (commentsOpen || compareOpen || commentMode || highlightMode || penMode || shapeMode || redactionDraft)) { event.preventDefault(); setCommentsOpen(false); setCompareOpen(false); setCommentMode(false); setHighlightMode(false); setPenMode(false); setShapeMode(false); leaveRedaction('close'); return; }
       if ((event.target as HTMLElement).matches('input,select,textarea') || (event.target as HTMLElement).isContentEditable) return;
       if (event.key === 'F4') { event.preventDefault(); event.shiftKey ? setToolsOpen(v => !v) : setNav(v => !v); }
       if (event.ctrlKey && event.key === '2') { event.preventDefault(); setFit('width'); }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { cancelComparison, compareDocuments, comparisonProgress, type ComparisonProgress, type TextComparison } from './bridge';
-import { comparisonSummary, limitNote, pageRange, pageStates } from './comparison';
+import { comparisonSummary, limitNote, pageRange, pageStates, progressText } from './comparison';
 import type { DocumentInfo } from './model';
 import s from './RedactPanel.module.css';
 import c from './ComparePanel.module.css';
@@ -17,6 +17,8 @@ export default function ComparePanel({ documents, activeId, blocked, show, close
   const [cancelling, setCancelling] = useState(false);
   const [progress, setProgress] = useState<ComparisonProgress | null>(null);
   const job = useRef<{ cancelled: boolean } | null>(null);
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => { panel.current?.focus(); }, []);
   useEffect(() => () => { if (job.current) { job.current.cancelled = true; job.current = null; void cancelComparison().catch(() => undefined); } }, []);
   useEffect(() => {
     if (!running) return;
@@ -52,16 +54,15 @@ export default function ComparePanel({ documents, activeId, blocked, show, close
   const picker = (label: string, value: number, set: (id: number) => void) => <label>{label}<select aria-label={label} value={value} disabled={running} onChange={event => choose(set, event.target.value)}>{!open(value) && <option value={value}>Choose an open PDF</option>}{documents.map(document => <option key={document.id} value={document.id}>{document.name}{document.dirty ? ' *' : ''}</option>)}</select></label>;
   const shown = stale ? null : result;
   const states = shown && [['Old file', shown.old, shown.comparison.old], ['New file', shown.next, shown.comparison.new]] as const;
-  return <aside className={`${s.panel} ${c.panel}`} aria-label="Compare files">
+  return <aside ref={panel} tabIndex={-1} className={`${s.panel} ${c.panel}`} aria-label="Compare files">
     <div className={s.heading}><h2>Compare files</h2><button aria-label="Close compare" onClick={close}>×</button></div>
     <p>Compares the text stored in two open PDFs. Nothing is saved or changed.</p>
     {picker('Old file', oldId, setOldId)}
     {picker('New file', newId, setNewId)}
     <div className={s.actions}>{running ? <button onClick={cancel} disabled={cancelling}>{cancelling ? 'Cancelling…' : 'Cancel'}</button> : <button className={s.apply} onClick={() => void compare()} disabled={blocked || documents.length < 2}>Compare text</button>}</div>
-    {running && <p role="status">{!progress ? 'Starting…' : progress.comparing ? 'Comparing the text…' : `Reading: page ${progress.pagesDone.toLocaleString('en-US')} of ${progress.pageCount.toLocaleString('en-US')}`}</p>}
+    <p className={c.summary} role="status">{running ? progressText(progress) : shown ? comparisonSummary(shown.comparison) : ''}</p>
     {error && <p className={s.warning} role="alert">{error}</p>}
     {shown && <>
-      <p className={c.summary} role="status">{comparisonSummary(shown.comparison)}</p>
       {limitNote(shown.comparison) && <p className={s.warning} role="note">{limitNote(shown.comparison)}</p>}
       {states!.map(([label, document, file]) => <p key={label}><strong>{label}:</strong> <bdi>{document.name}</bdi>. {file.unsaved && 'Its unsaved edits are included. '}{pageStates(file)}</p>)}
       <p role="note">A page can look different from the text stored in it. Check important pages yourself.</p>

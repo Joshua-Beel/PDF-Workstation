@@ -17,12 +17,16 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::compare_diff::{self, Edit};
+use crate::pdf_engine::ComparableText;
 use crate::service::{CombineSource, PdfService};
 
 const CANCELLED: &str = "The comparison was cancelled.";
 const MAX_CHANGES: usize = 1_000;
 const MAX_PASSAGE_CHARS: usize = 600;
 const CONTEXT_WORDS: usize = 5;
+
+/// For the last check of the documents. It is on top of the total time, so a result that took all of it is still shown.
+const LAST_CHECK: Duration = Duration::from_secs(5);
 
 /// Every bound on one comparison. The time for reading ends first, so that what was read can still be compared.
 #[derive(Clone, Copy, Debug)]
@@ -37,7 +41,7 @@ pub(crate) struct Source { pub(crate) pages: usize, pub(crate) unsaved: bool }
 
 /// One page as the worker read it. An error instead of this (closed, changed, no permission) ends the comparison.
 #[derive(Debug)]
-pub(crate) enum PageRead { Text(String), TooLong, Unreadable }
+pub(crate) enum PageRead { Text(ComparableText), TooLong, Unreadable }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,13 +123,7 @@ fn wait<T>(answer: impl Future<Output = Result<T, String>>, control: &Control, u
     }
 }
 
-/// PDFium takes out the hyphen of a word that goes on in the next line and leaves U+0002 between the two parts. A glyph
-/// that a font does not explain can also come out as U+0002; between two letters the two cannot be told apart.
-fn is_line_end_mark(before: Option<char>, character: char, after: Option<char>) -> bool {
-    character == '\u{2}' && before.is_some_and(char::is_alphabetic) && after.is_some_and(char::is_alphanumeric)
-}
-
-fn is_line_end_hyphen(character: char) -> bool { matches!(character, '-' | '\u{2010}' | '\u{ad}' | '\u{2}' | '\u{fffe}') }
+fn is_line_end_hyphen(character: char) -> bool { matches!(character, '-' | '\u{2010}' | '\u{ad}') }
 
 /// U+FFFD, private-use and control characters and noncharacters: what a file gives when it does not say what a glyph means.
 fn is_undecodable(character: char) -> bool {
@@ -142,17 +140,15 @@ fn is_invisible(character: char) -> bool {
 
 /// Appends `text` as plain visible text: an invisible, direction or undecodable character becomes its code point.
 fn push_visible(out: &mut String, text: &str) {
-    let mut before = None;
-    let mut characters = text.chars().filter(|character| !matches!(character, '\r' | '\n')).peekable();
+    let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
-        let mark = is_line_end_mark(before.replace(character), character, characters.peek().copied());
-        if mark { out.push('-'); } else if is_invisible(character) || is_undecodable(character) { out.push_str(&format!("[U+{:04X}]", character as u32)); } else { out.push(character); }
+        if character == '\r' && characters.next_if_eq(&'\n').is_some() { continue; }
+        if is_invisible(character) || is_undecodable(character) { out.push_str(&format!("[U+{:04X}]", character as u32)); } else { out.push(character); }
     }
 }
 
-/// Appends what is compared, and returns whether a hyphen at a line end was taken out.
-fn push_plain(key: &mut String, text: &str) -> bool {
-    let mut joined = false;
+/// Appends what is compared.
+fn push_plain(key: &mut String, text: &str) {
     let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
         match character {
@@ -161,56 +157,59 @@ fn push_plain(key: &mut String, text: &str) -> bool {
             // Between letters it only allows a line break. Elsewhere some programs use it as a hyphen or a minus sign.
             '\u{ad}' if key.chars().next_back().is_some_and(char::is_alphabetic) && characters.peek().is_some_and(|next| next.is_alphabetic()) => {}
             '\u{ad}' => key.push('-'),
-            mark if is_line_end_mark(key.chars().next_back(), mark, characters.peek().copied()) => if characters.peek().is_some_and(|next| next.is_lowercase()) { joined = true; } else { key.push('-'); },
             other => key.push(other),
         }
     }
-    joined
 }
 
-/// A word in a page's text: where it is, what is compared, and whether a hyphen at a line end was taken out of it.
+/// A word in a page's text: where it is, what is compared, and the places in `key` where a hyphen at a line end was
+/// taken out.
 #[derive(Debug)]
-struct PageWord { range: Range<usize>, key: String, joined: bool }
+struct PageWord { range: Range<usize>, key: String, joins: Vec<u32> }
 
 /// Splits at spaces, so more or fewer spaces between words do not count but "1 000" and "1000" stay different.
-/// Digits, signs, punctuation and case are compared as they are.
+/// Digits, signs, punctuation and case are compared as they are. Other control characters are not spaces: they stay
+/// in the word and make the page unreliable.
 fn page_words(text: &str) -> Vec<PageWord> {
     let mut raw = Vec::<(Range<usize>, bool)>::new();
     let mut start = None;
-    for (at, character) in text.char_indices() {
-        if !character.is_whitespace() { start.get_or_insert(at); continue; }
+    let mut characters = text.char_indices().peekable();
+    while let Some((at, character)) = characters.next() {
+        let line_end = character == '\r' && characters.next_if(|(_, next)| *next == '\n').is_some();
+        if !line_end && character != '\t' && (character.is_control() || !character.is_whitespace()) { start.get_or_insert(at); continue; }
         if let Some(start) = start.take() { raw.push((start..at, false)); }
-        if matches!(character, '\r' | '\n') { if let Some(last) = raw.last_mut() { last.1 = true; } }
+        if line_end { if let Some(last) = raw.last_mut() { last.1 = true; } }
     }
     if let Some(start) = start { raw.push((start..text.len(), false)); }
     let mut words = Vec::with_capacity(raw.len());
     let mut raw = raw.into_iter().peekable();
     while let Some((mut range, mut line_end)) = raw.next() {
         let mut key = String::new();
-        let mut joined = false;
+        let mut joins = Vec::new();
         let mut part = range.clone();
         loop {
             let piece = &text[part.clone()];
             let hyphen = piece.chars().next_back().filter(|last| line_end && is_line_end_hyphen(*last));
             let stem = hyphen.map(|hyphen| &piece[..piece.len() - hyphen.len_utf8()]).filter(|stem| stem.chars().next_back().is_some_and(char::is_alphabetic));
             let next = raw.peek().and_then(|(next, _)| text[next.clone()].chars().next()).filter(|next| next.is_alphabetic());
-            let (Some(hyphen), Some(stem), Some(next)) = (hyphen, stem, next) else { joined |= push_plain(&mut key, piece); break };
-            joined |= push_plain(&mut key, stem);
+            let (Some(hyphen), Some(stem), Some(next)) = (hyphen, stem, next) else { push_plain(&mut key, piece); break };
+            push_plain(&mut key, stem);
             // "Smith-" and "Jones" keep the hyphen; "exam-" and "ple" lose it.
-            if hyphen == '-' && !next.is_lowercase() || hyphen == '\u{2010}' && !next.is_lowercase() { key.push(hyphen); } else { joined = true; }
+            if hyphen != '\u{ad}' && !next.is_lowercase() { key.push(hyphen); } else { joins.push(key.len() as u32); }
             (part, line_end) = raw.next().expect("the next word was seen");
             range.end = part.end;
         }
-        words.push(PageWord { range, key, joined });
+        words.push(PageWord { range, key, joins });
     }
     words
 }
 
 #[derive(Clone, Copy)]
-struct Word { start: u32, end: u32, page: u32, joined: bool }
+struct Word { start: u32, end: u32, page: u32 }
 
-/// One file's words. `text` holds the pages that were read, within the character limit.
-struct Stream { side: Side, text: String, words: Vec<Word>, keys: Vec<u32>, characters: usize, next: usize, stopped: bool }
+/// One file's words. `text` holds the pages that were read, within the character limit, and `joins` the word and the
+/// place in its key for each hyphen that was taken out at a line end, in order.
+struct Stream { side: Side, text: String, words: Vec<Word>, keys: Vec<u32>, joins: Vec<(u32, u32)>, characters: usize, next: usize, stopped: bool }
 
 #[derive(Default)]
 struct Keys { numbers: HashMap<Rc<str>, u32>, names: Vec<Rc<str>> }
@@ -223,28 +222,34 @@ impl Keys {
 }
 
 impl Stream {
-    fn new(source: Source) -> Self { Self { side: Side { page_count: source.pages, unsaved: source.unsaved, ..Side::default() }, text: String::new(), words: Vec::new(), keys: Vec::new(), characters: 0, next: 0, stopped: false } }
+    fn new(source: Source) -> Self { Self { side: Side { page_count: source.pages, unsaved: source.unsaved, ..Side::default() }, text: String::new(), words: Vec::new(), keys: Vec::new(), joins: Vec::new(), characters: 0, next: 0, stopped: false } }
     fn stop(&mut self) { self.stopped = true; self.side.over_limit.extend(self.next as u32..self.side.page_count as u32); self.next = self.side.page_count; }
     /// False when the page does not fit in the limits. A page is taken whole or not at all.
     fn add(&mut self, read: PageRead, keys: &mut Keys, limits: &Limits) -> bool {
         let page = self.next as u32;
-        let text = match read { PageRead::Text(text) => text, PageRead::TooLong => { self.side.over_limit.push(page); self.next += 1; return false; } PageRead::Unreadable => { self.side.unreadable.push(page); self.next += 1; return true; } };
+        let ComparableText { text, reliable } = match read { PageRead::Text(page) => page, PageRead::TooLong => { self.side.over_limit.push(page); self.next += 1; return false; } PageRead::Unreadable => { self.side.unreadable.push(page); self.next += 1; return true; } };
         let characters = self.characters + text.chars().count();
         if characters > limits.characters { self.stop(); return false; }
         let words = page_words(&text);
         if self.words.len() + words.len() > limits.words { self.stop(); return false; }
         self.next += 1;
-        if words.is_empty() { self.side.no_text.push(page); return true; }
-        let reliable = !words.iter().any(|word| word.key.chars().any(is_undecodable));
+        // A page with only characters that have no meaning is not a page without text.
+        if words.is_empty() { if reliable { self.side.no_text.push(page); } else { self.side.unreliable.push(page); } return true; }
+        let reliable = reliable && !words.iter().any(|word| word.key.chars().any(is_undecodable));
         if reliable { self.side.compared.push(page); } else { self.side.unreliable.push(page); }
         let base = self.text.len();
-        for PageWord { range, key, joined } in words {
-            self.words.push(Word { start: (base + range.start) as u32, end: (base + range.end) as u32, page, joined });
+        for PageWord { range, key, joins } in words {
+            self.joins.extend(joins.into_iter().map(|at| (self.words.len() as u32, at)));
+            self.words.push(Word { start: (base + range.start) as u32, end: (base + range.end) as u32, page });
             self.keys.push(keys.number(&key));
         }
         self.text.push_str(&text);
         self.characters = characters;
         true
+    }
+    fn joins(&self, word: usize) -> impl Iterator<Item = usize> + '_ {
+        let from = self.joins.partition_point(|(at, _)| (*at as usize) < word);
+        self.joins[from..].iter().take_while(move |(at, _)| *at as usize == word).map(|(_, place)| *place as usize)
     }
     fn passage(&self, range: Range<usize>) -> String {
         let mut out = String::new();
@@ -273,24 +278,46 @@ impl Stream {
     }
 }
 
+/// Whether two words are equal when a hyphen may stand at the places where one was taken out at a line end. Every
+/// other hyphen counts: it can be a minus sign or a range.
+fn same_word(a: &str, b: &str, a_joins: impl Iterator<Item = usize>, b_joins: impl Iterator<Item = usize>) -> bool {
+    let (mut a_joins, mut b_joins) = (a_joins.peekable(), b_joins.peekable());
+    let (mut i, mut j) = (0, 0);
+    loop {
+        let (a_join, b_join) = (a_joins.next_if_eq(&i).is_some(), b_joins.next_if_eq(&j).is_some());
+        let (mut x, mut y) = (a[i..].chars().next(), b[j..].chars().next());
+        if a_join && !b_join { if let Some(hyphen) = y.filter(|y| is_line_end_hyphen(*y)) { j += hyphen.len_utf8(); y = b[j..].chars().next(); } }
+        if b_join && !a_join { if let Some(hyphen) = x.filter(|x| is_line_end_hyphen(*x)) { i += hyphen.len_utf8(); x = a[i..].chars().next(); } }
+        match (x, y) { (None, None) => return true, (Some(x), Some(y)) if x == y => { i += x.len_utf8(); j += y.len_utf8(); } _ => return false }
+    }
+}
+
 /// Whether two passages differ only by a hyphen that one of them has at a line end ("well-known").
 fn same_but_for_line_ends(old: &Stream, new: &Stream, edit: &Edit, keys: &Keys) -> bool {
     edit.old.len() == edit.new.len() && edit.old.clone().zip(edit.new.clone()).all(|(o, n)| {
         let (a, b) = (&keys.names[old.keys[o] as usize], &keys.names[new.keys[n] as usize]);
-        a == b || (old.words[o].joined || new.words[n].joined) && a.chars().filter(|c| !is_line_end_hyphen(*c)).eq(b.chars().filter(|c| !is_line_end_hyphen(*c)))
+        a == b || same_word(a, b, old.joins(o), new.joins(n))
     })
 }
 
 /// Reads both files and compares them. The documents' revisions are checked with every page and again at the end.
 pub(crate) fn run(service: &PdfService, old: CombineSource, new: CombineSource, limits: Limits, control: &Control) -> Result<Comparison, String> {
+    run_steps(service, old, new, limits, control, &|_| ())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Step { Read, Compared }
+
+/// `done` is called after each step. Only tests use it.
+fn run_steps(service: &PdfService, old: CombineSource, new: CombineSource, limits: Limits, control: &Control, done: &dyn Fn(Step)) -> Result<Comparison, String> {
     if old.id == new.id { return Err("Choose two different open PDFs to compare.".into()); }
     let started = Instant::now();
     let (read_until, until) = (started + limits.reading, started + limits.total);
-    let source = |document: CombineSource, name: &str| wait(service.compare_source(document), control, until)
+    let source = |document: CombineSource, name: &str, until: Instant| wait(service.compare_source(document), control, until)
         .and_then(|source| source.ok_or_else(|| "The PDF engine is busy. Try the comparison again.".to_owned()))
         .map_err(|error| if error == CANCELLED { error } else { format!("{name} file: {error}") });
     // Both permissions are known before the first page of either file is read.
-    let mut streams = [Stream::new(source(old, "Old")?), Stream::new(source(new, "New")?)];
+    let mut streams = [Stream::new(source(old, "Old", until)?), Stream::new(source(new, "New", until)?)];
     let mut keys = Keys::default();
     let mut limit = None;
     let page_count = streams.iter().map(|stream| stream.side.page_count.min(limits.pages)).sum();
@@ -307,10 +334,13 @@ pub(crate) fn run(service: &PdfService, old: CombineSource, new: CombineSource, 
     for stream in &mut streams { if !stream.stopped { stream.stop(); } }
     let [old_stream, new_stream] = streams;
     control.lock().progress = Progress { comparing: true, pages_done: page_count, page_count };
+    done(Step::Read);
     let mut result = compare(old_stream, new_stream, &keys, control, until)?;
     result.limit = limit;
-    source(old, "Old")?;
-    source(new, "New")?;
+    done(Step::Compared);
+    let last = Instant::now() + LAST_CHECK;
+    source(old, "Old", last)?;
+    source(new, "New", last)?;
     Ok(result)
 }
 
@@ -369,4 +399,4 @@ pub(crate) fn cancel_comparison(jobs: tauri::State<'_, Comparisons>) { if let So
 
 #[cfg(test)]
 #[path = "compare_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -1164,9 +1164,9 @@ impl PdfService {
                             let document = documents.get(&source.id).map(|document| &**document);
                             let session = comparison_session(&sessions, document, source)?;
                             let spec = session.plan.get(usize::from(page)).ok_or("Page is out of range")?;
-                            Ok(match document.ok_or("Document is closed")?.visible_text(PageTarget::Planned(spec)) {
-                                Ok(text) if text.len() > MAX_READ_TEXT_BYTES => crate::compare::PageRead::TooLong,
-                                Ok(text) => crate::compare::PageRead::Text(text),
+                            Ok(match document.ok_or("Document is closed")?.comparable_text(PageTarget::Planned(spec)) {
+                                Ok(page) if page.text.len() > MAX_READ_TEXT_BYTES => crate::compare::PageRead::TooLong,
+                                Ok(page) => crate::compare::PageRead::Text(page),
                                 Err(_) => crate::compare::PageRead::Unreadable,
                             })
                         })();

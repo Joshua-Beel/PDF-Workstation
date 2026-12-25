@@ -67,10 +67,10 @@ it('refuses the same file twice, and a new choice clears an old result', async (
 it('shows progress, cancels, and drops an answer that still comes', async () => {
   let finish!: (value: TextComparison) => void;
   vi.mocked(compareDocuments).mockReturnValue(new Promise(resolve => { finish = resolve; }));
-  vi.mocked(comparisonProgress).mockResolvedValue({ comparing: false, pagesDone: 3, pageCount: 1_500 });
+  vi.mocked(comparisonProgress).mockResolvedValue({ comparing: false, pagesDone: 700, pageCount: 1_500 });
   await mount(); await press('Compare text');
   await act(async () => { await vi.advanceTimersByTimeAsync(450); });
-  expect(text()).toContain('Reading: page 3 of 1,500');
+  expect(text()).toContain('Reading the pages: 40%');
   await press('Cancel');
   expect(cancelComparison).toHaveBeenCalledOnce();
   await act(async () => finish(comparison()));

@@ -32,7 +32,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Page text (source build): view and copy the current page's embedded text.
 - On-page text selection (in 0.3.1): select supported embedded text directly on the page.
 - Search (in 0.3.1): Ctrl+F across embedded text, with case matching, one excerpt per matching page (up to 500 pages) and on-page highlights where text geometry is supported.
-- Compare files (source build, not tried in the running app): list the text differences between two open PDFs. Pictures, drawings, comments and form entries are not compared. [Guide](docs/tools/compare.md)
+- Compare files (source build, tried once with synthetic files): list the text differences between two open PDFs. Pictures, drawings, comments and form entries are not compared. [Guide](docs/tools/compare.md)
 
 **[OCR](docs/features.md#ocr)** (in the 0.3.1 installer; installed use checked only on the packaged sample, including on the published installer, run 40672496983)
 - Current-page OCR: recognize one page into a copyable dialog with a local English engine; accuracy and real-document use unverified.
@@ -126,6 +126,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Compare files: a changed minus sign or number range near a line-end hyphen is now always reported, and pages with unexplained characters are named as not read reliably (SM2; source build).
 - **Compare files** in All tools lists the text differences between two open PDFs, links each to its pages and names the pages that were not compared (SM2; source build, not tried in the running app).
 - Groundwork for comparing the text of two open PDFs: reads both files page by page, finds the differences and writes nothing; no button yet (SM2; source build).
 - Fixed: a saved arrow can be picked by clicking it and made thicker; lines with a head are called arrows (SM3; source build).

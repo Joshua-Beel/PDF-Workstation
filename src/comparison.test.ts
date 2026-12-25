@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { ComparedFile, TextComparison } from './bridge';
-import { comparisonSummary, limitNote, pageRange, pageStates } from './comparison';
+import { comparisonSummary, limitNote, pageRange, pageStates, progressText } from './comparison';
 
 const pages = (count: number, from = 0) => Array.from({ length: count }, (_, index) => index + from);
 const file = (value: Partial<ComparedFile> = {}): ComparedFile => ({ pageCount: 45, unsaved: false, compared: pages(42), noText: [], unreliable: [], unreadable: [], overLimit: [], ...value });
@@ -37,6 +37,11 @@ it('never claims that files are identical or unchanged', () => {
     const value = comparison({ hasText, changeCount, limit });
     expect(comparisonSummary(value) + limitNote(value)).not.toMatch(/identical|no changes|unchanged|the same|match/i);
   }
+});
+
+it('gives progress in steps of ten percent', () => {
+  const at = (pagesDone: number, comparing = false) => progressText({ comparing, pagesDone, pageCount: 1_500 });
+  expect([progressText(null), at(0), at(149), at(150), at(1_499), at(1_500, true)]).toEqual(['Starting…', 'Reading the pages: 0%', 'Reading the pages: 0%', 'Reading the pages: 10%', 'Reading the pages: 90%', 'Comparing the text…']);
 });
 
 it('names the pages of each state', () => {

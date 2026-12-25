@@ -1,4 +1,4 @@
-import type { ComparedFile, TextComparison } from './bridge';
+import type { ComparedFile, ComparisonProgress, TextComparison } from './bridge';
 import { pageList } from './redaction';
 
 const count = (value: number, one: string, many = `${one}s`) => `${value.toLocaleString('en-US')} ${value === 1 ? one : many}`;
@@ -29,8 +29,11 @@ export function comparisonSummary({ old, new: next, hasText, changeCount, coarse
   ].filter(Boolean).join(' ');
 }
 
-const LIMITS = { pages: 'The comparison stopped at 2,000 pages.', text: 'The comparison stopped at the limit for text.', time: 'The comparison stopped at the time limit.' };
+const LIMITS = { pages: 'The comparison stopped at 2,000 pages.', text: 'Some pages were left out because of the limit for text.', time: 'The comparison stopped at the time limit.' };
 export const limitNote = ({ limit }: TextComparison): string => limit ? LIMITS[limit] : '';
+
+/** In steps of ten percent, so that a screen reader is not kept talking. */
+export const progressText = (progress: ComparisonProgress | null): string => !progress ? 'Starting…' : progress.comparing ? 'Comparing the text…' : `Reading the pages: ${Math.floor(10 * progress.pagesDone / Math.max(1, progress.pageCount)) * 10}%`;
 
 /** Every page of a file by what happened to it, for example "Compared: 1–40. No text: 41, 42." */
 export const pageStates = (file: ComparedFile): string => ([

@@ -14,7 +14,7 @@ Unsaved edits are included, and the panel says so. If you edit or close either f
 ## What counts
 
 - Letters, case, digits, signs, punctuation and currency marks count. "1 000" and "1000" are different.
-- The amount of space between words, line breaks, joined letters such as "ﬁ", soft hyphens inside words and hyphens at line ends do not count. So a word split at a line end, such as "re-" and "sign", is taken as "resign".
+- The amount of space between words, line breaks, joined letters such as "ﬁ", soft hyphens inside words and the hyphen at the end of a line do not count. Every other hyphen counts, because it can be a minus sign or a range. So a word split at a line end, such as "re-" and "sign", is taken as "resign". A word split over a page break is shown as a difference.
 - Text that only moved to another page is not a difference. Text that moved past other text is shown as removed in one place and added in another.
 
 ## What the result does not cover
@@ -22,7 +22,8 @@ Unsaved edits are included, and the panel says so. If you edit or close either f
 - Pictures, drawings, comments and form entries are not compared.
 - A page can look different from the text stored in it, and only the stored text is compared. Check important pages yourself.
 - A scanned page has no text until OCR adds it. Pages without text are listed as not compared.
-- Pages with characters that the file does not explain are listed as not read reliably. Some fonts store bullets this way.
+- Pages with characters that the file does not explain are listed as not read reliably, never as compared. Some fonts store bullets this way.
+- Text outside the visible part of a page, for example after a crop, is not compared.
 - Programs store text in different orders, so two pages that look the same can show differences.
 - Text without spaces between words, such as Chinese or Japanese, is compared line by line, so other line breaks show as differences.
 
@@ -37,4 +38,4 @@ A difference that a page like this may have caused says so.
 
 Invisible and direction-changing characters are shown as their code, such as `[U+202E]`.
 
-This is source-build evidence from synthetic files. The panel has not been tried in the running app or with arbitrary real PDFs.
+This is source-build evidence from synthetic files, with one short trial in the running app. It has not been tried with arbitrary real PDFs.

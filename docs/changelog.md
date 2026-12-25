@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Compare files: fixes from the code and security reviews of `924a2e5` (SM2; branch `sm2/compare-text`; source build). Each case below first failed in a new test, except where noted.
+  - Only the hyphen at the end of a line is ignored, at the place where it stood. A minus sign, a range or an inner hyphen in the same word always counts: `-5/bbl-` + `day` against `5/bblday` was reported as no difference.
+  - PDFium leaves U+0002 where it takes out a line-end hyphen. The comparison now asks PDFium about each one (`FPDFText_IsHyphen`). If one on a page is something else, the page is "not read reliably". This replaces the note for SM7 in the entry on the back end below.
+  - Characters that PDFium cannot explain (`FPDFText_HasUnicodeMapError`), characters without a value, and control characters other than a tab make the page "not read reliably". Some were taken as spaces, or left out, or looked like ordinary letters.
+  - The last check of both files has 5 seconds of its own, so a comparison that uses all its time shows its result instead of "The PDF engine is busy". Tests also cover an edit after the last page was read (both added with the fix, so they were not seen to fail first).
+  - Tried once in the running app (debug source build, four synthetic four-page files): a changed minus sign, a page with an unexplained glyph, a file that differs only by a line-end hyphen, a jump to a page in the other file, and Escape. The files did not change. Real PDFs and a screen reader were not tried.
+  - New engine call `comparable_text`, also in the helper process protocol, used only by the comparison. Page text, Find and selection are unchanged.
+  - Panel: focus moves to it when it opens, Escape closes it, progress goes in steps of ten percent, and the limit message no longer says that reading stopped when one page was left out. The guide names words split over a page break and text outside the visible page.
+
 - Compare files panel (SM2, slice C1; branch `sm2/compare-text`; source build, not tried in the running app).
   - All tools > Compare files opens a panel beside the document. Choose an old and a new file from the open PDFs, compare, and cancel if needed; the viewer stays usable while it runs. Each difference is labelled Added, Removed or Changed, shows a few words around it, and has a button for its page in each file.
   - The result line always says how many pages were compared, which kinds of page were not, and that pictures, drawings, comments and form entries were not compared. It never says that files are identical. The pages of each file are listed by what happened to them, limits are named, and unsaved edits are mentioned.
