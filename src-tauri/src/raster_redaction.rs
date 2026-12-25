@@ -7,7 +7,6 @@
 #[cfg(test)]
 use crate::sanitization::{build_clean_raster_pdf, CleanRasterPage};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 const MAX_PAGE_PIXELS: u64 = 32_000_000;
 /// How far a mark may reach past the page edge and still be accepted (cut at the edge). Screen coordinates come from
@@ -44,22 +43,6 @@ pub struct ClampedMark {
     pub bottom: f64,
 }
 
-/// A page's picture with every marked pixel black. Only `render_blacked` makes one.
-pub struct BlackedPage {
-    page_width: f32,
-    page_height: f32,
-    image_width: u32,
-    image_height: u32,
-    rgb: Vec<u8>,
-}
-
-impl BlackedPage {
-    pub fn page_size(&self) -> (f32, f32) { (self.page_width, self.page_height) }
-    pub fn image_size(&self) -> (u32, u32) { (self.image_width, self.image_height) }
-    pub fn rgb(&self) -> &[u8] { &self.rgb }
-    pub fn pixels_sha256(&self) -> [u8; 32] { Sha256::digest(&self.rgb).into() }
-}
-
 /// Cuts a mark to its page. Anything further outside than `EDGE_TOLERANCE`, empty or not a number is refused.
 pub fn clamp_mark(page_width: f32, page_height: f32, mark: RasterRedactionRect) -> Result<ClampedMark, String> {
     let RasterRedactionRect { x, y, width, height } = mark;
@@ -92,21 +75,46 @@ fn map_mark(page: &RedactionPage, mark: RasterRedactionRect) -> Result<PixelRect
     Ok(rect)
 }
 
-/// Renders one page through `render` (which returns its complete RGB pixels) and blacks its marks.
-pub fn render_blacked(page: &RedactionPage, render: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<BlackedPage, String> {
-    if ![page.page_width, page.page_height].iter().all(|size| size.is_finite() && *size > 0.0) { return Err("the page has an invalid size.".into()); }
-    let pixels = u64::from(page.image_width) * u64::from(page.image_height);
-    if pixels == 0 || pixels > MAX_PAGE_PIXELS { return Err("the page image exceeds the 32 megapixel page limit.".into()); }
-    let marks = page.marks.iter().map(|mark| map_mark(page, *mark)).collect::<Result<Vec<_>, _>>()?;
-    let mut rgb = render()?;
-    if rgb.len() as u64 != pixels * 3 { return Err("the page's RGB byte count does not match its dimensions.".into()); }
-    black(&mut rgb, page.image_width as usize, &marks);
-    Ok(BlackedPage { page_width: page.page_width, page_height: page.page_height, image_width: page.image_width, image_height: page.image_height, rgb })
-}
+#[allow(unused_imports)] // the tests in `tests/` include this file and do not name `BlackedPage`
+pub use blacked::{render_blacked, BlackedPage};
 
-fn black(rgb: &mut [u8], image_width: usize, marks: &[PixelRect]) {
-    for mark in marks {
-        for y in mark.top..mark.bottom { rgb[(y * image_width + mark.left) * 3..(y * image_width + mark.right) * 3].fill(0); }
+/// A module of its own, so that the compiler refuses a `BlackedPage` made anywhere else, this file included.
+mod blacked {
+    use super::{map_mark, PixelRect, RedactionPage, MAX_PAGE_PIXELS};
+    use sha2::{Digest, Sha256};
+
+    /// A page's picture with every marked pixel black. Only `render_blacked` makes one.
+    pub struct BlackedPage {
+        page_width: f32,
+        page_height: f32,
+        image_width: u32,
+        image_height: u32,
+        rgb: Vec<u8>,
+    }
+
+    impl BlackedPage {
+        pub fn page_size(&self) -> (f32, f32) { (self.page_width, self.page_height) }
+        pub fn image_size(&self) -> (u32, u32) { (self.image_width, self.image_height) }
+        pub fn rgb(&self) -> &[u8] { &self.rgb }
+        pub fn pixels_sha256(&self) -> [u8; 32] { Sha256::digest(&self.rgb).into() }
+    }
+
+    /// Renders one page through `render` (which returns its complete RGB pixels) and blacks its marks.
+    pub fn render_blacked(page: &RedactionPage, render: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<BlackedPage, String> {
+        if ![page.page_width, page.page_height].iter().all(|size| size.is_finite() && *size > 0.0) { return Err("the page has an invalid size.".into()); }
+        let pixels = u64::from(page.image_width) * u64::from(page.image_height);
+        if pixels == 0 || pixels > MAX_PAGE_PIXELS { return Err("the page image exceeds the 32 megapixel page limit.".into()); }
+        let marks = page.marks.iter().map(|mark| map_mark(page, *mark)).collect::<Result<Vec<_>, _>>()?;
+        let mut rgb = render()?;
+        if rgb.len() as u64 != pixels * 3 { return Err("the page's RGB byte count does not match its dimensions.".into()); }
+        black(&mut rgb, page.image_width as usize, &marks);
+        Ok(BlackedPage { page_width: page.page_width, page_height: page.page_height, image_width: page.image_width, image_height: page.image_height, rgb })
+    }
+
+    fn black(rgb: &mut [u8], image_width: usize, marks: &[PixelRect]) {
+        for mark in marks {
+            for y in mark.top..mark.bottom { rgb[(y * image_width + mark.left) * 3..(y * image_width + mark.right) * 3].fill(0); }
+        }
     }
 }
 
@@ -152,7 +160,7 @@ pub fn redact_raster_pages(pages: Vec<RasterRedactionPage>) -> Result<PreparedRa
             covered.extend((rect.top..rect.bottom).flat_map(|y| (rect.left..rect.right).map(move |x| (x, y))));
         }
         covered_pixels += covered.len() as u64;
-        clean.push(CleanRasterPage { page_width, page_height, image_width, image_height, rgb: blacked.rgb });
+        clean.push(CleanRasterPage { page_width, page_height, image_width, image_height, rgb: blacked.rgb().to_vec() });
     }
     let bytes = build_clean_raster_pdf(clean)?;
     Ok(PreparedRasterRedaction { bytes, pages: page_count, rectangles, covered_pixels })

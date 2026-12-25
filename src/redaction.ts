@@ -2,7 +2,7 @@ import type { RasterRedactionRect } from './bridge';
 import type { DocumentInfo, PageSize } from './model';
 
 // Wording to be approved by Joshua.
-export const WIDTH_WARNING = 'The width of a box can hint at a short name or number. For sensitive words, cover the whole line.';
+export const WIDTH_WARNING = 'The width of a box can help someone guess what was under it. For sensitive words, cover the whole line. Anything that sticks out past a box stays visible.';
 
 export const MAX_MARKS_PER_PAGE = 256;
 export const MAX_MARKS = 4096;

@@ -131,15 +131,18 @@ fn a_page_cannot_leave_the_renderer_with_a_marked_pixel_that_is_not_black() {
 
 #[test]
 fn nothing_but_a_blacked_page_can_be_written() {
-    let blacking = include_str!("raster_redaction.rs");
-    assert_eq!(blacking.matches("Ok(BlackedPage {").count(), 1, "render_blacked is the only constructor");
-    let fields = &blacking[blacking.find("pub struct BlackedPage {").unwrap()..];
-    assert!(!fields[..fields.find('}').unwrap()]["pub struct".len()..].contains("pub "), "BlackedPage's fields are private");
-    let writer = include_str!("searchable_pdf_stream.rs");
-    let writer = &writer[writer.find("impl ImageOnlyWriter {").unwrap()..writer.find("pub(crate) mod tests {").unwrap()];
-    let entries = writer.lines().filter(|line| line.contains("pub(crate) fn ")).map(|line| line.trim().split('(').nth(1).unwrap().trim_start_matches("crate) fn ").to_owned()).collect::<Vec<_>>();
-    assert_eq!(entries, ["create", "bytes_written", "append", "finish"]);
-    assert!(writer.contains("pub(crate) fn append(&mut self, index: u32, page: &crate::raster_redaction::BlackedPage)"));
+    // Checked by the compiler: the writer takes a BlackedPage and nothing else, and only the private module that holds
+    // render_blacked can make one.
+    let append: fn(&mut ImageOnlyWriter, u32, &BlackedPage) -> Result<(), StreamError> = ImageOnlyWriter::append;
+    let folder = tempfile::tempdir().unwrap();
+    let mut writer = ImageOnlyWriter::create(folder.path(), 1, 1 << 20).unwrap();
+    append(&mut writer, 0, &render_blacked(&white_page(100, 80, vec![rect(10.0, 20.0, 30.0, 40.0)]), || Ok(vec![255; 24_000])).unwrap()).unwrap();
+    let (width, height, rgb) = page_images(&std::fs::read(writer.finish().unwrap()).unwrap()).remove(0);
+    assert_eq!((width, height), (100, 80));
+    for (index, pixel) in rgb.chunks_exact(3).enumerate() {
+        let marked = (10..40).contains(&(index % 100)) && (20..60).contains(&(index / 100));
+        assert_eq!(pixel, [if marked { 0 } else { 255 }; 3], "pixel {index}");
+    }
 }
 
 // R1-7: limits known before anything is rendered.
@@ -163,7 +166,12 @@ fn limits_are_checked_before_the_job_starts() {
     assert!(plan_pages(&small(2), &[on(2, 1)]).is_err());
     assert!(plan_pages(&small(2), &marks(&[(1, rect(99.5, 0.0, 1.0, 1.0))])).unwrap_err().starts_with("Page 2: "), "a refused mark is reported with its page");
     let error = plan_pages(&[(612.0, 792.0), (4_000.0, 4_000.0), (612.0, 792.0), (5_000.0, 3_000.0)], &[on(0, 1)]).unwrap_err();
-    assert!(error.contains("32 megapixels") && error.contains(": 2, 4."), "{error}");
+    assert!(error.contains("over 32 megapixels at 150 DPI: 2, 4.") && !error.contains("16,384"), "{error}");
+    // A long strip such as a well log is under 32 megapixels; its length is the reason.
+    let error = plan_pages(&[(612.0, 792.0), (300.0, 9_000.0)], &[on(0, 1)]).unwrap_err();
+    assert!(error.contains("a side over 16,384 pixels at 150 DPI (about 109 inches): 2.") && !error.contains("megapixels"), "{error}");
+    let error = plan_pages(&[(300.0, 9_000.0), (4_000.0, 4_000.0), (0.0, 10.0)], &[on(0, 1)]).unwrap_err();
+    assert!(error.contains("inches): 1.") && error.contains("150 DPI: 2.") && error.contains("usable size: 3."), "{error}");
 }
 
 #[test]
@@ -430,14 +438,31 @@ fn one_job_at_a_time_and_cancel_reaches_it() {
     assert!(jobs.begin().is_ok());
 }
 
+// R1-4: the reason for a failed save never names where the copy was going.
+
 #[test]
-fn a_document_unlocked_with_the_owner_password_is_refused_before_anything_is_written() {
-    let source = include_str!("service.rs");
-    let arm = &source[source.find("Request::PlanRedaction(id, revision, marks, destination, reply) =>").unwrap()..];
-    let arm = &arm[..arm.find("let _ = reply.send(result);").unwrap()];
-    let at = |text: &str| arm.find(text).unwrap_or_else(|| panic!("{text} is missing from the plan step"));
-    assert!(at("session.owner_unlocked()") < at("plan_pages"));
-    assert!(at("session.page_image_export_guard()?") < at("plan_pages") && at("session.overlay_guard()?") < at("plan_pages"));
+fn a_failed_save_to_another_drive_does_not_show_the_destination_folder() {
+    let folder = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    let root = app_data.path().join(ROOT_NAME);
+    let service = service();
+    let document = open_bytes(&service, folder.path(), "source.pdf", &coloured(2));
+    let secret = folder.path().join("Smith divorce");
+    std::fs::create_dir(&secret).unwrap();
+    // The `\\?\` form of a path counts as another drive, so this takes the cross-drive route on one disk.
+    let destination = secret.canonicalize().unwrap().join("copy.pdf");
+    let leave = |stage: Stage| { if stage == Stage::Publish { std::fs::remove_dir(&secret).unwrap(); } Ok(()) };
+    let error = run(&service, &root, request(&document, marks(&[(0, rect(1.0, 1.0, 9.0, 9.0))]), &destination), &Arc::new(Control::new()), &leave).err().unwrap();
+    assert!(error.starts_with("Could not write the redacted copy.") && error.ends_with("Nothing was saved."), "{error}");
+    assert!(!error.contains("Smith") && !error.contains(".tmp") && !error.contains('\\'), "{error}");
+    assert_empty(&root);
+    // The error underneath does name the folder, so the route tested is the one that could show it.
+    let finished = folder.path().join("finished.pdf");
+    std::fs::write(&finished, b"x").unwrap();
+    match crate::searchable_pdf_stream::publish_noclobber(&finished, &destination, || Ok(())) {
+        Err(StreamError::Io(detail)) => assert!(detail.contains("Smith divorce"), "{detail}"),
+        other => panic!("expected a write error, got {other:?}"),
+    }
 }
 
 // R1-3: a crash leaves nothing to resume and nothing to find.

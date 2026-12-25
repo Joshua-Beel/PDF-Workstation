@@ -60,16 +60,16 @@ pub(crate) fn plan_pages(sizes: &[(f32, f32)], marks: &[PageMarks]) -> Result<Ve
     if marks.is_empty() { return Err("Mark at least one area to redact.".into()); }
     if marks.iter().map(|page| page.rectangles.len()).sum::<usize>() > MAX_MARKS { return Err("Redaction supports up to 4,096 marked areas in one copy.".into()); }
     let mut pages = Vec::with_capacity(sizes.len());
-    let mut too_large = Vec::new();
+    let (mut too_long, mut too_large, mut unusable) = (Vec::new(), Vec::new(), Vec::new());
     for (index, &(page_width, page_height)) in sizes.iter().enumerate() {
         match crate::page_image::dimensions(page_width, page_height, 150, PageImageFormat::Png) {
             Ok(dimensions) => pages.push(RedactionPage { page_width, page_height, image_width: dimensions.width, image_height: dimensions.height, marks: Vec::new() }),
-            Err(_) => too_large.push((index + 1).to_string()),
+            Err(reason) => (if reason.contains("edge limit") { &mut too_long } else if reason.contains("limit") { &mut too_large } else { &mut unusable }).push((index + 1).to_string()),
         }
     }
-    if !too_large.is_empty() {
-        return Err(format!("These pages are too large to copy at 150 DPI (32 megapixels at most): {}. Nothing was saved.", too_large.join(", ")));
-    }
+    let refused = [("Pages with a side over 16,384 pixels at 150 DPI (about 109 inches)", too_long), ("Pages over 32 megapixels at 150 DPI", too_large), ("Pages without a usable size", unusable)]
+        .iter().filter(|(_, pages)| !pages.is_empty()).map(|(reason, pages)| format!("{reason}: {}.", pages.join(", "))).collect::<Vec<_>>();
+    if !refused.is_empty() { return Err(format!("Some pages cannot be copied. {} Nothing was saved.", refused.join(" "))); }
     for PageMarks { page, rectangles } in marks {
         let label = u64::from(*page) + 1;
         let planned = pages.get_mut(*page as usize).ok_or("A redaction page is out of range.")?;
@@ -149,9 +149,10 @@ impl FinishedRedaction {
     }
 }
 
+/// The system's own text for a write error is left out: on a save to another drive it names the destination folder.
 fn message(error: StreamError) -> String {
     match error {
-        StreamError::Io(detail) => format!("Could not write the redacted copy: {detail} Nothing was saved."),
+        StreamError::Io(_) => "Could not write the redacted copy. Check that the drive has free space and that you can save in the chosen folder. Nothing was saved.".into(),
         StreamError::SizeLimit => TOO_LARGE.into(),
         StreamError::DestinationExists => "That file already exists. Choose a new filename; a redacted copy never replaces a file.".into(),
         StreamError::Unusable(detail) | StreamError::Invalid(detail) | StreamError::CheckFailed(detail) | StreamError::NotCommitted(detail) => detail,

@@ -2,6 +2,16 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Redaction review fixes (SM2; branch `sm2/redact-pages`). Source build only; not exercised in the running or installed app.
+  - Marks show, and can be drawn, on every page on screen. Before, only the current page took them, so a short last page at low zoom could not be marked. **Show** in the panel also opens the areas of a page that is not the current one, with Repeat and Remove.
+  - Escape, H, Select, Pan and × ask before marked areas are thrown away. A finished large OCR copy is not opened while areas are marked, and the Comments panel is out of reach, because a comment edit would drop the marks.
+  - The error of a failed save no longer holds the system's own text, which named the destination folder on a save to another drive.
+  - A page over the 16,384 pixel side limit is refused for that reason; it used to be reported as over 32 megapixels.
+  - The warning about box widths has new wording and shows while marking as well. Cancel can be pressed again if cancelling failed.
+  - `BlackedPage` lives in a private module, so the compiler refuses one made anywhere but `render_blacked`. Two tests that only read source text now run the writer and the owner-password path.
+  - Tests: 53 native tests (redaction, owner password, writer), 42 adversarial and 5 raster tests, and 104 frontend tests in 15 files pass. One of them draws on a short landscape last page in the real viewer code at 50% (simulated DOM).
+  - Corrections to the entries below: private bytes were sampled while pages were written and checked, not while the copy was published. The old step that rendered every page of the reopened copy is gone; PDFium now reopens it and looks for text only.
+
 - Redaction memory measured (SM2; branch `sm2/redact-pages`; documentation only). `redaction_private_bytes_stay_flat_over_98_and_1500_pages`, run alone in a release test build on synthetic files with one area on every page, passes. Private bytes peaked at 15.4 MB over 98 pages and 26.4 MB over 1,500, less than 1 MB above the level at page 20 (the test allows 64 MB). The 1,500 pages took 203 s on a busy machine, 82 s of it checking the finished copy; the copy is 147 MB. In a scratch copy with the blacking call removed, `a_page_cannot_leave_the_renderer_with_a_marked_pixel_that_is_not_black` fails, and the final check refuses the file.
 
 - Redaction on many pages (SM2; branch `sm2/redact-pages`). Marks can be drawn on any number of pages and are saved together as an image-only new copy. Source build only.

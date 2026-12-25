@@ -36,6 +36,18 @@ it('lists every marked page and says that unmarked pages keep everything visible
   expect(calls.close).toHaveBeenCalledOnce();
 });
 
+it('opens the areas of a marked page that is not the current page, as a short last page never is', () => {
+  const calls = handlers(); let ui!: ReactTestRenderer;
+  act(() => { ui = create(<RedactPanel document={source} draft={draft({ 3: [mark, { ...mark, x: 50 }] })} page={2} busy={false} {...calls} />); });
+  expect(button(ui, 'Remove area 2 of page 4')).toBeUndefined();
+  act(() => button(ui, 'Show page 4').props.onClick());
+  act(() => button(ui, 'Remove area 2 of page 4').props.onClick());
+  expect(calls.change.mock.lastCall![0].pages).toEqual({ 3: [mark] });
+  act(() => ui.root.findByType('input').props.onChange({ target: { value: '1' } }));
+  act(() => button(ui, 'Repeat area 1 of page 4 on pages').props.onClick());
+  expect(calls.change.mock.lastCall![0].pages[0]).toEqual([mark]);
+});
+
 it('repeats an area on the chosen pages and keeps the skipped ones listed in the review', () => {
   const calls = handlers(); let ui!: ReactTestRenderer;
   const show = (value: RedactionDraft) => <RedactPanel document={source} draft={value} page={0} busy={false} {...calls} />;
@@ -59,6 +71,7 @@ it('asks for a review that shows the width warning, the suggested name and refus
   const calls = handlers(); let ui!: ReactTestRenderer;
   act(() => { ui = create(<RedactPanel document={source} draft={draft()} page={0} busy={false} {...calls} />); });
   expect(button(ui, 'Review…').props.disabled).toBe(true);
+  expect(text(ui)).toContain(WIDTH_WARNING);
   act(() => ui.update(<RedactPanel document={source} draft={draft({ 1: [mark] })} page={0} busy={false} {...calls} />));
   expect(button(ui, 'Create redacted copy…')).toBeUndefined();
   act(() => button(ui, 'Review…').props.onClick());
@@ -87,5 +100,16 @@ it('shows progress with the projected size and leaves only Cancel enabled while 
   expect(button(ui, 'Cancelling…').props.disabled).toBe(true);
   act(() => ui.update(<RedactPanel document={source} draft={draft({ 0: [mark] })} page={0} busy={false} {...calls} />));
   expect(text(ui)).not.toContain('Redacting: page');
+  act(() => ui.unmount());
+});
+
+it('offers Cancel again when cancelling did not reach the job', async () => {
+  const calls = handlers(); let ui!: ReactTestRenderer;
+  vi.mocked(redactionProgress).mockResolvedValue({ phase: 'pages', pagesDone: 1, pageCount: 4, bytesWritten: 1, projectedBytes: null });
+  vi.mocked(cancelRedaction).mockRejectedValue('unreachable');
+  act(() => { ui = create(<RedactPanel document={source} draft={draft({ 0: [mark] })} page={0} busy {...calls} />); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+  await act(async () => button(ui, 'Cancel').props.onClick());
+  expect(button(ui, 'Cancel').props.disabled).toBe(false);
   act(() => ui.unmount());
 });
