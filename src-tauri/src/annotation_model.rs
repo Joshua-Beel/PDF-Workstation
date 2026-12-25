@@ -75,8 +75,9 @@ pub struct DrawingInfo { pub id: String, pub page: usize, pub rect: Option<Displ
 /// An annotation the app shows and preserves but does not edit (another app's, or a link-free
 /// annotation the strict format does not cover). `shape` is present for a Square, Circle, Line, Polygon or PolyLine
 /// only (P2-10 8a): what the app may offer for it. It only decides what is offered; a command checks again (S6).
+/// `text_box` is the same for a FreeText.
 #[derive(Serialize)]
-pub struct ViewOnlyInfo { pub page: usize, #[serde(flatten)] pub annotation: crate::annotations::Surveyed, #[serde(skip_serializing_if = "Option::is_none")] pub shape: Option<crate::annotation_shape_survey::ShapeView> }
+pub struct ViewOnlyInfo { pub page: usize, #[serde(flatten)] pub annotation: crate::annotations::Surveyed, #[serde(skip_serializing_if = "Option::is_none")] pub shape: Option<crate::annotation_shape_survey::ShapeView>, #[serde(rename = "textBox", skip_serializing_if = "Option::is_none")] pub text_box: Option<crate::annotation_shape_survey::TextBoxView> }
 
 pub fn highlight_contents(contents: Option<&str>) -> Result<String, String> {
     let contents = contents.unwrap_or("");

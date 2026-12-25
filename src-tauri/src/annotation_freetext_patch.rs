@@ -1,5 +1,6 @@
-//! Typed patches to other apps' text boxes (FreeText; SM3 P2-8 commit 2). Not wired to editing, the editing plan
-//! or the recovery journal yet: the wiring comes back to SM7 as its own slice.
+//! Typed patches to other apps' text boxes (FreeText; SM3 P2-8 commit 2), wired to editing by SM7's ruling
+//! `sm7-ruling-freetext-wiring` (W1 to W20): `patch_foreign_freetext` is the one function that replaces another app's
+//! text box (W1, W6), and `annotation_freetext_plan` calls it at write time.
 //!
 //! The rules are SM7's ruling `sm7-ruling-annot-p2-8-freetext` (2026-12-05) and its addendum:
 //! - `read_foreign_freetext` is the strict read. A move needs only a FreeText with a finite `/Rect` within 1e7 and,
@@ -33,16 +34,22 @@
 //!   typed values by `write_rich_text`, and keeps `/DS` byte-identical. A text edit never adds `/RC` to a box without
 //!   one. How Acrobat reads the written `/RC` is unverified.
 //!
-//! For the wiring (C6 to C8): the document-level refusals go on the patch path before these functions; a style or
-//! text edit drops saved appearance bytes, so the next save is a full rewrite with prune, failing closed; the UI says
-//! the box is redrawn by the app, shows overflow (J3), and Undo restores it.
-#![allow(dead_code, reason = "groundwork: narrowed to each item when P2-8 is wired (SM7 P3-1 on e01c686)")]
+//! C6 to C8: the document-level refusals go on the patch path before these functions; a style or text edit drops saved
+//! appearance bytes, so the next save is a full rewrite with prune, failing closed.
+//!
+//! W8: `/F` ReadOnly or Locked refuses every change, LockedContents a redraw, and an unreadable `/F` everything.
+//! W13: every array's length is checked before its numbers are read, and nothing is copied from the document to look a
+//! font up, so a value many boxes share costs each box only what the box may legally hold.
 use crate::annotation_font_metrics::{standard_metrics, FontMetrics};
-use crate::annotation_freetext::{default_appearance_string, freetext_appearance_with, parse_default_appearance, validate_freetext, Align, DaFont, DefaultAppearance, FreeText, Rotation, MAX_FREETEXT_COORDINATE, MAX_FREETEXT_SIZE, MIN_FREETEXT_SIZE};
+use crate::annotation_freetext::{default_appearance_string, freetext_appearance_with, parse_default_appearance, validate_freetext, Align, DaFont, DefaultAppearance, FreeText, Rotation, StandardFont, MAX_DA_BYTES, MAX_FREETEXT_COORDINATE, MAX_FREETEXT_SIZE, MIN_FREETEXT_SIZE};
 use crate::annotation_model::{valid_pdf_date, MAX_TEXT_BYTES};
-use crate::annotation_rich_text::{parse_rich_text, rc_text_string, rc_uniform_matches, write_rich_text};
+use crate::annotation_rich_text::{parse_rich_text, rc_text_string, rc_uniform_matches, write_rich_text, MAX_RC_BYTES};
+use crate::annotation_shape_patch::{flag_lock, FlagLock};
 use crate::editor::CropBox;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
+
+/// Why the text colour of a box with a gated `/RC` stays: its rich text names a colour of its own.
+pub(crate) const RICH_TEXT_COLOUR: &str = "This text box has rich text (/RC), so only its fill colour can change; its text colour stays as it is.";
 
 const MOVE_KEYS: &[&[u8]] = &[b"Rect", b"CL", b"M"];
 const STYLE_KEYS: &[&[u8]] = &[b"C", b"DA", b"AP", b"AS", b"M"];
@@ -59,28 +66,33 @@ fn number(document: &Document, value: &Object) -> Result<f32, String> {
     document.dereference(value).ok().and_then(|(_, value)| value.as_float().ok()).filter(|value| value.is_finite()).ok_or_else(|| "The text box has a non-number where a number belongs.".to_owned())
 }
 
-fn numbers(document: &Document, value: &Object) -> Result<Vec<f32>, String> {
+/// The numbers of an array whose length is one of `lengths`; any other length refuses with `refused` before a single
+/// entry is read (W13).
+fn numbers(document: &Document, value: &Object, lengths: &[usize], refused: &str) -> Result<Vec<f32>, String> {
     let (_, value) = document.dereference(value).map_err(|_| "The text box has an unreadable array.".to_owned())?;
-    value.as_array().map_err(|_| "The text box has a non-array where an array belongs.".to_owned())?.iter().map(|value| number(document, value)).collect()
+    let entries = value.as_array().map_err(|_| "The text box has a non-array where an array belongs.".to_owned())?;
+    if !lengths.contains(&entries.len()) { return Err(refused.to_owned()); }
+    entries.iter().map(|value| number(document, value)).collect()
 }
 
 fn coordinate(value: f32) -> bool { value.is_finite() && value.abs() <= MAX_FREETEXT_COORDINATE }
 
-fn dictionary_at(document: &Document, value: &Object) -> Option<Dictionary> { document.dereference(value).ok().and_then(|(_, value)| value.as_dict().ok().cloned()) }
+fn dictionary_at<'a>(document: &'a Document, value: &'a Object) -> Option<&'a Dictionary> { document.dereference(value).ok().and_then(|(_, value)| value.as_dict().ok()) }
 
 /// The strict read: what a move needs, and the typed model for a style or text edit, or why there is none.
 pub(crate) fn read_foreign_freetext(document: &Document, annotation: &Dictionary) -> Result<ForeignFreeText, String> {
     if !matches!(annotation.get(b"Subtype"), Ok(Object::Name(name)) if name == b"FreeText") { return Err("Only text boxes can be patched here.".into()); }
-    let rect = numbers(document, annotation.get(b"Rect").map_err(|_| "The text box has no /Rect.".to_owned())?)?;
-    if rect.len() != 4 || !rect.iter().all(|value| coordinate(*value)) { return Err("The text box has an invalid /Rect.".into()); }
+    const RECT: &str = "The text box has an invalid /Rect.";
+    let rect = numbers(document, annotation.get(b"Rect").map_err(|_| "The text box has no /Rect.".to_owned())?, &[4], RECT)?;
+    if !rect.iter().all(|value| coordinate(*value)) { return Err(RECT.into()); }
     let rect = CropBox { left: rect[0].min(rect[2]), bottom: rect[1].min(rect[3]), right: rect[0].max(rect[2]), top: rect[1].max(rect[3]) };
     if rect.right <= rect.left || rect.top <= rect.bottom { return Err("The text box has an empty /Rect.".into()); }
     let callout = match annotation.get(b"CL") {
         Err(_) => None,
-        Ok(value) => match numbers(document, value) {
-            Ok(values) if matches!(values.len(), 4 | 6) && values.iter().all(|value| coordinate(*value)) => Some(values),
-            _ => return Err("The text box's callout line (/CL) is malformed, so the app does not move it.".into()),
-        },
+        Ok(value) => {
+            const CALLOUT: &str = "The text box's callout line (/CL) is malformed, so the app does not move it.";
+            match numbers(document, value, &[4, 6], CALLOUT) { Ok(values) if values.iter().all(|value| coordinate(*value)) => Some(values), _ => return Err(CALLOUT.into()) }
+        }
     };
     let (edit, rich_text) = match editable(document, annotation, rect) { Ok((freetext, rich_text)) => (Ok(freetext), rich_text), Err(reason) => (Err(reason), false) };
     Ok(ForeignFreeText { rect, callout, edit, rich_text })
@@ -96,6 +108,26 @@ fn rich_text_gate(document: &Document, annotation: &Dictionary, da: &DefaultAppe
     let rich = rc_text_string(bytes).and_then(|text| parse_rich_text(&text)).map_err(|_| MIXED.to_owned())?;
     if !rc_uniform_matches(&rich, da, align, contents) { return Err(MIXED.into()); }
     Ok(true)
+}
+
+/// The bytes the strict read of `annotation` may decode (W13): its `/Contents`, `/RC` and `/DA` strings, each found in
+/// constant time and counted for every box that shares it. A string past its own cap is refused before it is decoded,
+/// so it counts as the cap.
+pub(crate) fn freetext_read_cost(document: &Document, annotation: &Dictionary) -> usize {
+    [(b"Contents".as_slice(), MAX_CONTENTS_BYTES), (b"RC", MAX_RC_BYTES), (b"DA", MAX_DA_BYTES)].into_iter()
+        .map(|(key, cap)| annotation.get(key).ok().and_then(|value| document.dereference(value).ok()).and_then(|(_, value)| value.as_str().ok()).map_or(0, |bytes| bytes.len().min(cap)))
+        .sum()
+}
+
+/// The fixed refusal of a move (`redraws` false) or a style or text edit (`redraws` true) of a text box its `/F`
+/// protects (W8).
+pub(crate) fn freetext_lock_refusal(document: &Document, annotation: &Dictionary, redraws: bool) -> Option<&'static str> {
+    flag_lock(document, annotation, redraws).map(|lock| match lock {
+        FlagLock::Unreadable => "This text box has unreadable flags (/F), so the app does not change it.",
+        FlagLock::ReadOnly => "This text box is marked read-only, so the app does not change it.",
+        FlagLock::Locked => "This text box is locked, so the app does not move or change it.",
+        FlagLock::Contents => "This text box has locked contents, so its text and colours stay as they are.",
+    })
 }
 
 /// The typed model for a style or text edit and whether it has a gated `/RC`, or the reason the box is move-only
@@ -120,13 +152,15 @@ fn editable(document: &Document, annotation: &Dictionary, rect: CropBox) -> Resu
     let inset = match annotation.get(b"RD") {
         Err(_) => [0.0; 4],
         Ok(value) => {
-            let [left, bottom, right, top] = <[f32; 4]>::try_from(numbers(document, value)?).map_err(|_| "The text box's /RD does not have exactly 4 numbers.".to_owned())?;
+            const INSET: &str = "The text box's /RD does not have exactly 4 numbers.";
+            let [left, bottom, right, top] = <[f32; 4]>::try_from(numbers(document, value, &[4], INSET)?).map_err(|_| INSET.to_owned())?;
             if [left, bottom, right, top].iter().any(|value| *value < 0.0) || left + right > (rect.right - rect.left) / 2.0 || bottom + top > (rect.top - rect.bottom) / 2.0 { return Err("The text box's /RD is negative or takes more than half of it.".into()); }
             [left, bottom, right, top]
         }
     };
-    let fill = match annotation.get(b"C") { Err(_) => Vec::new(), Ok(value) => numbers(document, value)? };
-    if !matches!(fill.len(), 0 | 1 | 3) || fill.iter().any(|value| !(0.0..=1.0).contains(value)) { return Err("This text box's fill colour (/C) is not gray or RGB in range, so the app cannot redraw it.".into()); }
+    const FILL: &str = "This text box's fill colour (/C) is not gray or RGB in range, so the app cannot redraw it.";
+    let fill = match annotation.get(b"C") { Err(_) => Vec::new(), Ok(value) => numbers(document, value, &[0, 1, 3], FILL)? };
+    if fill.iter().any(|value| !(0.0..=1.0).contains(value)) { return Err(FILL.into()); }
     let opacity = match annotation.get(b"CA") { Ok(value) => number(document, value)?, Err(_) => 1.0 };
     if !(0.0..=1.0).contains(&opacity) { return Err("The text box has an out-of-range /CA.".into()); }
     if let Ok(value) = annotation.get(b"ca") { if number(document, value)? != opacity { return Err("This text box has different stroke and fill opacity, which the app cannot redraw.".into()); } }
@@ -190,6 +224,9 @@ fn legacy_border_width(document: &Document, value: &Object) -> Result<f32, Strin
     Ok(width)
 }
 
+/// The longest raw `/Contents` that can hold 8 KiB of text: UTF-16 with its byte order mark.
+const MAX_CONTENTS_BYTES: usize = MAX_TEXT_BYTES * 2 + 3;
+
 /// `/Contents` as text, decoded strictly: UTF-16BE or UTF-8 with a byte order mark, else PDFDocEncoding with every
 /// byte defined. At most 8 KiB of text; a carriage return, alone or before a line feed, becomes a line break.
 /// Absent is empty.
@@ -198,7 +235,7 @@ fn contents_text(document: &Document, annotation: &Dictionary) -> Result<String,
     let Ok(value) = annotation.get(b"Contents") else { return Ok(String::new()) };
     let (_, value) = document.dereference(value).map_err(|_| UNREADABLE.to_owned())?;
     let bytes = value.as_str().map_err(|_| UNREADABLE.to_owned())?;
-    if bytes.len() > MAX_TEXT_BYTES * 2 + 3 { return Err("This text box holds more than 8 KiB of text, which the app does not redraw.".into()); }
+    if bytes.len() > MAX_CONTENTS_BYTES { return Err("This text box holds more than 8 KiB of text, which the app does not redraw.".into()); }
     let text = if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
         if rest.len() % 2 != 0 { return Err(UNREADABLE.into()); }
         String::from_utf16(&rest.as_chunks::<2>().0.iter().map(|pair| u16::from_be_bytes(*pair)).collect::<Vec<_>>()).map_err(|_| UNREADABLE.to_owned())?
@@ -213,9 +250,12 @@ fn contents_text(document: &Document, annotation: &Dictionary) -> Result<String,
 
 /// Text as PDFDocEncoding bytes for `/Contents`. Every WinAnsi character has a PDFDocEncoding code except the
 /// no-break space and the soft hyphen, which refuse (UTF-16BE output is held on Q4).
-fn pdfdoc_bytes(text: &str) -> Result<Vec<u8>, String> {
-    text.chars().map(|character| (0u8..=255).find(|byte| crate::annotations::pdfdoc(*byte) == Some(character))).collect::<Option<Vec<u8>>>()
-        .ok_or_else(|| "This text has a character, such as a no-break space, that the app can't save in a text box yet.".to_owned())
+pub(crate) fn pdfdoc_bytes(text: &str) -> Result<Vec<u8>, String> {
+    let bytes = text.chars().map(|character| (0u8..=255).find(|byte| crate::annotations::pdfdoc(*byte) == Some(character))).collect::<Option<Vec<u8>>>()
+        .ok_or_else(|| "This text has a character, such as a no-break space, that the app can't save in a text box yet.".to_owned())?;
+    // A PDFDocEncoding string that starts with a UTF-16 or UTF-8 byte order mark would be read back as that encoding.
+    if [[0xfe, 0xff].as_slice(), &[0xff, 0xfe], &[0xef, 0xbb, 0xbf]].iter().any(|mark| bytes.starts_with(mark)) { return Err("This text starts with characters that the app can't save in a text box yet.".into()); }
+    Ok(bytes)
 }
 
 fn date(now: &str) -> Result<Object, String> {
@@ -236,29 +276,10 @@ fn annotation(document: &Document, id: ObjectId) -> Result<Dictionary, String> {
 
 fn reals(values: &[f32]) -> Object { Object::Array(values.iter().map(|value| Object::Real(*value)).collect()) }
 
-/// Moves another app's text box by (`dx`, `dy`) points: `/Rect` (written normalised, as reals) and `/CL` shift by
-/// the same finite delta and `/M` becomes `now`; everything else, the old `/AP`, `/Rotate`, `/RC` and `AAPL:*` keys
-/// included, stays byte-identical. Refused when the strict read refuses or the result would leave 1e7.
-pub(crate) fn move_foreign_freetext(document: &mut Document, id: ObjectId, dx: f32, dy: f32, now: &str) -> Result<(), String> {
-    let before = annotation(document, id)?;
-    let foreign = read_foreign_freetext(document, &before)?;
-    if !(dx.is_finite() && dy.is_finite()) { return Err("The move distance is invalid.".into()); }
-    let rect = [foreign.rect.left + dx, foreign.rect.bottom + dy, foreign.rect.right + dx, foreign.rect.top + dy];
-    let callout = foreign.callout.map(|values| values.iter().enumerate().map(|(index, value)| value + if index % 2 == 0 { dx } else { dy }).collect::<Vec<_>>());
-    if !rect.iter().chain(callout.iter().flatten()).all(|value| coordinate(*value)) { return Err("The moved text box would leave the allowed coordinate range.".into()); }
-    let mut after = before.clone();
-    after.set("Rect", reals(&rect));
-    if let Some(callout) = &callout { after.set("CL", reals(callout)); }
-    after.set("M", date(now)?);
-    only_allowed_changed(&before, &after, MOVE_KEYS)?;
-    document.objects.insert(id, Object::Dictionary(after));
-    Ok(())
-}
-
 /// A style edit: each `Some` replaces that value. `fill` is `/C` (empty removes it); `text_colour` is the `/DA`
 /// colour (0, 1 or 3 components).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct FreeTextStyle { pub fill: Option<Vec<f32>>, pub text_colour: Option<Vec<f32>> }
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FreeTextStyle { pub fill: Option<Vec<f32>>, pub text_colour: Option<Vec<f32>> }
 
 /// Writes the new appearance and the patched dictionary, after checking the allow-list. Nothing is added when the
 /// check fails.
@@ -272,76 +293,87 @@ fn commit(document: &mut Document, id: ObjectId, before: &Dictionary, mut after:
     Ok(())
 }
 
-/// Changes the fill or text colour of another app's text box and redraws it with `metrics` (T1 to T7). Returns
-/// whether the redrawn text overflows its box (J3). `/DA` is rewritten only when the text colour changes.
-fn restyle_with(document: &mut Document, id: ObjectId, style: &FreeTextStyle, now: &str, metrics: Option<&FontMetrics>) -> Result<bool, String> {
+/// One net change to another app's text box: a move, new colours, new text, or any of them together.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FreeTextChange<'a> { pub dx: f32, pub dy: f32, pub style: &'a FreeTextStyle, pub text: Option<&'a str> }
+
+/// The one function that replaces another app's text box (W1, W6): the move, then the colours and the text together,
+/// with at most one new appearance. The result is what a move, a colour change and a text change made one after the
+/// other would leave. Returns whether the redrawn text overflows its box (J3), or `None` when nothing was redrawn.
+///
+/// - A move shifts `/Rect` (written normalised, as reals) and `/CL` by the same finite delta; the old `/AP`,
+///   `/Rotate`, `/RC` and `AAPL:*` keys stay byte-identical. Refused when the result would leave 1e7 or be empty.
+/// - A colour change writes `/C` (an empty fill removes it) and `/DA`, only when the text colour differs. On a box whose
+///   `/RC` passed the T6 gate only the fill can change.
+/// - A text change writes `/Contents` and, on a gated box, `/RC` from typed values; a box without `/RC` never gains one.
+/// - `/M` becomes `now`. Every check runs before the new appearance is added, so a refusal changes and adds nothing.
+pub(crate) fn patch_foreign_freetext(document: &mut Document, id: ObjectId, change: FreeTextChange<'_>, now: &str) -> Result<Option<bool>, String> {
+    patch_with(document, id, change, now, &standard_metrics)
+}
+
+fn patch_with<'m>(document: &mut Document, id: ObjectId, change: FreeTextChange<'_>, now: &str, metrics: &dyn Fn(StandardFont) -> Option<&'m FontMetrics>) -> Result<Option<bool>, String> {
     let before = annotation(document, id)?;
     let foreign = read_foreign_freetext(document, &before)?;
-    if style.fill.is_none() && style.text_colour.is_none() { return Err("Nothing to change.".into()); }
-    let mut freetext = foreign.edit.map_err(|reason| format!("{reason} It can be moved, but its colours stay as they are."))?;
-    let current = freetext.text_colour.clone();
-    if foreign.rich_text && style.text_colour.as_ref().is_some_and(|colour| *colour != current) { return Err("This text box has rich text (/RC), so only its fill colour can change; its text colour stays as it is.".into()); }
-    if let Some(fill) = &style.fill { freetext.fill = fill.clone(); }
-    if let Some(colour) = &style.text_colour { freetext.text_colour = colour.clone(); }
-    let metrics = metrics.ok_or("This text box's font can't be redrawn.")?;
-    let appearance = freetext_appearance_with(&freetext, metrics).map_err(|error| format!("{error} Nothing was changed."))?;
-    let da = match &style.text_colour { Some(colour) if *colour != current => Some(default_appearance_string(&DefaultAppearance { font: freetext.font, size: freetext.size, colour: colour.clone() })?), _ => None };
+    let FreeTextChange { dx, dy, style, text } = change;
+    let restyles = style.fill.is_some() || style.text_colour.is_some();
+    let redraws = restyles || text.is_some();
+    if dx == 0.0 && dy == 0.0 && !redraws { return Err("Nothing to change.".into()); }
+    if let Some(reason) = freetext_lock_refusal(document, &before, redraws) { return Err(reason.into()); }
+    if !(dx.is_finite() && dy.is_finite()) { return Err("The move distance is invalid.".into()); }
     let mut after = before.clone();
-    match &style.fill { Some(fill) if fill.is_empty() => { after.remove(b"C"); } Some(fill) => after.set("C", reals(fill)), None => () }
-    if let Some(da) = da { after.set("DA", Object::String(da.into_bytes(), StringFormat::Literal)); }
+    let mut allowed: Vec<&[u8]> = vec![b"M"];
+    let mut rect = foreign.rect;
+    if dx != 0.0 || dy != 0.0 {
+        rect = CropBox { left: rect.left + dx, bottom: rect.bottom + dy, right: rect.right + dx, top: rect.top + dy };
+        let moved = [rect.left, rect.bottom, rect.right, rect.top];
+        let callout = foreign.callout.map(|values| values.iter().enumerate().map(|(index, value)| value + if index % 2 == 0 { dx } else { dy }).collect::<Vec<_>>());
+        if !moved.iter().chain(callout.iter().flatten()).all(|value| coordinate(*value)) || rect.right <= rect.left || rect.top <= rect.bottom { return Err("The moved text box would leave the allowed coordinate range.".into()); }
+        after.set("Rect", reals(&moved));
+        if let Some(callout) = &callout { after.set("CL", reals(callout)); }
+        allowed.extend(MOVE_KEYS);
+    }
     after.set("M", date(now)?);
-    commit(document, id, &before, after, STYLE_KEYS, appearance.form, appearance.content)?;
-    Ok(appearance.overflow)
-}
-
-/// Replaces the text of another app's text box and redraws it with `metrics`. On a box whose `/RC` passed the T6
-/// gate, `/RC` is rewritten from typed values; a box without `/RC` never gains one. Returns whether the new text
-/// overflows its box (J3).
-fn retext_with(document: &mut Document, id: ObjectId, text: &str, now: &str, metrics: Option<&FontMetrics>) -> Result<bool, String> {
-    let before = annotation(document, id)?;
-    let foreign = read_foreign_freetext(document, &before)?;
-    let mut freetext = foreign.edit.map_err(|reason| format!("{reason} It can be moved, but its text stays as it is."))?;
-    if text.len() > MAX_TEXT_BYTES { return Err("Each text box is limited to 8 KiB of text.".into()); }
-    freetext.text = text.to_owned();
-    validate_freetext(&freetext)?;
-    let contents = pdfdoc_bytes(text)?;
-    let rich_text = if foreign.rich_text {
-        let da = DefaultAppearance { font: freetext.font, size: freetext.size, colour: freetext.text_colour.clone() };
-        Some(write_rich_text(text, &da, freetext.align).map_err(|refusal| format!("This text can't be written as this box's rich text ({}). Nothing was changed.", refusal.label()))?)
-    } else { None };
-    let metrics = metrics.ok_or("This text box's font can't be redrawn.")?;
+    if !redraws {
+        only_allowed_changed(&before, &after, &allowed)?;
+        document.objects.insert(id, Object::Dictionary(after));
+        return Ok(None);
+    }
+    let mut freetext = foreign.edit.map_err(|reason| format!("{reason} It can be moved, but its {}.", match (restyles, text.is_some()) { (true, true) => "text and colours stay as they are", (true, false) => "colours stay as they are", _ => "text stays as it is" }))?;
+    freetext.rect = rect;
+    if let Some(fill) = &style.fill {
+        freetext.fill = fill.clone();
+        if fill.is_empty() { after.remove(b"C"); } else { after.set("C", reals(fill)); }
+    }
+    if let Some(colour) = style.text_colour.as_ref().filter(|colour| **colour != freetext.text_colour) {
+        if foreign.rich_text { return Err(RICH_TEXT_COLOUR.into()); }
+        freetext.text_colour = colour.clone();
+        after.set("DA", Object::String(default_appearance_string(&default_appearance(&freetext))?.into_bytes(), StringFormat::Literal));
+    }
+    if restyles { allowed.extend(STYLE_KEYS); }
+    if let Some(text) = text {
+        if text.len() > MAX_TEXT_BYTES { return Err("Each text box is limited to 8 KiB of text.".into()); }
+        freetext.text = text.to_owned();
+        validate_freetext(&freetext)?;
+        after.set("Contents", Object::String(pdfdoc_bytes(text)?, StringFormat::Literal));
+        allowed.extend(TEXT_KEYS);
+        if foreign.rich_text {
+            let rich_text = write_rich_text(text, &default_appearance(&freetext), freetext.align).map_err(|refusal| format!("This text can't be written as this box's rich text ({}). Nothing was changed.", refusal.label()))?;
+            after.set("RC", Object::String(rich_text.into_bytes(), StringFormat::Literal));
+            allowed.extend(RICH_TEXT_KEYS);
+        }
+    }
+    let metrics = metrics(freetext.font.font).ok_or("This text box's font can't be redrawn.")?;
     let appearance = freetext_appearance_with(&freetext, metrics).map_err(|error| format!("{error} Nothing was changed."))?;
-    let mut after = before.clone();
-    after.set("Contents", Object::String(contents, StringFormat::Literal));
-    if let Some(rich_text) = &rich_text { after.set("RC", Object::String(rich_text.clone().into_bytes(), StringFormat::Literal)); }
-    after.set("M", date(now)?);
-    commit(document, id, &before, after, if rich_text.is_some() { RICH_TEXT_KEYS } else { TEXT_KEYS }, appearance.form, appearance.content)?;
-    Ok(appearance.overflow)
+    commit(document, id, &before, after, &allowed, appearance.form, appearance.content)?;
+    Ok(Some(appearance.overflow))
 }
 
-/// The compiled-in metrics for the box's font, when the strict read gives one.
-fn metrics_for(document: &Document, id: ObjectId) -> Option<&'static FontMetrics> {
-    let annotation = annotation(document, id).ok()?;
-    standard_metrics(read_foreign_freetext(document, &annotation).ok()?.edit.ok()?.font.font)
-}
-
-/// Changes the fill or text colour of another app's text box. See `restyle_with`.
-pub(crate) fn restyle_foreign_freetext(document: &mut Document, id: ObjectId, style: &FreeTextStyle, now: &str) -> Result<bool, String> {
-    let metrics = metrics_for(document, id);
-    restyle_with(document, id, style, now, metrics)
-}
-
-/// Replaces the text of another app's text box. See `retext_with`.
-pub(crate) fn retext_foreign_freetext(document: &mut Document, id: ObjectId, text: &str, now: &str) -> Result<bool, String> {
-    let metrics = metrics_for(document, id);
-    retext_with(document, id, text, now, metrics)
-}
+fn default_appearance(freetext: &FreeText) -> DefaultAppearance { DefaultAppearance { font: freetext.font, size: freetext.size, colour: freetext.text_colour.clone() } }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::annotation_freetext::tests::metrics;
-    use crate::annotation_freetext::StandardFont;
 
     const NOW: &str = "D:20261205120000Z";
 
@@ -373,6 +405,22 @@ pub(crate) mod tests {
     fn new_content(document: &Document, id: ObjectId) -> String {
         let ap = get(document, id).get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap();
         String::from_utf8(document.get_object(ap).unwrap().as_stream().unwrap().content.clone()).unwrap()
+    }
+    /// The three single changes, each through the combined function.
+    pub(crate) fn move_foreign_freetext(document: &mut Document, id: ObjectId, dx: f32, dy: f32, now: &str) -> Result<(), String> {
+        patch_foreign_freetext(document, id, FreeTextChange { dx, dy, style: &FreeTextStyle::default(), text: None }, now).map(drop)
+    }
+    pub(crate) fn restyle_foreign_freetext(document: &mut Document, id: ObjectId, style: &FreeTextStyle, now: &str) -> Result<bool, String> {
+        patch_foreign_freetext(document, id, FreeTextChange { dx: 0.0, dy: 0.0, style, text: None }, now).map(|overflow| overflow.expect("a colour change redraws"))
+    }
+    pub(crate) fn retext_foreign_freetext(document: &mut Document, id: ObjectId, text: &str, now: &str) -> Result<bool, String> {
+        patch_foreign_freetext(document, id, FreeTextChange { dx: 0.0, dy: 0.0, style: &FreeTextStyle::default(), text: Some(text) }, now).map(|overflow| overflow.expect("a text change redraws"))
+    }
+    fn restyle_with(document: &mut Document, id: ObjectId, style: &FreeTextStyle, now: &str, metrics: Option<&FontMetrics>) -> Result<bool, String> {
+        patch_with(document, id, FreeTextChange { dx: 0.0, dy: 0.0, style, text: None }, now, &|_| metrics).map(|overflow| overflow.expect("a colour change redraws"))
+    }
+    fn retext_with(document: &mut Document, id: ObjectId, text: &str, now: &str, metrics: Option<&FontMetrics>) -> Result<bool, String> {
+        patch_with(document, id, FreeTextChange { dx: 0.0, dy: 0.0, style: &FreeTextStyle::default(), text: Some(text) }, now, &|_| metrics).map(|overflow| overflow.expect("a text change redraws"))
     }
     fn red_text() -> FreeTextStyle { FreeTextStyle { text_colour: Some(vec![1.0, 0.0, 0.0]), ..FreeTextStyle::default() } }
     fn restyle(document: &mut Document, id: ObjectId, style: &FreeTextStyle, now: &str) -> Result<bool, String> { restyle_with(document, id, style, now, Some(&metrics())) }
@@ -684,6 +732,9 @@ pub(crate) mod tests {
         let (document, id, _) = foreign_freetext(|freetext, _| freetext.set("Contents", Object::String(b"one\r\ntwo\rthree \x8dq\x8e".to_vec(), StringFormat::Literal)));
         assert_eq!(read_foreign_freetext(&document, &get(&document, id)).unwrap().edit.unwrap().text, "one\ntwo\nthree \u{201c}q\u{201d}");
         assert_eq!(pdfdoc_bytes("\u{20ac}\u{2dc}\u{2c6}").unwrap(), [0xa0, 0x1f, 0x1a], "euro and the two WinAnsi accents have PDFDoc codes");
+        // Text whose PDFDoc bytes would start with a byte order mark would be read back as another encoding.
+        for text in ["\u{fe}\u{ff}a", "\u{ff}\u{fe}a", "\u{ef}\u{bb}\u{bf}a"] { assert!(pdfdoc_bytes(text).unwrap_err().contains("starts with"), "{text}"); }
+        assert_eq!(pdfdoc_bytes("a\u{fe}\u{ff}").unwrap(), [b'a', 0xfe, 0xff]);
     }
 
     /// A synthetic, Acrobat-shaped `/RC` matching the fixture's `/DA` (Helvetica, 10 pt, black, left), around
@@ -692,7 +743,7 @@ pub(crate) mod tests {
         format!("<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xfa:APIVersion=\"Acrobat:11.0.23\" xfa:spec=\"2.0.2\" style=\"font-size:10pt;text-align:left;color:#000000;font-weight:normal;font-style:normal;font-family:Helvetica,sans-serif;font-stretch:normal\">{inner}</body>")
     }
 
-    fn gated() -> (Document, ObjectId) {
+    pub(crate) fn gated() -> (Document, ObjectId) {
         let (document, id, _) = foreign_freetext(|freetext, _| freetext.set("RC", Object::string_literal(rc("<p dir=\"ltr\"><span style=\"font-family:Helvetica\">Hello world</span></p>"))));
         (document, id)
     }
@@ -745,6 +796,61 @@ pub(crate) mod tests {
             let (before, objects) = (format!("{:?}", get(&document, id)), document.objects.len());
             assert!(retext(&mut document, id, &text, NOW).is_err(), "{label}");
             assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (before, objects), "{label}: nothing changed and nothing added");
+        }
+    }
+
+    /// W6: one combined patch leaves what a move, a colour change and a text change made one after the other leave,
+    /// with one new appearance instead of two, on a plain, a turned and a rich text box.
+    #[test]
+    fn a_combined_patch_equals_the_three_steps_with_one_appearance() {
+        let turned = foreign_freetext(|freetext, _| { freetext.set("Rotate", 90); freetext.set("RD", vec![2.into(), 3.into(), 4.into(), 5.into()]); freetext.remove(b"AS"); });
+        let (rich, rich_id) = gated();
+        for (label, document, id, style) in [
+            ("plain", foreign_freetext(|_, _| {}).0, foreign_freetext(|_, _| {}).1, FreeTextStyle { fill: Some(vec![0.9]), text_colour: Some(vec![1.0, 0.0, 0.0]) }),
+            ("turned", turned.0, turned.1, FreeTextStyle { fill: Some(Vec::new()), text_colour: Some(vec![0.5]) }),
+            ("rich text", rich, rich_id, FreeTextStyle { fill: Some(vec![0.9]), text_colour: Some(vec![0.0]) }),
+        ] {
+            let (mut steps, mut combined) = (document.clone(), document.clone());
+            move_foreign_freetext(&mut steps, id, 5.5, -10.25, NOW).unwrap();
+            restyle_foreign_freetext(&mut steps, id, &style, NOW).unwrap();
+            let overflow = retext_foreign_freetext(&mut steps, id, "Caf\u{e9}\nsecond line", NOW).unwrap();
+            let one = patch_foreign_freetext(&mut combined, id, FreeTextChange { dx: 5.5, dy: -10.25, style: &style, text: Some("Caf\u{e9}\nsecond line") }, NOW).unwrap();
+            assert_eq!(one, Some(overflow), "{label}");
+            let plain = |document: &Document| get(document, id).iter().filter(|(key, _)| key.as_slice() != b"AP").map(|(key, value)| (key.clone(), format!("{value:?}"))).collect::<std::collections::BTreeMap<_, _>>();
+            assert_eq!(plain(&combined), plain(&steps), "{label}");
+            let form = |document: &Document| { let ap = get(document, id).get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap(); let stream = document.get_object(ap).unwrap().as_stream().unwrap().clone(); (format!("{:?}", stream.dict), stream.content) };
+            assert_eq!(form(&combined), form(&steps), "{label}");
+            assert_eq!((combined.objects.len(), steps.objects.len()), (document.objects.len() + 1, document.objects.len() + 2), "{label}: one appearance, not two");
+        }
+    }
+
+    /// W8: `/F` ReadOnly or Locked refuses every change, LockedContents a redraw, an unreadable `/F` everything, and
+    /// nothing is changed or added. A combined patch with any redraw in it is refused whole.
+    #[test]
+    fn a_locked_box_refuses_what_its_flags_forbid() {
+        for (label, flags, moves) in [("read-only", Object::Integer(64), false), ("locked", 128.into(), false), ("locked contents", 512.into(), true), ("a real /F", Object::Real(4.0), false), ("a dangling /F", (999, 0).into(), false)] {
+            let (mut document, id, _) = foreign_freetext(|freetext, _| freetext.set("F", flags.clone()));
+            let (before, objects) = (format!("{:?}", get(&document, id)), document.objects.len());
+            assert!(restyle_foreign_freetext(&mut document, id, &red_text(), NOW).is_err(), "{label}: colours");
+            assert!(retext_foreign_freetext(&mut document, id, "New", NOW).is_err(), "{label}: text");
+            assert!(patch_foreign_freetext(&mut document, id, FreeTextChange { dx: 1.0, dy: 0.0, style: &red_text(), text: None }, NOW).is_err(), "{label}: a move with a redraw");
+            assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (before, objects), "{label}: nothing changed");
+            assert_eq!(move_foreign_freetext(&mut document, id, 1.0, 1.0, NOW).is_ok(), moves, "{label}: move");
+        }
+    }
+
+    /// W13: an array of the wrong length refuses on its length alone, before any entry is read: entries that are not
+    /// numbers give the length's message, not theirs.
+    #[test]
+    fn an_array_of_the_wrong_length_refuses_before_its_entries_are_read() {
+        let long = || Object::Array(vec![Object::Name(b"x".to_vec()); 7]);
+        let (document, id, _) = foreign_freetext(|freetext, _| freetext.set("Rect", long()));
+        assert_eq!(read_foreign_freetext(&document, &get(&document, id)).unwrap_err(), "The text box has an invalid /Rect.");
+        let (document, id, _) = foreign_freetext(|freetext, _| freetext.set("CL", long()));
+        assert!(read_foreign_freetext(&document, &get(&document, id)).unwrap_err().contains("/CL"));
+        for (key, expected) in [("RD", "exactly 4 numbers"), ("C", "not gray or RGB")] {
+            let (document, id, _) = foreign_freetext(|freetext, _| freetext.set(key, long()));
+            assert!(read_foreign_freetext(&document, &get(&document, id)).unwrap().edit.unwrap_err().contains(expected), "{key}");
         }
     }
 }

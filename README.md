@@ -124,6 +124,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The annotation list says for each text box from another app whether it could be moved or edited, and why not; no text box edit exists yet (SM3; source build).
 - Crash-recovery data can hold text boxes (record version 5); nothing makes such data yet, and this build keeps it without restoring it (SM3; source build).
 - Set aside refuses crash-recovery data that another open tab is using, and data that restore would refuse is checked again once this copy owns it (SM5; source build).
 - A PDF without crash recovery says so for as long as that lasts: a notice over that PDF only, and a mark on its tab (SM5; source build).

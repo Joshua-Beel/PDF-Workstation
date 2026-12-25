@@ -16,6 +16,11 @@
 //! P2-7c slice 1 (SM7 ruling K6 and K7, Addendum 1) gives other apps' drawings (`/Ink`) the same block through
 //! `ink_access`: S2 with `/Subtype /Ink`, `read_foreign_ink` as the strict read, `ink_style_refusal` as the style dry
 //! run, reasons from `INK_REASONS`, and a separate budget of `MAX_SURVEY_INK_POINTS`. No appearance stream is read.
+//!
+//! Other apps' text boxes (`/FreeText`, SM7 FreeText wiring ruling W8 and W13) go through `text_box_access`: S2 with
+//! `/Subtype /FreeText`, `read_foreign_freetext` as the strict read, reasons from `FREETEXT_REASONS`, and a separate
+//! budget of `MAX_SURVEY_TEXT_BYTES`, charged before anything is decoded and again for every box that shares a value.
+use crate::annotation_freetext_patch::{freetext_lock_refusal, freetext_read_cost, read_foreign_freetext, RICH_TEXT_COLOUR};
 use crate::annotation_patch::{drawing_lock_refusal, ink_style_refusal, read_foreign_ink};
 use crate::annotation_shape_patch::{annotation_flags, read_foreign_shape, shape_lock_refusal, style_refusal};
 use crate::annotation_shapes::ShapeKind;
@@ -32,6 +37,10 @@ pub const MAX_SURVEY_SHAPE_NUMBERS: usize = 2 * 131_072;
 /// about 3.4 times the largest total in one real work PDF (77,774), under the 2,097,152-point ceiling. A separate
 /// budget from the shapes' one, charged in numbers (two per point). Raising it needs a new census and SM7.
 pub const MAX_SURVEY_INK_POINTS: usize = 262_144;
+
+/// Bytes of `/Contents`, `/RC` and `/DA` the strict reads of other apps' text boxes in one survey may decode (SM7
+/// W13): a budget of its own, not shared with the shapes or the drawings.
+pub const MAX_SURVEY_TEXT_BYTES: usize = 4 * 1024 * 1024;
 
 /// A fixed reason: `code` for a plain-words mapping later, `text` as the strict read words it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -51,9 +60,19 @@ pub const UNREADABLE: ShapeReason = reason("unreadable", "The app cannot read th
 pub const DOCUMENT: ShapeReason = reason("document", "Shapes in this PDF cannot be edited, because the app cannot comment on it.");
 pub const NOT_A_DRAWING: ShapeReason = reason("not_a_drawing", "This annotation is not a drawing (Ink).");
 
+pub const TEXT_BOX_INLINE: ShapeReason = reason("text_box_inline", "This text box is written inside the page's annotation list, so the app cannot address it.");
+pub const TEXT_BOX_LISTED_MORE_THAN_ONCE: ShapeReason = reason("text_box_listed_more_than_once", "This text box is listed more than once in the document, so the app cannot edit it.");
+pub const TEXT_BOX_NOT_COUNTED: ShapeReason = reason("text_box_not_counted", "This document has too many annotations for the app to check this text box.");
+pub const TEXT_BOX_BUDGET: ShapeReason = reason("text_box_budget", "This document has too much text box text for the app to check this text box.");
+pub const TEXT_BOX_MISSING: ShapeReason = reason("text_box_missing", "This text box is not a plain annotation object in the document.");
+pub const NOT_A_TEXT_BOX: ShapeReason = reason("not_a_text_box", "This annotation is not a text box.");
+pub const TEXT_BOX_NOT_ON_PAGE: ShapeReason = reason("text_box_not_on_page", "This text box is not on that page.");
+pub const TEXT_BOX_UNREADABLE: ShapeReason = reason("text_box_unreadable", "The app cannot read this text box's values.");
+pub const TEXT_BOX_DOCUMENT: ShapeReason = reason("text_box_document", "Text boxes in this PDF cannot be edited, because the app cannot comment on it.");
+
 /// The survey's own reasons, for the closed-set test.
 #[cfg(test)]
-pub const SURVEY_REASONS: &[ShapeReason] = &[INLINE, LISTED_MORE_THAN_ONCE, NOT_COUNTED, BUDGET, MISSING, NOT_A_SHAPE, APP_OWNED, NOT_ON_PAGE, UNREADABLE, DOCUMENT, NOT_A_DRAWING];
+pub const SURVEY_REASONS: &[ShapeReason] = &[INLINE, LISTED_MORE_THAN_ONCE, NOT_COUNTED, BUDGET, MISSING, NOT_A_SHAPE, APP_OWNED, NOT_ON_PAGE, UNREADABLE, DOCUMENT, NOT_A_DRAWING, TEXT_BOX_INLINE, TEXT_BOX_LISTED_MORE_THAN_ONCE, TEXT_BOX_NOT_COUNTED, TEXT_BOX_BUDGET, TEXT_BOX_MISSING, NOT_A_TEXT_BOX, TEXT_BOX_NOT_ON_PAGE, TEXT_BOX_UNREADABLE, TEXT_BOX_DOCUMENT];
 
 /// Every message `read_foreign_shape`, `style_refusal` and the move check can give, with a code. The formatted ones
 /// are listed once per key of the constant lists they take their key from. A test reads `annotation_shape_patch.rs`
@@ -166,6 +185,71 @@ pub const INK_REASONS: &[ShapeReason] = &[
 ];
 
 const INK_PATH_MOVE: &str = "This drawing uses /Path, which the app does not move.";
+
+/// Every message the strict read of another app's text box (`read_foreign_freetext`, with the `/DA` parser and
+/// `validate_freetext`) and its `/F` check can give, with a code (SM7 W13). A test reads both files and fails if a
+/// message there is missing here.
+pub const FREETEXT_REASONS: &[ShapeReason] = &[
+    reason("text_box_subtype", "Only text boxes can be patched here."),
+    reason("text_box_not_a_number", "The text box has a non-number where a number belongs."),
+    reason("text_box_array_unreadable", "The text box has an unreadable array."),
+    reason("text_box_not_an_array", "The text box has a non-array where an array belongs."),
+    reason("text_box_rect_missing", "The text box has no /Rect."),
+    reason("text_box_rect_invalid", "The text box has an invalid /Rect."),
+    reason("text_box_rect_empty", "The text box has an empty /Rect."),
+    reason("text_box_callout_malformed", "The text box's callout line (/CL) is malformed, so the app does not move it."),
+    reason("text_box_rich_text", "This text box has rich text (/RC) that the app can't redraw without changing how it looks."),
+    reason("text_box_rich_text_colour", "This text box has rich text (/RC), so only its fill colour can change; its text colour stays as it is."),
+    reason("text_box_flags_unreadable", "This text box has unreadable flags (/F), so the app does not change it."),
+    reason("text_box_read_only", "This text box is marked read-only, so the app does not change it."),
+    reason("text_box_locked", "This text box is locked, so the app does not move or change it."),
+    reason("text_box_locked_contents", "This text box has locked contents, so its text and colours stay as they are."),
+    reason("text_box_apple_preview", "This text box was made in Apple Preview; edit it there."),
+    reason("text_box_intent", "This text box is a callout, typewriter or other kind (/IT) that the app cannot redraw yet."),
+    reason("text_box_callout", "This text box has a callout line, which the app cannot redraw yet."),
+    reason("text_box_border_effect", "This text box has a border effect (/BE), which the app cannot redraw."),
+    reason("text_box_blend_mode", "This text box has a blend mode (/BM), which the app cannot redraw."),
+    reason("text_box_rotation_angle", "This text box is rotated by an angle the app cannot redraw."),
+    reason("text_box_rotation_malformed", "This text box's rotation (/Rotate) is not a plain whole number, so the app cannot redraw it."),
+    reason("text_box_appearance_missing", "This text box has no default appearance (/DA), so the app cannot redraw it."),
+    reason("text_box_appearance_not_a_string", "This text box's default appearance (/DA) is not a string."),
+    reason("text_box_appearance_unknown", "The text box's default appearance (/DA) is not one this app can redraw."),
+    reason("text_box_text_size", "This text box's text size is automatic or out of range, so the app cannot redraw it."),
+    reason("text_box_alignment_unknown", "This text box has an unknown alignment (/Q)."),
+    reason("text_box_alignment_malformed", "This text box's alignment (/Q) is not a plain number."),
+    reason("text_box_inset_length", "The text box's /RD does not have exactly 4 numbers."),
+    reason("text_box_inset_range", "The text box's /RD is negative or takes more than half of it."),
+    reason("text_box_fill_colour", "This text box's fill colour (/C) is not gray or RGB in range, so the app cannot redraw it."),
+    reason("text_box_opacity_range", "The text box has an out-of-range /CA."),
+    reason("text_box_opacity_split", "This text box has different stroke and fill opacity, which the app cannot redraw."),
+    reason("text_box_border_visible", "This text box has a visible border, whose colour has no standard key, so the app cannot redraw it."),
+    reason("text_box_font_redefined", "This text box's font is redefined in the form's resources (/DR), so the app cannot be sure how it looks."),
+    reason("text_box_catalog", "The PDF catalog is unreadable."),
+    reason("text_box_border_style_unreadable", "The text box has an unreadable border style."),
+    reason("text_box_border_style", "This text box has a dashed or other non-solid border, which the app cannot redraw."),
+    reason("text_box_border_unreadable", "The text box has an unreadable /Border."),
+    reason("text_box_border_malformed", "The text box has a malformed /Border."),
+    reason("text_box_border_dashed_legacy", "This text box has a dashed legacy border, which the app cannot redraw."),
+    reason("text_box_border_rounded", "This text box has rounded border corners, which the app cannot redraw."),
+    reason("text_box_text_unreadable", "This text box's text (/Contents) is not readable text, so the app cannot redraw it."),
+    reason("text_box_text_length", "This text box holds more than 8 KiB of text, which the app does not redraw."),
+    reason("text_box_characters", "A text box holds at most 4,096 characters."),
+    reason("text_box_lines", "A text box holds at most 256 lines."),
+    reason("text_box_control_characters", "Text boxes can't hold control characters such as tabs."),
+    reason("text_box_other_script", "This text box can't hold characters outside Western European text yet."),
+    reason("text_box_rectangle", "The text box has an invalid rectangle."),
+    reason("text_box_inset_invalid", "The text box has an invalid /RD."),
+    reason("text_box_inset_half", "The text box's /RD insets take more than half of its rectangle."),
+    reason("text_box_symbol_font", "Symbol and ZapfDingbats text boxes can't be redrawn."),
+    reason("text_box_text_size_range", "The text size must be 4 through 144 points."),
+    reason("text_box_colour_range", "The text box colour is out of range."),
+    reason("text_box_border_width_range", "The border width is out of range."),
+    reason("text_box_box_opacity_range", "The text box opacity is out of range."),
+];
+
+/// The fixed reason for a strict-read message about a text box: the table entry with exactly that text, else
+/// `TEXT_BOX_UNREADABLE`.
+pub fn text_box_reason_for(message: &str) -> ShapeReason { FREETEXT_REASONS.iter().find(|known| known.text == message).copied().unwrap_or(TEXT_BOX_UNREADABLE) }
 
 /// The fixed reason for a strict-read or style message: the table entry with exactly that text, else `UNREADABLE`.
 pub fn reason_for(message: &str) -> ShapeReason { STRICT_REASONS.iter().chain(INK_REASONS).find(|known| known.text == message).copied().unwrap_or(UNREADABLE) }
@@ -287,6 +371,17 @@ pub fn addressable_ink(document: &Document, counts: &ReferenceCounts, id: Object
     addressable_as(document, counts, id, app_owned, |subtype| subtype == b"Ink", NOT_A_DRAWING)
 }
 
+/// S2 for another app's text box: as `addressable`, with `/Subtype /FreeText` and text box wording.
+pub fn addressable_text_box(document: &Document, counts: &ReferenceCounts, id: ObjectId, app_owned: &HashSet<ObjectId>) -> Result<(), ShapeReason> {
+    addressable_as(document, counts, id, app_owned, |subtype| subtype == b"FreeText", NOT_A_TEXT_BOX).map_err(|reason| match reason {
+        LISTED_MORE_THAN_ONCE => TEXT_BOX_LISTED_MORE_THAN_ONCE,
+        NOT_COUNTED => TEXT_BOX_NOT_COUNTED,
+        MISSING => TEXT_BOX_MISSING,
+        NOT_ON_PAGE => TEXT_BOX_NOT_ON_PAGE,
+        other => other,
+    })
+}
+
 fn addressable_as(document: &Document, counts: &ReferenceCounts, id: ObjectId, app_owned: &HashSet<ObjectId>, kind: impl Fn(&[u8]) -> bool, other: ShapeReason) -> Result<(), ShapeReason> {
     if app_owned.contains(&id) { return Err(APP_OWNED); }
     let Some(Object::Dictionary(annotation)) = document.objects.get(&id) else { return Err(MISSING) };
@@ -301,6 +396,8 @@ impl Default for ReadBudget { fn default() -> Self { Self { remaining: MAX_SURVE
 impl ReadBudget {
     /// The separate budget for other apps' drawings (K6): `MAX_SURVEY_INK_POINTS` points, as numbers.
     pub fn ink() -> Self { Self { remaining: 2 * MAX_SURVEY_INK_POINTS, exhausted: false } }
+    /// The separate budget for other apps' text boxes (W13): `MAX_SURVEY_TEXT_BYTES` bytes.
+    pub fn text() -> Self { Self { remaining: MAX_SURVEY_TEXT_BYTES, exhausted: false } }
     #[cfg(test)]
     pub fn with(remaining: usize) -> Self { Self { remaining, exhausted: false } }
     /// Takes `cost` from the budget, or spends it for good: once one read does not fit, no later one is made.
@@ -350,6 +447,47 @@ pub fn ink_access(document: &Document, entry: &Object, counts: &ReferenceCounts,
     ShapeAccess { object, rect: Some(ink.rect), moving, styling, unseen: unseen(document, annotation) }
 }
 
+/// What may be offered for another app's text box: `base` holds its object, `/Rect` and move, with `styling` the
+/// fill and text edit; `text_colour` is separate, because a box with rich text keeps its text colour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextBoxAccess { pub base: ShapeAccess, pub text_colour: Access }
+impl TextBoxAccess {
+    fn refused(object: Option<AnnotationRef>, reason: ShapeReason) -> Self { Self { base: ShapeAccess::refused(object, reason), text_colour: Access::refused(reason) } }
+}
+
+/// What the annotation list sends for another app's text box: its object, its displayed rectangle (`None` where it is
+/// not visible, or when nothing is offered), and whether it can be moved, have its text and fill changed, and have its
+/// text colour changed.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextBoxView { pub object: Option<AnnotationRef>, pub rect: Option<crate::annotation_model::DisplayRect>, #[serde(rename = "move")] pub moving: Access, #[serde(rename = "edit")] pub editing: Access, pub text_colour: Access, #[serde(skip_serializing_if = "std::ops::Not::not")] pub unseen: bool }
+
+/// The list form of one page's text boxes, as `page_shape_views` for shapes.
+pub fn page_text_box_views<'a>(accesses: impl IntoIterator<Item = Option<&'a TextBoxAccess>>, refused: Option<ShapeReason>, display: impl FnOnce(&[CropBox]) -> Result<Vec<Option<crate::annotation_model::DisplayRect>>, String>) -> Vec<Option<TextBoxView>> {
+    let accesses = accesses.into_iter().collect::<Vec<_>>();
+    let views = page_shape_views(accesses.iter().map(|access| access.map(|access| &access.base)), refused, display);
+    views.into_iter().zip(accesses).map(|(view, access)| view.zip(access).map(|(view, access)| TextBoxView {
+        object: view.object, rect: view.rect, moving: view.moving, editing: view.styling, text_colour: refused.map_or(access.text_colour, Access::refused), unseen: view.unseen,
+    })).collect()
+}
+
+/// What may be offered for another app's text box behind `entry` (an `/Annots` entry), with `budget` the survey's text
+/// budget (W13). A move needs the strict read; a text or colour edit also needs a box the app can redraw. `/F` decides
+/// both (W8).
+pub fn text_box_access(document: &Document, entry: &Object, counts: &ReferenceCounts, app_owned: &HashSet<ObjectId>, budget: &mut ReadBudget) -> TextBoxAccess {
+    let Object::Reference(id) = entry else { return TextBoxAccess::refused(None, TEXT_BOX_INLINE) };
+    let object = Some(AnnotationRef::from(*id));
+    if let Err(reason) = addressable_text_box(document, counts, *id, app_owned) { return TextBoxAccess::refused(object, reason); }
+    let Some(Object::Dictionary(annotation)) = document.objects.get(id) else { return TextBoxAccess::refused(object, TEXT_BOX_MISSING) };
+    if !budget.take(freetext_read_cost(document, annotation)) { return TextBoxAccess::refused(object, TEXT_BOX_BUDGET); }
+    let foreign = match read_foreign_freetext(document, annotation) { Ok(foreign) => foreign, Err(message) => return TextBoxAccess::refused(object, text_box_reason_for(&message)) };
+    let access = |refusal: Option<&str>| refusal.map_or(Access::ALLOWED, |message| Access::refused(text_box_reason_for(message)));
+    let moving = access(freetext_lock_refusal(document, annotation, false));
+    let styling = access(freetext_lock_refusal(document, annotation, true).or(foreign.edit.as_ref().err().map(String::as_str)));
+    let text_colour = if styling.allowed && foreign.rich_text { access(Some(RICH_TEXT_COLOUR)) } else { styling };
+    TextBoxAccess { base: ShapeAccess { object, rect: Some(foreign.rect), moving, styling, unseen: unseen(document, annotation) }, text_colour }
+}
+
 /// What may be offered for the listed shape behind `entry` (an `/Annots` entry). `app_owned` are the app's own
 /// annotation objects.
 pub fn shape_access(document: &Document, entry: &Object, counts: &ReferenceCounts, app_owned: &HashSet<ObjectId>, budget: &mut ReadBudget) -> ShapeAccess {
@@ -373,6 +511,7 @@ fn unseen(document: &Document, annotation: &lopdf::Dictionary) -> bool { annotat
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::annotation_freetext_patch::tests::foreign_freetext;
     use crate::annotation_patch::tests::foreign_ink;
     use crate::annotation_patch::{move_foreign_ink, restyle_foreign_ink};
     use crate::annotation_shape_patch::tests::foreign_shape;
@@ -526,6 +665,139 @@ mod tests {
         }
         for reason in INK_REASONS { assert!(messages.iter().any(|message| message == reason.text), "INK_REASONS has a message the code no longer gives: {}", reason.text); }
         assert_eq!(reason_for("The drawing has an out-of-range /Secret."), UNREADABLE, "an unknown message never passes through");
+    }
+
+    fn text_boxes(document: &Document) -> Vec<TextBoxAccess> {
+        survey(document, &HashSet::new()).pages.into_iter().flatten().filter_map(|entry| { assert!(entry.text_box.is_none() || entry.shape.is_none()); entry.text_box }).collect()
+    }
+
+    /// `count` text boxes on one page, each a copy of `foreign_freetext`'s box after `change`.
+    fn many_text_boxes(count: usize, change: impl Fn(&mut Document, &mut Dictionary)) -> Document {
+        let (mut document, id, _) = foreign_freetext(|_, _| {});
+        let mut annotation = document.get_dictionary(id).unwrap().clone();
+        change(&mut document, &mut annotation);
+        let entries = (0..count).map(|_| Object::Reference(document.add_object(annotation.clone()))).collect::<Vec<_>>();
+        let page = document.get_pages()[&1];
+        document.get_dictionary_mut(page).unwrap().set("Annots", entries);
+        document
+    }
+
+    /// W8, W13: a plain text box is offered for a move, a text and fill edit and a text colour change; a box with rich
+    /// text keeps its text colour; one the app cannot redraw can still move; `/F` and S2 refuse with text box wording.
+    #[test]
+    fn a_text_box_is_offered_what_its_flags_and_contents_allow() {
+        type Extra = fn(&mut Dictionary);
+        let cases: [(&str, Extra, bool, bool, bool, Option<&str>); 8] = [
+            ("plain", |_| {}, true, true, true, None),
+            ("callout", |f| f.set("CL", vec![1.into(), 2.into(), 3.into(), 4.into()]), true, false, false, Some("text_box_callout")),
+            ("Apple", |f| f.set("AAPL:Hash", Object::string_literal("secret")), true, false, false, Some("text_box_apple_preview")),
+            ("read-only", |f| f.set("F", 64), false, false, false, Some("text_box_read_only")),
+            ("locked", |f| f.set("F", 128), false, false, false, Some("text_box_locked")),
+            ("locked contents", |f| f.set("F", 512), true, false, false, Some("text_box_locked_contents")),
+            ("unreadable /F", |f| f.set("F", Object::Real(4.0)), false, false, false, Some("text_box_flags_unreadable")),
+            ("bad /Rect", |f| f.set("Rect", vec![Object::from(1); 5]), false, false, false, Some("text_box_rect_invalid")),
+        ];
+        for (label, extra, moves, edits, colours, code) in cases {
+            let (document, id, _) = foreign_freetext(|freetext, _| extra(freetext));
+            let found = text_boxes(&document);
+            let [access] = found.as_slice() else { panic!("{label}: {found:?}") };
+            assert_eq!(access.base.object, Some(AnnotationRef::from(id)), "{label}");
+            assert_eq!((access.base.moving.allowed, access.base.styling.allowed, access.text_colour.allowed), (moves, edits, colours), "{label}: {access:?}");
+            assert_eq!(access.base.styling.reason.map(|reason| reason.code), code, "{label}");
+        }
+        let (rich, _) = crate::annotation_freetext_patch::tests::gated();
+        let access = text_boxes(&rich).remove(0);
+        assert_eq!((access.base.styling.allowed, access.text_colour.reason.map(|reason| reason.code)), (true, Some("text_box_rich_text_colour")));
+        let (mut twice, id, _) = foreign_freetext(|_, _| {});
+        let page = twice.get_pages()[&1];
+        twice.get_dictionary_mut(page).unwrap().set("Annots", vec![id.into(), id.into()]);
+        assert_eq!(text_boxes(&twice)[0].base.moving.reason, Some(TEXT_BOX_LISTED_MORE_THAN_ONCE));
+        let inline = twice.get_dictionary(id).unwrap().clone();
+        twice.get_dictionary_mut(page).unwrap().set("Annots", vec![Object::Dictionary(inline)]);
+        assert_eq!(text_boxes(&twice)[0], TextBoxAccess::refused(None, TEXT_BOX_INLINE));
+        assert!(survey(&twice, &HashSet::new()).pages[0][0].shape.is_none(), "a text box is never offered as a shape");
+        // The list form: a document-level refusal turns every offer off.
+        let (document, _, _) = foreign_freetext(|_, _| {});
+        let found = text_boxes(&document);
+        let view = page_text_box_views([found.first()], Some(TEXT_BOX_DOCUMENT), |_| panic!("nothing is offered")).remove(0).unwrap();
+        assert!([view.moving, view.editing, view.text_colour].iter().all(|access| access.reason == Some(TEXT_BOX_DOCUMENT) && !access.allowed));
+    }
+
+    /// W13: the text budget is charged for every box that shares one big string, before it is decoded. At the cap every
+    /// box is offered; one byte over, the last box is not, and the list keeps all of them.
+    #[test]
+    fn many_text_boxes_sharing_one_string_stop_at_the_text_budget() {
+        let text = 8_192 - 1;
+        let boxes = |count: usize, pad: usize| many_text_boxes(count, move |document, freetext| {
+            // `/DA` fills the box's cost up to 8 KiB: a 7,936-byte text and a 256-byte `/DA`, one byte more with `pad`.
+            let shared = document.add_object(Object::string_literal(vec![b'a'; text - 255 + pad]));
+            freetext.set("Contents", shared);
+            freetext.set("DA", Object::string_literal(format!("{:<256}", "0 g /Helv 12 Tf")));
+        });
+        let count = MAX_SURVEY_TEXT_BYTES / 8_192;
+        let found = text_boxes(&boxes(count, 0));
+        assert_eq!(found.len(), count);
+        assert!(found.iter().all(|access| access.base.moving.allowed), "at the cap every box is read");
+        assert!(found.iter().all(|access| access.base.styling.reason.map(|reason| reason.code) == Some("text_box_characters")), "over 4,096 characters is move-only");
+        let found = text_boxes(&boxes(count, 1));
+        assert_eq!(found.len(), count, "the list is not cut");
+        assert_eq!(found.iter().filter(|access| access.base.moving.allowed).count(), count - 1);
+        assert_eq!(found[count - 1], TextBoxAccess::refused(found[count - 1].base.object, TEXT_BOX_BUDGET));
+        // Shapes and drawings keep their own budgets.
+        assert_eq!((ReadBudget::text().remaining, ReadBudget::ink().remaining, ReadBudget::default().remaining), (MAX_SURVEY_TEXT_BYTES, 2 * MAX_SURVEY_INK_POINTS, MAX_SURVEY_SHAPE_NUMBERS));
+    }
+
+    /// W13: 2,000 text boxes that share one very long string, one million-entry array under every array key, or a form
+    /// with 20,000 fonts are surveyed without walking any of them once per box.
+    #[test]
+    fn many_text_boxes_sharing_a_big_value_are_surveyed_quickly() {
+        let started = std::time::Instant::now();
+        let long = many_text_boxes(2_000, |document, freetext| { let shared = document.add_object(Object::string_literal(vec![b'a'; 4_000_000])); for key in ["Contents", "RC", "DA"] { freetext.set(key, shared); } });
+        let found = text_boxes(&long);
+        // An over-long string counts as its cap and refuses undecoded, so only the budget's worth of boxes is read.
+        let read = MAX_SURVEY_TEXT_BYTES / freetext_read_cost(&long, long.get_dictionary(found[0].base.object.unwrap().object_id()).unwrap());
+        assert_eq!((found.len(), found.iter().filter(|access| access.base.moving.allowed).count()), (2_000, read));
+        for key in ["Rect", "CL", "RD", "C", "Border"] {
+            let found = text_boxes(&many_text_boxes(2_000, |document, freetext| { let shared = document.add_object(vec![Object::from(1); 1_000_000]); if key == "Border" { freetext.remove(b"BS"); } freetext.set(key, shared); }));
+            assert!(found.len() == 2_000 && found.iter().all(|access| !access.base.styling.allowed), "{key}");
+        }
+        let (mut fonts, _, _) = foreign_freetext(|_, form| {
+            let mut list = Dictionary::new();
+            for index in 0..20_000 { list.set(format!("F{index}"), dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" }); }
+            form.set("DR", dictionary! { "Font" => list });
+        });
+        let page = fonts.get_pages()[&1];
+        let id = fonts.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap()[0].as_reference().unwrap();
+        let annotation = fonts.get_dictionary(id).unwrap().clone();
+        let entries = (0..2_000).map(|_| Object::Reference(fonts.add_object(annotation.clone()))).collect::<Vec<_>>();
+        fonts.get_dictionary_mut(page).unwrap().set("Annots", entries);
+        assert!(text_boxes(&fonts).iter().all(|access| access.base.styling.allowed));
+        // Copying or walking the shared values once per box would take many minutes in a test build.
+        assert!(started.elapsed() < std::time::Duration::from_secs(120), "{:?}", started.elapsed());
+    }
+
+    /// W13: every message the strict read of a text box can give, in `annotation_freetext_patch.rs` and in the parts of
+    /// `annotation_freetext.rs` it calls, is in `FREETEXT_REASONS`, apart from the few only an edit can give.
+    #[test]
+    fn every_text_box_message_is_in_the_closed_table() {
+        let messages = |source: &'static str| source.split("#[cfg(test)]").next().unwrap().lines().filter(|line| !line.trim_start().starts_with("//")).flat_map(|line| line.split('"').skip(1).step_by(2)).filter(|piece| piece.contains(' ') && piece.ends_with('.') && piece.starts_with(|first: char| first.is_ascii_uppercase())).collect::<Vec<_>>();
+        let patch = messages(include_str!("annotation_freetext_patch.rs"));
+        let model = messages(include_str!("annotation_freetext.rs"));
+        assert!(patch.len() >= 40 && model.len() >= 15, "{} {}", patch.len(), model.len());
+        let edit_only = [
+            "The move distance is invalid.", "The moved text box would leave the allowed coordinate range.", "The annotation has an invalid date.", "Nothing to change.",
+            "A text box patch changed a key outside its allow-list. Nothing was changed.", "The text box is not an annotation dictionary.", "Each text box is limited to 8 KiB of text.",
+            "This text has a character, such as a no-break space, that the app can't save in a text box yet.", "This text starts with characters that the app can't save in a text box yet.", "This text can't be written as this box's rich text ({}). Nothing was changed.", "This text box's font can't be redrawn.",
+            "The text box is too small for its border.", "The font has no glyph for a character in this text.", "The text would wrap to more than 256 lines.", "The text box appearance would exceed 256 KiB.", "The text colour is out of range.",
+        ];
+        for message in patch.iter().chain(&model) {
+            if edit_only.contains(message) { continue; }
+            assert_ne!(text_box_reason_for(message), TEXT_BOX_UNREADABLE, "missing from FREETEXT_REASONS: {message}");
+        }
+        for reason in FREETEXT_REASONS { assert!(patch.iter().chain(&model).any(|message| *message == reason.text), "FREETEXT_REASONS has a message the code no longer gives: {}", reason.text); }
+        let mut codes = HashSet::new();
+        assert!(STRICT_REASONS.iter().chain(INK_REASONS).chain(FREETEXT_REASONS).chain(SURVEY_REASONS).all(|reason| codes.insert(reason.code)), "codes are unique");
+        assert_eq!(text_box_reason_for("The text box has an out-of-range /Secret."), TEXT_BOX_UNREADABLE, "an unknown message never passes through");
     }
 
     /// SM7 S2: a shape is offered only through one indirect reference, counted across the whole document.

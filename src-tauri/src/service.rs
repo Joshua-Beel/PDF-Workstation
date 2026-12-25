@@ -1263,8 +1263,10 @@ impl PdfService {
                                     let listed = survey.pages.get(spec.source).map_or(&[][..], Vec::as_slice);
                                     let moved = listed.iter().map(|annotation| annotation.shape.as_ref().map(|access| crate::annotation_shape_plan::moved_access(access, &spec.shape_patches))).collect::<Vec<_>>();
                                     let shapes = crate::annotation_shape_survey::page_shape_views(moved.iter().map(Option::as_ref), refused, |rects| documents.get(&id).ok_or("Document is closed")?.displayed_note_rects(spec, rects));
-                                    for (annotation, shape) in listed.iter().zip(shapes) {
-                                        result.view_only.push(crate::comments::ViewOnlyInfo { page: index, annotation: annotation.clone(), shape });
+                                    let refused_text = refused.map(|_| crate::annotation_shape_survey::TEXT_BOX_DOCUMENT);
+                                    let text_boxes = crate::annotation_shape_survey::page_text_box_views(listed.iter().map(|annotation| annotation.text_box.as_ref()), refused_text, |rects| documents.get(&id).ok_or("Document is closed")?.displayed_note_rects(spec, rects));
+                                    for ((annotation, shape), text_box) in listed.iter().zip(shapes).zip(text_boxes) {
+                                        result.view_only.push(crate::comments::ViewOnlyInfo { page: index, annotation: annotation.clone(), shape, text_box });
                                     }
                                 }
                             }

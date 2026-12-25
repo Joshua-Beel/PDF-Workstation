@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Other apps' text boxes: one combined change function and what may be offered (SM3 P2-8 wiring, SM7 W1, W6, W8, W13; branch `sm3/freetext-wiring`; source build). No command uses the change function yet.
+  - **One function:** a move, new colours and new text are applied together, with at most one new appearance. The result equals the three steps one after another.
+  - **Locks:** ReadOnly or Locked refuses every change; LockedContents refuses a colour or text change; flags that cannot be read refuse every change.
+  - **Survey:** each listed text box carries `textBox`: its object, its place, and whether a move, an edit and a new text colour are possible. A reason is always fixed text, never text from the PDF.
+  - **Limits:** the survey reads at most 4 MiB of text box strings, counted for every box that shares a string and before decoding. Past that a box stays listed but is not offered. Array lengths are checked before their entries are read.
+  - **Fix:** text whose first characters would be read back as a UTF-16 or UTF-8 mark (such as "þÿ") is refused instead of being saved as different text.
+  - **Tests:** 186 annotation, survey and restore tests, with the PDFium render checks.
+
 - Recovery record version 5: text boxes (SM3 P2-8 wiring, SM7 W14 to W17; branch `sm3/freetext-wiring`; source build). The record format only: no command makes text boxes yet.
   - **New content:** a page can hold the app's own text boxes (`text_boxes`) and changes to other apps' text boxes (`text_patches`). A change holds the source `/Rect`, and for a colour or text change the length and SHA-256 of the source text.
   - **Version:** any record with either list is version 5. Every other record keeps its version and its exact bytes. A version 4 stamp on text box content refuses, and so does version 5 without it. The next format change takes version 6.

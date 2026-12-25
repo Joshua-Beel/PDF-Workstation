@@ -1,6 +1,7 @@
 //! P2-8: the `freetext.pdf` interchange fixture and the PDFium render evidence for the real font metrics. Synthetic
 //! content only. The fixture is read by pdf.js (`scripts/pdfjs-annotations.test.ts`) and qpdf (`qpdf_check.rs`).
 use super::*;
+use super::tests::{move_foreign_freetext, restyle_foreign_freetext, retext_foreign_freetext};
 use crate::annotation_freetext::StandardFont;
 use std::path::PathBuf;
 
