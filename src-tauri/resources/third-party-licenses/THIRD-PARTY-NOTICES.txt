@@ -64870,10 +64870,10 @@ Upstream source commit: db0ec62f81b0737fbbe184d8fea40af5738f8eef
 vendored-data: Adobe Font Metrics (AFM) for PDF Core 14 Fonts
 Declared license: APAFML
 Scope: data-compiled-into-application
-Source: https://github.com/apache/pdfbox/tree/trunk/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm
+Source: https://github.com/apache/pdfbox/tree/804cc824f1a19bcce85a3d0d60a8f10e98188e52/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm
 
---- upstream-supplement/adobe-core14-afm-NOTICE.txt (SHA-256 4d81724be714ce238ed3293cc627dbabd3f593c20feaed0b49aedf77964063c4) ---
-Upstream: https://github.com/apache/pdfbox/blob/trunk/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/MustRead.html
+--- upstream-supplement/adobe-core14-afm-NOTICE.txt (SHA-256 cc4b684acc39c3e58542bb18d39e2a238fd038d0f3c88a065019af518223c86a) ---
+Upstream: https://github.com/apache/pdfbox/blob/804cc824f1a19bcce85a3d0d60a8f10e98188e52/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/MustRead.html
 Courier.afm: Copyright (c) 1989, 1990, 1991, 1992, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
 Courier-Bold.afm: Copyright (c) 1989, 1990, 1991, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
 Courier-BoldOblique.afm: Copyright (c) 1989, 1990, 1991, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.
@@ -64891,6 +64891,6 @@ ZapfDingbats.afm: Copyright (c) 1985, 1987, 1988, 1989, 1997 Adobe Systems Incor
 
 This file and the 14 PostScript(R) AFM files it accompanies may be used, copied, and distributed for any purpose and without charge, with or without modification, provided that all copyright notices are retained; that the AFM files are not distributed without this file; that all modifications to this file or any of the AFM files are prominently noted in the modified file(s); and that this paragraph is not modified. Adobe Systems has no responsibility or obligation to support the use of the AFM files.
 
-PDF Workstation does not include the AFM files. It includes only advance widths extracted from Adobe's Core 14 AFM files, as constants in the application; the values are unchanged.
+PDF Workstation does not include the AFM files. It includes only advance widths, glyph bounding boxes and ascenders extracted from Adobe's Core 14 AFM files, as constants in the application; the values are unchanged.
 
 

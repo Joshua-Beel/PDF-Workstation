@@ -518,8 +518,8 @@ pub(crate) mod tests {
         assert_eq!(saved.get_object(reply).unwrap(), document.get_object(reply).unwrap());
     }
 
-    /// 5 s in the unoptimised test build, 1 s in a release build (`cargo test --release`); release timings
-    /// are recorded in the SM3 log.
+    /// Processor time (`cpu_timed`, so other work on the machine does not count): 5 s in the unoptimised test
+    /// build, 1 s in a release build (`cargo test --release`); release timings are recorded in the SM3 log.
     const BUDGET: std::time::Duration = std::time::Duration::from_secs(if cfg!(debug_assertions) { 5 } else { 1 });
 
     /// The reviewers' reproduction (214 s to open in a release build before the fix): one page, 4,096
@@ -531,14 +531,10 @@ pub(crate) mod tests {
             Object::Array((0..4_096).map(|_| document.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Text", "T" => controls, "Subj" => controls, "Contents" => controls, "M" => controls, "CreationDate" => controls }).into()).collect())
         });
         let mut bytes = Vec::new(); probe.clone().save_to(&mut bytes).unwrap();
-        let started = std::time::Instant::now();
-        let session = crate::editor::EditSession::new(bytes, 1);
-        let elapsed = started.elapsed();
+        let (session, elapsed) = crate::test_cpu::cpu_timed(|| crate::editor::EditSession::new(bytes, 1));
         println!("reviewer probe, session open including parse: {elapsed:?}");
         assert!(elapsed < BUDGET * 4, "took {elapsed:?}");
-        let started = std::time::Instant::now();
-        let listed = survey_all(&probe);
-        let elapsed = started.elapsed();
+        let (listed, elapsed) = crate::test_cpu::cpu_timed(|| survey_all(&probe));
         println!("reviewer probe, survey alone: {elapsed:?}");
         assert!(elapsed < BUDGET, "took {elapsed:?}");
         assert_eq!(listed.pages[0].len(), 4_096);
@@ -550,14 +546,14 @@ pub(crate) mod tests {
         let mut huge = vec![0xEF, 0xBB, 0xBF];
         huge.extend("é".repeat(32 * 1024 * 1024).into_bytes());
         assert_eq!(huge.len(), 64 * 1024 * 1024 + 3);
-        let started = std::time::Instant::now();
-        let label = text(&huge, MAX_LABEL_CHARS, false);
-        assert_eq!(label.chars().count(), MAX_LABEL_CHARS);
-        let survey = survey_all(&document(|document, _| {
-            let shared = document.add_object(Object::String(huge.clone(), StringFormat::Literal));
-            Object::Array(vec![Object::Dictionary(dictionary! { "Subtype" => "Text", "T" => shared, "Subj" => shared, "Contents" => shared, "M" => shared })])
-        }));
-        let elapsed = started.elapsed();
+        let (survey, elapsed) = crate::test_cpu::cpu_timed(|| {
+            let label = text(&huge, MAX_LABEL_CHARS, false);
+            assert_eq!(label.chars().count(), MAX_LABEL_CHARS);
+            survey_all(&document(|document, _| {
+                let shared = document.add_object(Object::String(huge.clone(), StringFormat::Literal));
+                Object::Array(vec![Object::Dictionary(dictionary! { "Subtype" => "Text", "T" => shared, "Subj" => shared, "Contents" => shared, "M" => shared })])
+            }))
+        });
         println!("64 MiB UTF-8 label: {elapsed:?}");
         assert!(elapsed < BUDGET, "took {elapsed:?}");
         assert_eq!(survey.pages[0][0].author.as_ref().unwrap().chars().count(), MAX_LABEL_CHARS);
@@ -577,16 +573,15 @@ pub(crate) mod tests {
         document.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => page_count as i64 }));
         let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
         document.trailer.set("Root", catalog);
-        let started = std::time::Instant::now();
-        let survey = survey_all(&document);
-        let elapsed = started.elapsed();
+        let (survey, elapsed) = crate::test_cpu::cpu_timed(|| survey_all(&document));
         println!("16,384 annotations sharing a 1 MiB control string: {elapsed:?}");
         assert!(elapsed < BUDGET, "took {elapsed:?}");
         assert_eq!(survey.pages.iter().map(Vec::len).sum::<usize>(), MAX_LISTED);
         assert!(survey.pages.iter().flatten().all(|item| item.author.is_none() && item.subject.is_none() && item.contents.is_none() && item.modified.is_none()));
-        let started = std::time::Instant::now();
-        assert_eq!(text(&vec![0x01; 64 * 1024 * 1024], MAX_LABEL_CHARS, false), "");
-        assert!(started.elapsed() < std::time::Duration::from_millis(500), "an unshared all-control string is read only up to the raw cap");
+        let unshared = vec![0x01; 64 * 1024 * 1024];
+        let (label, elapsed) = crate::test_cpu::cpu_timed(|| text(&unshared, MAX_LABEL_CHARS, false));
+        assert_eq!(label, "");
+        assert!(elapsed < std::time::Duration::from_millis(500), "an unshared all-control string is read only up to the raw cap");
     }
 
     #[test]
@@ -599,9 +594,7 @@ pub(crate) mod tests {
         document.objects.insert(pages, Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 100_000 }));
         let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
         document.trailer.set("Root", catalog);
-        let started = std::time::Instant::now();
-        let survey = survey_all(&document);
-        let elapsed = started.elapsed();
+        let (survey, elapsed) = crate::test_cpu::cpu_timed(|| survey_all(&document));
         println!("100,000 pages sharing a 65,536-entry /Annots: {elapsed:?}");
         assert!(elapsed < BUDGET, "took {elapsed:?}");
         assert_eq!(survey.pages.len(), 100_000);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { testRunRoot } from './vitest-run-root';
 
 function runPowerShell(source: string) {
   return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')], {
@@ -36,7 +37,7 @@ describe('opt-in OCR installer packaging', () => {
       Set-Location -LiteralPath '${process.cwd().replaceAll("'", "''")}'
       . ./scripts/ocr/installer-package.ps1
       . ./scripts/ocr/windows-signing.ps1
-      $evidenceCandidate = Join-Path (Resolve-Path target) ('ocr-installer-focused-' + [Guid]::NewGuid().ToString('N'))
+      $evidenceCandidate = Join-Path (Resolve-Path '${testRunRoot()}') ('ocr-installer-focused-' + [Guid]::NewGuid().ToString('N'))
       $evidence = Resolve-FreshInstallerOutput -ProjectRoot (Get-Location) -OutputRoot ($evidenceCandidate + '\')
       if($evidence.EndsWith('\')) { throw 'Fresh installer output retained a trailing separator.' }
       $receiptProbe = Join-Path $evidence 'cargo-target/release/bundle/nsis/setup.exe'

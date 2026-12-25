@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+#[path = "../src/object_numbers.rs"]
+mod object_numbers;
 #[path = "../src/image_edit.rs"] mod image_edit;
 #[path = "../src/text_edit.rs"] mod text_edit;
 use lopdf::{content::{Content,Operation},dictionary,Dictionary,Document,Object,Stream};

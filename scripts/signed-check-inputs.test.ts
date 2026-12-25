@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { REV_NEW, guarded, preamble, psRoot, runBlocks, runPwsh, signedInputsSnippet } from './signed-check-test-support';
+import { testRunRoot } from './vitest-run-root';
 
 const workflows = [
   'expanded-page-tools-verification',
@@ -89,7 +90,7 @@ describe('signed installed checks take the artifact from dispatch inputs', () =>
   }, 120_000);
 
   it('derives the base resource targets from the tagged tauri.conf.json and refuses a different checkout', () => {
-    const root = resolve(`target/signed-inputs-base-${randomUUID()}`);
+    const root = resolve(`${testRunRoot()}/signed-inputs-base-${randomUUID()}`);
     const git = (...args: string[]) => {
       const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
       expect(result.status, result.stderr).toBe(0);

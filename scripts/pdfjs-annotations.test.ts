@@ -131,3 +131,30 @@ describe('pdf.js reads shapes (P2-10 groundwork)', () => {
     expect(moved.borderStyle?.width).toBeCloseTo(2, 3);
   });
 });
+
+type FreeTextAnnotation = Annotation & { rotation?: number; textContent?: string[]; defaultAppearanceData?: { fontSize: number; fontName: string; fontColor: ArrayLike<number> } };
+
+describe('pdf.js reads text boxes (P2-8 groundwork)', () => {
+  it('reads each redrawn box with its size, text, font, colour and rotation, and the lines the app broke it into', async () => {
+    const [page] = await annotations('freetext.pdf') as FreeTextAnnotation[][];
+    expect(page.map(annotation => annotation.subtype)).toEqual(Array(9).fill('FreeText'));
+    const [left, centred, right, italic, turned90, turned180, turned270, overflowing, moved] = page;
+    near(left.rect, [50, 700, 250, 750]);
+    expect(left.contentsObj?.str).toBe('\u00c9tude caf\u00e9 \u2014 \u201cone half\u201d of the minerals\nto the heirs');
+    expect(left.textContent).toEqual(['\u00c9tude caf\u00e9 \u2014 \u201cone half\u201d of the', 'minerals', 'to the heirs']);
+    expect(centred.defaultAppearanceData).toMatchObject({ fontName: 'Times-Roman', fontSize: 14 });
+    expect(Array.from(centred.defaultAppearanceData?.fontColor ?? [])).toEqual([0, 0, 255]);
+    expect(centred.textContent).toEqual(['Centred line of text', 'short']);
+    expect(right.textContent).toEqual(['Right aligned (Courier)', '100.25']);
+    expect(italic.textContent).toEqual(['fjord of half']);
+    expect([left, turned90, turned180, turned270].map(annotation => annotation.rotation ?? 0)).toEqual([0, 90, 180, 270]);
+    // Overflow keeps the box, the size and the whole text; the colour change after it kept them too.
+    near(overflowing.rect, [150, 400, 330, 440]);
+    expect(overflowing.contentsObj?.str).toMatch(/^This text is longer than its box.*keeps its size too\.$/);
+    expect(overflowing.defaultAppearanceData?.fontSize).toBe(12);
+    expect(Array.from(overflowing.defaultAppearanceData?.fontColor ?? [])).toEqual([255, 0, 0]);
+    near(moved.rect, [100, 300, 300, 360]);
+    expect(moved.contentsObj?.str).toBe('Hello world');
+    expect(moved.titleObj?.str).toBe('Reviewer');
+  });
+});

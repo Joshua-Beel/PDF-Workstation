@@ -1449,6 +1449,40 @@ mod tests {
         assert_gone_within(pid, REAP_ALLOWANCE);
     }
 
+    /// `REAP_TIMEOUT` bounds every wait for a terminated child. Too short, and `drop` and
+    /// `terminate_job_and_reap` return while the child is still alive; too long, and a child that cannot exit
+    /// holds the PDF worker. Deterministic part: the value stays in its band.
+    #[test]
+    fn the_reap_timeout_is_long_enough_to_reap_and_short_enough_to_wait_for() {
+        assert!((Duration::from_secs(2)..=Duration::from_secs(10)).contains(&REAP_TIMEOUT), "{REAP_TIMEOUT:?}");
+    }
+
+    /// Idle-machine probe, not part of the suite (under load a terminated child can outlive `REAP_TIMEOUT`):
+    /// `cargo test --bins -- --ignored --exact child_job::tests::sm5_reap_probe --nocapture`. Both ways of
+    /// ending a running child must have reaped it by the time they return, with a tenfold margin.
+    #[test]
+    #[ignore = "timing probe for an idle machine"]
+    fn sm5_reap_probe() {
+        let mut slowest = Duration::ZERO;
+        for _ in 0..10 {
+            let dropped = spawn_test_child("sleep", JobLimits::single_process(TEST_CAP));
+            let pid = dropped.child.process_id();
+            assert!(process_is_alive(pid));
+            let started = Instant::now();
+            drop(dropped);
+            slowest = slowest.max(started.elapsed());
+            assert!(!process_is_alive(pid), "drop returned before the child had exited");
+
+            let mut ended = spawn_test_child("sleep", JobLimits::single_process(TEST_CAP));
+            let started = Instant::now();
+            ended.child.terminate_job_and_reap(EXIT_CANCELLED).unwrap();
+            slowest = slowest.max(started.elapsed());
+            assert!(!process_is_alive(ended.child.process_id()));
+        }
+        println!("slowest reap of 20: {slowest:?}; REAP_TIMEOUT {REAP_TIMEOUT:?}");
+        assert!(slowest * 10 <= REAP_TIMEOUT, "the slowest reap took {slowest:?}");
+    }
+
     #[test]
     fn the_child_dies_when_its_owner_exits_without_cleanup() {
         let output = test_output(std::process::Command::new(std::env::current_exe().unwrap())
@@ -1495,28 +1529,169 @@ mod tests {
         );
     }
 
+    /// Rust source with comments and the insides of string and character literals replaced by spaces; line
+    /// breaks stay, so positions still give line numbers.
+    fn code_only(source: &str) -> Vec<char> {
+        let mut code: Vec<char> = source.chars().collect();
+        let text = code.clone();
+        let at = |index: usize| text.get(index).copied().unwrap_or('\0');
+        let word = |index: usize| at(index).is_alphanumeric() || at(index) == '_';
+        let mut index = 0;
+        while index < text.len() {
+            let (blank_from, end) = match at(index) {
+                '/' if at(index + 1) == '/' => {
+                    let end = (index..text.len()).find(|&i| at(i) == '\n').unwrap_or(text.len());
+                    (index, end)
+                }
+                '/' if at(index + 1) == '*' => {
+                    let (mut end, mut depth) = (index + 2, 1);
+                    while end < text.len() && depth > 0 {
+                        if at(end) == '/' && at(end + 1) == '*' {
+                            (end, depth) = (end + 2, depth + 1);
+                        } else if at(end) == '*' && at(end + 1) == '/' {
+                            (end, depth) = (end + 2, depth - 1);
+                        } else {
+                            end += 1;
+                        }
+                    }
+                    (index, end)
+                }
+                // A raw string: `r"..."`, `br#"..."#`. It ends at a quote followed by as many `#`.
+                'r' if (index == 0 || !word(index - 1) || matches!(at(index - 1), 'b' | 'c'))
+                    && at((index + 1..).find(|&i| at(i) != '#').unwrap()) == '"' =>
+                {
+                    let hashes = (index + 1..).take_while(|&i| at(i) == '#').count();
+                    let mut end = index + hashes + 2;
+                    while end < text.len() && !(at(end) == '"' && (1..=hashes).all(|i| at(end + i) == '#')) {
+                        end += 1;
+                    }
+                    (index, end + hashes + 1)
+                }
+                // A string, or a character literal (a lone quote is a lifetime and is left alone).
+                quote @ ('"' | '\'') if quote == '"' || at(index + 1) == '\\' || at(index + 2) == '\'' => {
+                    let mut end = index + 1;
+                    while end < text.len() && at(end) != quote {
+                        end += if at(end) == '\\' { 2 } else { 1 };
+                    }
+                    (index, end + 1)
+                }
+                _ => {
+                    index += 1;
+                    continue;
+                }
+            };
+            for character in &mut code[blank_from..end.min(text.len())] {
+                if *character != '\n' {
+                    *character = ' ';
+                }
+            }
+            index = end;
+        }
+        code
+    }
+
+    /// Calls that look like a process start but are not one: (file, receiver), all `status()`.
+    const NOT_A_PROCESS: [(&str, &str); 2] = [("large_ocr_commands.rs", "self"), ("main.rs", "jobs")];
+
+    /// The lines of `source` that start a process without the lock: any `.spawn()`, `.output()` or `.status()`
+    /// call (however the statement is laid out, and whatever holds the command), and the `Command::spawn(..)`
+    /// form. It does not need to know what the receiver is, so a new non-process method of one of these names
+    /// is reported until it is added to `NOT_A_PROCESS`.
+    fn unlocked_starts(file: &str, source: &str) -> Vec<usize> {
+        let code = code_only(source);
+        let word = |character: char| character.is_alphanumeric() || character == '_';
+        let before = |end: usize| code[..end].iter().rposition(|c| !c.is_whitespace());
+        let after = |start: usize| (start..code.len()).find(|&i| !code[i].is_whitespace());
+        // The identifier whose last character is at `end`.
+        let name_ending = |end: usize| {
+            let start = code[..=end].iter().rposition(|c| !word(*c)).map_or(0, |i| i + 1);
+            code[start..=end].iter().collect::<String>()
+        };
+        let mut found = Vec::new();
+        let mut start = 0;
+        while start < code.len() {
+            if !word(code[start]) {
+                start += 1;
+                continue;
+            }
+            let end = (start..code.len()).find(|&i| !word(code[i])).unwrap_or(code.len());
+            let name: String = code[start..end].iter().collect();
+            let at = start;
+            start = end;
+            if !matches!(name.as_str(), "spawn" | "output" | "status") {
+                continue;
+            }
+            let (Some(left), Some(open)) = (before(at), after(end)) else { continue };
+            if code[open] != '(' {
+                continue;
+            }
+            let starts = match code[left] {
+                '.' if after(open + 1).is_some_and(|close| code[close] == ')') => {
+                    let receiver = before(left).map(name_ending).unwrap_or_default();
+                    !(name == "status" && NOT_A_PROCESS.iter().any(|&(f, r)| f == file && r == receiver))
+                }
+                ':' if left > 0 && code[left - 1] == ':' => before(left - 1).is_some_and(|i| name_ending(i) == "Command"),
+                _ => false,
+            };
+            if starts {
+                found.push(1 + code[..at].iter().filter(|c| **c == '\n').count());
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn the_spawn_guard_reads_statements_not_lines() {
+        let flagged: [(&str, &[usize]); 8] = [
+            ("Command::new(\"a\").spawn();", &[1]),
+            ("Command::new(exe)\n    .args([\"a\", \"b\"])\n    .output()\n    .unwrap();", &[3]),
+            ("let mut command = Command::new(exe);\ncommand.arg(\"x\");\nlet child = command.spawn();", &[3]),
+            ("command\n    .\n    status ( )", &[3]),
+            ("std::process::Command::output(&mut command);", &[1]),
+            ("fn run(command: &mut Command) { command.status().ok(); }", &[1]),
+            ("let quote = '\"'; let text = r#\"a \" b\"#; fn f<'a>(c: &'a mut Command) { c.spawn(); }", &[1]),
+            ("jobs.status(); self.status();", &[1, 1]),
+        ];
+        for (source, lines) in flagged {
+            assert_eq!(unlocked_starts("other.rs", source), lines, "{source}");
+        }
+        let allowed = [
+            "child_job::test_spawn(&mut command);",
+            "test_output(Command::new(\"a\")\n    .arg(\"b\"))\n    .unwrap();",
+            "crate::child_job::test_status(Command::new(exe).env(\"A\", \"1\"));",
+            "std::thread::spawn(move || run()); builder.spawn(worker); thread::spawn(f);",
+            "// Command::new(\"a\").spawn()\n/* c.output() /* nested */ c.status() */",
+            "let text = \"c.spawn()\"; let raw = r#\"Command::new(x)\n.spawn()\"#; let bytes = br\"c.output()\";",
+            "let status = output.status.success(); child.wait_with_output();",
+        ];
+        for source in allowed {
+            assert_eq!(unlocked_starts("other.rs", source), Vec::<usize>::new(), "{source}");
+        }
+        assert_eq!(unlocked_starts("main.rs", "jobs.status()"), Vec::<usize>::new());
+        assert_eq!(unlocked_starts("main.rs", "jobs.spawn()"), [1]);
+    }
+
     /// A `std::process::Command` started without `SPAWN_LOCK` can copy another thread's half-built child pipes
-    /// and hold them past the drain grace. This catches the one-line form (`Command::new(..)...output()`);
-    /// the fake OCR engine's source, which runs in its own process, is the only exception.
+    /// and hold them past the drain grace. The fake OCR engine's own start of its grandchild is inside a string
+    /// (it is compiled and run as a separate program), so it is not read.
     #[test]
     fn this_crate_starts_processes_only_under_the_spawn_lock() {
-        fn scan(folder: &std::path::Path, found: &mut Vec<String>) {
+        fn scan(folder: &std::path::Path, found: &mut Vec<String>, commands: &mut usize) {
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    scan(&path, found);
+                    scan(&path, found, commands);
                 } else if path.extension().is_some_and(|extension| extension == "rs") && !path.ends_with("child_job.rs") {
-                    for (number, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
-                        let direct = [".spawn()", ".output()", ".status()"].iter().any(|call| line.contains(call));
-                        if line.contains("Command::new(") && direct && !line.contains("grandchild.exe") {
-                            found.push(format!("{}:{}", path.display(), number + 1));
-                        }
-                    }
+                    let source = std::fs::read_to_string(&path).unwrap();
+                    *commands += code_only(&source).iter().collect::<String>().matches("Command::new(").count();
+                    let file = path.file_name().unwrap().to_string_lossy().into_owned();
+                    found.extend(unlocked_starts(&file, &source).into_iter().map(|line| format!("{}:{line}", path.display())));
                 }
             }
         }
-        let mut found = Vec::new();
-        scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        let (mut found, mut commands) = (Vec::new(), 0);
+        scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found, &mut commands);
+        assert!(commands > 10, "the scan read only {commands} `Command::new(` sites, so it is not reading the sources");
         assert!(found.is_empty(), "start these through test_spawn, test_output or test_status: {found:?}");
     }
 

@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
+import Viewer from './Viewer';
 import { cancelPasswordRequest, closeDocument, openDocument, reopenDocument } from './bridge';
 import type { DocumentInfo } from './model';
 
@@ -66,4 +67,24 @@ it('absorbs a listener registration failure without attempting an open', async (
   listeners.reject = true; let ui!: ReactTestRenderer;
   await act(async () => { ui = create(<App />); await settle(); });
   expect(reopenDocument).not.toHaveBeenCalled(); act(() => ui.unmount());
+});
+it('keeps redaction marks by refusing a drop while any are unapplied', async () => {
+  vi.mocked(reopenDocument).mockResolvedValue({ status: 'opened', document }); const ui = await mount(); await drop([document.path]);
+  await act(async () => { ui.root.findByProps({ title: 'Permanently blank marked areas in a rasterized copy' }).props.onClick(); await settle(); });
+  act(() => ui.root.findByType(Viewer).props.onRedactionCreate(0, { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }));
+  await drop(['C:/docs/other.pdf']);
+  expect(reopenDocument).toHaveBeenCalledOnce(); expect(ui.root.findByType(Viewer).props.redactions[0]).toHaveLength(1);
+  expect(JSON.stringify(ui.toJSON())).toContain('Finish the current operation or dialog'); act(() => ui.unmount());
+});
+it('refuses a drop while an Organizer dialog is open', async () => {
+  vi.mocked(reopenDocument).mockResolvedValue({ status: 'opened', document: { ...document, pages: [...document.pages, ...document.pages] } });
+  let ui!: ReactTestRenderer;
+  vi.stubGlobal('document', { querySelector: () => ui.root.findAllByType('dialog').length ? {} : null, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+  ui = await mount(); await drop([document.path]);
+  act(() => ui.root.findByProps({ 'aria-expanded': false }).props.onClick());
+  await act(async () => ui.root.findAllByType('button').find(item => item.children.includes('Organize pages'))!.props.onClick());
+  await act(async () => ui.root.findAllByType('button').find(item => item.children.includes(' Delete'))!.props.onClick());
+  await drop(['C:/docs/other.pdf']);
+  expect(reopenDocument).toHaveBeenCalledOnce(); expect(ui.root.findAllByType('dialog')).toHaveLength(1); act(() => ui.unmount());
 });

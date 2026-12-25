@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The page-marks groundwork meets the other branches (SM3; merge of `sm0/integration-c` into `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
+  - Marks are numbered and saved by the shared rule in `object_numbers.rs`, so a broken reference in the source never ends up pointing at a mark.
+  - A mark that would not fit in the object numbers left is refused when it is placed, not when the copy is saved (`object_numbers::check`).
+  - Tests: broken references with a cross-reference table and a cross-reference stream, a file with no number left, and marks together with a shape and a removed page.
+
 - The page-marks groundwork has tighter limits (SM3; branch `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
   - A page's content is parsed in parts, and one operator may follow at most 65,536 values, so a small file can no longer make the reader use gigabytes of memory.
   - Bytes read and decoded are counted for each page (64 MiB) and for all marked pages of one write (256 MiB), so naming one stream thousands of times is refused.
@@ -17,6 +22,118 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - Every command that works on the page plan either carries the marks into its result or refuses. Fill forms says to fill the form first. A new field in the plan now fails to compile until the shared "has overlays" test handles it.
   - Tests: `fill_tests.rs`, including PDFium renders of four page rotations by four turns, with and without a crop, on a page with a `/UserUnit` and a media box away from zero. The saved files have not been opened in Acrobat.
 
+- Large-document OCR: a pause or cancel stops writing queued pages (SM4; branch `sm4/pause-drain`; `large_ocr_job.rs`; source build).
+  - The coordinator now looks at the request before it takes the next finished page. A page already being appended finishes or rolls back as before, the final checkpoint and its disk-error reason are unchanged, and a job whose pages are all written still goes to finalising, where a pause is refused at commit.
+  - Cost: up to workers + 1 recognised pages (at most 5) are done again on resume. A pause waits for the append in progress, up to 2 s for the workers and the final checkpoint; on a slow disk there is still no upper bound, and no new timing was measured.
+  - Tests: with workers + 1 pages queued, a pause leaves exactly the pages already written and resume gives output identical to an uninterrupted run; a cancel writes none of them and leaves nothing. The old order, as a temporary mutant, failed both. Two pause tests now wait until the pages they expect are written.
+
+- New objects never take a number a broken reference names, and object numbers have a ceiling (SM5; branch `sm5/object-numbers`; source build only, the installed app was not exercised). A reference to an object the file does not contain now stays empty in every saved copy.
+  - One rule in `src-tauri/src/object_numbers.rs`: `reserve` runs once after loading and marks every number an object has or a reference in the trailer or a loaded object names (generation ignored; object stream members included); `save` is the one way such a copy is serialized. Both the new objects and the cross-reference stream lopdf adds follow it.
+  - Used by every writer that starts from an existing PDF: `EditSession::export` (save, split, extract, comments, shapes, drawings, page edits, bookmarks, page labels), the comment-only source, filled forms, the unlocked copy, combine/insert/replace, and text and image replacement. Combine already refused a broken reference it would have to copy. Page images, redaction output, sanitized copies, searchable OCR and image PDFs copy no source object, so neither the numbering nor the ceiling applies to them.
+  - Ceiling: 8,388,607, the indirect-object limit in ISO 32000-1 Annex C, table C.1. The bundled PDFium (chromium/7881) allows 24 x 1024 x 1024 (`CPDF_Parser::kMaxObjectNumber`). Object numbers above the standard's limit are refused, and image replacement checks the cross-reference index more strictly. The refusal covers edits, saves, and image and text replacement; an unused object above the ceiling is dropped as before. Page image export, redaction and OCR still work on such a file.
+  - A broken reference near or above the ceiling does not block saving: when fewer than 1,000,000 numbers are left above the highest one in use, new objects take the largest free range instead. If that range is too small, the save is refused before anything is written.
+  - Output changes only when a reference names a missing number above the highest object (new objects then start after it), or when fewer than 1,000,000 numbers are left. Otherwise it is byte-identical: a test adds an object to each loadable, unencrypted PDF in the fixtures and test corpus and compares the bytes with lopdf's own, for both kinds of cross-reference section.
+  - Cost: a fixed 1 MiB bitmap and one pass over the objects. In an unoptimized build the pass took 86 to 138 ms on 800,015 objects (loading that file took 6 to 7.4 s) and 1.5 to 3.2 ms on a 1,500-page file.
+  - `EditSession::export` is now one load, one build and one `object_numbers::save`, which is where the planned check of the reloaded output can go for save, split and extract. That check is not built.
+
+- One check for closing (SM2; merge of `sm0/integration-b` into `sm2/redact-pages`; source build). Closing the window, closing a tab and installing an update all ask `closeBlocker` in `src/App.tsx`. It covers a shape or pen stroke still under the pointer, held and refused drawings, redaction marks, edits being sent, unsaved edits and a running operation. New here: an update is refused during a shape drag or pen stroke. A tab still looks only at its own drawings and edits. Two new cases in `App.updates.test.tsx`; not exercised in the running app.
+
+- Escape asks before dropping redaction marks (SM2; branch `sm2/redact-pages`; source build). The key press opened the question and the browser then used the same press to cancel it, so nothing seemed to happen and the marks stayed. The press is now used up by opening the question. The test treats an Escape that is not prevented as the browser does, and failed before the fix.
+
+- Installing an update no longer loses work (SM2; branch `sm2/redact-pages`; source build). It restarts the app, but only looked at unsaved edits and the busy state. Redaction marks, unfinished or refused drawings and bookmark or label edits still being sent were lost without a word.
+  - Closing the window and installing an update now ask one function (`closeBlocker` in `src/App.tsx`). Software updates shows the reason and does not download. It asks again after the download, before the installer starts; the downloaded update is kept.
+  - Seven refusal tests in `App.updates.test.tsx`. The four for marks, drawings and a bookmark edit in flight were run on the old code and failed there. No real update was installed.
+
+- Redaction marks and closing the window (SM2; merge of `sm1/ui-loss-fixes` into `sm2/redact-pages`; source build). The window stays open while any page has marks, also a page that is not the current one, and the message is no longer hidden behind an older error. Discarding a refused drawing with the window stops at the marks too, before the question about edits, which does not mention them. The question about dropping marks is asked once, when the tool is left. Two new tests in `App.held-drawing.test.tsx` cover this; not exercised in the running app.
+
+- Redaction review fixes (SM2; branch `sm2/redact-pages`). Source build only; not exercised in the running or installed app.
+  - Marks show, and can be drawn, on every page on screen. Before, only the current page took them, so a short last page at low zoom could not be marked. **Show** in the panel also opens the areas of a page that is not the current one, with Repeat and Remove.
+  - Escape, H, Select, Pan and × ask before marked areas are thrown away. A finished large OCR copy is not opened while areas are marked, and the Comments panel is out of reach, because a comment edit would drop the marks.
+  - The error of a failed save no longer holds the system's own text, which named the destination folder on a save to another drive.
+  - A page over the 16,384 pixel side limit is refused for that reason; it used to be reported as over 32 megapixels.
+  - The warning about box widths has new wording and shows while marking as well. Cancel can be pressed again if cancelling failed.
+  - `BlackedPage` lives in a private module, so the compiler refuses one made anywhere but `render_blacked`. Two tests that only read source text now run the writer and the owner-password path.
+  - Tests: 53 native tests (redaction, owner password, writer), 42 adversarial and 5 raster tests, and 104 frontend tests in 15 files pass. One of them draws on a short landscape last page in the real viewer code at 50% (simulated DOM).
+  - Corrections to the entries below: private bytes were sampled while pages were written and checked, not while the copy was published. The old step that rendered every page of the reopened copy is gone; PDFium now reopens it and looks for text only.
+
+- Redaction memory measured (SM2; branch `sm2/redact-pages`; documentation only). `redaction_private_bytes_stay_flat_over_98_and_1500_pages`, run alone in a release test build on synthetic files with one area on every page, passes. Private bytes peaked at 15.4 MB over 98 pages and 26.4 MB over 1,500, less than 1 MB above the level at page 20 (the test allows 64 MB). The 1,500 pages took 203 s on a busy machine, 82 s of it checking the finished copy; the copy is 147 MB. In a scratch copy with the blacking call removed, `a_page_cannot_leave_the_renderer_with_a_marked_pixel_that_is_not_black` fails, and the final check refuses the file.
+
+- Redaction on many pages (SM2; branch `sm2/redact-pages`). Marks can be drawn on any number of pages and are saved together as an image-only new copy. Source build only.
+  - The panel keeps marks by page, lists every marked page, repeats an area at the same position on pages of the same displayed size (0.01 pt; skipped pages are listed), and asks for a review before saving. An area that is not added is now always reported; it used to be dropped silently. A running job shows progress and the expected size and can be cancelled.
+  - The job (`src-tauri/src/redaction_job.rs`) handles one page at a time. The worker renders with the viewer's settings and blacks the page in one step (`render_blacked`), and the writer accepts only the resulting `BlackedPage`. It has its own folder, with no manifest, journal or resume. Any error, change, close or cancel stops the whole job and deletes the work file; a folder left by a killed app is removed at the next start.
+  - Limits: 1 to 4,096 pages, 256 areas on a page, 4,096 in all, 32 megapixels a page, 1 GiB for the copy. The old limit of 32 megapixels for the whole document is gone. PDFs opened with their owner password are refused (save an unlocked copy first).
+  - `src-tauri/src/redaction_verify.rs` reads the finished file back from disk and shares no code with the writer. It accounts for every byte, checks page order and size, checks that every pixel under every mark is black, and that each picture encodes to the same bytes again. PDFium then reopens the copy and must find no text.
+  - `ImageOnlyWriter` was added to `searchable_pdf_stream.rs`. OCR copies are byte-identical: a test pins six hashes recorded from the writer before the change.
+  - `redaction_adversarial.rs` gains XFA, transparency group, soft mask, blend mode and Type 3 font vectors. Its render-flag guard failed on the base commit because it read past the end of `render_bgra_into`; it now stops there.
+  - `flate2` is a direct dependency now (same locked version); the notices inventory was regenerated.
+  - Tests: 42 adversarial and 5 raster tests, 110 native tests (redaction, writer, bookmark and page label edits) and 31 frontend tests in 5 files pass. The memory measurement over 98 and 1,500 pages (`redaction_private_bytes_stay_flat_over_98_and_1500_pages`, an ignored test) has not been run yet.
+  - Not exercised: drawing with a pointer and saving in the running or installed app, and real documents.
+
+- Crash recovery's leftover temporary files, review follow-up (SM5; branch `sm5/store-cleanup`; both reviews of `65d7ea3`). Saved recovery data and the quarantine folder are not touched; app behaviour is unchanged.
+  - **Rule changed:** the entry below reverses the first storage entry's rule that failed temporaries are "retained and capped at four rather than deleted". SM7 accepted this: an edit is never acknowledged from a temporary, and nothing in the app reads one. Records are still never deleted.
+  - **Tests added:** a read-only leftover stays and is counted; a hard-linked leftover loses only its name in the recovery folder. In the two-process tests a child holding the lock now waits longer (240 s) than the test waits for any child (180 s), and every wait has a limit.
+  - **CI:** the native test step now also runs `--test recovery_store`, which was only compiled before; `scripts/ci-workflow.test.ts` pins it.
+  - Results: `cargo test --test recovery_store` with the ignored cross-process probe included, 26 passed, 0 failed; `scripts/ci-workflow.test.ts` 19 passed; `npx tsc --noEmit` clean. The same process tests in the app's own test binary were not rerun for this entry, and the changed CI step has not run on GitHub yet.
+
+- Recovery cleans up unfinished files (SM5; branch `sm5/store-cleanup`; `recovery_store.rs`, `recovery_store_process_tests.rs`, `tests/recovery_store.rs`; `MAGIC` in `recovery_journal.rs` is now visible to the store). Source build only; nothing was exercised in the running app.
+  - A recovery write removes its own temporary file when it ends without publishing. Each write, while it holds both writer locks, also removes unfinished files left by an earlier write.
+  - **What is removed:** only a plain file directly in the recovery folder with exactly the name form the store generates, no larger than a record, that nothing else has open, and whose first 8 bytes are the record marker, a cut-short part of it (or nothing), or all zero. Nothing after those bytes is checked. It is checked and removed through one exclusive handle that does not follow links. Records, the quarantine folder and everything else are left alone.
+  - **What stays:** a file in the temporary form that is not removed counts toward the 512-record and 128 MiB totals, so the limit stays fail-closed and the refusal at the limit is the storage limit message, which offers Show quarantine folder. Records, leftovers and the one new file together stay within 160 MiB (was 256 MiB).
+  - Disk use stays bounded, and `keep()` still clears the Windows "temporary" attribute before a record is published.
+  - **Tests:** a record that cannot be replaced, an interrupted write, a failed synchronization, a failed check, a process that ends before publishing, a write in progress in another process, leftovers held open, and files, folders, links and quarantined data that must stay. The disk-full and synchronization failures are injected, not produced by a full disk.
+  - Results: `--test recovery_store` 24/24 with the cross-process lock probe included, run from a scratch crate that compiles the same source files; `--bin pdf-workstation recovery_` 18/18; five recovery probes, each run alone, 1/1; `tsc --noEmit` clean. The two-process tests now wait up to 180 seconds, because 30 was too short on a loaded machine.
+
+- P2-8 text boxes: fixes from the code and security reviews of the metrics slice (SM3; branch `sm3/annot-p2-8-c2`; source and tests only, still not wired to editing).
+  - **Black text over a fill.** A box whose `/DA` names no colour was redrawn with its text in the fill colour, so the text could not be seen. The appearance now says `0 g`; `/DA` is left as it is.
+  - **Spaces and line breaks.** Spaces at a paragraph's end hang on its last line instead of starting a blank one, which could also raise a false overflow warning. A break takes the whole run of spaces, so the next line is not indented and a word that fits a line is not split.
+  - **Overflow.** It is now reported only when the clip cuts ink. The separate rule for a character wider than the padded text area is gone, because such a character may still fit inside the border. The euro sign, which has no box in Adobe's files, gets a small allowance for its slant and for its curve below the baseline. The ink is Adobe's, so a viewer's substitute font can still lose a sliver unreported.
+  - **Tests and records.** The render test allows 1 point again, and 1.5 only for the 24 point italic. The glyph boxes and ascenders have a soundness test. The notice record links to the pinned PDFBox commit instead of `trunk`. A box whose font cannot be redrawn says so instead of naming missing metrics.
+
+- P2-8 text boxes: real metrics for the standard fonts (SM3; branch `sm3/annot-p2-8-c2`; new `annotation_font_tables.rs`, `annotation_freetext_fixture_tests.rs` and `scripts/standard-font-metrics.mjs`; source and tests only, not wired to editing).
+  - **Source of the widths.** `annotation_font_tables.rs` is generated from Adobe's AFM files as Apache PDFBox 3.0.5 redistributes them (commit `804cc824`). The script pins each file's SHA-256 and refuses any other; `--fetch <folder>` gets the files and `--afm <folder> --check` proves the checked-in tables match them. matplotlib 3.9.0's copy of the 14 files has the same text apart from blank lines. The AFM files are not in the repository. Each table carries its file's Adobe copyright line and hash.
+  - **What is extracted.** For the 12 Latin fonts: the advance width and glyph box at each WinAnsi code, and the ascender. Adobe's notice already named all 14 files; its closing statement, which said only advance widths were included, now also names glyph boxes and ascenders. The pinned hash and the generated notices were refreshed.
+  - **Offline checks.** `scripts/standard-font-metrics.test.ts` holds the generated file to its recorded hash, compares every width of the 12 fonts (218 codes each) with the ones pdf.js uses, and compares Helvetica with the widths in `forms.rs`.
+  - **Layout.** `standard_metrics` returns the tables (`None` only for Symbol and ZapfDingbats), so style and text edits of other apps' text boxes now succeed in the backend. Lines break and align by the real widths. The clip is the box inside the border instead of the padded text area, because the ink of italic and accented letters passes their advance and the ascender: a line whose first or last letter would pass the clip shifts by that much, and the first baseline drops when an accented capital needs it.
+  - **Overflow (Joshua's J3).** Overflow is reported when the clip cuts ink, or a single character is wider than the text area. The edit is kept, the box is not resized and the text is not shrunk. Blank lines past the bottom no longer count.
+  - **Evidence.** New `freetext.pdf` fixture (nine boxes: three alignments, three rotations, italics, an overflow and a move), read by pdf.js and qpdf. In PDFium each text's ink lies within 1.5 points of where the metrics put it (the substitute font's 24 point italic f is the widest miss, 1.27), nothing is drawn outside `/Rect`, and removing the clip shows ink more than 1 point outside the box only where overflow was reported. One line in each of the 12 fonts ends where the widths say. Acrobat was not checked.
+
+- P2-10 8c, closing during a first pen stroke (SM3; branch `sm3/annot-p2-10-8c`): Ctrl+W while the first stroke was still under the pointer closed a clean tab and lost it (the new test failed before the change). Tab and window close now refuse with "Finish or undo the drawing in progress before closing." for a pen stroke or shape under the pointer. A test also pins that held strokes stop the window and ask before the tab closes. A stale sentence in the Comments guide about shapes and page removal is gone. Source build and tests only.
+
+- Merge of `sm1/ui-loss-fixes` (`1b420be`: unsaved drawings and closing, drag to reorder, usability fixes) into `sm3/annot-p2-10-8c` (SM3). Held or refused pen drawings follow the incoming close handling; a shape under the pointer refuses tab and window close. Source build and tests only; the app was not run.
+
+- P2-10 8c, shapes changed after reopening (SM3; branch `sm3/annot-p2-10-8c`): both reviews of `b2b3d84`, under SM7 conditions M1 to M4. Source build and targeted tests only; the app was not run.
+  - **Fault:** reopen a saved copy, move (or restyle) a shape and delete another page: Save a Copy and crash recovery refused. New tests failed on it before the change.
+  - **Fix:** the app's shapes are recognised in the file as loaded; a planned move or restyle of one is written again in the app's own form (same ID, creation date and place on the page, new date and appearance). Recognition now also needs a unique `/NM`. A shape another program changed is still not rewritten.
+  - **At the edit:** with pages removed and shapes in the plan, page edits, shape edits, Undo and Redo run the full save build first. Past 1,000 shapes the edit is refused with its own message.
+  - **Closing:** the drawing-in-progress refusal is now only for a shape under the pointer, so that held and failed pen drawings stay with the close handling on `sm1/ui-loss-fixes`. A pen stroke under the pointer still blocks closing the window.
+  - **Also:** switching to the Hand tool during a pen drag no longer leaves closing blocked; a 1 pt nudge moves a shape on very large pages; the selected swatch uses the theme colour; `docs/features.md` lists Shapes.
+
+- P2-10 8c, page removal with app shapes (SM3; branch `sm3/annot-p2-10-8c`). Source build and targeted tests only.
+  - **Fault:** after a shape was added, Save a Copy refused a deleted page and Extract Pages refused, saying the PDF had annotations made by other apps, both in the same session and after the saved copy was reopened. A test reproduced it before the change.
+  - **Fix:** page removal now allows a shape that is key for key what the app writes, with that appearance, listed once and referred to by nothing else (`annotation_shape_owned.rs`). Such a shape is still not editable as the app's own after reopening.
+  - **Still refused:** a shape changed by another program. (This entry also said a shape restyled after reopening is refused; that was wrong for a colour or width change that keeps the exact form. A move was refused. Both are handled in the entry above.)
+  - Results, built in a cargo target of this branch only: `cargo test --bins` filters `editor::` 33/33; `shape` 79 passed, 4 ignored; `annotation` 159 passed, 6 ignored; `comment` 49 passed, 4 ignored. These replace the native counts of the entry below, which came from a target shared between worktrees.
+
+- P2-10 8c review follow-up (SM3; branch `sm3/annot-p2-10-8c`): the code review and SM7 review of `7e71faa`. Source build and targeted tests only; the app was not run. The two layers' hit testing was checked once in a browser with a temporary page.
+  - **Clicks (P2-1):** a shape's target takes presses on its outline only, so a comment can be placed inside a page-sized shape. Shapes that cannot be edited, and hidden or no-view ones, get no target. Another app's line or polygon is hit on the edges of its box.
+  - **Drawing in progress (P3-1, P3-2):** a drag is dropped when shapes stop being selectable or pointer capture is lost; a move drag and a pen stroke still under the pointer now block closing.
+  - **Editing (P3-3 to P3-7):** the arrow preview matches the written head; a shape partly outside a later crop can be restyled; arrow-key moves keep focus; the Comments list no longer calls editable shapes view only and marks a cropped-away shape; the shape bar says when annotations are loading or failed to load.
+  - **Flags (SM7 N1):** `/F` ReadOnly and Locked refuse move and restyle, LockedContents refuses restyle, an unreadable `/F` refuses both, for shapes and drawings, in the survey and in the writers.
+  - **Empty paint (SM7 N2):** a restyle cannot leave another app's rectangle, oval or polygon with neither line nor fill. **Lookup (SM7 N3):** the list finds a shape's planned patch by binary search.
+  - **Test only:** the locked-folder case in `pdfium-provenance.test.ts` removes PowerShell's line wrapping before it compares. The script and that test were unchanged from `189a6fc`.
+  - **Choices kept from the first commit:** one toolbar button with shortcut S; an arrow defaults to an open head, with None, Open and Closed offered; the redraw notice shows whenever restyle is offered for another app's shape; editing needs Comment mode or the Comments list; controls for another app's shape start at "Keep current" and both arrowheads are chosen together; another app's Ink is not editable.
+  - Results: `cargo test --bins` filters `annotation` 159 passed, 6 ignored; `shape` 77 passed, 4 ignored; `comment` 49 passed, 4 ignored; `tsc --noEmit` clean; `vitest run src` 478/478; `vitest run scripts` 447 passed, 1 skipped.
+
+- P2-10 8c, shape-drawing UI (SM3; branch `sm3/annot-p2-10-8c`). Source build and targeted tests only; nothing was exercised in the running app.
+  - **Tools:** a **Draw shapes (S)** quick-toolbar button with Rectangle, Oval, Line and Arrow. Defaults are red, 1 pt, no fill, 100% opacity, with the pen's preset colours and a custom picker. A drag shorter than 4 pt adds nothing. Escape or Ctrl+Z cancels a drag.
+  - **Editing:** in Comment mode, or from the Comments list, a shape moves (drag, arrow keys, 5 pt buttons) and restyles through `update_shape`; the app's own shapes of the session also delete. Other apps' shapes use `move_other_shape` and `restyle_other_shape`, send only the changed values, show the offer's reason or the command's refusal, and show the redraw notice.
+  - **Closing:** while pen strokes are held or a shape is being dragged, closing the window or tab is refused with "Finish or undo the drawing in progress before closing."
+  - **Annotation list:** it now carries the app's shapes in displayed fractions, and lists another app's shape where its planned move puts it.
+  - **Restyle refusal (SM7 INFO-1):** restyling another app's line or polyline to an empty stroke or zero width is refused by the plan and the writer, and the dictionary stays unchanged.
+  - **Review nits:** the open-shape comment and the README wording no longer say such a line "draws nothing"; a stray Ink-patch comment in `service.rs` moved to its assertions.
+  - **Not done:** deleting a shape after save and reopen; keyboard-only shape creation; polygons, polylines and dashes.
+  - Results: `cargo test --bins` filters `annotation_shape` 56/56, `shape_input` 5/5, `the_annotation_list` 2/2, `shapes_and_shape_patches` 1/1, `editor::shape_tests` 4/4; `tsc --noEmit` clean; vitest `App`, `CommentsPanel`, `Viewer`, `Pen`, `Shape` and `shapeInput` files 174/174. The source-pin test in `installed-reading-tools-workflow.test.ts` now includes the shape mode. `scripts` vitest: 444 passed, 1 skipped, 2 failed; one of the two passes when run alone, and the other (the locked-folder case in `pdfium-provenance.test.ts`) finds its expected PowerShell message split across lines in this shell.
+
 - The signed-file check does a limited amount of work (SM3; branch `sm3/fill-sign-a1`; source build). It runs when a file is opened, so a file built to make it slow must not be able to.
   - A list of child fields that several fields share is read once, and the references followed and links looked at are counted. A file that passes the fixed limit is treated as signed and not edited.
   - A field with a value whose type cannot be read now counts as signed too.
@@ -27,6 +144,160 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - It reads every dictionary, also those written directly inside other dictionaries, arrays and stream dictionaries, and follows references to names and values. It looks for `/ByteRange`, `/Type /Sig` and `/DocTimeStamp`, a catalog `/Perms`, permission entries and transforms (`DocMDP`, `UR`, `UR3`, `FieldMDP`), the append-only bit of `/SigFlags`, and any signature field with a value, where the type or the value may come from a parent field.
   - A signature field nobody has signed is still accepted by the page tools, as is the `/SigFlags` bit that only says such a field exists. A signature value or flag that cannot be read counts as signed. Form filling still refuses every signature field, as before.
   - Tests: `signed_guard_tests.rs` tries each form for rotate, crop, save, page images, comments and form filling, and checks that nothing changed.
+
+- Large-document OCR: "Pausing…" is announced in the panel's status region (review P3; SM4; source build). `LargeOcrPanel.test.tsx`: 14 passed; `tsc --noEmit` clean. Not tried with a screen reader.
+
+- The OCR reap tests fail when the engine process is not killed (review P3; SM4; test code only, `ocr_process.rs`).
+  - The fake engine's sleep was 30 s, shorter than the 120 s reap wait, so the child ended by itself and the tests passed. It is now 900 s, and the two cancel tests check the process before joining the run, which reports `Cancelled` however the child ended.
+  - `ocr_process::` and `large_ocr_job::`: 46 passed, 3 ignored, in the worker's own target folder. Temporary mutants (cancel never observed; no kill on drop or job close) failed all four tests with "remains alive".
+
+- OCR docs name both reasons 0.3.1's searchable copy refuses real scans (code and SM7 review of `05b3007`; SM4; docs only).
+  - The parser figure (seven of ten) read as the whole refusal rate. The exact-text check also refused: it matched on at most one of the ten in source measurements. The docs now say to expect 0.3.1 to fail on most real scans.
+  - A pause during "Checking the copy…" is stated to take effect only when the check ends. Nothing was re-measured.
+
+- Large-document OCR: the Pause button shows that it was clicked (SM4; branch `sm4/timing-followups`; source build).
+  - Pause returns only after the finished pages are saved, which a slow or busy disk can stretch to many seconds; the panel showed no change in that time. The button is now disabled and reads "Pausing…" until the job has stopped, and returns to "Pause" if the request fails.
+  - The pause itself is no faster. `LargeOcrPanel.test.tsx`: 14 passed; `tsc --noEmit` clean. Not clicked in a running app.
+
+- OCR wording now matches what shipped in 0.3.1 (SM4; branch `sm4/timing-followups`; docs only: `README.md`, `docs/features.md`, `docs/ocr-feasibility.md`).
+  - Stated as a 0.3.1 limitation: its searchable copy can refuse real scans. This rests on the existing source measurement with the same engine arguments and parser (seven of ten real scanned pages refused); `searchable_ocr.rs` is unchanged between `v0.3.1` and the commit measured. The installed app was not tried.
+  - Preprocessing, automatic page layout, the looser parser, word separators, the counted-character reopen check and large-document OCR are marked as source only.
+  - Stale statements corrected in `ocr-feasibility.md`: the 0.3.1 installed recognition check, the `tsv` config fault (fixed before 0.3.1) and the setup recipe's use by the release workflow. Nothing was re-run for this change.
+
+- OCR test robustness (SM4; branch `sm4/timing-followups`; test code only, `large_ocr_job.rs` and `ocr_process.rs`).
+  - The prompt-pause test had two loops with no clock. Both now have a 600 s deadline and watch the job's channel with `try_recv`, so a job that ends early, dies, or never gets there fails with a message instead of hanging.
+  - New tests pin `STOP_WAIT` (2 s; the pause test's bounds are relative to it) and the production engine timeout (30 s).
+  - The fake-engine tests that ran under the 30 s production timeout now use 600 s through `recognize_p6_patiently`; only the timeout differs, and no assertion changed. The real-engine tests (ignored by default) keep the production timeout.
+  - `ocr_process::` and `large_ocr_job::` tests: 46 passed, 3 ignored, on a busy machine. Temporary mutants each made their test fail: stop wait 20 s, engine timeout 31 s, a stop that never gives up, a stop that is never stamped, ignored exit code, ignored stdout cap, any stderr accepted.
+
+- Test only: vitest leftovers under `target/` (charter Open 9, SM5).
+  - `scripts/vitest-run-root.ts` (vitest `globalSetup`) makes `target/vitest-<random>/`; test files create their folders inside it. It is removed only when every test module passed with no unhandled error; otherwise it is kept and its path printed. Only that folder is removed; a junction inside it is removed, not followed.
+  - All `scripts/*.test.ts` files, run as two groups (20 files, 177 tests; 27 files, 246 tests), passed. The vitest runs left nothing in `target/`. The Rust OCR tests still write `target/ocr-process-tests`.
+  - A temporary failing test kept its folder and file. `npx tsc --noEmit` passes (it does not cover `scripts/`). The `src/` tests and the full suite were not run.
+  - Open 10: no SM5-owned test file has a PowerShell-spawning test without an explicit timeout, so none changed.
+
+- Test only: the 16 failures of the loaded `--bins` run (charter Open 25), judged from the source; that run was stopped before it printed any failure message. None was judged a product bug.
+  - CPU-bound budgets (annotations, the 1500-page export, forms hardening, pdf_load) now measure processor time through `cpu_timed` (`test_cpu.rs`): the work runs on a one-thread rayon pool, so lopdf's parallel parsing is counted and other tests are not. The limits are unchanged.
+  - `ocr_process`: fake-engine tests that are not about the deadline use 600 s instead of the 30 s production timeout.
+  - `pdf_helper`: the request backstop is 300 s (was 60); the "stopped engine refuses at once" bound is 30 s (was 2; the spawn count is what shows no restart); t12 allows 60 s for the helper to be gone, and its 1 s bound moved to the ignored `sm5_t12_idle_probe` (16.6 ms here), which CI does not run.
+  - `large_ocr_job` cancel: the 60 s now starts at the cancel, not at the job start, and the test checks the cancel came after 40 engine calls.
+  - Production limits are untouched. Worth knowing: on a saturated machine the 30 s OCR timeout and the helper's 20 s start-up deadline include process start and can expire; both fail closed.
+  - Run from a copy of the test binary (child_job, test_cpu, annotations, forms hardening, pdf_load, pdf_helper, large_ocr_job, ocr_process, the pruned export, service): 0 failures; the run was stopped with six long service corpus tests and some queued ones unfinished. Not re-run under synthetic load.
+
+- Internal, no behaviour change (SM5): `send_render` and the test-only `admit_render_unsent` now admit a new render through `RenderAdmission::admit_new`, and ticket registration is `RenderAdmission::register`. The 23 render, queue and unread-reply tests gave 22 passed, 1 ignored. Source build.
+
+- Test only: `REAP_TIMEOUT` is now checked (SM5).
+  - `the_reap_timeout_is_long_enough_to_reap_and_short_enough_to_wait_for` keeps the value between 2 and 10 s and runs with the suite.
+  - `sm5_reap_probe` (ignored; run by name on an idle machine) drops and terminates 20 running children. Each must be gone on return, the slowest within a tenth of the timeout. Slowest here: 7.5 ms. It is not in CI's ignored-probe list.
+  - The probe was not run against a shortened timeout: the mutant build never got the shared cargo target.
+
+- Test only: the spawn-lock guard reads whole statements (SM5; branch `sm5/test-hygiene`). It flagged only `Command::new(..)` and `.spawn()`/`.output()`/`.status()` on one line, so a builder spread over lines or a stored command passed unseen.
+  - With comments and string contents blanked, it flags every `.spawn()`, `.output()` and `.status()` call and every `Command::spawn(..)` form. The two `status()` calls that are not processes are listed by file and receiver.
+  - A table test covers eight flagged and seven allowed layouts, and the scan fails if it reads fewer than 11 `Command::new(` sites. A temporary multi-line start added to a real file failed the guard. Source build.
+
+- Second review round for unsaved drawings and closing (SM1, branch `sm1/ui-loss-fixes`; source build).
+  - "View all tools" is disabled during redaction, and the refused window close names the unapplied marks and how to get out.
+  - The error banner's buttons work while a drawing is refused. The discard prompt says unfinished drawings are lost too, and the message for a drawing dropped with a locked PDF says to draw it again.
+  - Save a copy (button and Ctrl+S) works past a refused drawing and says the drawing is not in the copy. Switching tabs still waits.
+  - Four new tests in `App.held-drawing.test.tsx` fail without the changes. That file with the PenTool, pen and redaction tests: 42/42; `tsc` clean. Not exercised in the running app.
+
+- Review fixes for unsaved drawings and closing (SM1, branch `sm1/ui-loss-fixes`; source build).
+  - While a drawing is refused, dialogs, the recovery banner and the close buttons stay clickable. Closing the tab or window asks before discarding it.
+  - A refused drawing no longer holds back the others. Nothing is sent to a recovery-locked PDF, and the message about a dropped drawing is shown beside the recovery instruction, not instead of it.
+  - Closing the window is refused while redaction marks are unapplied; closing the tab or window is refused until a bookmark or page-label edit has its reply.
+  - Nine new tests in `App.held-drawing.test.tsx` fail without the changes. App, pen, panel, Organizer and recovery-banner tests: 201/201; `tsc` clean. Not exercised in the running app.
+  - Correction: the panel entry below says those files passed 36/36; the run showed 31/31.
+
+- Split and Extract work after every page label is removed (SM1, branch `sm1/ui-loss-fixes`; source build). Both failed with "The page-label ranges do not cover every source page."
+  - `output_ranges` in `page_label_edit.rs` now writes no labels for a subset or split when none are left, so the output pages are numbered 1, 2, 3.
+  - A new test in `page_label_edit_service_tests.rs` fails without the fix. `cargo test --bins page_label` with a private target folder: 36/36. Not exercised in the running app.
+
+- A dropped file no longer discards work in progress (SM1, branch `sm1/ui-loss-fixes`; source build). Opening a dropped PDF switched tabs, which threw away unapplied redaction marks and open Organizer dialogs.
+  - The drop now gets the existing "Finish the current operation or dialog" message while any redaction mark is unapplied. Redaction mode with no marks still accepts a drop.
+  - Open dialogs, Organizer's included, are covered by the on-screen dialog check added for the shortcut guard.
+  - Two new tests in `App.drop.test.tsx`: the redaction one fails without this change, the Organizer one fails without the dialog check. Drop, redaction and open tests: 17/17. Not exercised in the running app.
+
+- A bookmark or page-label edit marks the tab unsaved even when its panel closes first (SM1, branch `sm1/ui-loss-fixes`; source build). Before, the reply was ignored once the panel had unmounted, so the tab showed no unsaved changes and could be closed without a prompt.
+  - Both panels now report the result to the app before checking whether they are still mounted.
+  - The app ignores such a reply if the document has a newer page revision by then.
+  - These are the only two panels that set the unsaved mark from their own reply. Three new tests in `App.bookmarks.test.tsx` and `App.page-labels.test.tsx`: the two close-first tests fail without the fix, the third covers the newer-revision rule. Those files and both panel test files: 36/36. Not exercised in the running app.
+
+- Keyboard shortcuts stay out of the way of dialogs (SM1, branch `sm1/ui-loss-fixes`; source build). The shortcut guard in `App.tsx` kept its own list of dialogs and missed Fill forms, so Ctrl+W or Ctrl+Z acted behind it when focus was outside the dialog.
+  - The shortcut guard and the window-close guard now read the same list the focus handling uses.
+  - Shortcuts, window close and file drop also refuse while any `<dialog>` is open on screen, so a dialog missing from that list (Organizer's confirm, Split and Crop, the set-aside confirm) is covered, as is a new one.
+  - Two new tests in `App.dialog-keys.test.tsx` fail without the fix. That file and the other App suites touching keys, close and drop: 94/94. Not exercised in the running app.
+
+- Pen strokes are no longer dropped around a save (SM1, branch `sm1/ui-loss-fixes`; source build). Before: draw on page 1, draw on page 2, press Esc before the first save returned, and the page 2 strokes were lost; a refused or failed save also removed the strokes.
+  - Ended drawings now wait in a queue in `PenTool.tsx` and are saved one at a time.
+  - A drawing whose save fails stays on screen and in the unsaved guard. Finish drawing (or any other way of ending a group) tries again; Undo removes its strokes one at a time. The pen options bar stays visible until then, also after leaving the pen.
+  - Three new tests in `App.pen.test.tsx` fail without the fix. `App.pen`, `PenTool` and `PenLayer` tests: 33/33. Not exercised in the running app.
+
+- Review fixes (SM1; branch `sm1/ux-fixes`).
+  - Dark theme: filled buttons on the theme blue (Comments "Add…", "Create redacted copy", the comment and drawing dialogs) use the shared on-blue colour; a test refuses fixed white on that blue.
+  - Menu: Tab past either end closes it; page keys and zoom do nothing behind it; a held Enter cannot run its first item. An App-level test fails if the wiring is removed.
+  - Form names made only of blank-looking characters count as no name; validation messages give the readable and internal name.
+  - "Working now" says form filling covers supported fields only. Unit tested; the installed app was not exercised.
+
+- Readable form field names (SM1; branch `sm1/ux-fixes`). Fill existing fields now leads with a field's `/TU` name and keeps the internal name as secondary text.
+  - `/TU` is untrusted: the native side removes control, bidi and invisible format characters, collapses whitespace and cuts it to 200 characters. A missing, empty, non-string, over-4-KiB or unreadable value, or one equal to the internal name, gives no label and never refuses the form.
+  - When there is no label, the dialog and its accessible names are unchanged, so the installed verify scripts (whose reportlab fixtures repeat the name in `/TU`) still match.
+  - Rust tests in `forms_label_tests.rs` and a dialog test; the installed app was not exercised.
+
+- Close warning (SM1; branch `sm1/ux-fixes`). "Discard unsaved edits?" said only page and bookmark edits would be lost; comments, drawings and other edits are lost too, so it now says "Edits that are not in a saved copy will be lost." No ruling words this sentence; only the false part was removed.
+
+- Zoom keys (SM1; branch `sm1/ux-fixes`). Ctrl+plus (or Ctrl+=) and Ctrl+minus step zoom by 25% through the same action as the zoom buttons; Ctrl+0 still fits the page. They do nothing while a field or dialog has focus, or with AltGr. Unit tested; key delivery inside the installed WebView2 was not exercised.
+
+- One list of what works (SM1; branch `sm1/ux-fixes`). The home page, All tools (cards, intro and side panel), the ? button and About this build now come from `src/features.ts`: Comment shows as available, OCR is described by whether this build has it (0.3.1 does) instead of as an opt-in source build, and the two older lists are gone. `src/features.test.tsx` fails when that list and the feature bullets in `docs/features.md` disagree, and pins that the screens use it. Source build and a browser with a mocked bridge only.
+
+- Docs (SM1; branch `sm1/ux-fixes`): added the Draw tool (source build only) and Replace strict text (present at tag `v0.3.1`) to README "What works" and `docs/features.md`, and corrected the H shortcut: it selects the Hand tool, it does not toggle it.
+
+- Menu keyboard use (SM1; branch `sm1/ux-fixes`). Opening the Menu focuses its first enabled item; Up/Down (wrapping), Home and End move; Escape or a click outside closes it and focus returns to the Menu button. Those keys no longer turn pages behind the menu. Checked by `src/menuKeys.test.tsx` and in a browser with a mocked bridge, not in the installed app.
+
+- Readability and small-window fixes (SM1, front-end audit; branch `sm1/ux-fixes`). Checked in a browser with a mocked bridge at 900x600, not in the installed app.
+  - Disabled Menu items and a disabled "Clear file history" are now dimmed. The Menu scrolls when it is taller than the window, and the right rail tightens (and can scroll) below 700 px high, so "Zoom out" stays visible.
+  - Dark theme: error red is now a light red, dialogs without their own colours follow the theme (Fill existing fields no longer stays white), and white-on-light-blue confirm buttons use dark text. Light theme muted text is darker (5:1 on hover and selected backgrounds).
+  - 10 px labels and the status bar are now 12 px. `src/theme.test.ts` pins the contrast ratios and the 10 px / `#a33` removals.
+
+- Organize pages drag fixes after review (SM2; branch `sm2/drag-reorder`; source build). A press inside an edge zone no longer scrolls until the pointer leaves the zone or travels 24 px towards that edge, so a small slip there moves nothing. Releasing outside the grid cancels, and the marker hides there; blank space below the last row is the end. The page selection is cleared when the document changes other than by an edit made in Organize pages (Ctrl+Z, the main toolbar), and when a move is applied but reports a failure, so Delete and Extract cannot act on different pages. The count badge turns inwards after the last column and stays in view when its row is partly scrolled off. Status text is replaced after Undo, Redo and Delete, and repeated messages are announced again. New tests cover these, lost pointer capture, wheel scrolling and focus after a drop; native tests cover `move_pages` through a recovery record and show it is refused and allowed where `move` is. No native code change; the desktop app was not exercised.
+
+- Move to page takes a multi-page selection (SM2; branch `sm2/drag-reorder`; source build), so a multi-page move has a keyboard route. The first selected page lands at the entered position and the others follow, through the same `move_pages` edit, announcement and focus handling as a drop. The highest position is the page count less the other selected pages. It is off when every page is selected. One selected page behaves as before. Frontend tests only; no native change.
+
+- Drag to reorder in Organize pages (SM2; branch `sm2/drag-reorder`; source build). Drag one page, or any selected page to take the whole selection. A marker shows the drop place, holding near an edge scrolls, and Escape cancels.
+  - One selected page uses the existing `move` edit. Several use a new `move_pages` edit (`pages`, `before`), because `move` takes one page only. `editor.rs` refuses an empty, unsorted, repeated or out-of-range list and a boundary past the end, makes one history step, and leaves the revision alone when the order does not change. The checks on signed, form, tagged and page-label-pending documents are the same as for `move`.
+  - `src/Organizer.tsx` uses pointer events, not HTML drag and drop, so it shares nothing with dropping a PDF file on the window. A drag ends without an edit when the document, revision, busy state or page-label state changes; the native revision check is still behind it.
+  - `src/pageDrag.ts` finds the drop place by bisection. The marker sits outside the grid, and the cards are memoized, so moving it does not render the cards again. The grid still holds a card for every page; only thumbnails are lazy.
+  - Drops and button moves are announced in a status region, and focus returns to the moved page or the button used.
+  - Tests: `Organizer.drag.test.tsx`, `pageDrag.test.ts`, two in `editor.rs`, and `move_pages` in the stale-revision service test. `Organizer.drag.browser.test.html` (mocked native side) was run by hand in Chromium at 12 and 5,000 pages. Not run in the desktop app.
+
+- Review fixes for the four entries below (SM6; code and SM7 reviews of `501b70c..f1b8960`; branch `sm6/followups-1225`).
+  - The ignored-test scan now also covers `src-tauri/tests` (two tests classified) and counts attributes in `build.rs` and `ocr_build.rs`.
+  - `build-installer.ps1` runs `assert-release-exe-clean.ps1` on the extracted application, so the signed OCR artifact and unsigned proof builds are checked too; `ocr/windows-signing.ps1` runs it before publisher-signing `pdf-workstation.exe`. The `release.yml` step stays. Not run hosted.
+  - README, `docs/features.md` and two tool guides: recovery, comments and forms now state what the 0.3.1 installed checks exercised.
+  - The bare-`tar` check also reads expandable strings and more command-line forms; the remaining scratch in two test files stays off C:; `release-manifest.mjs` refuses the same relative paths as the installer script.
+
+- Release dry-run leftovers (SM6 Open 18(c) and 18(d); branch `sm6/followups-1225`).
+  - `scripts/release-manifest.mjs` and the `build-installer.ps1` branch without an output folder now use `CARGO_TARGET_DIR` when it is set, and refuse a relative value. Without it the paths are the same as before.
+  - The release OCR build still stages into `src-tauri/target/release/bundle/nsis` and now passes that folder to the manifest script, because its own `CARGO_TARGET_DIR` points at the build folder.
+  - `release.yml` fails if the test gates changed a tracked file or the index, before the engine build and signing.
+  - Run locally: the installer, manifest and release workflow test files. No installer was built and no workflow ran.
+
+- Release executable check (SM6, SM5 Open 19; branch `sm6/followups-1225`).
+  - New `scripts/assert-release-exe-clean.ps1` fails if an executable contains `PDF_WORKSTATION_TEST_DATA_DIR` or `PDF_WORKSTATION_PDF_ENGINE_HELPER` (ASCII or UTF-16), or is missing or not an executable.
+  - `release.yml` runs it on the application extracted from the installer, after the build and before any upload. `ci.yml` has no release-profile build, so it is unchanged.
+  - Contract tests in `scripts/release-workflow.test.ts`.
+  - Tried locally: a source release build passes and a source debug build is refused. The workflow step has not run hosted.
+
+- Docs: "(source build)" labels re-checked against the 0.3.1 evidence (SM6 Open 40; branch `sm6/followups-1225`). No code changes; nothing was run.
+  - Relabelled "in 0.3.1" in README and `docs/features.md`: passwords, on-page text selection, search (signed reading-tools check); Split, Crop, Reset crop, Insert, Replace, Combine, one-image PDF creation and page export (expanded page tools checks, export as PNG at 150 DPI only); preferences and recent files (persistence check); printing (print-dialog check). The checks are listed in `docs/releases.md` § 0.3.1 (published).
+  - Kept "source build" where no installed check was found: restoring a tab's last page, drop to open, Pages sidebar, page labels, bookmarks, document properties, page text, Move to page, multi-image PDF, strict image replacement, raster redaction and the 32 MiB undo limit.
+  - The README now defines both labels.
+
+- Test-only follow-ups from the `sm6/followups-1224` reviews (SM6; branch `sm6/followups-1225`). No app behaviour changes.
+  - `scripts/ci-workflow.test.ts`: every ignored test under `src-tauri/src` must now be in `run-ignored-probes.ps1` or in the test's `notProbes` list, so a new one with a bare, reworded or assembled reason fails until it is classified. The number of ignore attributes must equal the number of tests the module walk reaches.
+  - `scripts/pdfium-provenance.test.ts`: the bare-`tar` check parses every `.ps1`/`.psm1` under `scripts` (now including `scripts/ocr`) with the PowerShell parser, and is itself tested on bad and allowed sample forms. Workflow `run:` blocks and `.mjs` files are not scanned.
+  - New `scripts/test-scratch.ts`: the two newer PDFium tests and the notice tests keep their scratch off drive C: when the checkout is on another drive. The notice tests now remove the folders they create.
+  - `src-tauri/src/text_edit.rs` names Adobe's `Helvetica.afm` as the source of its widths (comment only).
+  - Run locally: the three test files, 43/43, and `npx tsc --noEmit`. Not run on a hosted runner.
 
 - Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
   - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.

@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { testRunRoot } from './vitest-run-root';
 
 function runWithFunctions(file: string, names: string[], body: string) {
-  const root = join('target', `step2-oracles-${randomUUID()}`);
+  const root = join(testRunRoot(), `step2-oracles-${randomUUID()}`);
   mkdirSync(root, { recursive: true });
   const script = join(root, 'run.ps1');
   try {
@@ -243,7 +244,7 @@ describe('default Step 2 oracles', () => {
     expect(recovery).toContain("-and[int]$v.p1w-gt[int]$v.p1h-and[int]$v.p1h-gt0-and[int]$v.p2h-gt[int]$v.p2w-and[int]$v.p2w-gt0} 'Recovery A acknowledged edit'");
     const organizer = readFileSync('src/Organizer.tsx', 'utf8');
     expect(organizer).toContain('useState<number[]>(() => [clampPage(currentPage, document.pages.length)])');
-    expect(organizer).toContain("onClick={() => void edit({ kind: 'rotate', pages: selected, clockwise: true })}");
+    expect(organizer).toContain("onClick={() => void runEdit({ kind: 'rotate', pages: selected, clockwise: true })}");
     expect(organizer).toContain('alt={`Page ${index + 1} preview`}');
     expect(recovery).toContain("[string]$v.page-ceq'2'-and[bool]$v.previousEnabled-and[bool]$v.undo-and(Test-RecoveryQuarterTurnRender");
     const reactDom = readFileSync('node_modules/react-dom/cjs/react-dom.development.js', 'utf8');
@@ -254,7 +255,7 @@ describe('default Step 2 oracles', () => {
   });
 
   it('checks the full signed PDFium base-resource receipt in the structural stage instead of a bare bytes and SHA-256 pair', () => {
-    const root = join(process.cwd(), 'target', `structural-pdfium-${randomUUID()}`);
+    const root = join(process.cwd(), testRunRoot(), `structural-pdfium-${randomUUID()}`);
     const bin = join(root, 'resources', 'pdfium', 'bin');
     mkdirSync(bin, { recursive: true });
     try {
@@ -304,7 +305,7 @@ describe('default Step 2 oracles', () => {
       "if ($script:polls -ne 6 -or $script:sleeps -ne 5) { throw ('polls=' + $script:polls + ' sleeps=' + $script:sleeps) }",
       "$message = $null; try { Wait-OwnedUninstallComplete -RegistryPath 'x' -InstallRoot 'y' -TimeoutMilliseconds 1 -StateProvider { @('install-folder') } -SleepProvider { param($ms) Start-Sleep -Milliseconds 5 } } catch { $message = $_.Exception.Message }",
       "if ($message -cne 'The silent uninstaller did not finish; remaining: install-folder.') { throw ('timeout: ' + $message) }",
-      "$root = Join-Path (Get-Location) ('target/owned-cleanup-' + [guid]::NewGuid()); $install = Join-Path $root 'install'; $settings = Join-Path $root 'settings'",
+      `$root = Join-Path (Get-Location) ('${testRunRoot()}/owned-cleanup-' + [guid]::NewGuid()); $install = Join-Path $root 'install'; $settings = Join-Path $root 'settings'`,
       "[IO.Directory]::CreateDirectory($install) | Out-Null; [IO.File]::WriteAllText((Join-Path $install 'uninstall.exe'), 'stub'); [IO.Directory]::CreateDirectory($settings) | Out-Null; [IO.File]::WriteAllText((Join-Path $settings 'upgrade-sentinel.json'), '{}')",
       ". ./scripts/ocr/installer-package.ps1",
       "try {",
@@ -329,7 +330,7 @@ describe('default Step 2 oracles', () => {
 
   it('lists what the uninstaller left in the install folder by relative name, kind, size and origin, with no absolute paths', () => {
     const result = runWithFunctions('verify-default-expanded-page-tools.ps1', ['ConvertTo-OwnedRelativeName', 'Get-OwnedInstallEntries', 'Save-OwnedInstallSnapshot', 'Write-OwnedInstallLeftoverDiagnostics', 'Get-OwnedStateRemaining', 'Wait-OwnedUninstallComplete'], [
-      "$root = Join-Path (Get-Location) ('target/leftover-' + [guid]::NewGuid()); $install = Join-Path $root 'PDF Workstation'",
+      `$root = Join-Path (Get-Location) ('${testRunRoot()}/leftover-' + [guid]::NewGuid()); $install = Join-Path $root 'PDF Workstation'`,
       "try {",
       "  foreach ($relative in @('pdf-workstation.exe','uninstall.exe','resources/pdfium/bin/pdfium.dll','resources/ocr/abc/bin/tesseract.exe')) { $path = Join-Path $install $relative; [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null; [IO.File]::WriteAllText($path, 'x' * 4) }",
       "  Save-OwnedInstallSnapshot $install",
@@ -391,7 +392,7 @@ describe('default Step 2 oracles', () => {
     const result = runWithFunctions('verify-default-expanded-page-tools.ps1', ['Get-OwnProcessModulesUnder', 'Clear-OwnProcessModules', 'Write-OwnedInstallLeftoverDiagnostics', 'Get-OwnedInstallEntries', 'ConvertTo-OwnedRelativeName'], [
       ". ./scripts/ocr/installer-package.ps1",
       ". ./scripts/installed-image-page-tools.ps1",
-      "$root = Join-Path (Get-Location) ('target/pdfium-lock-' + [guid]::NewGuid()); $install = Join-Path $root 'PDF Workstation'; $dll = Join-Path $install 'resources/pdfium/bin/pdfium.dll'",
+      `$root = Join-Path (Get-Location) ('${testRunRoot()}/pdfium-lock-' + [guid]::NewGuid()); $install = Join-Path $root 'PDF Workstation'; $dll = Join-Path $install 'resources/pdfium/bin/pdfium.dll'`,
       "[IO.Directory]::CreateDirectory((Split-Path -Parent $dll)) | Out-Null; [IO.File]::Copy((Resolve-Path ./src-tauri/resources/pdfium/bin/pdfium.dll), $dll)",
       "try {",
       "  Initialize-ImagePageRasterProof; $first = [ImagePagePdfiumRasterProof]::new($dll); $second = [ImagePagePdfiumRasterProof]::new($dll)",
@@ -423,7 +424,7 @@ describe('default Step 2 oracles', () => {
   it('releases own modules before running the uninstaller during owned cleanup', () => {
     const result = runWithFunctions('verify-default-expanded-page-tools.ps1', ['Invoke-OwnedCleanup', 'Get-OwnedStateRemaining', 'Wait-OwnedUninstallComplete'], [
       ". ./scripts/ocr/installer-package.ps1",
-      "$root = Join-Path (Get-Location) ('target/release-order-' + [guid]::NewGuid()); $install = Join-Path $root 'install'; $settings = Join-Path $root 'settings'",
+      `$root = Join-Path (Get-Location) ('${testRunRoot()}/release-order-' + [guid]::NewGuid()); $install = Join-Path $root 'install'; $settings = Join-Path $root 'settings'`,
       "[IO.Directory]::CreateDirectory($install) | Out-Null; [IO.File]::WriteAllText((Join-Path $install 'uninstall.exe'), 'stub')",
       "try {",
       "  $script:order = @()",
@@ -465,7 +466,7 @@ describe('default Step 2 oracles', () => {
   });
 
   it('writes bounded file diagnostics for a missing image output without a session', () => {
-    const root = join(process.cwd(), 'target', `image-diag-${randomUUID()}`);
+    const root = join(process.cwd(), testRunRoot(), `image-diag-${randomUUID()}`);
     mkdirSync(root, { recursive: true });
     try {
       writeFileSync(join(root, 'image-source.png'), 'png');

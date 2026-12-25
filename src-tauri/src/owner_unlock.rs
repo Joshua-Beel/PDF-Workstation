@@ -145,12 +145,12 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<Vec<u8>, 
     };
     document.encryption_state = None;
     document.trailer.remove(b"Encrypt");
+    let numbers = crate::object_numbers::reserve(&mut document);
     crate::pdf_load::prune_unreachable(&mut document);
     let page_count = document.get_pages().len();
     if page_count == 0 { return Err(UNREADABLE.into()); }
 
-    let mut bytes = Vec::new();
-    document.save_to(&mut bytes).map_err(|error| format!("The unlocked copy could not be written: {error}"))?;
+    let bytes = crate::object_numbers::save(&mut document, &numbers).map_err(|error| format!("The unlocked copy could not be written: {error}"))?;
     let check = crate::pdf_load::load(&bytes).map_err(|error| error.to_string())?;
     if check.is_encrypted() || check.encryption_state.is_some() || check.get_pages().len() != page_count {
         return Err("The unlocked copy did not pass its own check, so nothing was changed.".into());

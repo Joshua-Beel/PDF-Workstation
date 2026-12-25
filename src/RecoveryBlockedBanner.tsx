@@ -4,7 +4,7 @@ import { SET_ASIDE_CONFIRMATION } from './recoveryNotices';
 
 export default function RecoveryBlockedBanner({ notice, busy, className, setAside, showFolder }: { notice: string; busy: boolean; className: string; setAside: () => void; showFolder: () => void }) {
   const [confirming, setConfirming] = useState(false);
-  return <div className={className} role="status">
+  return <div className={className} role="status" data-pen-passthrough="">
     <span>{notice}</span>
     <span>
       <button disabled={busy} onClick={() => setConfirming(true)}>Set aside…</button>{' '}

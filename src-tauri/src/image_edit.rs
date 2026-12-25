@@ -53,6 +53,7 @@ pub fn replace_flat_raster_image(
         return Err("image-edit replacement must exactly match the source pixel dimensions".into());
     }
 
+    let numbers = crate::object_numbers::reserve(&mut document);
     let original_objects = document.objects.clone();
     let image = document
         .get_object_mut(target.image_id)
@@ -65,9 +66,7 @@ pub fn replace_flat_raster_image(
         .map_err(|error| format!("image-edit replacement cannot be compressed: {error}"))?;
     let expected_target = image.clone();
 
-    let mut output = Vec::new();
-    document
-        .save_to(&mut output)
+    let output = crate::object_numbers::save(&mut document, &numbers)
         .map_err(|error| format!("image-edit output cannot be serialized: {error}"))?;
     if output.len() > MAX_IMAGE_EDIT_OUTPUT {
         return Err("image-edit output exceeds the output limit".into());
@@ -323,6 +322,7 @@ pub(crate) fn validate_xref_stream(document: &Document, id: ObjectId, root_id: O
             .map_err(|_| "image-edit cross-reference index is malformed".to_string())?;
         let count = u32::try_from(pair[1].as_i64().map_err(|_| "image-edit cross-reference index is malformed".to_string())?)
             .map_err(|_| "image-edit cross-reference index is malformed".to_string())?;
+        if count as usize > document.objects.len() - indexed_ids.len() { return Err("image-edit cross-reference index is inconsistent".into()); }
         for value in start..start.checked_add(count).ok_or_else(|| "image-edit cross-reference index overflows".to_string())? { indexed_ids.push(value); }
     }
     let object_ids: Vec<_> = document.objects.keys().map(|value| value.0).collect();

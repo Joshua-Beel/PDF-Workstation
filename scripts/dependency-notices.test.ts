@@ -1,9 +1,19 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
+import { scratchFolder } from './test-scratch';
 import { noticeFiles, ocrEngineRecords, runtimeCandidates, supplementalFiles, vendoredDataRecords } from './dependency-notices.mjs';
+
+const created: string[] = [];
+function scratch(prefix: string) {
+  const folder = scratchFolder(prefix);
+  created.push(folder);
+  return folder;
+}
+afterEach(() => {
+  for (const folder of created.splice(0)) rmSync(folder, { recursive: true, force: true });
+});
 
 it("records Adobe's Core 14 AFM notice for the compiled-in font widths and refuses a changed text", () => {
   const [record, ...others] = vendoredDataRecords('.');
@@ -12,11 +22,11 @@ it("records Adobe's Core 14 AFM notice for the compiled-in font widths and refus
   const notice = record.files[0].text;
   expect(notice.match(/^[A-Za-z-]+\.afm: Copyright \(c\) .+ Adobe Systems Incorporated\./gm)).toHaveLength(14);
   expect(notice).toContain('and that this paragraph is not modified. Adobe Systems has no responsibility or obligation to support the use of the AFM files.');
-  expect(notice).toContain('only advance widths extracted');
+  expect(notice).toContain('only advance widths, glyph bounding boxes and ascenders extracted');
   const notices = readFileSync('src-tauri/resources/third-party-licenses/THIRD-PARTY-NOTICES.txt', 'utf8').replace(/\r\n/g, '\n');
   expect(notices).toContain('vendored-data: Adobe Font Metrics (AFM) for PDF Core 14 Fonts\nDeclared license: APAFML');
   expect(notices).toContain(notice);
-  const root = mkdtempSync(join(tmpdir(), 'pdf-vendored-notices-'));
+  const root = scratch('pdf-vendored-notices-');
   mkdirSync(join(root, 'scripts', 'notice-supplements'), { recursive: true });
   writeFileSync(join(root, 'scripts', 'notice-supplements', 'adobe-core14-afm-NOTICE.txt'), notice.replace('not modified', 'modified'), 'utf8');
   expect(() => vendoredDataRecords(root)).toThrow('pinned hash');
@@ -39,7 +49,7 @@ it('records the OCR engine, Leptonica and English model with license texts bound
 });
 
 it('refuses an OCR license text that differs from the OCR pins', () => {
-  const root = mkdtempSync(join(tmpdir(), 'pdf-ocr-notices-'));
+  const root = scratch('pdf-ocr-notices-');
   mkdirSync(join(root, 'scripts', 'ocr'), { recursive: true });
   mkdirSync(join(root, 'scripts', 'notice-supplements'));
   copyFileSync('scripts/ocr/pins.json', join(root, 'scripts', 'ocr', 'pins.json'));
@@ -54,7 +64,7 @@ it('refuses an OCR license text that differs from the OCR pins', () => {
 });
 
 it('applies supplements only to exact versions and rejects changed source bytes', () => {
-  const folder = mkdtempSync(join(tmpdir(), 'pdf-notice-supplement-'));
+  const folder = scratch('pdf-notice-supplement-');
   const text = 'An exact upstream notice\n';
   writeFileSync(join(folder, 'LICENSE'), text, 'utf8');
   writeFileSync(join(folder, 'manifest.json'), JSON.stringify({ packages: { 'cargo:example@1.2.3': { crateCommit: 'a'.repeat(40), evidence: 'https://example.test/source', files: [{ file: 'LICENSE', url: 'https://example.test/license', sha256: createHash('sha256').update(text).digest('hex') }] } } }), 'utf8');
@@ -67,7 +77,7 @@ it('applies supplements only to exact versions and rejects changed source bytes'
 });
 
 it('collects nested licenses and arbitrary license-directory names without copying ordinary source', () => {
-  const folder = mkdtempSync(join(tmpdir(), 'pdf-notices-'));
+  const folder = scratch('pdf-notices-');
   mkdirSync(join(folder, 'src', 'subcomponent'), { recursive: true });
   mkdirSync(join(folder, 'licenses'));
   writeFileSync(join(folder, 'LICENSE'), 'Root license\n', 'utf8');

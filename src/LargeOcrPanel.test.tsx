@@ -46,6 +46,31 @@ it('shows progress, pauses, and asks before cancelling', async () => {
   expect(calls.cancel).toHaveBeenCalledOnce();
 });
 
+it('says Pausing until the job has stopped', async () => {
+  vi.useFakeTimers();
+  const calls = api(status(job()));
+  const { ui } = await mount(calls);
+  await act(async () => { button(ui, 'Pause').props.onClick(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(button(ui, 'Pausing…').props.disabled).toBe(true);
+  expect(flatten(ui.root.findByProps({ role: 'status' }).children)).toBe('Pausing…');
+  vi.mocked(calls.status).mockResolvedValue(status(job({ running: false, pauseReason: { kind: 'user' } }, { state: 'paused' })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+  expect(button(ui, 'Resume')).toBeDefined();
+  vi.mocked(calls.status).mockResolvedValue(status(job()));
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(button(ui, 'Pause').props.disabled).toBe(false);
+});
+
+it('offers Pause again when the pause request fails', async () => {
+  const calls = api(status(job()));
+  vi.mocked(calls.pause).mockRejectedValue(new Error('no answer'));
+  const { ui } = await mount(calls);
+  await act(async () => { button(ui, 'Pause').props.onClick(); });
+  expect(button(ui, 'Pause').props.disabled).toBe(false);
+  expect(text(ui)).toContain('no answer');
+});
+
 it('warns about a projected size over 1 GiB and offers to save in parts while running', async () => {
   const calls = api(status(job({}, { sizeWarning: true })));
   const { ui } = await mount(calls);

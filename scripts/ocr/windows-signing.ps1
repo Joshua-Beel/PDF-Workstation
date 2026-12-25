@@ -297,6 +297,9 @@ if ($TauriSign) {
     if (-not [uint64]::TryParse($env:PDF_WORKSTATION_SIGNED_OCR_ENGINE_BYTES, [ref]$expectedBytes) -or $expectedBytes -eq 0) {
         throw 'OCR-aware Tauri signer byte receipt is invalid.'
     }
+    if ([IO.Path]::GetFileName($Path) -ieq 'pdf-workstation.exe') {
+        & (Join-Path (Split-Path -Parent $PSScriptRoot) 'assert-release-exe-clean.ps1') -Path $Path
+    }
     $signer = { param($candidate) Invoke-AzureArtifactSigningCli -Path $candidate }
     $decision = Invoke-OcrAwareTauriSigner `
         -Path $Path `

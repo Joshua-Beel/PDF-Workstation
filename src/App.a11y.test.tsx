@@ -94,3 +94,51 @@ it('keeps a visible focus indicator on the search fields whose own outline is re
   expect(rule(/\.viewport(?:_\w+)?:focus-visible/)).toMatch(/outline:\s*2px solid/);
   expect(rule(/\.srOnly(?:_\w+)?/)).toMatch(/position:\s*absolute/);
 });
+
+it('wires the Menu: focus moves in, keys stay in it, page and zoom shortcuts wait, and outside click closes it', async () => {
+  const dom = { activeElement: null as unknown, body: {} };
+  vi.stubGlobal('document', dom);
+  const element = () => { const node = { focus: vi.fn(() => { dom.activeElement = node; }) }; return node; };
+  const first = element(), last = element(), button = element();
+  const popover = { querySelectorAll: () => [first, last], contains: (node: unknown) => node === first || node === last };
+  await act(async () => { ui = create(<App />, { createNodeMock: node => { const props = node.props as Record<string, unknown>; return props.id === 'app-menu' ? popover : props['aria-controls'] === 'app-menu' ? button : { focus }; } }); });
+  await openSample();
+  const popup = () => ui!.root.findAll(node => node.type === 'div' && node.props.id === 'app-menu');
+  const open = async () => act(async () => menuButton().props.onClick());
+  const press = async (key: string, extra: Record<string, unknown> = {}) => {
+    const event = { key, preventDefault: vi.fn(), stopPropagation: vi.fn(), ...extra };
+    await act(async () => popup()[0].props.onKeyDown(event));
+    return event;
+  };
+  const shortcut = async (key: string, ctrlKey = false) => {
+    const preventDefault = vi.fn();
+    await act(async () => keydown({ key, ctrlKey, target: { closest: () => null, matches: () => false }, preventDefault } as unknown as KeyboardEvent));
+    return preventDefault;
+  };
+
+  await open();
+  expect(dom.activeElement).toBe(first);
+  expect((await press('Enter', { repeat: true })).preventDefault).toHaveBeenCalledOnce();
+  expect((await press('Enter', { repeat: false })).preventDefault).not.toHaveBeenCalled();
+  await press('ArrowDown');
+  expect(dom.activeElement).toBe(last);
+
+  const zoom = named('Zoom').props.value;
+  await shortcut('PageDown');
+  expect(await shortcut('=', true)).toHaveBeenCalledOnce();
+  expect(named('Zoom').props.value).toBe(zoom);
+  expect(named('Page number').props.defaultValue).toBe(1);
+  expect(popup()).toHaveLength(1);
+
+  await press('Tab');
+  expect(popup()).toHaveLength(0);
+  expect(dom.activeElement).toBe(button);
+
+  await open();
+  expect((await press('Tab')).preventDefault).not.toHaveBeenCalled();
+  expect(popup()).toHaveLength(1);
+  const backdrop = ui!.root.findAll(node => node.type === 'div' && !!node.props.onMouseDown && /menuBackdrop/.test(node.props.className));
+  expect(backdrop).toHaveLength(1);
+  await act(async () => backdrop[0].props.onMouseDown({ preventDefault: vi.fn() }));
+  expect(popup()).toHaveLength(0);
+});

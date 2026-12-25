@@ -6,6 +6,9 @@ pub const MAX_TEXT_EDIT_OUTPUT: usize = 256 * 1024 * 1024;
 pub const MAX_TEXT_EDIT_OBJECTS: usize = 20_000;
 pub const MAX_TEXT_EDIT_PAGES: usize = 4_096;
 pub const MAX_TEXT_EDIT_CONTENT: usize = 4_096;
+// Helvetica ASCII advance widths (1/1000 em), from Adobe's Core 14 AFM file Helvetica.afm.
+// Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated.  All Rights Reserved.
+// Widths extracted from the AFM file, values unchanged; the notice is in THIRD-PARTY-NOTICES.txt.
 const WIDTHS: [u16; 95] = [278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,4 +113,4 @@ fn name(d:&Dictionary,k:&[u8],v:&[u8])->Result<(),String>{if d.get(k).and_then(O
 fn number(o:&Object)->Result<f32,String>{match o{Object::Integer(v)=>Ok(*v as f32),Object::Real(v)if v.is_finite()=>Ok(*v),_=>Err("text-edit number is invalid".into())}}
 fn count_refs(o:&Object,c:&mut BTreeMap<ObjectId,usize>){match o{Object::Reference(id)=>*c.entry(*id).or_default()+=1,Object::Array(a)=>a.iter().for_each(|v|count_refs(v,c)),Object::Dictionary(d)=>d.iter().for_each(|(_,v)|count_refs(v,c)),Object::Stream(s)=>s.dict.iter().for_each(|(_,v)|count_refs(v,c)),_=>{}}}
 fn exact_eof(b:&[u8])->Result<(),String>{let at=b.windows(5).rposition(|v|v==b"%%EOF").ok_or("text-edit PDF has no EOF")?;if b[at+5..].iter().any(|v|!v.is_ascii_whitespace()){Err("text-edit PDF has trailing data".into())}else{Ok(())}}
-fn canonical_bytes(document:&Document)->Result<Vec<u8>,String>{let mut d=document.clone();d.objects.retain(|_,o|o.type_name().ok()!=Some(b"XRef"));d.reference_table.cross_reference_type=lopdf::xref::XrefType::CrossReferenceTable;d.trailer.remove(b"Type");let mut out=Vec::new();d.save_to(&mut out).map_err(|e|format!("text-edit canonical serialization failed: {e}"))?;Ok(out)}
+fn canonical_bytes(document:&Document)->Result<Vec<u8>,String>{let mut d=document.clone();d.objects.retain(|_,o|o.type_name().ok()!=Some(b"XRef"));d.reference_table.cross_reference_type=lopdf::xref::XrefType::CrossReferenceTable;d.trailer.remove(b"Type");let numbers=crate::object_numbers::reserve(&mut d);crate::object_numbers::save(&mut d,&numbers).map_err(|e|format!("text-edit canonical serialization failed: {e}"))}

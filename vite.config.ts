@@ -5,6 +5,8 @@ export default defineConfig({
   plugins: [react()],
   clearScreen: false,
   test: {
+    // One folder per run under target/, removed when the run passes (scripts/vitest-run-root.ts).
+    globalSetup: ['scripts/vitest-run-root.ts'],
     exclude: [
       ...configDefaults.exclude,
       'target/**',

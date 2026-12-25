@@ -21,10 +21,10 @@ describe('software updates', () => {
     attemptBridge.write.mockResolvedValue(undefined);
     attemptBridge.clear.mockResolvedValue(undefined);
   });
-  const mount = async (dirty = false) => {
+  const mount = async (reason: string | null = null) => {
     const setBusy = vi.fn(), close = vi.fn();
     let ui!: ReactTestRenderer;
-    await act(async () => { ui = create(<Updates dirty={dirty} busy={false} setBusy={setBusy} close={close} />); });
+    await act(async () => { ui = create(<Updates blocked={() => reason} setBusy={setBusy} close={close} />); });
     return { ui, setBusy, close };
   };
   it('reports a successful no-update response', async () => {
@@ -69,10 +69,10 @@ describe('software updates', () => {
     expect(JSON.stringify(ui.toJSON())).not.toContain('previous update');
     act(() => ui.unmount());
   });
-  it('blocks installation when any document is dirty, even if called directly', async () => {
+  it('blocks installation when closing the app would lose work, even if called directly', async () => {
     const download = vi.fn(), install = vi.fn(), close = vi.fn();
     vi.mocked(checkForUpdate).mockResolvedValue({ version: '0.3.0', download, install, close } as never);
-    const { ui, setBusy } = await mount(true);
+    const { ui, setBusy } = await mount('Save a copy first.');
     const button = ui.root.findAllByType('button').find(node => node.children.includes('Install update and restart'))!;
     expect(button.props.disabled).toBe(true);
     await act(async () => { await button.props.onClick(); });

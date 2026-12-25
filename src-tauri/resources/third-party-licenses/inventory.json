@@ -3,8 +3,8 @@
   "target": "x86_64-pc-windows-msvc",
   "coverage": "Conservative resolved Cargo Windows graph, including build/auxiliary packages, plus non-development npm lock entries. Runtime-candidate is not proof of linked code. PDFium notices are packaged separately. Five exact MPL-2.0 crate source archives are packaged with verified locations and hashes. PDF Workstation itself is MIT-licensed; this collection records third-party notices and is not a legal licensing review. The ocr-engine records cover the Tesseract engine, Leptonica and the English model packaged under resources/ocr/ by an installer built with an OCR setup root; their license texts are checked against scripts/ocr/pins.json. The vendored-data record covers data taken from outside any package and compiled into the application; its notice text is checked against a hash pinned in scripts/dependency-notices.mjs.",
   "inputHashes": {
-    "src-tauri/Cargo.lock": "0ebfb6165cbfaea67d382611741b2705570a1e0cc8758621b1620f46ec68ee28",
-    "src-tauri/Cargo.toml": "847645897d757a63291f37d25bba132ffa674c88d9f790ba0a4354b573d2db9c",
+    "src-tauri/Cargo.lock": "c5f4ede970bc7055a0643412aac069aea85df37df3acf24f3f993bf210006c02",
+    "src-tauri/Cargo.toml": "19cd7cbbb2357c8ed24acb52b26588abee0721532931d343d4fdc60c29719aa9",
     "package-lock.json": "a0da5cf71a8785ee6abdbd1efbd3c4cc5fc58f936adbd2e3f12925e7bfb3c8cd",
     "package.json": "587d232633ae2b0ec2fde6e4ef15ffbf6504c8a1e96d56fb9dc90aa4e542dffb",
     "scripts/notice-supplements/manifest.json": "f0700cbb9d20d43f42d709852e7961194d22937a41bf1fad5063e27f5fae2121",
@@ -6501,14 +6501,14 @@
       "name": "Adobe Font Metrics (AFM) for PDF Core 14 Fonts",
       "version": null,
       "license": "APAFML",
-      "source": "https://github.com/apache/pdfbox/tree/trunk/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm",
+      "source": "https://github.com/apache/pdfbox/tree/804cc824f1a19bcce85a3d0d60a8f10e98188e52/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm",
       "scope": "data-compiled-into-application",
       "notices": [
         {
           "path": "upstream-supplement/adobe-core14-afm-NOTICE.txt",
-          "sha256": "4d81724be714ce238ed3293cc627dbabd3f593c20feaed0b49aedf77964063c4",
+          "sha256": "cc4b684acc39c3e58542bb18d39e2a238fd038d0f3c88a065019af518223c86a",
           "provenance": {
-            "url": "https://github.com/apache/pdfbox/blob/trunk/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/MustRead.html"
+            "url": "https://github.com/apache/pdfbox/blob/804cc824f1a19bcce85a3d0d60a8f10e98188e52/pdfbox/src/main/resources/org/apache/pdfbox/resources/afm/MustRead.html"
           }
         }
       ]

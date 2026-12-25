@@ -3,7 +3,7 @@
 //! Every fixture is built here from literal PDF syntax; no external document is
 //! read. Each vector is built twice: once with `SECRET` and once with the secret
 //! replaced by spaces (the control). The redaction pipeline below mirrors the
-//! `Request::RasterRedact` worker path in `service.rs` (same 150 DPI page sizes,
+//! `Request::RedactPage` worker path in `service.rs` (same 150 DPI page sizes,
 //! same PDFium render flags, same `bgra_to_rgb`, `redact_raster_pages` and
 //! `verify_clean_raster_pdf`) on an unedited document, without the session's
 //! page plan or app-owned comment overlay.
@@ -672,20 +672,27 @@ fn screen_only_optional_content_secret_appears_as_on_screen_and_is_removed_when_
 fn worker_render_path_matches_this_replica() {
     let source = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/service.rs")).unwrap();
     let engine = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/pdf_engine.rs")).unwrap();
-    let start = source.find("Request::RasterRedact(id, revision, page, rectangles, path, reply) =>").expect("RasterRedact worker arm");
-    let end = start + source[start..].find("redact_raster_pages(raster_pages)").expect("redact_raster_pages call");
+    let start = source.find("Request::RedactPage(id, revision, index, page, reply) =>").expect("RedactPage worker arm");
+    let end = start + source[start..].find("let _ = reply.send(result);").expect("RedactPage reply");
     let worker = &source[start..end];
     for expected in [
-        "let document = note_document(engine, original, session, &mut redaction_note_documents, id)?;",
-        "document.render_bgra_into(PageTarget::Planned(&raster.spec), RenderMode::Viewer, raster.dimensions.width, raster.dimensions.height, &mut bgra)",
-        "crate::page_image::bgra_to_rgb(raster.dimensions, &bgra, PageImageFormat::Png)?",
-        "rectangles: if index == usize::from(page) { rectangles.clone() } else { Vec::new() },",
+        "if session.revision != revision { return Err(STALE_REDACTION.into()); }",
+        "let spec = session.plan.get(index as usize)",
+        "let dimensions = crate::page_image::dimensions(page.page_width, page.page_height, 150, PageImageFormat::Png)?;",
+        "let document = note_document(pdfium.as_ref().map_err(Clone::clone)?, original, session, &mut note_documents, id)?;",
+        "crate::raster_redaction::render_blacked(&page, || {",
+        "document.render_bgra_into(PageTarget::Planned(spec), RenderMode::Viewer, dimensions.width, dimensions.height, &mut bgra)",
+        "crate::page_image::bgra_to_rgb(dimensions, &bgra, PageImageFormat::Png)",
     ] {
-        assert!(worker.contains(expected), "RasterRedact drifted from the replica: {expected}");
+        assert!(worker.contains(expected), "RedactPage drifted from the replica: {expected}");
     }
-    let plan_start = source.find("fn checked_raster_redaction_request(").expect("plan function");
-    let plan = &source[plan_start..plan_start + source[plan_start..].find("Ok(RasterRedactionPlan { pages })").expect("plan end")];
-    assert!(plan.contains("crate::page_image::dimensions(page_width, page_height, 150, PageImageFormat::Png)?"), "redaction DPI drifted from 150");
+    assert_eq!(worker.matches("RenderMode::").count(), 1, "a redacted page is rendered once, with the viewer's flags");
+    assert_eq!(source.matches("render_blacked(").count(), 1, "RedactPage is the only redaction render");
+    let job = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/redaction_job.rs")).unwrap();
+    assert!(job.contains("crate::page_image::dimensions(page_width, page_height, 150, PageImageFormat::Png)"), "redaction DPI drifted from 150");
+    for foreign in ["RenderMode", "ocr_job_raster", "process_page", "JobManifest", "PartialWriter", "render_bgra_into"] {
+        assert!(!job.contains(foreign), "the redaction job must not use {foreign}");
+    }
     // Check only the real method bodies: pdf_engine.rs also holds a #[cfg(test)] replica of these flags.
     // The trait declares each method first (signature only); the implementation is the last occurrence
     // before the test module.
@@ -693,7 +700,8 @@ fn worker_render_path_matches_this_replica() {
     let method = |name: &str| -> &str {
         let start = engine[..test_module].rfind(name).unwrap_or_else(|| panic!("{name} not found in pdf_engine.rs"));
         let body = &engine[start..test_module];
-        let end = body[name.len()..].find("\n    fn ").or_else(|| body[name.len()..].find("\n}")).expect("method end") + name.len();
+        // The next method, or the end of the impl when this is its last method, whichever comes first.
+        let end = ["\n    fn ", "\n}"].iter().filter_map(|mark| body[name.len()..].find(mark)).min().expect("method end") + name.len();
         &body[..end]
     };
     let bgra = method("fn render_bgra_into(&self");
@@ -878,4 +886,80 @@ fn unmarked_pages_are_rasterised_and_document_channels_are_absent() {
     let images = output_images(&run.output);
     let source_view = run.view[1].clone();
     assert_eq!(images[1], source_view, "the unmarked page is a full-page raster of its rendering");
+}
+
+#[test]
+fn xfa_form_data_is_dropped() {
+    let build = |s: &str| {
+        let x = first_extra(2);
+        let xml = format!("<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><name>{s}</name></xfa:data></xfa:datasets></xdp:xdp>");
+        two_pages(page("BT /F1 12 Tf 20 100 Td (cover) Tj ET"), &format!("/AcroForm << /Fields [] /XFA {x} 0 R >>"), vec![stream("", xml.as_bytes())], "")
+    };
+    let report = evaluate("xfa", build, &[BOX]);
+    assert_eq!(report.view_ink, vec![0, 0]);
+    assert_clean(&report);
+}
+
+#[test]
+fn transparency_groups_and_soft_masks_under_the_box_are_removed() {
+    let group = "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Group << /S /Transparency /CS /DeviceGray /I true /K true >> /Resources << /Font << /F1 3 0 R >> >>";
+    let drawn = |s: &str| {
+        let mut first = page("q /Fm Do Q");
+        first.resources = format!("/XObject << /Fm {} 0 R >>", first_extra(2));
+        two_pages(first, "", vec![stream(group, format!("{UNDER_BOX} ({s}) Tj ET").as_bytes())], "")
+    };
+    let report = evaluate("transparency_group", drawn, &[BOX]);
+    assert!(report.view_ink[0] > 0, "the fixture secret must be visible before redaction");
+    assert_clean(&report);
+    // The secret is only the shape of a mask through which a plain rectangle is painted.
+    let masked = |s: &str| {
+        let x = first_extra(2);
+        let mut first = page("q /Masked gs 0 g 0 100 200 100 re f Q");
+        first.resources = format!("/ExtGState << /Masked << /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G {x} 0 R >> >> >>");
+        two_pages(first, "", vec![stream(group, format!("1 g {UNDER_BOX} ({s}) Tj ET").as_bytes())], "")
+    };
+    let report = evaluate("soft_mask", masked, &[BOX]);
+    assert!(report.view_ink[0] > 0, "the fixture secret must be visible before redaction");
+    assert_clean(&report);
+}
+
+#[test]
+fn blend_modes_under_the_box_are_removed_and_fully_transparent_text_leaves_no_ink() {
+    for mode in ["Multiply", "Screen", "Difference", "Luminosity"] {
+        let build = |s: &str| {
+            let mut first = page(format!("0.2 0.6 0.4 rg 0 100 200 100 re f q /Blend gs 0.9 0.9 0.1 rg {UNDER_BOX} ({s}) Tj ET Q"));
+            first.resources = format!("/ExtGState << /Blend << /Type /ExtGState /BM /{mode} /ca 0.8 >> >>");
+            two_pages(first, "", vec![], "")
+        };
+        let report = evaluate(&format!("blend_{mode}"), build, &[BOX]);
+        assert!(report.view_ink[0] > 0, "{mode}: the fixture secret must be visible before redaction");
+        assert_clean(&report);
+    }
+    let transparent = |s: &str| {
+        let mut first = page(format!("q /Clear gs {OUTSIDE_BOX} ({s}) Tj ET Q"));
+        first.resources = "/ExtGState << /Clear << /Type /ExtGState /BM /Multiply /ca 0 >> >>".into();
+        two_pages(first, "", vec![], "")
+    };
+    let report = evaluate("blend_transparent", transparent, &[BOX]);
+    assert_eq!(report.view_ink, vec![0, 0]);
+    assert_clean(&report);
+}
+
+#[test]
+fn type_3_font_text_under_the_box_is_removed() {
+    let build = |s: &str| {
+        let f = first_extra(2);
+        let mut first = page(format!("BT /F3 12 Tf 20 150 Td ({s}) Tj ET"));
+        first.fonts = format!("/F3 {f} 0 R");
+        let codes = [50, 52, 55, 67, 69, 77, 82, 83, 84].map(|code| format!("{code} /g")).join(" ");
+        let font = format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 750 750] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /g {} 0 R >> /Encoding << /Type /Encoding /Differences [{codes}] >> /FirstChar 50 /LastChar 84 /Widths [{}] /Resources << >> >>",
+            f + 1,
+            ["900"; 35].join(" ")
+        );
+        two_pages(first, "", vec![obj(font), stream("", b"900 0 0 0 750 750 d1 0 0 750 750 re f")], "")
+    };
+    let report = evaluate("type_3_font", build, &[BOX]);
+    assert!(report.view_ink[0] > 0, "the fixture secret must be visible before redaction");
+    assert_clean(&report);
 }

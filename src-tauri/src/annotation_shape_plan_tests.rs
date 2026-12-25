@@ -365,3 +365,80 @@ fn every_kind_ending_and_subtype_round_trips_through_the_journal() {
 fn the_plan_move_limit_is_the_journals() {
     assert_eq!(MAX_PATCH_DELTA, crate::recovery_journal::MAX_MOVE);
 }
+
+/// SM7 INFO-1 on 0fa44e3: a restyle never leaves another app's line or polyline with no stroke to draw it. The patch
+/// check and the restyle itself both refuse an empty stroke and a width of 0, and the dictionary stays as it was.
+#[test]
+fn a_restyle_cannot_empty_the_stroke_or_zero_the_width_of_another_apps_line() {
+    let empty = || ShapeStyle { stroke: Some(Vec::new()), ..ShapeStyle::default() };
+    let hairline = || ShapeStyle { width: Some(0.0), ..ShapeStyle::default() };
+    for kind in [ShapeKind::Line, ShapeKind::PolyLine] {
+        for (case, style) in [("empty stroke", empty()), ("width 0", hairline())] {
+            assert_eq!(validate_shape_patch(&patch((7, 0), kind, 1.0, 0.0, style.clone())).unwrap_err(), OPEN_SHAPE_NEEDS_STROKE, "{kind:?} {case}");
+            let (mut document, id, _) = foreign_shape(kind, |_| ());
+            let (before, objects) = (get(&document, id), document.objects.len());
+            assert_eq!(restyle_foreign_shape(&mut document, id, &style, LATER).unwrap_err(), OPEN_SHAPE_NEEDS_STROKE, "{kind:?} {case}");
+            assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (format!("{before:?}"), objects), "{kind:?} {case}: nothing changed");
+        }
+        // A line with no /C stays unrestylable unless the edit gives it a colour.
+        let (mut document, id, _) = foreign_shape(kind, |shape| { shape.remove(b"C"); });
+        assert_eq!(restyle_foreign_shape(&mut document, id, &ShapeStyle { width: Some(3.0), ..ShapeStyle::default() }, LATER).unwrap_err(), OPEN_SHAPE_NEEDS_STROKE, "{kind:?}");
+        restyle_foreign_shape(&mut document, id, &ShapeStyle { width: Some(3.0), ..red() }, LATER).unwrap();
+    }
+    // A closed shape is still drawn by its fill, so both stay allowed on it.
+    validate_shape_patch(&patch((7, 0), ShapeKind::Square, 0.0, 0.0, empty())).unwrap();
+    validate_shape_patch(&patch((7, 0), ShapeKind::Square, 0.0, 0.0, hairline())).unwrap();
+}
+
+/// P2-10 8c: the annotation list shows another app's shape where its planned move puts it.
+#[test]
+fn a_planned_move_shifts_the_listed_rect_of_its_own_shape_only() {
+    use crate::annotation_shape_survey::{Access, AnnotationRef, ShapeAccess};
+    let offered = Access { allowed: true, reason: None };
+    let access = ShapeAccess { object: Some(AnnotationRef::from((7, 0))), rect: Some(CropBox { left: 100.0, bottom: 500.0, right: 200.0, top: 560.0 }), moving: offered.clone(), styling: offered, unseen: false };
+    let moved = moved_access(&access, &[patch((7, 0), ShapeKind::Square, 5.0, -10.0, ShapeStyle::default())]);
+    assert_eq!(moved.rect, Some(CropBox { left: 105.0, bottom: 490.0, right: 205.0, top: 550.0 }));
+    assert_eq!(moved_access(&access, &[patch((8, 0), ShapeKind::Square, 5.0, -10.0, ShapeStyle::default())]), access);
+    assert_eq!(moved_access(&access, &[]), access);
+}
+
+/// SM7 N1 on 7e71faa: `/F` ReadOnly and Locked refuse a move and a restyle, LockedContents a restyle only, and an
+/// unreadable `/F` both, in the survey's offers and in the writer. A refusal changes nothing.
+#[test]
+fn a_locked_or_read_only_shape_is_neither_offered_nor_changed() {
+    use crate::annotation_shape_survey::{shape_access, ReadBudget, ReferenceCounts};
+    let cases: [(Object, bool, bool); 6] = [(Object::Integer(4), true, true), (Object::Integer(4 | 64), false, false), (Object::Integer(4 | 128), false, false), (Object::Integer(4 | 512), true, false), (Object::Name(b"Locked".to_vec()), false, false), (Object::Real(4.5), false, false)];
+    for (flags, moves, styles) in cases {
+        let (document, id, _) = foreign_shape(ShapeKind::Square, |shape| shape.set("F", flags.clone()));
+        let access = shape_access(&document, &Object::Reference(id), &ReferenceCounts::of(&document), &std::collections::HashSet::new(), &mut ReadBudget::default());
+        assert_eq!((access.moving.allowed, access.styling.allowed), (moves, styles), "{flags:?}");
+        for (allowed, offer) in [(moves, access.moving), (styles, access.styling)] { assert!(allowed || offer.reason.unwrap().code != "unreadable", "{flags:?}: a fixed reason of its own"); }
+        let before = format!("{:?}", get(&document, id));
+        let mut moved = document.clone();
+        assert_eq!(move_foreign_shape(&mut moved, id, 1.0, 1.0, LATER).is_ok(), moves, "{flags:?}");
+        if !moves { assert_eq!(format!("{:?}", get(&moved, id)), before, "{flags:?}"); }
+        let mut restyled = document.clone();
+        let result = restyle_foreign_shape(&mut restyled, id, &red(), LATER);
+        assert_eq!(result.is_ok(), styles, "{flags:?}: {result:?}");
+        if !styles { assert_eq!((format!("{:?}", get(&restyled, id)), restyled.objects.len()), (before, document.objects.len()), "{flags:?}"); }
+    }
+    // Hidden or NoView: still offered from the list, with no on-page target.
+    for flags in [2, 32] {
+        let (document, id, _) = foreign_shape(ShapeKind::Square, |shape| shape.set("F", flags));
+        assert!(shape_access(&document, &Object::Reference(id), &ReferenceCounts::of(&document), &std::collections::HashSet::new(), &mut ReadBudget::default()).unseen, "{flags}");
+    }
+}
+
+/// SM7 N2 on 7e71faa: a restyle cannot leave another app's rectangle, oval or polygon with neither line nor fill.
+#[test]
+fn a_restyle_cannot_leave_another_apps_closed_shape_drawing_nothing() {
+    for kind in [ShapeKind::Square, ShapeKind::Circle, ShapeKind::Polygon] {
+        let (mut document, id, _) = foreign_shape(kind, |shape| { shape.remove(b"C"); });
+        let (before, objects) = (format!("{:?}", get(&document, id)), document.objects.len());
+        let no_fill = ShapeStyle { interior: Some(Vec::new()), ..ShapeStyle::default() };
+        assert_eq!(restyle_foreign_shape(&mut document, id, &no_fill, LATER).unwrap_err(), CLOSED_SHAPE_NEEDS_PAINT, "{kind:?}");
+        assert_eq!((format!("{:?}", get(&document, id)), document.objects.len()), (before, objects), "{kind:?}: nothing changed");
+        // With a line colour in the same edit the fill may go.
+        restyle_foreign_shape(&mut document, id, &ShapeStyle { interior: Some(Vec::new()), ..red() }, LATER).unwrap();
+    }
+}

@@ -481,6 +481,55 @@ fn every_command_carries_the_marks_or_refuses() {
     }
 }
 
+/// SM7 N4: a reference to a missing object means null, and must not end up naming one of the mark's objects. Page two
+/// draws the missing object as a picture, so a wrong number would show the mark there.
+#[test]
+fn a_broken_reference_never_becomes_a_mark() {
+    use crate::object_numbers_tests::{pdf, two_pages as numbered};
+    for (xref, missing) in [(None, 7), (Some(7), 8), (Some(7), 9)] {
+        let mut objects = numbered(6, "", &format!("/Resources << /XObject << /Ghost {missing} 0 R >> >>"));
+        objects.last_mut().unwrap().1 = "<< /Length 9 >>\nstream\n/Ghost Do\nendstream".into();
+        let mut session = EditSession::new(pdf(&objects, xref), 2);
+        place(&mut session, 0, FillKind::Signature(Signature::Image(picture(4, 4, 5)))); place(&mut session, 0, typed("Name"));
+        for output in [session.export(None).unwrap(), session.note_source(&session.plan).unwrap().unwrap()] {
+            assert_eq!(marked_pages(&output), [true, false], "{xref:?}, {missing}");
+            let document = Document::load_mem(&output).unwrap();
+            let mut named = false; crate::object_numbers::for_each_reference(&document, &mut |number| named |= number == missing);
+            assert!(named && !document.objects.keys().any(|id| id.0 == missing), "{xref:?}, {missing}");
+        }
+    }
+}
+
+/// A-2: a file with no object number left for the copy refuses the mark when it is placed, with the reason a save gives.
+#[test]
+fn a_mark_that_could_not_be_numbered_is_refused_when_placed() {
+    use crate::object_numbers::{CEILING, NO_ROOM};
+    use crate::object_numbers_tests::{pdf, two_pages as numbered};
+    let session = EditSession::new(pdf(&numbered(CEILING, "", ""), Some(7)), 2);
+    assert_eq!(session.proposed_fill(0, BOX, 0, BLACK, tick()).unwrap_err(), NO_ROOM);
+    // An object up there that nothing uses is not in the copy, and one with a plain table needs no further number.
+    let mut objects = numbered(6, "", ""); objects.push((CEILING, "<< >>".into()));
+    for source in [pdf(&objects, Some(7)), pdf(&numbered(CEILING, "", ""), None)] {
+        let mut session = EditSession::new(source, 2); place(&mut session, 0, tick());
+        assert_eq!(marked_pages(&session.export(None).unwrap()), [true, false]);
+    }
+}
+
+/// Marks next to a shape and a removed page: both survive, on the right page, in the copy and through undo and redo.
+#[test]
+fn marks_survive_with_a_shape_and_a_removed_page() {
+    let mut session = EditSession::new(manifest("resources/welcome.pdf"), 6);
+    let next = session.proposed_shape(1, crate::annotation_shapes::tests::square()).unwrap(); session.commit_comments(next);
+    place(&mut session, 1, tick()); place(&mut session, 2, typed("Gone"));
+    session.apply(PageEdit::Delete { pages: vec![2] }).unwrap();
+    session.apply(PageEdit::Undo).unwrap(); session.apply(PageEdit::Redo).unwrap();
+    let saved = session.export(None).unwrap();
+    assert_eq!(marked_pages(&saved), [false, true, false, false, false]);
+    let document = Document::load_mem(&saved).unwrap(); let page = document.get_pages()[&2];
+    assert!(document.get_dictionary(page).unwrap().has(b"Annots"), "the shape");
+    assert!(!document.objects.values().any(|object| object.as_stream().is_ok_and(|stream| stream.content.windows(8).any(|window| window == b"476F6E65"))), "the removed page's text is not in the copy");
+}
+
 /// A-5: form first and marks second works, and loses neither.
 #[test]
 fn a_filled_form_can_take_marks_afterwards() {

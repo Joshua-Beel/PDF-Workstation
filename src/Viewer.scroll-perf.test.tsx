@@ -41,7 +41,7 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it('keeps scrolling off the glyph layer: no layout reads and no glyph re-render while the visible pages are unchanged', async () => {
-  const view = () => <Viewer document={info} zoom={100} fit="none" target={{ page: 0, token: 0 }} onPage={() => {}} hand={false} annotations={[]} redactions={[]} onCommentCreate={() => {}} onHighlightCreate={() => {}} onRedactionCreate={() => {}} onAnnotationSelect={() => {}} onTextSelection={() => {}} />;
+  const view = () => <Viewer document={info} zoom={100} fit="none" target={{ page: 0, token: 0 }} onPage={() => {}} hand={false} annotations={[]} redactions={null} onCommentCreate={() => {}} onHighlightCreate={() => {}} onRedactionCreate={() => {}} onAnnotationSelect={() => {}} onTextSelection={() => {}} />;
   let ui!: ReactTestRenderer;
   const mountStart = performance.now();
   act(() => { ui = create(view(), { createNodeMock: nodeMock }); });

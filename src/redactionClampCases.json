@@ -1,0 +1,14 @@
+[
+  { "name": "inside", "page": [612, 792], "mark": [10, 20, 30, 40], "clamped": [10, 20, 40, 60] },
+  { "name": "whole page", "page": [612, 792], "mark": [0, 0, 612, 792], "clamped": [0, 0, 612, 792] },
+  { "name": "overshoot within tolerance on the right and bottom", "page": [100, 100], "mark": [90, 90, 10.0078125, 10.0078125], "clamped": [90, 90, 100, 100] },
+  { "name": "overshoot within tolerance on the left and top", "page": [100, 100], "mark": [-0.0078125, -0.0078125, 10, 10], "clamped": [0, 0, 9.9921875, 9.9921875] },
+  { "name": "too far right", "page": [100, 100], "mark": [90, 90, 10.015625, 5], "clamped": null },
+  { "name": "too far down", "page": [100, 100], "mark": [90, 90, 5, 10.015625], "clamped": null },
+  { "name": "too far left", "page": [100, 100], "mark": [-0.015625, 0, 10, 10], "clamped": null },
+  { "name": "too far up", "page": [100, 100], "mark": [0, -0.015625, 10, 10], "clamped": null },
+  { "name": "only in the tolerance strip", "page": [100, 100], "mark": [100, 0, 0.0078125, 10], "clamped": null },
+  { "name": "no width", "page": [100, 100], "mark": [10, 10, 0, 10], "clamped": null },
+  { "name": "negative height", "page": [100, 100], "mark": [10, 10, 10, -5], "clamped": null },
+  { "name": "fractional page", "page": [595.25, 841.875], "mark": [595, 841.5, 0.25, 0.375], "clamped": [595, 841.5, 595.25, 841.875] }
+]
