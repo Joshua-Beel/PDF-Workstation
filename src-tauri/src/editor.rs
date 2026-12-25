@@ -198,6 +198,8 @@ pub struct EditSession {
     next_note: u64,
     pub outline: crate::outline_edit::OutlineEdits,
     pub labels: crate::page_label_edit::LabelEdits,
+    /// The document revision and the bookmark and label versions that the last full copy holds.
+    overlay_copied: Option<(u64, u64, u64)>,
     /// Whether the source names a page by number in any local destination; scanned once per session.
     page_numbers: std::sync::OnceLock<bool>,
     /// Size of the file as opened from disk; `source` is the decrypted copy once the owner password lifted the security.
@@ -269,7 +271,7 @@ impl EditSession {
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
         let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: source_shapes[source].clone(), shape_patches: Vec::new(), text_boxes: source_text_boxes[source].clone(), text_patches: Vec::new(), fills: Vec::new() }).collect();
         let original_size = source.len();
-        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, source_shapes, source_text_boxes, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), placed: Default::default() }
+        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, source_shapes, source_text_boxes, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), overlay_copied: None, page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), placed: Default::default() }
     }
     /// Marks a session built from the decrypted copy a correct owner password produced. Its `source` no longer matches the file on disk.
     pub(crate) fn mark_owner_unlocked(&mut self, original_size: usize) { self.original_size = original_size; self.owner_unlocked = true; }
@@ -287,6 +289,12 @@ impl EditSession {
     fn source_has_page_numbers(&self, document: &Document) -> bool {
         *self.page_numbers.get_or_init(|| crate::named_dests::page_number_destination_left(document, self.source_page_count))
     }
+    fn overlay_state(&self) -> (u64, u64, u64) { (self.revision, self.outline.version(), self.labels.version()) }
+    /// Records that a full copy with the current bookmark and label edits was written.
+    pub fn mark_overlay_copied(&mut self) { self.overlay_copied = Some(self.overlay_state()); }
+    /// Bookmark or label edits that a crash would lose: no copy holds them. A later page edit counts as a change, because the
+    /// copy may lack a bookmark whose page was deleted then.
+    pub fn overlay_at_risk(&self) -> bool { self.overlay_pending() && self.overlay_copied != Some(self.overlay_state()) }
     pub fn overlay_pending(&self) -> bool { self.outline.changed() || self.labels.changed() }
     /// Copies built from the source bytes cannot carry bookmark or page-label overlay edits, so they refuse while any are pending.
     pub fn overlay_guard(&self) -> Result<(), String> {

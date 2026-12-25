@@ -1,5 +1,5 @@
 export type PageSize = { width: number; height: number };
-export type DocumentInfo = { id: number; name: string; path: string; pages: PageSize[]; revision: number; dirty: boolean; can_undo: boolean; can_redo: boolean; /** After a text or colour edit of a text box: whether the box cuts its text. */ text_overflow?: boolean };
+export type DocumentInfo = { id: number; name: string; path: string; pages: PageSize[]; revision: number; dirty: boolean; can_undo: boolean; can_redo: boolean; /** After a text or colour edit of a text box: whether the box cuts its text. */ text_overflow?: boolean; /** Unsaved bookmark or page-label edits, which crash recovery does not hold: the only unsaved edits, or beside page edits. */ outside_recovery?: 'only' | 'also' };
 export type PageEdit = { kind: 'rotate'; pages: number[]; clockwise: boolean } | { kind: 'delete'; pages: number[] } | { kind: 'move'; from: number; to: number } | { kind: 'move_pages'; pages: number[]; before: number } | { kind: 'undo' | 'redo' };
 export function parsePageRange(text: string, count: number): number[] {
   const pages = new Set<number>();

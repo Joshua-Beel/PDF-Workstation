@@ -105,6 +105,32 @@ fn stale_versions_stale_revisions_and_failed_edits_change_nothing() {
 }
 
 #[test]
+fn the_app_is_told_which_bookmark_edits_a_crash_would_lose() {
+    let service = service(); let folder = tempfile::tempdir().unwrap();
+    let (info, _, _) = outlined(folder.path(), "mark.pdf", &service);
+    let start = view(&service, &info); let state = |document: &DocumentInfo| document.outside_recovery;
+    assert_eq!(state(&info), None); assert_eq!(state(&start.document), None);
+    let changed = edit(&service, &info, start.view.version, BookmarkOp::Delete { uid: uid(&start, "C") }).unwrap();
+    assert_eq!(state(&changed.document), Some(OutsideRecovery::Only));
+    assert_eq!(serde_json::to_value(&changed.document).unwrap()["outside_recovery"], "only");
+    let page = |edit: PageEdit| direct(&service, |reply| Request::Edit(info.id, edit, reply)).unwrap();
+    assert_eq!(state(&page(PageEdit::Rotate { pages: vec![0], clockwise: true })), Some(OutsideRecovery::Also));
+    let undone = page(PageEdit::Undo); assert_eq!(state(&undone), Some(OutsideRecovery::Only));
+    // Selected pages are not the whole edit; a full copy is. The tab still counts as unsaved, as after any copy.
+    let part = save(&service, &undone, Some(vec![0]), folder.path().join("part.pdf")).unwrap().document;
+    assert_eq!(state(&part), Some(OutsideRecovery::Only));
+    let copied = save(&service, &undone, None, folder.path().join("copy.pdf")).unwrap().document;
+    assert_eq!((state(&copied), copied.dirty), (None, true));
+    // A bookmark or page change after the copy is not in that copy.
+    let again = edit(&service, &undone, changed.view.version, BookmarkOp::Undo).unwrap();
+    assert_eq!((state(&again.document), again.document.dirty), (None, false));
+    let redone = edit(&service, &undone, again.view.version, BookmarkOp::Redo).unwrap();
+    assert_eq!(state(&redone.document), Some(OutsideRecovery::Only));
+    let copied = save(&service, &undone, None, folder.path().join("copy2.pdf")).unwrap().document; assert_eq!(state(&copied), None);
+    assert_eq!(state(&page(PageEdit::Rotate { pages: vec![0], clockwise: true })), Some(OutsideRecovery::Also));
+}
+
+#[test]
 fn new_bookmarks_follow_page_moves_and_a_deleted_page_takes_its_bookmark_with_it() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let mut document = sample();

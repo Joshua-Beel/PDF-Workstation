@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A tab with unsaved bookmark or page-label edits shows that crash recovery does not hold them (SM3; source build).
+  - **Only such edits:** the tab has the existing "No crash recovery" mark. **Page edits as well:** the mark says "No crash recovery for bookmark and page-label edits" (draft wording), because the page edits are covered. It follows page edits, Undo and Redo.
+  - **After Save a Copy** of the whole document the mark goes. The tab still counts as unsaved, as after any copy. The next bookmark, label or page edit brings the mark back, because that copy may lack it. Saving selected pages does not clear it.
+  - **Earlier exception:** such a tab was left unmarked after a failed close, because the mark looked like a failure there. The mark is now shown from the first edit, so that reason is gone; still no failure notice is added.
+  - **Tests:** native tests through bookmark edits, page edits, Undo, Redo and both kinds of copy; App tests for both marks. 81 targeted native tests, `--test recovery_store`, 54 interface tests and `npx tsc --noEmit` pass; the full suites were not run. The running app was not exercised.
+
 - Merge of `sm0/integration-h` into `sm3/delete-after-reopen`, with the interface for saved text boxes (SM3; source build).
   - **Text boxes:** a saved text box that is still the app's opens in the same window as a new one, with text size and **Delete text box**. The list no longer says that other annotations come "from another app or an earlier session".
   - **Cannot be deleted:** when a reply or another part of the file refers to a text box, the Comments list and the window say so, as for shapes (draft wording).
