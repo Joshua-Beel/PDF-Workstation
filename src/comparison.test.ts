@@ -29,7 +29,18 @@ it('never reports a file without text, or only with unreliable text, as compared
   expect(comparisonSummary(comparison({ new: none, hasText: false }))).toMatch(/^Nothing was compared: no text was read in the new file\. 45 pages of the new file have no text/);
   expect(comparisonSummary(comparison({ old: none, hasText: false }))).toMatch(/^Nothing was compared: no text was read in the old file\./);
   expect(comparisonSummary(comparison({ old: none, new: none, hasText: false }))).toMatch(/^Nothing was compared: no text was read in either file\. 45 pages have no text/);
-  expect(comparisonSummary(comparison({ new: file({ compared: [], unreliable: [0] }) }))).toMatch(/^No text differences found, but no page could be compared reliably\./);
+  expect(comparisonSummary(comparison({ new: file({ compared: [], unreliable: [0] }) }))).toMatch(/^Some characters could not be read, so there can be differences that are not shown\. No page could be compared reliably\./);
+});
+
+it('never says that nothing differs while a character is unread', () => {
+  const unread = file({ compared: pages(41), unreliable: [41] });
+  for (const value of [{ old: unread, new: unread }, { old: unread }, { new: unread }]) {
+    const text = comparisonSummary(comparison(value));
+    expect(text).toMatch(/^Some characters could not be read, so there can be differences that are not shown\. None were found on 4[12] compared pages/);
+    expect(text).not.toMatch(/no (text )?differences/i);
+    expect(text).toContain('could not be read reliably');
+  }
+  expect(comparisonSummary(comparison({ new: unread, changeCount: 1 }))).toMatch(/^1 text difference found/);
 });
 
 it('never claims that files are identical or unchanged', () => {

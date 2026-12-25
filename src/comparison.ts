@@ -18,8 +18,10 @@ export function comparisonSummary({ old, new: next, hasText, changeCount, coarse
   const reliable = old.compared.length > 0 && next.compared.length > 0;
   const empty = old.compared.length + old.unreliable.length ? 'the new file' : next.compared.length + next.unreliable.length ? 'the old file' : 'either file';
   const found = changeCount ? count(changeCount, 'text difference') : 'No text differences';
+  // A character that was not read can hide a difference, so such a result never says that there are none.
+  const unread = !changeCount && old.unreliable.length + next.unreliable.length > 0;
   return [
-    !hasText ? `Nothing was compared: no text was read in ${empty}.` : reliable ? `${found} found on ${where}.` : `${found} found, but no page could be compared reliably.`,
+    !hasText ? `Nothing was compared: no text was read in ${empty}.` : unread ? `Some characters could not be read, so there can be differences that are not shown. ${reliable ? `None were found on ${where}.` : 'No page could be compared reliably.'}` : reliable ? `${found} found on ${where}.` : `${found} found, but no page could be compared reliably.`,
     pagesThat(old.noText, next.noText, 'has no text and was not compared', 'have no text and were not compared'),
     pagesThat(old.unreliable, next.unreliable, 'could not be read reliably, so differences there can be missing or wrong', 'could not be read reliably, so differences there can be missing or wrong'),
     pagesThat(old.unreadable, next.unreadable, 'could not be read and was not compared', 'could not be read and were not compared'),

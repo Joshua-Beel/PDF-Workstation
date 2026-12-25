@@ -240,6 +240,40 @@ fn undecodable_characters_make_a_page_unreliable() {
 }
 
 #[test]
+fn only_a_change_near_an_unread_character_is_uncertain() {
+    let words = |from: usize, to: usize| (from..to).map(|n| format!("w{n}")).collect::<Vec<_>>().join(" ");
+    // The page has an unread character between w20 and w21, and one word of it changes.
+    let page = |changed: usize, unread: &str| format!("{} {unread} {}", words(0, 21), words(21, 60)).replace(&format!("w{changed} "), "other ");
+    let compare_page = |old: ComparableText, new: ComparableText| {
+        let mut keys = Keys::default();
+        let [old, new] = [old, new].map(|page| { let mut stream = Stream::new(Source { pages: 1, unsaved: false }); assert!(stream.add(PageRead::Text(page), &mut keys, &Limits::default())); stream });
+        compare(old, new, &keys, &Control::new(), Instant::now() + Duration::from_secs(60)).unwrap()
+    };
+    for unread in ["\u{fffd}", "7\u{fffd}5", "\u{e001}"] {
+        for (changed, uncertain) in [(2, false), (14, false), (16, true), (20, true), (21, true), (25, true), (27, false), (50, false)] {
+            let result = compare_page(plain(&page(999, unread)), plain(&page(changed, unread)));
+            assert_eq!((result.change_count, result.changes[0].uncertain), (1, uncertain), "{unread:?} {changed}");
+            // The page is never one of the compared pages, on either side.
+            assert_eq!((&result.old.unreliable, &result.new.unreliable, result.old.compared.len(), result.new.compared.len()), (&vec![0], &vec![0], 0, 0));
+        }
+        // An unread character in one file only counts for both sides of the change.
+        for (old, new) in [(unread, "word"), ("word", unread)] {
+            let result = compare_page(plain(&page(999, old)), plain(&page(999, new)));
+            assert!(result.change_count == 1 && result.changes[0].uncertain);
+        }
+    }
+    // When PDFium only says that something on the page has no known meaning, the place is unknown and every change counts.
+    let result = compare_page(ComparableText { reliable: false, ..plain(&page(999, "\u{fffd}")) }, plain(&page(50, "\u{fffd}")));
+    assert!(result.changes[0].uncertain);
+    let result = compare_page(ComparableText { reliable: false, ..plain(&page(999, "word")) }, plain(&page(50, "word")));
+    assert!(result.changes[0].uncertain);
+    // A change at the start of the next page is near an unread character at the end of this one.
+    let mut keys = Keys::default();
+    let [old, new] = ["next", "other"].map(|word| { let mut stream = Stream::new(Source { pages: 2, unsaved: false }); for text in ["one two \u{fffd}".to_owned(), format!("{word} three")] { assert!(stream.add(PageRead::Text(plain(&text)), &mut keys, &Limits::default())); } stream });
+    assert!(compare(old, new, &keys, &Control::new(), Instant::now() + Duration::from_secs(60)).unwrap().changes[0].uncertain);
+}
+
+#[test]
 fn a_page_of_characters_without_meaning_is_not_a_page_without_text() {
     let (mut stream, mut keys) = (Stream::new(Source { pages: 2, unsaved: false }), Keys::default());
     for reliable in [false, true] { assert!(stream.add(PageRead::Text(ComparableText { text: String::new(), reliable }), &mut keys, &Limits::default())); }

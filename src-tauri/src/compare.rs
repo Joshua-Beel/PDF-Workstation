@@ -24,6 +24,9 @@ const CANCELLED: &str = "The comparison was cancelled.";
 const MAX_CHANGES: usize = 1_000;
 const MAX_PASSAGE_CHARS: usize = 600;
 const CONTEXT_WORDS: usize = 5;
+/// A change is uncertain when a character that could not be read is this many words away or nearer: as far as the
+/// words that are shown around it.
+const UNREAD_WORDS: usize = CONTEXT_WORDS;
 
 /// For the last check of the documents. It is on top of the total time, so a result that took all of it is still shown.
 const LAST_CHECK: Duration = Duration::from_secs(5);
@@ -72,7 +75,7 @@ pub(crate) struct Change {
     pub(crate) old_text: String,
     pub(crate) new_text: String,
     pub(crate) after: String,
-    /// Pages that were not compared, or not reliably, may be the reason for this change.
+    /// Pages that were not compared, or characters near it that could not be read, may be the reason for this change.
     pub(crate) uncertain: bool,
 }
 
@@ -209,7 +212,9 @@ struct Word { start: u32, end: u32, page: u32 }
 
 /// One file's words. `text` holds the pages that were read, within the character limit, and `joins` the word and the
 /// place in its key for each hyphen that was taken out at a line end, in order.
-struct Stream { side: Side, text: String, words: Vec<Word>, keys: Vec<u32>, joins: Vec<(u32, u32)>, characters: usize, next: usize, stopped: bool }
+struct Stream { side: Side, text: String, words: Vec<Word>, keys: Vec<u32>, joins: Vec<(u32, u32)>, characters: usize, next: usize, stopped: bool,
+    /// Words with a character that could not be read, and pages where PDFium does not say which characters those are.
+    unread: Vec<u32>, doubtful: Vec<u32> }
 
 #[derive(Default)]
 struct Keys { numbers: HashMap<Rc<str>, u32>, names: Vec<Rc<str>> }
@@ -222,7 +227,7 @@ impl Keys {
 }
 
 impl Stream {
-    fn new(source: Source) -> Self { Self { side: Side { page_count: source.pages, unsaved: source.unsaved, ..Side::default() }, text: String::new(), words: Vec::new(), keys: Vec::new(), joins: Vec::new(), characters: 0, next: 0, stopped: false } }
+    fn new(source: Source) -> Self { Self { side: Side { page_count: source.pages, unsaved: source.unsaved, ..Side::default() }, text: String::new(), words: Vec::new(), keys: Vec::new(), joins: Vec::new(), characters: 0, next: 0, stopped: false, unread: Vec::new(), doubtful: Vec::new() } }
     fn stop(&mut self) { self.stopped = true; self.side.over_limit.extend(self.next as u32..self.side.page_count as u32); self.next = self.side.page_count; }
     /// False when the page does not fit in the limits. A page is taken whole or not at all.
     fn add(&mut self, read: PageRead, keys: &mut Keys, limits: &Limits) -> bool {
@@ -235,8 +240,10 @@ impl Stream {
         self.next += 1;
         // A page with only characters that have no meaning is not a page without text.
         if words.is_empty() { if reliable { self.side.no_text.push(page); } else { self.side.unreliable.push(page); } return true; }
-        let reliable = reliable && !words.iter().any(|word| word.key.chars().any(is_undecodable));
-        if reliable { self.side.compared.push(page); } else { self.side.unreliable.push(page); }
+        if !reliable { self.doubtful.push(page); }
+        let known = self.unread.len();
+        self.unread.extend(words.iter().enumerate().filter(|(_, word)| word.key.chars().any(is_undecodable)).map(|(at, _)| (self.words.len() + at) as u32));
+        if reliable && self.unread.len() == known { self.side.compared.push(page); } else { self.side.unreliable.push(page); }
         let base = self.text.len();
         for PageWord { range, key, joins } in words {
             self.joins.extend(joins.into_iter().map(|at| (self.words.len() as u32, at)));
@@ -272,9 +279,11 @@ impl Stream {
         let to = self.words.get(range.end).map_or(self.side.page_count as u32, |word| word.page);
         [&self.side.no_text, &self.side.unreadable, &self.side.over_limit, &self.side.unreliable].iter().any(|pages| pages[pages.partition_point(|page| *page < from)..].first().is_some_and(|page| *page < to))
     }
+    /// Whether something that could not be read may be the reason for a change at `range`.
     fn unreliable(&self, range: &Range<usize>) -> bool {
-        let [first, last] = self.pages(range);
-        self.side.unreliable[self.side.unreliable.partition_point(|page| *page < first)..].first().is_some_and(|page| *page <= last)
+        let within = |sorted: &[u32], first: u32, last: u32| sorted[sorted.partition_point(|at| *at < first)..].first().is_some_and(|at| *at <= last);
+        let (first, last) = (range.start.saturating_sub(UNREAD_WORDS), (range.end + UNREAD_WORDS - 1).min(self.words.len() - 1));
+        within(&self.doubtful, self.words[first].page, self.words[last].page) || within(&self.unread, first as u32, last as u32)
     }
 }
 
@@ -365,7 +374,7 @@ fn compare(old: Stream, new: Stream, keys: &Keys, control: &Control, until: Inst
                 before: old.passage(edit.old.start.saturating_sub(CONTEXT_WORDS)..edit.old.start),
                 old_text: old.passage(edit.old.clone()), new_text: new.passage(edit.new.clone()),
                 after: old.passage(edit.old.end..(edit.old.end + CONTEXT_WORDS).min(old.words.len())),
-                uncertain: !edit.old.is_empty() && (new.has_gap(&edit.new) || old.unreliable(&edit.old)) || !edit.new.is_empty() && (old.has_gap(&edit.old) || new.unreliable(&edit.new)),
+                uncertain: !edit.old.is_empty() && new.has_gap(&edit.new) || !edit.new.is_empty() && old.has_gap(&edit.old) || old.unreliable(&edit.old) || new.unreliable(&edit.new),
             });
         }
     }

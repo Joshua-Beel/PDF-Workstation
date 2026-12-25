@@ -126,6 +126,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Compare marks only differences near an unread character as uncertain, and never says "no differences" while there is one (SM1; source build).
 - Comparing long files needs much less memory, because pages are read through a short-lived second document (SM1; source build).
 - Moving a shape with the arrow keys no longer scrolls the page between two moves (SM1; source build).
 - The document view keeps its scroll position, zoom and focus after a change, undo and redo (SM1; source build).

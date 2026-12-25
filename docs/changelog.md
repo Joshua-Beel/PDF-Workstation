@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Compare: only differences near an unread character are uncertain (SM1; branch `sm1/compare-memory`; source build). One character that the file does not explain, often a bullet, made every difference on its page uncertain.
+  - A difference is now uncertain when such a character is within five words of it, in either file, also over a page break. When PDFium only says that something on the page has no known meaning, the place is not known, and every difference on that page or within five words of it stays uncertain.
+  - The page is still listed as not read reliably. While there is such a page in either file, the result never says that there are no differences. It says that some characters could not be read, so there can be differences that are not shown. The wording is a proposal.
+
 - Comparing long files needs much less memory (SM1; branch `sm1/compare-memory`; source build). PDFium keeps fonts and other data of every page it has loaded until the document closes. The comparison loaded every page of both open documents, and all of it stayed in memory afterwards. Measured on one real 344-page file of 43 MiB: 4.8 GiB for the whole comparison. Opening the file, the text of the pages and the comparison itself were not the cause.
   - The text is now read through a second, short-lived PDFium document over the same bytes. It is opened anew after every 8 pages and closed when the comparison ends. Nothing is copied, and the document on screen is not loaded page by page any more. With PDFium alone, reading that file this way took 189 MiB instead of 2.5 GiB for one copy, and opening it anew took 0.06 seconds in all.
   - When opening a file anew takes longer than reading its pages, each turn reads twice as many pages as before.

@@ -22,12 +22,12 @@ Unsaved edits are included, and the panel says so. If you edit or close either f
 - Pictures, drawings, comments and form entries are not compared.
 - A page can look different from the text stored in it, and only the stored text is compared. Check important pages yourself.
 - A scanned page has no text until OCR adds it. Pages without text are listed as not compared.
-- Pages with characters that the file does not explain are listed as not read reliably, never as compared. Some fonts store bullets this way.
+- Pages with characters that the file does not explain are listed as not read reliably, never as compared. Some fonts store bullets this way. As long as there is such a page, the result never says that there are no differences.
 - Text outside the visible part of a page, for example after a crop, is not compared.
 - Programs store text in different orders, so two pages that look the same can show differences.
 - Text without spaces between words, such as Chinese or Japanese, is compared line by line, so other line breaks show as differences.
 
-A difference that a page like this may have caused says so.
+A difference that a page without readable text, or a character that could not be read, may have caused says so. For a single character that means a difference within five words of it. When the file does not show which characters are affected, it means every difference on that page or within five words of it.
 
 ## Limits
 

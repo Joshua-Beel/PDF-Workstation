@@ -73,7 +73,7 @@ export default function ComparePanel({ documents, activeId, blocked, show, close
         {change.oldText && <p><span className={c.label}>Old:</span> <del><bdi>{change.oldText}</bdi></del></p>}
         {change.newText && <p><span className={c.label}>New:</span> <ins><bdi>{change.newText}</bdi></ins></p>}
         {change.after && <p className={c.context}><bdi>{change.after}</bdi> …</p>}
-        {change.uncertain && <p>Pages that were not compared, or not read reliably, may be the reason.</p>}
+        {change.uncertain && <p>Pages that were not compared, or characters that could not be read, may be the reason.</p>}
         <span className={s.row}><button aria-label={`Difference ${index + 1}: show ${pageRange(change.oldPages)} of the old file`} disabled={blocked} onClick={() => show(shown.old.id, change.oldPages[0])}>Old, {pageRange(change.oldPages)}</button><button aria-label={`Difference ${index + 1}: show ${pageRange(change.newPages)} of the new file`} disabled={blocked} onClick={() => show(shown.next.id, change.newPages[0])}>New, {pageRange(change.newPages)}</button></span>
       </li>)}</ol>}
     </>}
