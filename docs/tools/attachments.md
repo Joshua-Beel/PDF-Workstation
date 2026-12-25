@@ -25,6 +25,7 @@ A size marked "stated by the PDF" is the PDF's own claim. After saving, the pane
 - An existing file is replaced only after Windows asks in the save dialog. A PDF that is open in PDF Workstation is never replaced.
 - Data that is damaged, incomplete or too large is refused before the save dialog, and no partial file is left behind.
 - In a protected PDF, an attachment is saved only when its decryption is proven, by its compression checksum or by matching the exact size the PDF gives. Any other attachment is refused, also after the owner password has lifted the security. This can refuse a good file whose size the PDF leaves out.
+- After the owner password has lifted the security, Save a Copy and Split are refused if an attachment may still be scrambled. The copy would not show it. The original PDF is unchanged.
 
 ## Limits
 

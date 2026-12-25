@@ -651,6 +651,7 @@ impl EditSession {
     }
 
     pub fn export(&self, selection: Option<&[usize]>) -> Result<Vec<u8>, String> {
+        self.attachments.copy_guard()?;
         let plan = match selection {
             Some(selection) => {
                 let selected = validate_selection(selection, self.plan.len())?;

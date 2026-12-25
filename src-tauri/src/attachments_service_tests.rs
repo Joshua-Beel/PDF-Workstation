@@ -144,6 +144,31 @@ fn an_attachment_that_was_not_decrypted_is_refused_before_the_dialog() {
         let table = folder.path().join(format!("{label}.csv"));
         save(&service, &info, &items[1].id, &table).unwrap();
         assert_eq!(std::fs::read(&table).unwrap(), b"a,b\n1,2\n".repeat(500), "{label}: a file whose checksum proves it still saves");
+        if label == "owner-unlocked" { refuses_every_copy(&service, &info, folder.path()); }
+    }
+}
+
+/// A copy is an ordinary PDF: nothing in it would show that one of its attachments is still scrambled.
+fn refuses_every_copy(service: &PdfService, info: &DocumentInfo, folder: &Path) {
+    let before = std::fs::read_dir(folder).unwrap().count();
+    let refused = |result: Result<(), String>, what: &str| assert!(result.is_err_and(|error| error.contains("could not be decrypted")), "{what}");
+    refused(block_on(service.save_at(info.id, info.revision, None, folder.join("copy.pdf"))).map(drop), "Save a Copy");
+    refused(block_on(service.split(info.id, info.revision, info.pages.len(), folder.join("split"))).map(drop), "Split");
+    assert_eq!(std::fs::read_dir(folder).unwrap().count(), before, "no copy, folder or temporary file is left");
+}
+
+#[test]
+fn a_copy_saved_after_an_owner_unlock_holds_readable_attachments() {
+    let folder = tempfile::tempdir().unwrap(); let service = service();
+    let info = open(&service, &encrypted(folder.path(), "protected.pdf", "", Permissions::all()));
+    block_on(service.owner_unlock(info.id, info.revision, "owner password".into())).unwrap();
+    let copy = folder.path().join("copy.pdf");
+    block_on(service.save_at(info.id, info.revision, None, copy.clone())).unwrap();
+    let reopened = open(&service, &copy); let items = list(&service, &reopened).unwrap().items;
+    for (index, expected) in [(0, b"Plain notes.\n".to_vec()), (1, b"a,b\n1,2\n".repeat(500))] {
+        let output = folder.path().join(format!("{index}.txt"));
+        save(&service, &reopened, &items[index].id, &output).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), expected);
     }
 }
 
@@ -160,6 +185,7 @@ fn separately_encrypted_attachments_are_refused_even_after_an_owner_unlock() {
         let path = folder.path().join(name); std::fs::write(&path, bytes).unwrap();
         for (label, info) in both_ways(&service, &path) {
             assert!(list(&service, &info).is_err_and(|error| error.contains("encrypts its attachments")), "{name} {label}");
+            if label == "owner-unlocked" { refuses_every_copy(&service, &info, folder.path()); }
         }
     }
 }

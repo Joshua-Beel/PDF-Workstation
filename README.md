@@ -125,6 +125,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- After an owner-password unlock, Save a Copy is refused when an attachment may still be scrambled, because the copy would hide it (SM1; source build).
 - Merged the redaction, shape, drag-reorder and usability work with the Attachments panel; a running attachment save now holds closing and updating (SM1; source build).
 - Attachments: refuses any file whose decryption cannot be proven, checks size and damage before the save dialog, and refreshes after an owner unlock (SM1; source build).
 - Attachments panel: lists files stored in a PDF and saves one at a time with a cleaned name and the Mark of the Web; never opens them (SM1; source build).

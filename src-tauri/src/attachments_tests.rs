@@ -371,7 +371,7 @@ fn the_listing_is_kept_for_the_session() {
 fn encrypted(version: i64, method: Option<&[u8]>, streams: Vec<(Dictionary, &[u8])>) -> Vec<u8> {
     use lopdf::{encryption::crypt_filters::{Aes128CryptFilter, CryptFilter, Rc4CryptFilter}, EncryptionState, EncryptionVersion, Permissions};
     let mut pdf = document(|document| {
-        let specs = streams.into_iter().enumerate().map(|(index, (mut dict, content))| { dict.set("Type", "EmbeddedFile"); let stream = embedded(document, dict, content); spec(document, &format!("{index}.txt"), stream) }).collect();
+        let specs = streams.into_iter().enumerate().map(|(index, (mut dict, content))| { if !dict.has(b"Type") { dict.set("Type", "EmbeddedFile"); } let stream = embedded(document, dict, content); spec(document, &format!("{index}.txt"), stream) }).collect();
         named(specs)
     });
     pdf.trailer.set("ID", vec![Object::string_literal("proof-id"), Object::string_literal("proof-id")]);
@@ -386,6 +386,39 @@ fn encrypted(version: i64, method: Option<&[u8]>, streams: Vec<(Dictionary, &[u8
         pdf.get_object_mut(id).unwrap().as_dict_mut().unwrap().set("StmF", "Identity");
     }
     let mut bytes = Vec::new(); pdf.save_to(&mut bytes).unwrap(); bytes
+}
+
+#[test]
+fn a_shortened_name_cannot_end_in_a_class_identifier() {
+    let name = safe_name(&format!("{}.{{00000000-0000-0000-0000-000000000000}}.{}", "a".repeat(161), "b".repeat(40)));
+    assert_eq!(name, format!("{}._00000000-0000-0000-0000-000000000000_", "a".repeat(161)));
+}
+
+#[test]
+fn an_attachment_typed_as_metadata_proves_nothing_by_its_size() {
+    // lopdf may leave such a stream encrypted, and RC4 keeps its size.
+    let bytes = encrypted(4, Some(b"V2"), vec![(dictionary! { "Type" => "Metadata", "Params" => dictionary! { "Size" => 5 } }, b"plain".as_slice())]);
+    let items = SessionAttachments::default().list(&bytes).unwrap().items;
+    assert_eq!(items[0].unavailable, Some(UNDECRYPTED));
+}
+
+#[test]
+fn a_copy_is_refused_only_when_an_attachment_in_it_may_be_scrambled() {
+    let sized = |size: i64| dictionary! { "Params" => dictionary! { "Size" => size } };
+    let flate = || dictionary! { "Filter" => "FlateDecode" };
+    let (packed, large) = (compress(b"packed"), compress(&vec![b' '; PROOF_BYTES as usize * 2]));
+    let guard = |method: Option<&[u8]>, streams: Vec<(Dictionary, &[u8])>| {
+        let (_, protection) = crate::owner_unlock::remove_security(&encrypted(4, method, streams), "owner").unwrap();
+        SessionAttachments::after_unlock(protection).copy_guard()
+    };
+    let refused = Err(SCRAMBLED_COPY.to_owned());
+    assert_eq!(guard(Some(b"AESV2"), vec![(sized(5), b"plain"), (flate(), &packed), (flate(), &large)]), Ok(()));
+    assert_eq!(guard(Some(b"AESV2"), vec![(flate(), &packed), (dictionary! {}, b"no size")]), refused);
+    assert_eq!(guard(Some(b"AESV2"), vec![(flate(), b"never compressed")]), refused, "a stream that says Flate must also decode");
+    assert_eq!(guard(Some(b"AESV2"), vec![(dictionary! { "Filter" => "LZWDecode" }, b"unknown")]), refused);
+    assert_eq!(guard(Some(b"AESV2"), vec![]), Ok(()));
+    assert_eq!(guard(None, vec![]), Ok(()), "without attachments there is nothing to scramble");
+    assert_eq!(SessionAttachments::default().copy_guard(), Ok(()));
 }
 
 #[test]

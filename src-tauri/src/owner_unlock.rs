@@ -144,10 +144,10 @@ pub(crate) fn remove_security(source: &[u8], password: &str) -> Result<(Vec<u8>,
             document
         }
     };
-    let attachments = crate::attachments::protection(&document, source);
-    document.encryption_state = None;
     document.trailer.remove(b"Encrypt");
     crate::pdf_load::prune_unreachable(&mut document);
+    let attachments = crate::attachments::protection_for_copy(&document, source);
+    document.encryption_state = None;
     let page_count = document.get_pages().len();
     if page_count == 0 { return Err(UNREADABLE.into()); }
 
