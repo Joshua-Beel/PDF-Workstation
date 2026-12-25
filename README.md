@@ -16,7 +16,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 
 ## What works
 
-"Source build" means the feature is in the code but not yet in a published release. Full descriptions and limits: [docs/features.md](docs/features.md).
+"In 0.3.1" means an installed check exercised the feature on the published 0.3.1 release or its signed rehearsal build; "source build" means no published release has it, or no installed check covered it. Full descriptions and limits: [docs/features.md](docs/features.md).
 
 **[Reading and navigation](docs/features.md#reading-and-navigation)**
 - Reading: tabs, scrolling, pan, jump to page, zoom 10–400%, fit width or page; the source build restores each tab's last page for the session.
@@ -24,13 +24,13 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Pages sidebar (source build): renders only nearby rows, with keyboard navigation.
 - Page labels (source build): PDF page labels beside physical page numbers. [Guide](docs/tools/page-labels.md)
 - Bookmarks (source build): up to 1,000 nested bookmarks with destination zoom; add, rename, delete, move, indent and outdent save into a new copy (not in recovery points; no installed-app check); scroll and zoom feel in the running app unverified.
-- Passwords (source build): open, retry or cancel; passwords aren't saved and encrypted PDFs stay read-only until Document properties > Security > "Unlock with owner password..." accepts the owner password (source build only; that action is not installed-app verified). Open, retry and cancel were verified in the signed installed app on controlled fixtures.
+- Passwords (in 0.3.1): open, retry or cancel; passwords aren't saved and encrypted PDFs stay read-only until Document properties > Security > "Unlock with owner password..." accepts the owner password (source build only; that action is not installed-app verified). Open, retry and cancel were verified in the signed installed app on controlled fixtures.
 - Document properties (source build): Ctrl+D shows metadata, sizes, permissions and signature count; signatures aren't validated.
 
 **[Text and search](docs/features.md#text-and-search)**
 - Page text (source build): view and copy the current page's embedded text.
-- On-page text selection (source build): select supported embedded text directly on the page.
-- Search (source build): Ctrl+F across embedded text, with case matching, one excerpt per matching page (up to 500 pages) and on-page highlights where text geometry is supported.
+- On-page text selection (in 0.3.1): select supported embedded text directly on the page.
+- Search (in 0.3.1): Ctrl+F across embedded text, with case matching, one excerpt per matching page (up to 500 pages) and on-page highlights where text geometry is supported.
 
 **[OCR](docs/features.md#ocr)** (in the 0.3.1 installer; installed use checked only on the packaged sample, including on the published installer, run 40672496983)
 - Current-page OCR: recognize one page into a copyable dialog with a local English engine; accuracy and real-document use unverified.
@@ -40,33 +40,36 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Ctrl+P prints all pages, the current page, or ranges, with current edits. Verified in the signed installed app with Microsoft Print to PDF; physical paper and other drivers unverified.
 
 **[Pages and documents](docs/features.md#pages-and-documents)**
-- Organize pages: rotate, move, delete, extract; the source build adds Move to page, Split, Crop, Reset crop, Insert and Replace pages. [Guide](docs/tools/organize-pages.md)
-- Combine two PDFs into a new copy (source build).
+- Organize pages: rotate, move, delete, extract; 0.3.1 adds Split, Crop, Reset crop, Insert and Replace pages; drag to reorder and Move to page are source build. [Guide](docs/tools/organize-pages.md)
+- Combine two PDFs into a new copy (in 0.3.1).
 - Saving: undo/redo, then **Save a Copy**; the original is never overwritten.
-- Create a PDF from one or up to 32 PNG/JPEG images (source build); installed-app and release behaviour unverified. [Guide](docs/tools/create-pdf.md)
+- Create a PDF from one PNG/JPEG image (in 0.3.1) or up to 32 (source build; installed-app behaviour unverified). [Guide](docs/tools/create-pdf.md)
 - Replace a strict full-page image in a new copy (source build); installed-app behaviour unverified.
-- Export the current page as PNG or JPEG at 72, 150 or 300 DPI (source build). [Guide](docs/tools/export-page-image.md)
+- Replace strict text in a new copy (in the 0.3.1 installer): one Helvetica run in a very narrow file profile, same length and width; installed-app behaviour unverified.
+- Export the current page as PNG or JPEG at 72, 150 or 300 DPI (in 0.3.1; the installed check covered PNG at 150 DPI). [Guide](docs/tools/export-page-image.md)
 - Raster redaction of rectangles on one page into a fully rasterized new copy (source build). [Guide](docs/tools/redaction.md)
 
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
-- Comments and highlights (current source work): sticky notes, area highlights and selected-text highlights. [Guide](docs/tools/comments.md)
-- Fill forms (current source work): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
+- Comments and highlights: sticky notes and area highlights (in 0.3.1; installed check: add, save a copy, reopen); selected-text highlights (source build). [Guide](docs/tools/comments.md)
+- Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
+- Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
-- Light and dark themes, All tools panel; the source build remembers preferences and up to 50 recent files. Recovery of unsaved edits after a restart remains unverified.
+- Light and dark themes, All tools panel; 0.3.1 remembers preferences and recent files (up to 50). Recovery of unsaved edits (in 0.3.1; installed check: a page rotation restored after the app process was killed; power loss and other edits unverified).
 
 ### Handy shortcuts
 
 | Action | Shortcut |
 | --- | --- |
 | Open / save a copy / find | Ctrl+O / Ctrl+S / Ctrl+F |
-| Print / document properties (source build) | Ctrl+P / Ctrl+D |
+| Print (in 0.3.1) / document properties (source build) | Ctrl+P / Ctrl+D |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y |
 | Close a tab / switch tabs | Ctrl+W / Ctrl+Tab |
 | Actual size / fit width / fit page | Ctrl+1 / Ctrl+2 / Ctrl+0 |
+| Zoom in / zoom out (source build) | Ctrl+plus / Ctrl+minus |
 | Previous / next page; first / last page | Page Up / Page Down; Home / End |
 | Toggle page list / tools panel | F4 / Shift+F4 |
-| Toggle hand tool | H |
+| Select the hand tool | H |
 
 ## What's still missing
 
@@ -125,6 +128,22 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Closing Bookmarks or Page labels before an edit finishes no longer leaves the tab unmarked as unsaved (SM1; source build).
 - Shortcuts such as Ctrl+W and Ctrl+Z no longer act on the document behind Fill forms or any other open dialog (SM1; source build).
 - Pen: a drawing finished while the previous one is still saving is queued and saved after it; a failed save keeps the strokes on screen to retry or undo (SM1; source build).
+- Review fixes: dark-theme buttons, Menu Tab and shortcuts, blank form names, form-filling wording (SM1; source build).
+- Fill existing fields shows a field's readable name (/TU), cleaned as untrusted text (SM1; source build).
+- The close warning no longer says that only page and bookmark edits are lost (SM1; source build).
+- Ctrl+plus and Ctrl+minus zoom like the zoom buttons; Ctrl+0 still fits the page (SM1; source build).
+- In-app feature texts now come from one list checked against docs/features.md: Comment and OCR are described correctly (SM1; source build).
+- Docs: list the Draw tool and Replace strict text; H selects the Hand tool rather than toggling it (SM1).
+- Menu keyboard use: focus moves in, arrows work, Escape and outside click close it and return focus (SM1; source build).
+- Disabled items now look disabled, the Menu and right rail fit 900x600, dark-theme colours and 10 px text are fixed (SM1; source build).
+- Organize pages: a slip near the grid edge or a release outside it no longer moves pages, and undo or any outside change clears the page selection (SM2; source build).
+- Organize pages: **Move to page** now takes several selected pages, so a multi-page move works from the keyboard (SM2; source build).
+- Organize pages: drag one page or the whole selection to a new place, with a marker, edge scrolling and Escape to cancel; one undo step per drop (SM2; source build).
+- Review fixes: every installer build and the publisher signer now refuse a debug-only executable; recovery and comments/forms are marked from the 0.3.1 checks (SM6).
+- Installer scripts honour `CARGO_TARGET_DIR`, and `release.yml` rechecks the tracked tree after its test gates; not yet run hosted (SM6).
+- Release build: `release.yml` now fails if the packaged executable contains either debug-only setting name; not yet run hosted (SM6).
+- Docs: features that an installed check exercised on 0.3.1 or its signed rehearsal build are now marked "in 0.3.1" instead of "source build" (SM6).
+- Test only: every ignored Rust test must now be classified, the bare-`tar` check reads every PowerShell script under `scripts`, and new test scratch stays off C: (SM6).
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
 - PDFium setup and draft reconstruction now run Windows' own `tar.exe` by full path, so a Git `tar` first on PATH no longer breaks extraction (SM6).
 - Test only: the ignored-probe test keeps its local scratch off drive C: when the checkout is on another drive; CI is unchanged (SM6).

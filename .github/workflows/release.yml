@@ -92,6 +92,13 @@ jobs:
       - run: npm test -- --pool=threads --maxWorkers=1 --no-file-parallelism
       - run: ./scripts/run-native-recovery-gates.ps1
         shell: pwsh
+      - name: Recheck tracked source after the test gates
+        shell: pwsh
+        run: |
+          git diff --quiet --
+          if ($LASTEXITCODE -ne 0) { throw 'The test gates changed tracked working-tree files.' }
+          git diff --cached --quiet --
+          if ($LASTEXITCODE -ne 0) { throw 'The test gates changed the tracked index.' }
       - name: Build the pinned unsigned OCR setup
         shell: pwsh
         run: ./scripts/setup-ocr.ps1 -OutputRoot $env:OCR_SETUP_ROOT -Jobs 4
@@ -127,6 +134,11 @@ jobs:
             throw 'The release installer proof did not package the publisher-signed OCR engine, model, and license texts.'
           }
           Write-Output ('RELEASE_OCR_PROOF identity={0} setupManifestSha256={1} installerBytes={2} installerSha256={3}' -f $receipt.ocr.identity, $receipt.ocr.setupManifestSha256, $receipt.installer.bytes, $receipt.installer.sha256)
+      - name: Refuse debug-only setting names in the release executable
+        shell: pwsh
+        run: |
+          $receipt = Get-Content -LiteralPath (Join-Path $env:RELEASE_PROOF_ROOT 'installer-verification.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+          ./scripts/assert-release-exe-clean.ps1 -Path (Join-Path $env:RELEASE_PROOF_ROOT $receipt.application.path)
       - name: Verify exact release asset inventory
         shell: pwsh
         run: |

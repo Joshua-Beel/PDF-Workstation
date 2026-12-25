@@ -39,6 +39,73 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - A drawing whose save fails stays on screen and in the unsaved guard. Finish drawing (or any other way of ending a group) tries again; Undo removes its strokes one at a time. The pen options bar stays visible until then, also after leaving the pen.
   - Three new tests in `App.pen.test.tsx` fail without the fix. `App.pen`, `PenTool` and `PenLayer` tests: 33/33. Not exercised in the running app.
 
+- Review fixes (SM1; branch `sm1/ux-fixes`).
+  - Dark theme: filled buttons on the theme blue (Comments "Add…", "Create redacted copy", the comment and drawing dialogs) use the shared on-blue colour; a test refuses fixed white on that blue.
+  - Menu: Tab past either end closes it; page keys and zoom do nothing behind it; a held Enter cannot run its first item. An App-level test fails if the wiring is removed.
+  - Form names made only of blank-looking characters count as no name; validation messages give the readable and internal name.
+  - "Working now" says form filling covers supported fields only. Unit tested; the installed app was not exercised.
+
+- Readable form field names (SM1; branch `sm1/ux-fixes`). Fill existing fields now leads with a field's `/TU` name and keeps the internal name as secondary text.
+  - `/TU` is untrusted: the native side removes control, bidi and invisible format characters, collapses whitespace and cuts it to 200 characters. A missing, empty, non-string, over-4-KiB or unreadable value, or one equal to the internal name, gives no label and never refuses the form.
+  - When there is no label, the dialog and its accessible names are unchanged, so the installed verify scripts (whose reportlab fixtures repeat the name in `/TU`) still match.
+  - Rust tests in `forms_label_tests.rs` and a dialog test; the installed app was not exercised.
+
+- Close warning (SM1; branch `sm1/ux-fixes`). "Discard unsaved edits?" said only page and bookmark edits would be lost; comments, drawings and other edits are lost too, so it now says "Edits that are not in a saved copy will be lost." No ruling words this sentence; only the false part was removed.
+
+- Zoom keys (SM1; branch `sm1/ux-fixes`). Ctrl+plus (or Ctrl+=) and Ctrl+minus step zoom by 25% through the same action as the zoom buttons; Ctrl+0 still fits the page. They do nothing while a field or dialog has focus, or with AltGr. Unit tested; key delivery inside the installed WebView2 was not exercised.
+
+- One list of what works (SM1; branch `sm1/ux-fixes`). The home page, All tools (cards, intro and side panel), the ? button and About this build now come from `src/features.ts`: Comment shows as available, OCR is described by whether this build has it (0.3.1 does) instead of as an opt-in source build, and the two older lists are gone. `src/features.test.tsx` fails when that list and the feature bullets in `docs/features.md` disagree, and pins that the screens use it. Source build and a browser with a mocked bridge only.
+
+- Docs (SM1; branch `sm1/ux-fixes`): added the Draw tool (source build only) and Replace strict text (present at tag `v0.3.1`) to README "What works" and `docs/features.md`, and corrected the H shortcut: it selects the Hand tool, it does not toggle it.
+
+- Menu keyboard use (SM1; branch `sm1/ux-fixes`). Opening the Menu focuses its first enabled item; Up/Down (wrapping), Home and End move; Escape or a click outside closes it and focus returns to the Menu button. Those keys no longer turn pages behind the menu. Checked by `src/menuKeys.test.tsx` and in a browser with a mocked bridge, not in the installed app.
+
+- Readability and small-window fixes (SM1, front-end audit; branch `sm1/ux-fixes`). Checked in a browser with a mocked bridge at 900x600, not in the installed app.
+  - Disabled Menu items and a disabled "Clear file history" are now dimmed. The Menu scrolls when it is taller than the window, and the right rail tightens (and can scroll) below 700 px high, so "Zoom out" stays visible.
+  - Dark theme: error red is now a light red, dialogs without their own colours follow the theme (Fill existing fields no longer stays white), and white-on-light-blue confirm buttons use dark text. Light theme muted text is darker (5:1 on hover and selected backgrounds).
+  - 10 px labels and the status bar are now 12 px. `src/theme.test.ts` pins the contrast ratios and the 10 px / `#a33` removals.
+
+- Organize pages drag fixes after review (SM2; branch `sm2/drag-reorder`; source build). A press inside an edge zone no longer scrolls until the pointer leaves the zone or travels 24 px towards that edge, so a small slip there moves nothing. Releasing outside the grid cancels, and the marker hides there; blank space below the last row is the end. The page selection is cleared when the document changes other than by an edit made in Organize pages (Ctrl+Z, the main toolbar), and when a move is applied but reports a failure, so Delete and Extract cannot act on different pages. The count badge turns inwards after the last column and stays in view when its row is partly scrolled off. Status text is replaced after Undo, Redo and Delete, and repeated messages are announced again. New tests cover these, lost pointer capture, wheel scrolling and focus after a drop; native tests cover `move_pages` through a recovery record and show it is refused and allowed where `move` is. No native code change; the desktop app was not exercised.
+
+- Move to page takes a multi-page selection (SM2; branch `sm2/drag-reorder`; source build), so a multi-page move has a keyboard route. The first selected page lands at the entered position and the others follow, through the same `move_pages` edit, announcement and focus handling as a drop. The highest position is the page count less the other selected pages. It is off when every page is selected. One selected page behaves as before. Frontend tests only; no native change.
+
+- Drag to reorder in Organize pages (SM2; branch `sm2/drag-reorder`; source build). Drag one page, or any selected page to take the whole selection. A marker shows the drop place, holding near an edge scrolls, and Escape cancels.
+  - One selected page uses the existing `move` edit. Several use a new `move_pages` edit (`pages`, `before`), because `move` takes one page only. `editor.rs` refuses an empty, unsorted, repeated or out-of-range list and a boundary past the end, makes one history step, and leaves the revision alone when the order does not change. The checks on signed, form, tagged and page-label-pending documents are the same as for `move`.
+  - `src/Organizer.tsx` uses pointer events, not HTML drag and drop, so it shares nothing with dropping a PDF file on the window. A drag ends without an edit when the document, revision, busy state or page-label state changes; the native revision check is still behind it.
+  - `src/pageDrag.ts` finds the drop place by bisection. The marker sits outside the grid, and the cards are memoized, so moving it does not render the cards again. The grid still holds a card for every page; only thumbnails are lazy.
+  - Drops and button moves are announced in a status region, and focus returns to the moved page or the button used.
+  - Tests: `Organizer.drag.test.tsx`, `pageDrag.test.ts`, two in `editor.rs`, and `move_pages` in the stale-revision service test. `Organizer.drag.browser.test.html` (mocked native side) was run by hand in Chromium at 12 and 5,000 pages. Not run in the desktop app.
+
+- Review fixes for the four entries below (SM6; code and SM7 reviews of `501b70c..f1b8960`; branch `sm6/followups-1225`).
+  - The ignored-test scan now also covers `src-tauri/tests` (two tests classified) and counts attributes in `build.rs` and `ocr_build.rs`.
+  - `build-installer.ps1` runs `assert-release-exe-clean.ps1` on the extracted application, so the signed OCR artifact and unsigned proof builds are checked too; `ocr/windows-signing.ps1` runs it before publisher-signing `pdf-workstation.exe`. The `release.yml` step stays. Not run hosted.
+  - README, `docs/features.md` and two tool guides: recovery, comments and forms now state what the 0.3.1 installed checks exercised.
+  - The bare-`tar` check also reads expandable strings and more command-line forms; the remaining scratch in two test files stays off C:; `release-manifest.mjs` refuses the same relative paths as the installer script.
+
+- Release dry-run leftovers (SM6 Open 18(c) and 18(d); branch `sm6/followups-1225`).
+  - `scripts/release-manifest.mjs` and the `build-installer.ps1` branch without an output folder now use `CARGO_TARGET_DIR` when it is set, and refuse a relative value. Without it the paths are the same as before.
+  - The release OCR build still stages into `src-tauri/target/release/bundle/nsis` and now passes that folder to the manifest script, because its own `CARGO_TARGET_DIR` points at the build folder.
+  - `release.yml` fails if the test gates changed a tracked file or the index, before the engine build and signing.
+  - Run locally: the installer, manifest and release workflow test files. No installer was built and no workflow ran.
+
+- Release executable check (SM6, SM5 Open 19; branch `sm6/followups-1225`).
+  - New `scripts/assert-release-exe-clean.ps1` fails if an executable contains `PDF_WORKSTATION_TEST_DATA_DIR` or `PDF_WORKSTATION_PDF_ENGINE_HELPER` (ASCII or UTF-16), or is missing or not an executable.
+  - `release.yml` runs it on the application extracted from the installer, after the build and before any upload. `ci.yml` has no release-profile build, so it is unchanged.
+  - Contract tests in `scripts/release-workflow.test.ts`.
+  - Tried locally: a source release build passes and a source debug build is refused. The workflow step has not run hosted.
+
+- Docs: "(source build)" labels re-checked against the 0.3.1 evidence (SM6 Open 40; branch `sm6/followups-1225`). No code changes; nothing was run.
+  - Relabelled "in 0.3.1" in README and `docs/features.md`: passwords, on-page text selection, search (signed reading-tools check); Split, Crop, Reset crop, Insert, Replace, Combine, one-image PDF creation and page export (expanded page tools checks, export as PNG at 150 DPI only); preferences and recent files (persistence check); printing (print-dialog check). The checks are listed in `docs/releases.md` § 0.3.1 (published).
+  - Kept "source build" where no installed check was found: restoring a tab's last page, drop to open, Pages sidebar, page labels, bookmarks, document properties, page text, Move to page, multi-image PDF, strict image replacement, raster redaction and the 32 MiB undo limit.
+  - The README now defines both labels.
+
+- Test-only follow-ups from the `sm6/followups-1224` reviews (SM6; branch `sm6/followups-1225`). No app behaviour changes.
+  - `scripts/ci-workflow.test.ts`: every ignored test under `src-tauri/src` must now be in `run-ignored-probes.ps1` or in the test's `notProbes` list, so a new one with a bare, reworded or assembled reason fails until it is classified. The number of ignore attributes must equal the number of tests the module walk reaches.
+  - `scripts/pdfium-provenance.test.ts`: the bare-`tar` check parses every `.ps1`/`.psm1` under `scripts` (now including `scripts/ocr`) with the PowerShell parser, and is itself tested on bad and allowed sample forms. Workflow `run:` blocks and `.mjs` files are not scanned.
+  - New `scripts/test-scratch.ts`: the two newer PDFium tests and the notice tests keep their scratch off drive C: when the checkout is on another drive. The notice tests now remove the folders they create.
+  - `src-tauri/src/text_edit.rs` names Adobe's `Helvetica.afm` as the source of its widths (comment only).
+  - Run locally: the three test files, 43/43, and `npx tsc --noEmit`. Not run on a hosted runner.
+
 - Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
   - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.
   - The text is the copyright line of each of the 14 AFM files, Adobe's paragraph unchanged, and a line saying only extracted advance widths are included. It was copied from Apache PDFBox's copy of the AFM set and `MustRead.html`; the paragraph matches PDFBox's `LICENSE.txt` and SPDX `APAFML`.
