@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Keyboard shortcuts stay out of the way of dialogs (SM1, branch `sm1/ui-loss-fixes`; source build). The shortcut guard in `App.tsx` kept its own list of dialogs and missed Fill forms, so Ctrl+W or Ctrl+Z acted behind it when focus was outside the dialog.
+  - The shortcut guard and the window-close guard now read the same list the focus handling uses.
+  - Shortcuts, window close and file drop also refuse while any `<dialog>` is open on screen, so a dialog missing from that list (Organizer's confirm, Split and Crop, the set-aside confirm) is covered, as is a new one.
+  - Two new tests in `App.dialog-keys.test.tsx` fail without the fix. That file and the other App suites touching keys, close and drop: 94/94. Not exercised in the running app.
+
 - Pen strokes are no longer dropped around a save (SM1, branch `sm1/ui-loss-fixes`; source build). Before: draw on page 1, draw on page 2, press Esc before the first save returned, and the page 2 strokes were lost; a refused or failed save also removed the strokes.
   - Ended drawings now wait in a queue in `PenTool.tsx` and are saved one at a time.
   - A drawing whose save fails stays on screen and in the unsaved guard. Finish drawing (or any other way of ending a group) tries again; Undo removes its strokes one at a time. The pen options bar stays visible until then, also after leaving the pen.

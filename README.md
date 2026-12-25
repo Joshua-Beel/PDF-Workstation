@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Shortcuts such as Ctrl+W and Ctrl+Z no longer act on the document behind Fill forms or any other open dialog (SM1; source build).
 - Pen: a drawing finished while the previous one is still saving is queued and saved after it; a failed save keeps the strokes on screen to retry or undo (SM1; source build).
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
 - PDFium setup and draft reconstruction now run Windows' own `tar.exe` by full path, so a Git `tar` first on PATH no longer breaks extraction (SM6).

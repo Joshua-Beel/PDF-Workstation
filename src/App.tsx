@@ -72,6 +72,9 @@ function shareRequest<T>(requests: Map<string, Promise<T>>, key: string, start: 
   return request;
 }
 
+// Every dialog here is a <dialog>, so one that the app state does not list is still found on screen.
+const dialogOnScreen = () => !!globalThis.document?.querySelector?.('dialog[open]');
+
 export default function App() {
   const [preferences] = useState(readPreferences);
   const [documents, setDocuments] = useState<DocumentInfo[]>([]);
@@ -181,13 +184,13 @@ export default function App() {
   const latest = useRef({ documents, busy, active, dialogOpen: false, recoveryLocked: false });
   latest.current = {
     documents, busy, active,
-    dialogOpen: recoveryLocked.size > 0 || recoveryOffer !== null || updatesOpen || pageTextOpen || pageOcrTarget !== null || searchableOcrTarget !== null || multiImageOpen || imageReplacementTarget !== null || textReplacementTarget !== null || printOpen || propertiesOpen || noticesOpen || passwordRequest !== null || pendingClose !== null || createOpen || pageImageTarget !== null || combineOpen || insertOpen || replaceOpen || formsOpen || commentEditor !== null,
+    dialogOpen: modalOpen,
     recoveryLocked: recoveryLocked.size > 0,
   };
   useEffect(() => {
     if (!native) return;
     const unlisten = getCurrentWindow().onCloseRequested(event => {
-      if (latest.current.busy || closingDocument.current !== null || latest.current.dialogOpen || latest.current.recoveryLocked) { event.preventDefault(); setNotice(latest.current.recoveryLocked ? 'Close the recovery-locked PDF before closing the window.' : 'Finish the current operation or dialog before closing.'); }
+      if (latest.current.busy || closingDocument.current !== null || latest.current.dialogOpen || dialogOnScreen() || latest.current.recoveryLocked) { event.preventDefault(); setNotice(latest.current.recoveryLocked ? 'Close the recovery-locked PDF before closing the window.' : 'Finish the current operation or dialog before closing.'); }
       else if (latest.current.documents.some(document => document.dirty)) { event.preventDefault(); setPendingClose('window'); }
     });
     return () => { void unlisten.then(stop => stop()); };
@@ -466,7 +469,7 @@ export default function App() {
     void window.onDragDropEvent(event => {
       if (disposed || event.payload.type !== 'drop') return;
       const paths = event.payload.paths;
-      if (dropOpening.current || passwordBlocking.current || latest.current.busy || closingDocument.current !== null || latest.current.dialogOpen) {
+      if (dropOpening.current || passwordBlocking.current || latest.current.busy || closingDocument.current !== null || latest.current.dialogOpen || dialogOnScreen()) {
         setNotice('Finish the current operation or dialog before opening a dropped PDF.');
         return;
       }
@@ -742,7 +745,7 @@ export default function App() {
   };
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      if (recoveryOffer || updatesOpen || pageTextOpen || pageOcrTarget || searchableOcrTarget || newCopyModalOpen || printOpen || propertiesOpen || noticesOpen || passwordRequest || pendingClose !== null || createOpen || pageImageTarget || combineOpen || insertOpen || replaceOpen || commentEditor) return;
+      if (modalOpen || dialogOnScreen()) return;
       if ((event.target as HTMLElement | null)?.closest?.('dialog')) return;
       if (event.key === 'Escape' && menu) { event.preventDefault(); setMenu(false); menuButton.current?.focus(); return; }
       if (redactionDraft && event.ctrlKey) { event.preventDefault(); return; }
