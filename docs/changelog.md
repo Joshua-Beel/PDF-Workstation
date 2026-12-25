@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Internal, no behaviour change (SM5): `send_render` and the test-only `admit_render_unsent` now admit a new render through `RenderAdmission::admit_new`, and ticket registration is `RenderAdmission::register`. The 23 render, queue and unread-reply tests gave 22 passed, 1 ignored. Source build.
+
 - Test only: `REAP_TIMEOUT` is now checked (SM5).
   - `the_reap_timeout_is_long_enough_to_reap_and_short_enough_to_wait_for` keeps the value between 2 and 10 s and runs with the suite.
   - `sm5_reap_probe` (ignored; run by name on an idle machine) drops and terminates 20 running children. Each must be gone on return, the slowest within a tenth of the timeout. Slowest here: 7.5 ms. It is not in CI's ignored-probe list.
