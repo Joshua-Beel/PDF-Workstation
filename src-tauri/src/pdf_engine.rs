@@ -624,8 +624,8 @@ mod tests {
         // that needs its password is read directly, because the password is not kept, and is not tried again each page.
         let mut plain = lopdf::Document::load_mem(&std::fs::read(root.join("resources/welcome.pdf")).unwrap()).unwrap();
         plain.trailer.set("ID", vec![lopdf::Object::string_literal("reader"), lopdf::Object::string_literal("reader")]);
-        let mut bytes = Vec::new(); plain.save_to(&mut bytes).unwrap();
-        let expected = engine.load_shared(&bytes.into(), None).unwrap().comparable_text(PageTarget::Source(0)).unwrap();
+        let mut bytes = Vec::new(); plain.save_to(&mut bytes).unwrap(); let unencrypted = crate::editor::SourceBytes::from(bytes);
+        let expected = engine.load_shared(&unencrypted, None).unwrap().comparable_text(PageTarget::Source(0)).unwrap();
         assert!(!expected.text.is_empty());
         for (user, password, reads) in [("", None, true), ("", Some("owner"), true), ("user", Some("user"), false), ("user", Some("owner"), false)] {
             let mut protected = plain.clone();
@@ -638,6 +638,27 @@ mod tests {
             assert_eq!((protected.reader.borrow().is_some(), protected.no_reader.get()), (reads, !reads), "{user:?} {password:?}");
             protected.end_comparison();
             assert!(protected.reader.borrow().is_none() && !protected.no_reader.get());
+        }
+        // Forbids extraction, opened with the owner password: the open document allows it, a document opened without the
+        // password would not, and the text is the same. Opened without the password, the open document refuses, so the
+        // worker never gets as far as reading. With RC4 and with AES-256.
+        for aes in [false, true] {
+            let mut protected = plain.clone();
+            let permissions = lopdf::Permissions::PRINTABLE;
+            let filter: std::sync::Arc<dyn lopdf::encryption::crypt_filters::CryptFilter> = std::sync::Arc::new(lopdf::encryption::crypt_filters::Aes256CryptFilter);
+            let state = lopdf::EncryptionState::try_from(if aes {
+                lopdf::EncryptionVersion::V5 { encrypt_metadata: true, crypt_filters: std::collections::BTreeMap::from([(b"StdCF".to_vec(), filter)]), file_encryption_key: &[0x42; 32], stream_filter: b"StdCF".to_vec(), string_filter: b"StdCF".to_vec(), owner_password: "owner", user_password: "", permissions }
+            } else { lopdf::EncryptionVersion::V2 { document: &protected, owner_password: "owner", user_password: "", key_length: 128, permissions } }).unwrap();
+            protected.encrypt(&state).unwrap();
+            let mut bytes = Vec::new(); protected.save_to(&mut bytes).unwrap(); let bytes = crate::editor::SourceBytes::from(bytes);
+            assert!(!engine.load_shared(&bytes, None).unwrap().text_extraction_allowed(), "aes {aes}");
+            let owner = engine.load_shared(&bytes, Some("owner")).unwrap();
+            assert!(owner.text_extraction_allowed(), "aes {aes}");
+            for page in 0..owner.page_count() {
+                let text = engine.load_shared(&unencrypted, None).unwrap().comparable_text(PageTarget::Source(page)).unwrap();
+                assert_eq!(owner.comparable_text(PageTarget::Source(page)).unwrap(), text, "aes {aes} page {page}");
+                assert!(owner.reader.borrow().is_some() && owner.text_extraction_allowed());
+            }
         }
         println!("reader-ok");
     }

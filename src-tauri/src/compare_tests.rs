@@ -294,6 +294,30 @@ fn only_a_change_near_an_unread_character_is_uncertain() {
     assert!(compare(old, new, &keys, &Control::new(), Instant::now() + Duration::from_secs(60)).unwrap().changes[0].uncertain);
 }
 
+/// The place of an unread character, and of a page with unknown places, counts through the whole file, not each page.
+#[test]
+fn an_unread_character_after_the_first_page_is_found_where_it_is() {
+    let page = |name: &str, changed: usize, unread: &str| (0..60).map(|n| match n { _ if n == changed => "other".to_owned(), 30 => unread.to_owned(), _ => format!("{name}{n}") }).collect::<Vec<_>>().join(" ");
+    let changed_on = |at: usize, changed: usize, unread: &str, reliable: bool| {
+        let mut keys = Keys::default();
+        let [old, new] = [usize::MAX, changed].map(|changed| {
+            let mut stream = Stream::new(Source { pages: 3, unsaved: false });
+            for (index, name) in ["a", "b", "c"].into_iter().enumerate() {
+                let text = page(name, if index == at { changed } else { usize::MAX }, if index == 1 { unread } else { "word" });
+                assert!(stream.add(PageRead::Text(ComparableText { text, reliable: reliable || index != 1 }), &mut keys, &Limits::default()));
+            }
+            stream
+        });
+        let result = compare(old, new, &keys, &Control::new(), Instant::now() + Duration::from_secs(60)).unwrap();
+        assert_eq!((result.change_count, &result.new.unreliable), (1, &vec![1]));
+        result.changes[0].uncertain
+    };
+    // On page 2: near the character, and far from it.
+    for (word, uncertain) in [(3, false), (24, false), (25, true), (31, true), (35, true), (36, false), (57, false)] { assert_eq!(changed_on(1, word, "\u{fffd}", true), uncertain, "{word}"); }
+    // With an unknown place: all of page 2, and five words of the pages before and after it.
+    for (at, word, uncertain) in [(1, 3, true), (1, 57, true), (0, 54, false), (0, 55, true), (2, 4, true), (2, 5, false)] { assert_eq!(changed_on(at, word, "word", false), uncertain, "{at} {word}"); }
+}
+
 #[test]
 fn a_page_of_characters_without_meaning_is_not_a_page_without_text() {
     let (mut stream, mut keys) = (Stream::new(Source { pages: 2, unsaved: false }), Keys::default());

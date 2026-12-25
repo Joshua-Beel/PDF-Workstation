@@ -131,7 +131,7 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Moving a text box with the arrow keys no longer scrolls the page between two moves (SM1; source build).
 - Compare says that comments, text boxes and other marks added on top of a page are not compared (SM1; source build).
 - Compare marks only differences near an unread character as uncertain, and never says "no differences" while there is one (SM1; source build).
-- Comparing long files needs much less memory, because pages are read through a short-lived second document (SM1; source build).
+- Comparing long files needs much less memory, except for files that ask for a password, because pages are read through a short-lived second document (SM1; source build).
 - Moving a shape with the arrow keys no longer scrolls the page between two moves (SM1; source build).
 - The installed reading check follows the text box tool (SM0; test only)
 - Fixed: F5 and Ctrl+R no longer reload the app and lose unsaved work; with Comment on, only the edge of a text box takes clicks (SM3; source build).
