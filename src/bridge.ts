@@ -7,7 +7,7 @@ import type { DocumentPageLabels } from './pageLabels';
 export const native = isTauri();
 export type RecoveryOffer = { revision: number; currentPage: number };
 export type PasswordChallenge = { status: 'password_required'; request_id: number; name: string; incorrect: boolean };
-export type RecoveryBlocked = { kind: 'newer' | 'damaged' | 'unrestorable' | 'unlisted'; notice: string };
+export type RecoveryBlocked = { kind: 'newer' | 'damaged' | 'unrestorable' | 'unlisted' | 'protected'; notice: string };
 export type OpenResult = { status: 'opened'; document: DocumentInfo; recovery?: RecoveryOffer | null; blocked?: RecoveryBlocked | null; notice?: string | null } | PasswordChallenge;
 export async function openDocument(example = false): Promise<OpenResult | null> {
   if (!native) throw new Error('Open the Windows desktop application to load a PDF. This browser view previews the workspace only.');

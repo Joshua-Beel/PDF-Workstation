@@ -22,8 +22,15 @@ mod fill_items;
 mod fill_content;
 #[allow(dead_code)]
 mod fill_write;
+mod fill_journal;
+#[cfg(test)]
+mod fill_journal_tests;
 #[cfg(test)]
 mod fill_tests;
+#[cfg(test)]
+mod fill_cache_tests;
+#[cfg(test)]
+mod fill_speed_tests;
 mod printing;
 mod print_commands;
 mod document_properties;

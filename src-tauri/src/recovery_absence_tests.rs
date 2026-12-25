@@ -256,6 +256,6 @@ fn a_record_with_text_boxes_must_name_what_it_leaves_out() {
     record.edit_state.pages[0].deleted.clear();
     assert_eq!(restored(&source, &record).err().unwrap(), crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
     // Text boxes alone must not read as content an older build could have written.
-    assert!(crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage::default()] }));
-    assert!(!crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage { text_boxes: record.edit_state.pages[0].text_boxes.clone(), ..Default::default() }] }));
+    assert!(crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage::default()], marks: None }));
+    assert!(!crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage { text_boxes: record.edit_state.pages[0].text_boxes.clone(), ..Default::default() }], marks: None }));
 }

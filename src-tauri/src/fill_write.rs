@@ -19,18 +19,48 @@ const MAX_METADATA: usize = 16 * 1024 * 1024;
 pub(crate) fn has_items(plan: &[PageSpec]) -> bool { plan.iter().any(|spec| !spec.fills.is_empty()) }
 
 /// Draws the plan's marks. `pages` are the document's page objects in source order.
-pub(crate) fn write(document: &mut Document, plan: &[PageSpec], pages: &[ObjectId]) -> Result<(), String> { write_within(document, plan, pages, &mut fill_content::Work::new()) }
+pub(crate) fn write(document: &mut Document, plan: &[PageSpec], pages: &[ObjectId]) -> Result<(), String> { write_within(document, plan, pages, &mut fill_content::Work::new(), None) }
 
-/// `write` with the work of reading the marked pages counted in `work`.
-pub(crate) fn write_within(document: &mut Document, plan: &[PageSpec], pages: &[ObjectId], work: &mut fill_content::Work) -> Result<(), String> {
+/// The source pages whose content passed the strict read, for placing and previewing marks. Saving never uses it (SM7
+/// P-1 to P-10). It belongs to one session and its unchanging source, and holds at most the pages with marks.
+pub(crate) struct KnownPages { pages: HashMap<usize, fill_content::KnownPage>, limit: usize }
+
+impl Default for KnownPages { fn default() -> Self { Self { pages: HashMap::new(), limit: fill_content::MAX_WORK } } }
+
+impl KnownPages {
+    /// `write` that does not read known pages again, and adds the pages it had to read once all marks are written.
+    pub(crate) fn write(&mut self, document: &mut Document, plan: &[PageSpec], pages: &[ObjectId]) -> Result<(), String> {
+        let mut work = fill_content::Work::limited(self.limit);
+        write_within(document, plan, pages, &mut work, Some(&mut self.pages))
+    }
+    pub(crate) fn forget(&mut self) { self.pages.clear(); }
+    #[cfg(test)]
+    pub(crate) fn costs(&self) -> Vec<usize> { self.pages.values().map(|page| page.cost).collect() }
+    #[cfg(test)]
+    pub(crate) fn set_limit(&mut self, limit: usize) { self.limit = limit; }
+    #[cfg(test)]
+    pub(crate) fn insert(&mut self, source: usize, cost: usize) { self.pages.insert(source, fill_content::KnownPage { cost, drawn_marks: HashSet::new() }); }
+}
+
+/// `write` with the work of reading the marked pages counted in `work`, and without reading the `known` pages.
+pub(crate) fn write_within(document: &mut Document, plan: &[PageSpec], pages: &[ObjectId], work: &mut fill_content::Work, mut known: Option<&mut HashMap<usize, fill_content::KnownPage>>) -> Result<(), String> {
     if !has_items(plan) { return Ok(()); }
     fill_items::validate_plan(plan)?;
     refuse_document(document)?;
+    let mut passed = Vec::new();
     let mut prepared: Vec<(ObjectId, &PageSpec, fill_content::PageContent, Dictionary)> = Vec::new();
     for spec in plan.iter().filter(|spec| !spec.fills.is_empty()) {
         let id = *pages.get(spec.source).ok_or("Source page mapping is invalid.")?;
         if prepared.iter().any(|(other, ..)| *other == id) { return Err("Source page mapping is invalid.".into()); }
-        let content = fill_content::read_page(document, document.get_dictionary(id).map_err(|_| "The page could not be read.")?, work)?;
+        let page = document.get_dictionary(id).map_err(|_| "The page could not be read.")?;
+        let content = match known.as_ref().and_then(|known| known.get(&spec.source)) {
+            Some(known) => fill_content::recall_page(document, page, known, work)?,
+            None => {
+                let content = fill_content::read_page(document, page, work)?;
+                if known.is_some() && visible_box(document, id).is_ok() { passed.push((spec.source, fill_content::KnownPage { cost: work.page_cost(), drawn_marks: content.drawn_marks.clone() })); }
+                content
+            }
+        };
         prepared.push((id, spec, content, page_resources(document, id)?));
     }
     // A picture's opacity mask needs PDF 1.4.
@@ -44,7 +74,7 @@ pub(crate) fn write_within(document: &mut Document, plan: &[PageSpec], pages: &[
             Ok(value) => match document.dereference(value) { Ok((_, Object::Dictionary(objects))) => objects.clone(), Ok((_, Object::Null)) => Dictionary::new(), _ => return Err(RESOURCES.into()) },
         };
         // Neither a name the page defines nor one its content draws without defining it, which would start to draw.
-        let name = (0..).map(|index| format!("{}{index}", fill_content::MARKS)).find(|name| !objects.has(name.as_bytes()) && !content.drawn_names.contains(name.as_bytes())).ok_or(RESOURCES)?;
+        let name = (0u32..).filter(|index| !content.drawn_marks.contains(index)).map(|index| format!("{}{index}", fill_content::MARKS)).find(|name| !objects.has(name.as_bytes())).ok_or(RESOURCES)?;
         objects.set(name.as_bytes().to_vec(), form);
         resources.set("XObject", objects);
         let open = document.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
@@ -53,6 +83,10 @@ pub(crate) fn write_within(document: &mut Document, plan: &[PageSpec], pages: &[
         let page = document.get_dictionary_mut(id).map_err(|_| "The page could not be read.")?;
         page.set("Contents", contents);
         page.set("Resources", resources);
+    }
+    if let Some(known) = &mut known {
+        known.extend(passed);
+        known.retain(|source, _| plan.iter().any(|spec| spec.source == *source && !spec.fills.is_empty()));
     }
     Ok(())
 }
