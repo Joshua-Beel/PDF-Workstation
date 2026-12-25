@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Merge of `sm3/no-autofill` into `sm3/fill-sign-join` (SM3; source build). Conflicts in the README and this file only; both sides kept. The new field test fails on this commit alone: two Fill & Sign fields get their attribute in the next one.
+
 - Merge of `sm0/integration-j` into `sm3/fill-sign-join` (SM3; source build). Seven files conflicted: this file, the README, `docs/features.md`, `App.tsx`, `Viewer.tsx`, `editor.rs` and `main.rs`. Both sides are kept. Two test files got a stand-in for the check for additions that saving now makes.
   - **Results:** interface tests 418 of 418 in 61 related files and `npx tsc --noEmit` clean, run with the first tests of the later fixes in place. The native results are in the entry for those fixes. The full suites were not run.
 
@@ -27,6 +29,11 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **Tests:** new unit tests cover input limits, boxes and changes on turned pages, and picture limits and metadata. Three new service probes place, change, check and undo marks through the commands; try signed, encrypted and unlocked files; and run saving, printing, page images, OCR, redaction and the page tools with marks. `scripts/run-ignored-probes.ps1` and its contract test now hold 36.
   - **Cost:** not measured yet. Every edit still seals all marks again for the recovery record; `time_of_a_whole_edit_with_signatures` measures it and is run by hand in a release build.
   - **Results:** 286 targeted native tests, all 36 ignored probes each run alone, the probe-list contract tests (20), and `npx tsc --noEmit` clean. The full suites were not run.
+
+- Typed text is no longer kept by the web view (SM3; source build).
+  - **Settings:** general autofill is off for the configured window (`generalAutofillEnabled`), and general autofill and password autosave are off in every web view as it is created. Text and password fields also set `autocomplete="off"`.
+  - **Seen before the change:** in a debug build with a new test profile, made-up text from a named form field added for the check was stored in the profile's `Web Data` file. Made-up text typed into the search field and the PDF password prompt was not found anywhere in the profile.
+  - **Existing profiles:** turning the settings off stops new saving and suggestions; it does not remove anything already stored. Removing it would take a separate step (clearing the profile's general autofill data). Nothing is deleted by this change.
 
 - Merge of `sm0/integration-i` into `sm3/delete-after-reopen` (SM3; source build). Conflicts in the README and this file only; both sides kept.
   - **Results:** 283 targeted native tests, `--test recovery_store` 34, 321 interface tests in 40 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
