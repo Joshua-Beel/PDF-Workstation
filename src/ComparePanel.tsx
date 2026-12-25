@@ -56,7 +56,7 @@ export default function ComparePanel({ documents, activeId, blocked, show, close
   const states = shown && [['Old file', shown.old, shown.comparison.old], ['New file', shown.next, shown.comparison.new]] as const;
   return <aside ref={panel} tabIndex={-1} className={`${s.panel} ${c.panel}`} aria-label="Compare files">
     <div className={s.heading}><h2>Compare files</h2><button aria-label="Close compare" onClick={close}>×</button></div>
-    <p>Compares the text stored in two open PDFs. Nothing is saved or changed.</p>
+    <p>Compares the text of the pages in two open PDFs, with unsaved page changes. Comments, text boxes and other marks added on top are not compared. Nothing is saved or changed.</p>
     {picker('Old file', oldId, setOldId)}
     {picker('New file', newId, setNewId)}
     <div className={s.actions}>{running ? <button onClick={cancel} disabled={cancelling}>{cancelling ? 'Cancelling…' : 'Cancel'}</button> : <button className={s.apply} onClick={() => void compare()} disabled={blocked || documents.length < 2}>Compare text</button>}</div>
@@ -64,7 +64,7 @@ export default function ComparePanel({ documents, activeId, blocked, show, close
     {error && <p className={s.warning} role="alert">{error}</p>}
     {shown && <>
       {limitNote(shown.comparison) && <p className={s.warning} role="note">{limitNote(shown.comparison)}</p>}
-      {states!.map(([label, document, file]) => <p key={label}><strong>{label}:</strong> <bdi>{document.name}</bdi>. {file.unsaved && 'Its unsaved edits are included. '}{pageStates(file)}</p>)}
+      {states!.map(([label, document, file]) => <p key={label}><strong>{label}:</strong> <bdi>{document.name}</bdi>. {file.unsaved && 'Its unsaved page changes are included, but not unsaved comments, text boxes or other marks. '}{pageStates(file)}</p>)}
       <p role="note">A page can look different from the text stored in it. Check important pages yourself.</p>
       {shown.comparison.changeCount > shown.comparison.changes.length && <p role="note">Showing the first {shown.comparison.changes.length.toLocaleString('en-US')} of {shown.comparison.changeCount.toLocaleString('en-US')} differences.</p>}
       {!!shown.comparison.changes.length && <ol className={c.changes} aria-label="Text differences">{shown.comparison.changes.map((change, index) => <li key={index}>

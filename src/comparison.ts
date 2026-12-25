@@ -26,7 +26,7 @@ export function comparisonSummary({ old, new: next, hasText, changeCount, coarse
     pagesThat(old.unreliable, next.unreliable, 'could not be read reliably, so differences there can be missing or wrong', 'could not be read reliably, so differences there can be missing or wrong'),
     pagesThat(old.unreadable, next.unreadable, 'could not be read and was not compared', 'could not be read and were not compared'),
     pagesThat(old.overLimit, next.overLimit, 'was over the limit and was not compared', 'were over the limit and were not compared'),
-    'Pictures, drawings, comments and form entries were not compared. Differences in spacing were ignored.',
+    'Only the text of the pages was compared. Comments, text boxes and other marks added on top, pictures, drawings and form entries were not. Differences in spacing were ignored.',
     coarse && 'Some differences are shown larger than they are, because finding the exact words took too long.',
   ].filter(Boolean).join(' ');
 }

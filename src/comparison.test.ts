@@ -5,7 +5,7 @@ import { comparisonSummary, limitNote, pageRange, pageStates, progressText } fro
 const pages = (count: number, from = 0) => Array.from({ length: count }, (_, index) => index + from);
 const file = (value: Partial<ComparedFile> = {}): ComparedFile => ({ pageCount: 45, unsaved: false, compared: pages(42), noText: [], unreliable: [], unreadable: [], overLimit: [], ...value });
 const comparison = (value: Partial<TextComparison> = {}): TextComparison => ({ old: file(), new: file(), hasText: true, changes: [], changeCount: 0, coarse: false, limit: null, ...value });
-const ALWAYS = 'Pictures, drawings, comments and form entries were not compared. Differences in spacing were ignored.';
+const ALWAYS = 'Only the text of the pages was compared. Comments, text boxes and other marks added on top, pictures, drawings and form entries were not. Differences in spacing were ignored.';
 
 it('says exactly what was compared and what was not (SM7 C1-6)', () => {
   const scans = file({ noText: pages(3, 42) });

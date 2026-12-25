@@ -24,7 +24,7 @@ export const features: Feature[] = [
   { name: 'Comment', tool: 'Comment', docs: ['Comments and highlights'] },
   { name: 'Draw', docs: ['Draw'] },
   { name: 'Shapes', docs: ['Shapes'] },
-  { name: 'Compare files (text only)', tool: 'Compare files', docs: ['Compare files'] },
+  { name: 'Compare files (page text only)', tool: 'Compare files', docs: ['Compare files'] },
   { name: 'Text boxes', docs: ['Text boxes'] },
   { name: 'Fill forms (supported fields only)', tool: 'Fill forms', docs: ['Fill forms'] },
   { name: 'raster redaction', tool: 'Redact a PDF', docs: ['Raster redaction'] },

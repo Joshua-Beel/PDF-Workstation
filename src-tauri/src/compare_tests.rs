@@ -220,6 +220,27 @@ fn a_character_without_meaning_is_never_a_hyphen_or_a_space() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Text boxes, saved by any app or added here and not yet saved, are not page text. The panel and the guide say so.
+#[test]
+fn text_boxes_saved_or_not_are_not_compared() {
+    let (service, folder) = (service(), tempfile::tempdir().unwrap());
+    let page = |entries: &str| vec![(format!("/MediaBox [0 0 600 800]{entries}"), "BT /F1 10 Tf 20 770 Td (Same words) Tj ET".to_owned())];
+    let drawn = "BT /F1 12 Tf 2 5 Td (Boxed) Tj ET";
+    let saved = pdf("", &page(" /Annots [6 0 R]"), &[
+        "<< /Type /Annot /Subtype /FreeText /Rect [50 600 200 630] /F 4 /DA (/F1 12 Tf 0 g) /Contents (Boxed) /AP << /N 7 0 R >> >>".to_owned(),
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 150 30] /Resources << /Font << /F1 3 0 R >> >> /Length {} >>\nstream\n{drawn}\nendstream", drawn.len()),
+    ]);
+    let old = open_bytes(&service, folder.path(), "old.pdf", &pdf("", &page(""), &[]));
+    let saved = open_bytes(&service, folder.path(), "saved.pdf", &saved);
+    let added = open_bytes(&service, folder.path(), "added.pdf", &pdf("", &page(""), &[]));
+    let text_box = serde_json::from_value(serde_json::json!({ "rect": { "x": 0.1, "y": 0.4, "width": 0.3, "height": 0.1 }, "text": "Boxed" })).unwrap();
+    let added = tauri::async_runtime::block_on(service.create_text_box(added.id, added.revision, 0, text_box, 0)).unwrap();
+    for (new, unsaved) in [(saved, false), (added, true)] {
+        let result = go(&service, &old, &new).unwrap();
+        assert_eq!((result.change_count, result.new.compared.len(), result.new.unsaved), (0, 1, unsaved));
+    }
+}
+
 #[test]
 fn undecodable_characters_make_a_page_unreliable() {
     let (service, folder) = (service(), tempfile::tempdir().unwrap());

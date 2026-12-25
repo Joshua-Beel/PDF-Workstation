@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Compare says exactly what it covers (SM1; branch `sm1/compare-memory`; source build). The panel said that unsaved edits are included, but a text box is not page text, so its words were not compared.
+  - The panel, the result line, the guide, the feature list and the README now say: the text of the pages is compared, with unsaved page changes; comments, text boxes and other marks added on top are not. The wording is a proposal.
+  - A new test compares a page with the same page plus a text box, once saved in the file and once added and not saved. Both give no differences, which confirms that text boxes are left out.
+
 - Compare: only differences near an unread character are uncertain (SM1; branch `sm1/compare-memory`; source build). One character that the file does not explain, often a bullet, made every difference on its page uncertain.
   - A difference is now uncertain when such a character is within five words of it, in either file, also over a page break. When PDFium only says that something on the page has no known meaning, the place is not known, and every difference on that page or within five words of it stays uncertain.
   - The page is still listed as not read reliably. While there is such a page in either file, the result never says that there are no differences. It says that some characters could not be read, so there can be differences that are not shown. The wording is a proposal.
