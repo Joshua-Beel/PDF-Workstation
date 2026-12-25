@@ -24,6 +24,7 @@ $probes = @(
   'service::recovery_restart_tests::restart_recovery_survives_fresh_workers',
   'service::recovery_tab_tests::a_second_tab_is_never_offered_the_live_record_of_the_first',
   'service::recovery_tab_tests::a_record_another_app_owns_is_not_offered_replaced_or_set_aside',
+  'service::recovery_tab_tests::a_moved_or_changed_source_can_be_copied_undone_discarded_and_closed',
   'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations'
 )
 

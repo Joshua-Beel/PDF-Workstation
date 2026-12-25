@@ -107,3 +107,64 @@ fn a_record_another_app_owns_is_not_offered_replaced_or_set_aside() {
     assert!(other.claim(&fixture.recovery, fixture.identity).unwrap(), "a settled offer lets go");
     assert_eq!(std::fs::read(&fixture.path).unwrap(), fixture.source);
 }
+
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn a_moved_or_changed_source_can_be_copied_undone_discarded_and_closed() {
+    let fixture = fixture();
+    let service = &fixture.service;
+    let step = |id, edit| direct(service, |reply| Request::DurableEdit(id, edit, 0, reply));
+    let turns = || { let record = fixture.record(); (record.active, record.edit_state.pages.first().map(|page| page.turns)) };
+    let moved = fixture._folder.path().join("moved.pdf");
+
+    // Changed on disk: the tab still works from the bytes it opened, and the changed file is never written.
+    let (tab, _, _) = open(service, &fixture.path);
+    rotate(service, tab.id).unwrap();
+    let edited = rotate(service, tab.id).unwrap();
+    std::fs::write(&fixture.path, b"changed").unwrap();
+    assert!(rotate(service, tab.id).err().unwrap().contains("changed outside"), "a new edit could not be recovered after a crash");
+    let copy = fixture._folder.path().join("copy.pdf");
+    let saved = direct(service, |reply| Request::Save(tab.id, None, copy.clone(), reply)).unwrap();
+    assert!(saved.document.dirty && saved.document.revision == edited.revision);
+    assert_eq!(lopdf::Document::load(&copy).unwrap().get_pages().len(), edited.pages.len());
+    assert!(direct(service, |reply| Request::Save(tab.id, None, fixture.path.clone(), reply)).is_err());
+
+    // Undo and redo only move between states that were already kept for recovery, so they work and stay kept.
+    let undone = step(tab.id, PageEdit::Undo).unwrap();
+    assert!(undone.dirty && undone.can_redo);
+    assert_eq!(turns(), (true, Some(1)));
+    assert!(rotate(service, tab.id).is_err());
+    let clean = step(tab.id, PageEdit::Undo).unwrap();
+    assert!(!clean.dirty && clean.can_redo, "the refused edit did not clear redo");
+    assert_eq!(turns(), (false, None));
+    step(tab.id, PageEdit::Redo).unwrap();
+    let redone = step(tab.id, PageEdit::Redo).unwrap();
+    assert!(redone.dirty);
+    assert_eq!(turns(), (true, Some(2)));
+
+    direct(service, |reply| Request::DiscardRecovery(tab.id, redone.revision, reply)).unwrap();
+    assert!(!fixture.record().active);
+    direct(service, |reply| Request::Close(tab.id, reply)).unwrap();
+    assert_eq!(std::fs::read(&fixture.path).unwrap(), b"changed");
+
+    // Moved: the record belongs to the PDF's content, so what undo kept is offered where the file is now.
+    std::fs::write(&fixture.path, &fixture.source).unwrap();
+    let (tab, offered, _) = open(service, &fixture.path);
+    assert!(!offered);
+    rotate(service, tab.id).unwrap();
+    rotate(service, tab.id).unwrap();
+    std::fs::rename(&fixture.path, &moved).unwrap();
+    assert!(rotate(service, tab.id).err().unwrap().contains("became unavailable"));
+    step(tab.id, PageEdit::Undo).unwrap();
+    direct(service, |reply| Request::Close(tab.id, reply)).unwrap();
+    let (tab, offered, _) = open(service, &moved);
+    assert!(offered);
+    let kept = direct(service, |reply| Request::KeepRecoveredEdits(tab.id, 0, reply)).unwrap().document;
+    assert_eq!(turns(), (true, Some(1)));
+    let gone = fixture._folder.path().join("gone.pdf");
+    std::fs::rename(&moved, &gone).unwrap();
+    direct(service, |reply| Request::DiscardRecovery(tab.id, kept.revision, reply)).unwrap();
+    direct(service, |reply| Request::Close(tab.id, reply)).unwrap();
+    assert!(!fixture.path.exists() && !moved.exists(), "no source is written back");
+    assert_eq!(std::fs::read(&gone).unwrap(), fixture.source);
+}

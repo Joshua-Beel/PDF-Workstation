@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A PDF that was moved or changed on disk after it was edited no longer holds its tab open (SM5; branch `sm5/tab-recovery`; source build).
+  - Discard, Undo and Redo no longer read the file on disk. They work from the bytes the tab opened, and recovery data stays tied to those bytes. The file on disk is not written or used.
+  - Undo and Redo only return to states that were already kept for recovery, and the state they return to is kept too. A new edit is still refused, because it could not be offered again after a crash.
+  - Save a copy already worked in this case and still refuses the original's path. The tab stays marked as unsaved, and can then be discarded and closed.
+  - Test: one service probe, run alone (added to `scripts/run-ignored-probes.ps1`), covers a changed and a moved source.
+
 - A Discard and close that cannot finish keeps everything open as it was (SM5; branch `sm5/tab-recovery`; source build).
   - Discarding used to drop a PDF's bookmark and page-label edits at once, before it was known that every PDF and the window could close. They now go only when the tab closes, and a discard can be repeated.
   - When the discard of one PDF could not be confirmed while the window was closing, its tab was closed. It now stays open with a message, and Discard and close can be chosen again.

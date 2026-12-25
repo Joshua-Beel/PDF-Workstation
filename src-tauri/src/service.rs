@@ -922,8 +922,8 @@ impl PdfService {
                                 if current.revision != revision { return Err("Recovery discard is stale.".into()); }
                                 return Ok(());
                             }
-                            let disk = crate::open_limits::read_bounded(std::path::Path::new(&original.path), session.source.len() as u64).map_err(|_| "The source PDF changed or became unavailable; recovery was not discarded.".to_owned())?;
-                            if disk != session.source { return Err("The source PDF changed outside the app; recovery was not discarded.".into()); }
+                            // The record belongs to the bytes this tab opened, so the file on disk has no say: a PDF that was moved
+                            // or changed since must not trap the tab.
                             if recovery_heads.get(&id) != Some(&(source, current.generation)) { return Err("Recovery edits are owned by another session.".into()); }
                             let tombstone = crate::recovery_journal::RecoveryRecord { active: false, generation: current.generation.checked_add(1).ok_or("Recovery generation is exhausted.")?, revision, current_page: 0, source_pages: u32::try_from(original.pages.len()).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages: Vec::new() } };
                             if let Err(error)=write_recovery_verified(root, &tombstone){if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{revision}:{revision}"));}return Err(error);}
@@ -1116,9 +1116,12 @@ impl PdfService {
                             ensure_recovery_owner(recovery_root.as_deref(),&recovery_heads,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let requested_revision = session.revision;
                             let snapshot = session.snapshot();
+                            // Undo and redo only return to states that were already kept for recovery, so they need nothing from the
+                            // file on disk and still work after it was moved or changed. A new edit is refused then.
+                            let persist = if matches!(edit, PageEdit::Undo | PageEdit::Redo) { journal_recovery_state } else { persist_recovery_state };
                             session.apply(edit)?;
                             let info=match documents.get(&id).ok_or_else(||"Document is closed".to_owned()).and_then(|document|current_info(session,original,document)){Ok(info)=>info,Err(error)=>{session.restore(snapshot);return Err(error);}};
-                            let current_page=durable_page.map_or(0,|page|page.min(session.plan.len().saturating_sub(1) as u32));match persist_recovery_state(recovery_root.as_deref(), &mut recovery_floors, session, original, current_page) { Ok(Some(record)) if record.active => { recovery_heads.insert(id,(record.source,record.generation)); }, Ok(Some(_)) => { recovery_heads.remove(&id); }, Ok(None) => {}, Err(error) => { if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED) { if let Some(lock)=record_recovery_lock(recovery_root.as_deref(), &mut recovery_locked, id, requested_revision, session){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{}:{}",lock.requested_revision,lock.committed_revision));} } else { session.restore(snapshot); } return Err(error); } }
+                            let current_page=durable_page.map_or(0,|page|page.min(session.plan.len().saturating_sub(1) as u32));match persist(recovery_root.as_deref(), &mut recovery_floors, session, original, current_page) { Ok(Some(record)) if record.active => { recovery_heads.insert(id,(record.source,record.generation)); }, Ok(Some(_)) => { recovery_heads.remove(&id); }, Ok(None) => {}, Err(error) => { if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED) { if let Some(lock)=record_recovery_lock(recovery_root.as_deref(), &mut recovery_locked, id, requested_revision, session){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{}:{}",lock.requested_revision,lock.committed_revision));} } else { session.restore(snapshot); } return Err(error); } }
                             note_documents.remove(&id);
                             cache.close(id);
                             Ok(info)
@@ -1636,7 +1639,7 @@ impl PdfService {
                     Request::Close(id, reply) => {
                         let result = (|| {
                             if let Some((session, original)) = sessions.get(&id) {
-                                if !session.dirty() && recovery_heads.contains_key(&id) { persist_recovery_state(recovery_root.as_deref(), &mut recovery_floors, session, original, 0)?; }
+                                if !session.dirty() && recovery_heads.contains_key(&id) { journal_recovery_state(recovery_root.as_deref(), &mut recovery_floors, session, original, 0)?; }
                             }
                             documents.remove(&id); sessions.remove(&id); recovery_offers.remove(&id); recovery_blocked.remove(&id); recovery_heads.remove(&id); recovery_locked.remove(&id);
                             note_documents.remove(&id); cache.close(id); page_labels.close(id); Ok(())
@@ -2114,11 +2117,19 @@ fn write_recovery_verified(root: &std::path::Path, record: &crate::recovery_jour
         if error.published { format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Recovery was published but could not be verified. Close and reopen this PDF.") } else { error.message }
     })
 }
+/// `journal_recovery_state` for a new edit: refused when the file on disk is no longer the one this session opened,
+/// because reopening it after a crash could not offer the edit.
 fn persist_recovery_state(root: Option<&std::path::Path>, floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, session: &EditSession, original: &DocumentInfo, current_page: u32) -> Result<Option<crate::recovery_journal::RecoveryRecord>, String> {
     let Some(root) = root else { return Ok(None); };
     if session.owner_unlocked() { return Ok(None); }
     let disk =crate::open_limits::read_bounded(std::path::Path::new(&original.path), session.source.len() as u64).map_err(|_| "The source PDF changed or became unavailable; recovery was not updated.".to_owned())?;
     if disk != session.source { return Err("The source PDF changed outside the app; recovery was not updated.".into()); }
+    journal_recovery_state(Some(root), floors, session, original, current_page)
+}
+/// Keeps the session's state for recovery against the bytes it opened, without looking at the file on disk.
+fn journal_recovery_state(root: Option<&std::path::Path>, floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, session: &EditSession, original: &DocumentInfo, current_page: u32) -> Result<Option<crate::recovery_journal::RecoveryRecord>, String> {
+    let Some(root) = root else { return Ok(None); };
+    if session.owner_unlocked() { return Ok(None); }
     let source = recovery_source_identity(&session.source)?;
     let current = read_record_or_notice(root, source)?;
     if let Some(record) = &current { accept_recovery_record(floors, record)?; }
