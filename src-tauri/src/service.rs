@@ -2245,7 +2245,7 @@ pub(crate) fn recovery_record(session: &EditSession, source: crate::recovery_jou
             Ok(crate::recovery_journal::RecoveryAnnotation { id: note.id.clone(), kind, rect: recovery_rect(note.rect), contents: note.contents.clone(), quads: note.quads.as_deref().unwrap_or(&[]).iter().copied().map(recovery_rect).collect(), created: note.created.clone(), modified: note.modified.clone() })
         }).collect::<Result<Vec<_>, String>>()?;
         let drawings = page.drawings.iter().map(recovery_drawing).collect();
-        let deleted = crate::recovery_absence::missing(session, page.source, |id| page.notes.iter().any(|note| note.id == id) || page.drawings.iter().any(|drawing| drawing.id == id) || page.shapes.iter().any(|shape| shape.id == id)).map(str::to_owned).collect();
+        let deleted = crate::recovery_absence::missing(session, page.source, |id| page.notes.iter().any(|note| note.id == id) || page.drawings.iter().any(|drawing| drawing.id == id) || page.shapes.iter().any(|shape| shape.id == id) || page.text_boxes.iter().any(|text_box| text_box.id == id)).map(str::to_owned).collect();
         // S3 (P2-10 8b): app shapes and shape patches, one for one.
         let shapes = page.shapes.iter().map(crate::annotation_shape_plan::journal::shape).collect();
         let patches = page.shape_patches.iter().map(crate::annotation_shape_plan::journal::patch).collect();
@@ -7006,6 +7006,17 @@ mod tests {
         assert_eq!(render(shrunk.id),live);assert_eq!(journal(shrunk.revision),page);
         let deleted=mutate(&shrunk,CommentMutation::DeleteTextBox(text_box_id)).unwrap();assert!(journal(deleted.revision).text_boxes.is_empty());assert_ne!(render(deleted.id),live);
         call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();assert_eq!(std::fs::read(&source_path).unwrap(),source);
+        // W12: a text box saved in the file is listed as the app's, deleted durably by UUID, and still deleted after a
+        // crash and a restore.
+        let mut first=crate::editor::EditSession::new(source,1);let next=first.proposed_text_box(0,crate::annotation_freetext_plan::tests::plain("Saved box")).unwrap();first.commit_comments(next);
+        let saved=first.export(None).unwrap();let saved_path=folder.path().join("saved.pdf");std::fs::write(&saved_path,&saved).unwrap();
+        let opened=call(&service,|reply|Request::Open(saved_path.clone(),reply)).unwrap();assert!(!opened.dirty);let shown=render(opened.id);
+        let list=call(&service,|reply|Request::Annotations(opened.id,opened.revision,reply)).unwrap();assert_eq!((list.text_boxes.len(),list.view_only.len()),(1,1));
+        let deleted=mutate(&opened,CommentMutation::DeleteTextBox(list.text_boxes[0].id.clone())).unwrap();let gone=render(deleted.id);assert_ne!(gone,shown);
+        call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),saved_path.clone(),tx)).unwrap();let restored=rx.blocking_recv().unwrap().unwrap().unwrap().accept().document;
+        assert_eq!(render(restored.id),gone,"still deleted after the restore, and the same render");
+        call(&service,|reply|Request::Close(restored.id,reply)).unwrap();assert_eq!(std::fs::read(&saved_path).unwrap(),saved);
     }
 
     /// SM7 S17: through the worker, each document-level refusal refuses every shape command with the commenting

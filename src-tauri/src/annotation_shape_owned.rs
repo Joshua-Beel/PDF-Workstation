@@ -10,7 +10,7 @@ use crate::annotation_shapes::{shape_annotation, shape_appearance, LineEnding, S
 use crate::editor::CropBox;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
 
-fn numbers(dict: &Dictionary, key: &[u8]) -> Option<Vec<f32>> {
+pub(crate) fn numbers(dict: &Dictionary, key: &[u8]) -> Option<Vec<f32>> {
     match dict.get(key) { Ok(Object::Array(values)) if values.len() <= MAX_SHAPE_VERTICES * 2 => values.iter().map(number).collect(), _ => None }
 }
 

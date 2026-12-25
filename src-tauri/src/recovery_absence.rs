@@ -1,4 +1,4 @@
-//! When a saved note, drawing or shape missing from a recovery record means the user deleted it (SM7 N5, and R8 of the
+//! When a saved note, drawing, shape or text box missing from a recovery record means the user deleted it (SM7 N5, and R8 of the
 //! delete-after-reopen ruling).
 //!
 //! This build writes the ID of every saved annotation the user deleted into the record (`RecoveryPage::deleted`,
@@ -10,12 +10,12 @@
 use crate::editor::EditSession;
 use crate::recovery_journal::{released_content, RecoveryPage, RecoveryRecord};
 
-/// The IDs of the saved notes, drawings and shapes of source page `page` that a plan or record holding `kept` on it no longer has.
+/// The IDs of the saved notes, drawings, shapes and text boxes of source page `page` that a plan or record holding `kept` on it no longer has.
 pub(crate) fn missing<'a>(session: &'a EditSession, page: usize, kept: impl Fn(&str) -> bool + 'a) -> impl Iterator<Item = &'a str> + 'a {
     session.saved_ids(page).filter(move |id| !kept(id))
 }
 
-/// True when restoring `record` would drop a saved note, drawing or shape on a page the record keeps, and nothing proves
+/// True when restoring `record` would drop a saved note, drawing, shape or text box on a page the record keeps, and nothing proves
 /// that the user deleted it. A page the record does not keep was deleted as a page, which is always explicit: page
 /// lists never depended on what the writer knew. `session` is an open of the record's source.
 pub(crate) fn unexplained(session: &EditSession, record: &RecoveryRecord) -> bool {
@@ -32,5 +32,5 @@ pub(crate) fn unexplained(session: &EditSession, record: &RecoveryRecord) -> boo
 
 /// Whether `page` accounts for `id`: it still has it, or says the user deleted it.
 fn listed(page: &RecoveryPage, id: &str) -> bool {
-    page.annotations.iter().any(|kept| kept.id == id) || page.drawings.iter().any(|kept| kept.id == id) || page.shapes.iter().any(|kept| kept.id == id) || page.deleted.iter().any(|gone| gone == id)
+    page.annotations.iter().any(|kept| kept.id == id) || page.drawings.iter().any(|kept| kept.id == id) || page.shapes.iter().any(|kept| kept.id == id) || page.text_boxes.iter().any(|kept| kept.id == id) || page.deleted.iter().any(|gone| gone == id)
 }

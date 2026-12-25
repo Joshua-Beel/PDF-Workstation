@@ -125,6 +125,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The app's own text boxes can be edited and deleted after a saved copy is reopened, under the same rule as shapes; no text box button on this branch (SM3; source build).
 - The app's own shapes can be moved, restyled and deleted after a saved copy is reopened, while they are still exactly as the app wrote them (SM3; source build).
 - Text boxes and the unreachable page-marks groundwork are joined: one crash-recovery record holds and restores both (SM3; source build).
 - Merged the crash-recovery, Attachments, view-only, page-marks and arrow work with the text box back end (SM3; source build).

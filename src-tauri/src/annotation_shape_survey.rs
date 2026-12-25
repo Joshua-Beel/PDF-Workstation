@@ -62,6 +62,7 @@ pub const NOT_A_DRAWING: ShapeReason = reason("not_a_drawing", "This annotation 
 
 /// SM7 delete-after-reopen R4; the wording is Joshua's to change.
 pub const HELD: ShapeReason = reason("held", "Another comment or part of this PDF refers to this shape, so it cannot be deleted here.");
+pub const TEXT_BOX_HELD: ShapeReason = reason("text_box_held", "Another comment or part of this PDF refers to this text box, so it cannot be deleted here.");
 
 pub const TEXT_BOX_INLINE: ShapeReason = reason("text_box_inline", "This text box is written inside the page's annotation list, so the app cannot address it.");
 pub const TEXT_BOX_LISTED_MORE_THAN_ONCE: ShapeReason = reason("text_box_listed_more_than_once", "This text box is listed more than once in the document, so the app cannot edit it.");
@@ -75,7 +76,7 @@ pub const TEXT_BOX_DOCUMENT: ShapeReason = reason("text_box_document", "Text box
 
 /// The survey's own reasons, for the closed-set test.
 #[cfg(test)]
-pub const SURVEY_REASONS: &[ShapeReason] = &[INLINE, LISTED_MORE_THAN_ONCE, NOT_COUNTED, BUDGET, MISSING, NOT_A_SHAPE, APP_OWNED, NOT_ON_PAGE, UNREADABLE, DOCUMENT, NOT_A_DRAWING, HELD, TEXT_BOX_INLINE, TEXT_BOX_LISTED_MORE_THAN_ONCE, TEXT_BOX_NOT_COUNTED, TEXT_BOX_BUDGET, TEXT_BOX_MISSING, NOT_A_TEXT_BOX, TEXT_BOX_NOT_ON_PAGE, TEXT_BOX_UNREADABLE, TEXT_BOX_DOCUMENT];
+pub const SURVEY_REASONS: &[ShapeReason] = &[INLINE, LISTED_MORE_THAN_ONCE, NOT_COUNTED, BUDGET, MISSING, NOT_A_SHAPE, APP_OWNED, NOT_ON_PAGE, UNREADABLE, DOCUMENT, NOT_A_DRAWING, HELD, TEXT_BOX_HELD, TEXT_BOX_INLINE, TEXT_BOX_LISTED_MORE_THAN_ONCE, TEXT_BOX_NOT_COUNTED, TEXT_BOX_BUDGET, TEXT_BOX_MISSING, NOT_A_TEXT_BOX, TEXT_BOX_NOT_ON_PAGE, TEXT_BOX_UNREADABLE, TEXT_BOX_DOCUMENT];
 
 /// Every message `read_foreign_shape`, `style_refusal` and the move check can give, with a code. The formatted ones
 /// are listed once per key of the constant lists they take their key from. A test reads `annotation_shape_patch.rs`
@@ -467,17 +468,18 @@ impl TextBoxAccess {
 
 /// What the annotation list sends for another app's text box: its object, its displayed rectangle (`None` where it is
 /// not visible, or when nothing is offered), and whether it can be moved, have its text and fill changed, and have its
-/// text colour changed.
+/// text colour changed. `held` says why one in the app's own form cannot be deleted, as for a shape.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TextBoxView { pub object: Option<AnnotationRef>, pub rect: Option<crate::annotation_model::DisplayRect>, #[serde(rename = "move")] pub moving: Access, #[serde(rename = "edit")] pub editing: Access, pub text_colour: Access, #[serde(skip_serializing_if = "std::ops::Not::not")] pub unseen: bool }
+pub struct TextBoxView { pub object: Option<AnnotationRef>, pub rect: Option<crate::annotation_model::DisplayRect>, #[serde(rename = "move")] pub moving: Access, #[serde(rename = "edit")] pub editing: Access, pub text_colour: Access, #[serde(skip_serializing_if = "std::ops::Not::not")] pub unseen: bool,
+    #[serde(skip_serializing_if = "Option::is_none")] pub held: Option<ShapeReason> }
 
 /// The list form of one page's text boxes, as `page_shape_views` for shapes.
 pub fn page_text_box_views<'a>(accesses: impl IntoIterator<Item = Option<&'a TextBoxAccess>>, refused: Option<ShapeReason>, display: impl FnOnce(&[CropBox]) -> Result<Vec<Option<crate::annotation_model::DisplayRect>>, String>) -> Vec<Option<TextBoxView>> {
     let accesses = accesses.into_iter().collect::<Vec<_>>();
     let views = page_shape_views(accesses.iter().map(|access| access.map(|access| &access.base)), refused, display);
     views.into_iter().zip(accesses).map(|(view, access)| view.zip(access).map(|(view, access)| TextBoxView {
-        object: view.object, rect: view.rect, moving: view.moving, editing: view.styling, text_colour: refused.map_or(access.text_colour, Access::refused), unseen: view.unseen,
+        object: view.object, rect: view.rect, moving: view.moving, editing: view.styling, text_colour: refused.map_or(access.text_colour, Access::refused), unseen: view.unseen, held: view.held.map(|_| TEXT_BOX_HELD),
     })).collect()
 }
 

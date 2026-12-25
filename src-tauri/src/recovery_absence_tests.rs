@@ -1,4 +1,4 @@
-//! A saved note, drawing or shape missing from a recovery record (SM7 N5): what 0.3.x wrote, and what restore may do with it.
+//! A saved note, drawing, shape or text box missing from a recovery record (SM7 N5): what 0.3.x wrote, and what restore may do with it.
 use super::*;
 use crate::comments::{AnnotationKind, AppDrawing, Note};
 use crate::recovery_journal::{decode_recovery, encode_recovery, RecoveryRecord, SourceIdentity};
@@ -314,8 +314,7 @@ fn a_newer_record_must_name_what_it_leaves_out() {
 }
 
 /// SM7 W18: the same for a record with text boxes (version 5). It restores when it names the deleted note, and refuses
-/// when it leaves a saved annotation out without naming it. A saved text box is never the app's own, so it is never
-/// counted as missing.
+/// when it leaves a saved annotation, a saved text box included (W12), out without naming it.
 #[test]
 fn a_record_with_text_boxes_must_name_what_it_leaves_out() {
     let base = saved(vec![note(1), highlight(2)], Vec::new());
@@ -323,7 +322,7 @@ fn a_record_with_text_boxes_must_name_what_it_leaves_out() {
     let next = session.proposed_text_box(0, crate::annotation_freetext_plan::tests::plain("Saved box")).unwrap(); session.commit_comments(next);
     let source = session.export(None).unwrap();
     let mut session = EditSession::new(source.clone(), 6);
-    assert!(session.plan[0].text_boxes.is_empty());
+    let kept = session.plan[0].text_boxes[0].clone();
     let next = session.proposed_text_box(0, crate::annotation_freetext_plan::tests::plain("New box")).unwrap(); session.commit_comments(next);
     assert_eq!(restored(&source, &journaled(&session)).unwrap().plan, session.plan, "nothing is missing");
     let mut next = session.plan.clone(); next[0].notes.remove(0); session.commit_comments(next);
@@ -332,6 +331,25 @@ fn a_record_with_text_boxes_must_name_what_it_leaves_out() {
     assert_eq!(restored(&source, &record).unwrap().plan, session.plan);
     record.edit_state.pages[0].deleted.clear();
     assert_eq!(restored(&source, &record).err().unwrap(), crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
+    // The saved text box: deleted, changed, left out by a build that never listed it, and patched as another app's.
+    let mut session = EditSession::new(source.clone(), 6);
+    let next = session.proposed_text_box_update(&kept.id, crate::annotation_freetext_plan::tests::plain("Changed")).unwrap(); session.commit_comments(next);
+    assert_eq!(restored(&source, &journaled(&session)).unwrap().plan, session.plan);
+    let next = session.proposed_text_box_delete(&kept.id).unwrap(); session.commit_comments(next);
+    let mut silent = journaled(&session);
+    assert_eq!(silent.edit_state.pages[0].deleted, [kept.id.clone()]);
+    assert_eq!(restored(&source, &silent).unwrap().plan, session.plan);
+    let frame = encode_recovery(&silent).unwrap();
+    assert!(u16::from_le_bytes([frame[8], frame[9]]) > 2, "0.3.x refuses it");
+    silent.edit_state.pages[0].deleted.clear();
+    assert_eq!(restored(&source, &silent).err().unwrap(), crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
+    let document = Document::load_mem(&source).unwrap();
+    let object = entries(&document, document.get_pages()[&1]).iter().map(|entry| entry.as_reference().unwrap()).find(|id| document.get_dictionary(*id).unwrap().get(b"Subtype").unwrap().as_name().unwrap() == b"FreeText").unwrap();
+    let mut turned = EditSession::new(source.clone(), 6);
+    turned.apply(crate::editor::PageEdit::Rotate { pages: vec![1], clockwise: true }).unwrap();
+    let mut patched = journaled(&turned);
+    patched.edit_state.pages[0].text_patches = vec![crate::recovery_journal::RecoveryTextPatch { number: object.0, generation: object.1, before: recovery_rect(kept.freetext.rect), source_text: None, dx: 5.0, dy: 0.0, fill: None, text_colour: None, text: None, modified: "D:20261225120000Z".into() }];
+    assert_eq!(restored(&source, &patched).err().unwrap(), crate::annotation_shape_survey::APP_OWNED.text);
     // Text boxes alone must not read as content an older build could have written.
     assert!(crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage::default()], marks: None }));
     assert!(!crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage { text_boxes: record.edit_state.pages[0].text_boxes.clone(), ..Default::default() }], marks: None }));

@@ -2,6 +2,7 @@
 //! are preserved untouched. The model is in `annotation_model.rs` and the writer in `annotation_write.rs`
 //! (SM3 P2-7a); both are re-exported here, so callers keep using `comments::`.
 use crate::editor::CropBox;
+use crate::annotation_freetext_plan::AppTextBox;
 use crate::annotation_shape_plan::AppShape;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::HashSet;
@@ -28,10 +29,12 @@ pub struct Owned {
     pub drawings: Vec<Vec<AppDrawing>>,
     /// The app's own saved shapes (SM7 delete-after-reopen R6), per page in `get_pages` order, in `/Annots` order.
     pub shapes: Vec<Vec<AppShape>>,
+    /// The app's own saved text boxes (SM7 W12), per page in `get_pages` order, in `/Annots` order.
+    pub text_boxes: Vec<Vec<AppTextBox>>,
     /// Annotations exactly as the app writes them that something else in the file refers to (a reply, a group, a
     /// destination). They count as another app's (R4); the list says why they cannot be deleted.
     pub held: HashSet<ObjectId>,
-    /// Annotation object id of each editable note, drawing or shape, mapped to its id and its appearance stream's id.
+    /// Annotation object id of each editable note, drawing, shape or text box, mapped to its id and its appearance stream's id.
     pub app: std::collections::HashMap<ObjectId, (String, ObjectId)>,
     /// The popup annotation of an editable sticky note (note object id to popup object id). The note and its
     /// popup are one unit: the popup's `/Parent` points back at the note, which is not a foreign reference.
@@ -46,23 +49,27 @@ pub struct Owned {
 impl Owned {
     /// Nothing of the app's in a document of `pages` pages: commenting is unavailable.
     pub(crate) fn none(pages: usize) -> Self {
-        Self { notes: vec![Vec::new(); pages], drawings: vec![Vec::new(); pages], shapes: vec![Vec::new(); pages], held: HashSet::new(), app: Default::default(), popups: Default::default(), foreign: 0, max_number: 0 }
+        Self { notes: vec![Vec::new(); pages], drawings: vec![Vec::new(); pages], shapes: vec![Vec::new(); pages], text_boxes: vec![Vec::new(); pages], held: HashSet::new(), app: Default::default(), popups: Default::default(), foreign: 0, max_number: 0 }
     }
 }
 
-/// A saved drawing or shape in the app's own form, before the checks across the document.
-enum Saved { Drawing(AppDrawing), Shape(AppShape) }
+/// A saved drawing, shape or text box in the app's own form, before the checks across the document.
+enum Saved { Drawing(AppDrawing), Shape(AppShape), TextBox(AppTextBox) }
 impl Saved {
-    fn id(&self) -> &str { match self { Self::Drawing(drawing) => &drawing.id, Self::Shape(shape) => &shape.id } }
+    fn id(&self) -> &str { match self { Self::Drawing(drawing) => &drawing.id, Self::Shape(shape) => &shape.id, Self::TextBox(text_box) => &text_box.id } }
     /// The points it adds to the document total.
-    fn points(&self) -> usize { match self { Self::Drawing(drawing) => drawing.ink.strokes.iter().map(Vec::len).sum(), Self::Shape(shape) => shape.shape.points.len() } }
+    fn points(&self) -> usize { match self { Self::Drawing(drawing) => drawing.ink.strokes.iter().map(Vec::len).sum(), Self::Shape(shape) => shape.shape.points.len(), Self::TextBox(_) => 0 } }
+    /// The bytes of text it adds to the document total.
+    fn text_bytes(&self) -> usize { match self { Self::TextBox(text_box) => text_box.freetext.text.len(), _ => 0 } }
     /// What `annotation` on `page_id` says it is, with its appearance stream's id; the appearance is not checked yet.
     fn read(page_id: ObjectId, annotation: &Dictionary) -> Option<(Self, ObjectId)> {
         if let Ok((drawing, appearance)) = crate::annotation_drawing_owned::app_ink(page_id, annotation) { return Some((Self::Drawing(drawing), appearance)); }
+        if let Some((text_box, appearance)) = crate::annotation_freetext_owned::app_text_box(page_id, annotation) { return Some((Self::TextBox(text_box), appearance)); }
         crate::annotation_shape_owned::app_shape(page_id, annotation).map(|(shape, appearance)| (Self::Shape(shape), appearance))
     }
     fn appearance_matches(&self, document: &Document, appearance: ObjectId) -> bool {
-        match self { Self::Drawing(drawing) => crate::annotation_drawing_owned::appearance_matches(document, drawing, appearance).is_ok(), Self::Shape(shape) => crate::annotation_shape_owned::appearance_matches(document, shape, appearance) }
+        match self { Self::Drawing(drawing) => crate::annotation_drawing_owned::appearance_matches(document, drawing, appearance).is_ok(), Self::Shape(shape) => crate::annotation_shape_owned::appearance_matches(document, shape, appearance),
+            Self::TextBox(text_box) => crate::annotation_freetext_owned::appearance_matches(document, text_box, appearance) }
     }
 }
 
@@ -146,13 +153,13 @@ pub(crate) fn app_number(document: &Document, entry: &Object) -> Option<u64> {
     number(std::str::from_utf8(bytes).ok()?).ok()
 }
 
-/// The document-level refusal when the app's own drawings and shapes pass its limits (SM7 D6 O5, R10).
-pub(crate) const OWNED_LIMIT: &str = "The PDF has more of the app's own drawings and shapes than this build edits (1,000 annotations or 2,097,152 points). Commenting is unavailable.";
+/// The document-level refusal when the app's own drawings, shapes and text boxes pass its limits (SM7 D6 O5, R10).
+pub(crate) const OWNED_LIMIT: &str = "The PDF has more of the app's own drawings, shapes and text boxes than this build edits (1,000 annotations, 2,097,152 points or 1 MiB of text). Commenting is unavailable.";
 
 /// Reads every page's annotations. The app's own notes and highlights (the strict format of `app_note`,
 /// referenced once from one page's `/Annots`, with an appearance no other annotation shares, a unique
-/// `/NM`, and no other object referring to either) are editable, and so are the app's own saved drawings
-/// and shapes (SM7 D6 and R2: `annotation_drawing_owned` and `annotation_shape_owned`, under the same reference
+/// `/NM`, and no other object referring to either) are editable, and so are the app's own saved drawings,
+/// shapes and text boxes (SM7 D6, R2 and W12: the `_owned` modules, under the same reference
 /// rules, with a `/NM` unique in the document and an appearance stream no note uses). Everything else is foreign: it is counted
 /// and left exactly as it is by `write`. Only document-level conditions refuse: encryption, signatures,
 /// an unsupported version, forms, tagged structure, page labels, threads, a malformed `/Annots`, or more
@@ -174,13 +181,13 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     // several pages, so none of them is editable.
     let mut array_pages: std::collections::HashMap<ObjectId, usize> = std::collections::HashMap::new();
     let mut inline_entries: Vec<&Object> = Vec::new();
-    // The app's saved drawings and shapes (SM7 D6, R3): (page index, annotation id, item, appearance id, /Annots array).
+    // The app's saved drawings, shapes and text boxes (SM7 D6, R3, W12): (page index, annotation id, item, appearance id, /Annots array).
     let mut saved: Vec<(usize, ObjectId, Saved, ObjectId, Option<ObjectId>)> = Vec::new();
     // Every direct `/NM` string in the document, so a saved item's UUID must be unique there (O4).
     let mut all_names: std::collections::HashMap<Vec<u8>, usize> = std::collections::HashMap::new();
-    // O5, R10: drawings and shapes passing the check of their annotation count toward `MAX_NOTES` and the document
-    // point cap before any appearance is regenerated.
-    let (mut saved_candidates, mut saved_points) = (0usize, 0usize);
+    // O5, R10: drawings, shapes and text boxes passing the check of their annotation count toward `MAX_NOTES` and the
+    // document's point and text caps before any appearance is regenerated.
+    let (mut saved_candidates, mut saved_points, mut saved_text) = (0usize, 0usize, 0usize);
     for (index, page_id) in pages.iter().enumerate() {
         let Some((array_id, entries)) = page_annots(document, *page_id)? else { continue };
         if let Some(array_id) = array_id {
@@ -199,8 +206,8 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
             if let Ok((note, appearance, popup)) = app_note(document, *page_id, *id, dict) {
                 candidates.push((index, *id, note, appearance, array_id, popup));
             } else if let Some((item, appearance)) = Saved::read(*page_id, dict) {
-                saved_candidates += 1;
-                if saved_candidates > MAX_NOTES { return Err(OWNED_LIMIT.into()); }
+                saved_candidates += 1; saved_text += item.text_bytes();
+                if saved_candidates > MAX_NOTES || saved_text > MAX_TOTAL_BYTES { return Err(OWNED_LIMIT.into()); }
                 add_document_points(&mut saved_points, item.points()).map_err(|_| OWNED_LIMIT)?;
                 if item.appearance_matches(document, appearance) { saved.push((index, *id, item, appearance, array_id)); }
             }
@@ -220,7 +227,7 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     let mut appearances = std::collections::HashMap::new();
     let mut popup_uses = std::collections::HashMap::new();
     for (_, _, note, appearance, _, popup) in &candidates { *names.entry(note.id.clone()).or_insert(0usize) += 1; *appearances.entry(*appearance).or_insert(0usize) += 1; if let Some(popup) = popup { *popup_uses.entry(*popup).or_insert(0usize) += 1; } }
-    // Drawings and shapes share the ID and appearance counts with notes: a clash makes both foreign (O4).
+    // Drawings, shapes and text boxes share the ID and appearance counts with notes: a clash makes both foreign (O4).
     for (_, _, item, appearance, _) in &saved { *names.entry(item.id().to_owned()).or_insert(0usize) += 1; *appearances.entry(*appearance).or_insert(0usize) += 1; }
     let note_ids: HashSet<ObjectId> = candidates.iter().map(|(_, id, ..)| *id).chain(saved.iter().map(|(_, id, ..)| *id)).collect();
     saved.retain(|(_, id, item, appearance, array)| reference_counts[id] == 1 && names[item.id()] == 1 && all_names.get(item.id().as_bytes()) == Some(&1) && appearances[appearance] == 1 && !reference_counts.contains_key(appearance) && array.is_none_or(|array| array_pages[&array] == 1) && !popup_uses.contains_key(id) && !popup_uses.contains_key(appearance));
@@ -260,14 +267,14 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
         if let Some(popup) = popup { popups.insert(id, popup); }
         notes[index].push(note);
     }
-    let (mut drawings, mut shapes) = (vec![Vec::new(); pages.len()], vec![Vec::new(); pages.len()]);
+    let (mut drawings, mut shapes, mut text_boxes) = (vec![Vec::new(); pages.len()], vec![Vec::new(); pages.len()], vec![Vec::new(); pages.len()]);
     for (index, id, item, appearance, _) in saved {
-        count += 1;
-        if count > MAX_NOTES { return Err(OWNED_LIMIT.into()); }
+        count += 1; text_bytes += item.text_bytes();
+        if count > MAX_NOTES || text_bytes > MAX_TOTAL_BYTES { return Err(OWNED_LIMIT.into()); }
         app.insert(id, (item.id().to_owned(), appearance));
-        match item { Saved::Drawing(drawing) => drawings[index].push(drawing), Saved::Shape(shape) => shapes[index].push(shape) }
+        match item { Saved::Drawing(drawing) => drawings[index].push(drawing), Saved::Shape(shape) => shapes[index].push(shape), Saved::TextBox(text_box) => text_boxes[index].push(text_box) }
     }
-    Ok(Owned { notes, drawings, shapes, held, foreign: entries_total - app.len() - popups.len(), app, popups, max_number })
+    Ok(Owned { notes, drawings, shapes, text_boxes, held, foreign: entries_total - app.len() - popups.len(), app, popups, max_number })
 }
 
 /// The app's editable notes and highlights per page (see `read_owned`).
@@ -816,6 +823,9 @@ mod lockdown_tests;
 #[path = "annotation_drawing_tests.rs"]
 pub(crate) mod drawing_tests;
 
+#[cfg(test)]
+#[path = "annotation_freetext_owned_tests.rs"]
+mod freetext_owned_tests;
 #[cfg(test)]
 #[path = "annotation_shape_owned_tests.rs"]
 mod shape_owned_tests;

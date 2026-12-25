@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The app's own text boxes stay editable and can be deleted after a saved copy is reopened (SM3; source build). Back end only: SM7's condition W12, with the rules of the entry below. The text box tool is on `sm3/freetext-ui`, and the running app was not exercised.
+  - **Whose box it is:** a saved text box is the app's only when it is exactly what the app writes for the values read back from it. Anything else, a box that another program moved included, stays another app's and is never deleted. `text_box_annotation`, `freetext_appearance` and the `/DA` form are now part of the same contract as the shapes' generators.
+  - **Limits:** drawings, shapes and text boxes share 1,000 annotations, 2,097,152 points and 1 MiB of text, counted before any text is laid out. Past them the document cannot be commented on.
+  - **Pages:** the app's saved text boxes no longer block deleting or extracting pages; other apps' boxes and links still do.
+  - **Crash recovery:** the record names each deleted saved text box. One left out without being named, or a patch to a box that is now the app's, refuses the whole restore and keeps the record.
+  - **When joined with `sm3/freetext-ui`:** its guide says that a saved text box counts as another app's, and its list says "from another app or an earlier session". Both must change, and the list should show the new `held` reason for text boxes.
+  - **Tests:** every Latin standard font, turn and alignment through save and reopen; one deviation at a time for every key; a reply, a shared appearance and a double listing; order of other entries; Undo before and after Save a Copy; each limit and one over; refused documents; recovery.
+  - **Results:** 416 targeted native tests, `--test recovery_store` 34, the journal tests 32, all 33 ignored probes each run alone, 38 interface tests, and `npx tsc --noEmit` clean. The full suites were not run.
+
 - The app's own shapes stay editable and can be deleted after a saved copy is reopened (SM3; source build). SM7 ruling on deleting after a reopen, conditions R1 to R12. The running app was not exercised.
   - **Whose shape it is:** a saved shape is the app's only when it is, key for key and byte for byte, what the app writes for the values read back from it. There is no marker or signature, so a copy that is exact in every byte counts as the app's. Any other shape is another app's: it is never deleted, and it is moved or restyled as before. Shapes, drawings and notes now share one check for listing, unique IDs, references, and the limits of 1,000 annotations and 2,097,152 points.
   - **Contract:** `shape_annotation`, `shape_appearance`, the subjects, `fitted_rect` and the number format decide this. A change to what any of them writes makes every shape saved before it another app's, so it needs a note here.

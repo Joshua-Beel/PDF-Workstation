@@ -65,9 +65,11 @@ fn every_new_text_box_reads_back_as_the_same_editable_model() {
         assert_eq!(annotation.get(b"AP").unwrap().as_dict().unwrap().iter().map(|(key, _)| key.as_slice()).collect::<Vec<_>>(), [b"N".as_slice()]);
         assert_eq!((annotation.get(b"CreationDate").unwrap().as_str().unwrap(), annotation.get(b"M").unwrap().as_str().unwrap()), (DATE.as_bytes(), LATER.as_bytes()));
     }
-    // W12: opened again, none of them is the app's own.
+    // W12: opened again, all of them are the app's own, and the other app's box is not.
     let owned = crate::comments::read_owned(&saved).unwrap();
-    assert!(!entries.iter().any(|entry| PatchTargets::of(&saved, &owned).app_owned.contains(&entry.as_reference().unwrap())));
+    assert_eq!((owned.foreign, &owned.text_boxes[0]), (1, &boxes));
+    let targets = PatchTargets::of(&saved, &owned);
+    for (index, entry) in entries.iter().enumerate() { assert_eq!(targets.app_owned.contains(&entry.as_reference().unwrap()), index > 0); }
 }
 
 /// Required test 2: a page whose only change is a text box, a move, a colour or a new text is written.
