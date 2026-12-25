@@ -331,3 +331,29 @@ fn shared_listed_twice_referred_to_or_beside_a_link_keeps_the_refusal() {
         assert!(result.is_err(), "{label}");
     }
 }
+
+/// Trial of 2026-12-25: after a reopen, one of the app's own arrows can still be made wider. Its `/Rect` follows the
+/// drawn result, as it does before saving, and it stays in the app's own form.
+#[test]
+fn a_reopened_arrow_grows_its_rectangle_with_the_line() {
+    let (saved_copy, ids) = reopened();
+    let rect = |bytes: &[u8], id: ObjectId| {
+        let document = lopdf::Document::load_mem(bytes).unwrap();
+        document.get_dictionary(id).unwrap().get(b"Rect").unwrap().as_array().unwrap().iter().map(|value| value.as_float().unwrap()).collect::<Vec<_>>()
+    };
+    let mut session = EditSession::new(saved_copy.clone(), 3);
+    let next = session.proposed_shape_patch(0, ids[2], style([0.0, 1.0, 0.0], 9.0)).unwrap(); session.commit_comments(next);
+    let wide = session.export(None).unwrap();
+    let (before, after) = (rect(&saved_copy, ids[2]), rect(&wide, ids[2]));
+    assert!(after[0] < before[0] && after[1] < before[1] && after[2] > before[2] && after[3] > before[3], "{before:?} {after:?}");
+    let document = lopdf::Document::load_mem(&wide).unwrap();
+    assert!(crate::annotation_shape_owned::exact_app_shapes(&document).unwrap().shapes.contains_key(&ids[2]));
+    // Narrower again after the next reopen.
+    let mut again = EditSession::new(wide, 3);
+    let next = again.proposed_shape_patch(0, ids[2], style([0.0, 1.0, 0.0], 2.0)).unwrap(); again.commit_comments(next);
+    assert_eq!(rect(&again.export(None).unwrap(), ids[2]), before);
+    // Another app's arrow keeps its rectangle, and the refusal says so.
+    let (bytes, object) = source(ShapeKind::Line, |_| ());
+    let refused = EditSession::new(bytes, 1).proposed_shape_patch(0, object, style([0.0, 1.0, 0.0], 30.0)).unwrap_err();
+    assert_eq!(refused, "A shape from another app keeps its rectangle, and this line or arrowhead would not fit inside it. Nothing was changed.");
+}

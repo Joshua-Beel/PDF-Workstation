@@ -483,7 +483,10 @@ impl EditSession {
         let patch = net_patch(current, object, &original.shape, &change, &now)?;
         if let (Some(current), Some(patch)) = (current, &patch) { if same_change(current, patch) { return Ok(self.plan.clone()); } }
         if current.is_none() && patch.is_none() { return Ok(self.plan.clone()); }
-        if let Some(patch) = &patch { replay(&mut document, page_id, patch, &targets)?; }
+        if let Some(patch) = &patch {
+            let own = crate::annotation_shape_owned::exact_app_shapes(&document)?.shapes;
+            replay(&mut document, page_id, patch, &targets, own.get(&object))?;
+        }
         let mut next = self.plan.clone();
         let patches = &mut next[page].shape_patches;
         if let Some(position) = position { patches.remove(position); }

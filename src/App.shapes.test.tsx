@@ -43,6 +43,16 @@ async function comments() {
   return ui;
 }
 
+it('names a saved arrow as an arrow in the list and the dialog, without calling it another app\u2019s', async () => {
+  const saved = annotations();
+  vi.mocked(documentAnnotations).mockResolvedValue({ ...saved, viewOnly: [{ ...saved.viewOnly![0], shape: { ...saved.viewOnly![0].shape!, arrow: true } }] });
+  const ui = await comments();
+  expect(JSON.stringify(ui.toJSON())).toContain('This annotation came with the file, from another app or an earlier session.');
+  await act(async () => labelled(ui, 'Edit arrow on page 1').props.onClick());
+  expect(ui.root.findByProps({ id: 'shape-title' }).children.join('')).toBe('Arrow on page 1');
+  act(() => ui.unmount());
+});
+
 it('starts the shape tools from the toolbar and S, with the ruled defaults, and draws through create_shape', async () => {
   vi.mocked(createShape).mockResolvedValue(document(1));
   const ui = await open();

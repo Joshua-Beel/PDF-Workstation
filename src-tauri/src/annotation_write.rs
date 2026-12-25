@@ -187,11 +187,9 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<HashSet<Objec
         for spec in plan {
             for patch in &spec.shape_patches {
                 let page_id = page_ids[spec.source];
-                crate::annotation_shape_plan::replay(document, page_id, patch, &targets)?;
-                match own.get(&patch.object) {
-                    Some(shape) => crate::annotation_shape_owned::rewrite(document, page_id, shape, patch)?,
-                    None => { others.insert(patch.object); }
-                }
+                let shape = own.get(&patch.object);
+                crate::annotation_shape_plan::replay(document, page_id, patch, &targets, shape)?;
+                if shape.is_none() { others.insert(patch.object); }
             }
         }
     }

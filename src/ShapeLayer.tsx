@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MutableRefObject, type PointerEvent } from 'react';
 import type { AppShape, CommentRect, ShapePoint } from './bridge';
 import { clampMove, colorToHex, pagePoint } from './drawingInput';
-import { appKey, createInput, KIND_NAMES, moveBounds, onPage, type OtherShape, type ShapeStyle, type ShapeTool } from './shapeInput';
+import { appKey, createInput, hasHead, moveBounds, onPage, shapeName, type OtherShape, type ShapeStyle, type ShapeTool } from './shapeInput';
 import type { ShapeSelection } from './ShapeTool';
 import s from './PenTool.module.css';
 
@@ -69,10 +69,10 @@ function targetsOn(page: number, view: ShapeView): Target[] {
 }
 
 /** What a press can hit: a band along the outline only, so a click inside a shape reaches the page underneath. A
- * line, polygon or polyline of the app's own follows its points; another app's points are not listed, so its box does. */
+ * line, polygon or polyline of this session follows its points, and a saved line its listed ends; other shapes follow their box. */
 function HitArea({ selection, rect }: { selection: ShapeSelection; rect: CommentRect }) {
   const { shape } = selection;
-  const points = selection.type === 'app' ? selection.shape.points : [];
+  const points = selection.type === 'app' ? selection.shape.points : selection.shape.line ?? [];
   const within = (value: number, start: number, size: number) => size > 0 ? `${(value - start) / size * 100}%` : '50%';
   const ends = points.map(([x, y]) => [within(x, rect.x, rect.width), within(y, rect.y, rect.height)]);
   const segments = shape.kind === 'polygon' ? ends.length : ends.length - 1;
@@ -187,7 +187,8 @@ export default function ShapeLayer({ page, pageWidth, pageHeight, view, imageBou
     {tooManyTargets ? <p className={s.targetFallback} role="status">Use Comments to edit shapes on this page.</p> : targets.map(target => {
       const { selection, rect, movable } = target;
       const shift = offset?.key === selection.key ? offset : null;
-      const name = KIND_NAMES[selection.shape.kind].toLowerCase();
+      const arrow = selection.type === 'app' ? hasHead(selection.shape.endings) : !!selection.shape.arrow;
+      const name = shapeName(selection.shape.kind, arrow).toLowerCase();
       return <button key={selection.key} type="button" className={`${s.target} ${s.shapeTarget} ${movable ? '' : s.fixed} ${shift ? s.dragging : ''}`} aria-label={`Edit ${name} on page ${page + 1}.${movable ? ' Arrow keys move it.' : ''}`} title={movable ? `Edit ${name} (drag to move)` : `Edit ${name}`} style={positioned(shift ? { ...rect, x: rect.x + shift.dx, y: rect.y + shift.dy } : rect)} onPointerDown={dragDown(target)} onPointerMove={dragMove} onPointerUp={dragUp} onPointerCancel={cancel} onLostPointerCapture={() => { if (drag.current) cancel(); }} onClick={click(target)} onKeyDown={nudge(target)} ref={focusAgain(selection.key)}>
         <HitArea selection={selection} rect={rect} />
       </button>;

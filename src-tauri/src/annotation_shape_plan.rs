@@ -12,6 +12,7 @@
 //! - S16: app shapes count with notes, highlights and drawings toward the 1,000 app objects and their vertices toward
 //!   the 2,097,152-point document total; patches are capped at the journal's 4,096.
 use crate::annotation_model::{add_document_points, is_uuid, valid_pdf_date};
+use crate::annotation_shape_owned::ExactShape;
 use crate::annotation_shape_patch::{move_foreign_shape, read_foreign_shape, restyle_foreign_shape, ForeignShape, ShapeStyle};
 use crate::annotation_shape_survey::{addressable, ReferenceCounts, ShapeAccess, NOT_ON_PAGE};
 use crate::annotation_shapes::{fitted_rect, validate_shape, LineEnding, Shape, ShapeKind, MAX_SHAPE_COORDINATE, MAX_SHAPE_WIDTH};
@@ -101,6 +102,8 @@ pub(crate) fn moved_access(access: &ShapeAccess, patches: &[ShapePatch]) -> Shap
     let patch = access.object.and_then(|object| patches.binary_search_by_key(&object.object_id(), |patch| patch.object).ok().map(|position| &patches[position]));
     if let (Some(patch), Some(rect)) = (patch, access.rect.as_mut()) {
         rect.left += patch.dx; rect.right += patch.dx; rect.bottom += patch.dy; rect.top += patch.dy;
+        if let Some(line) = access.line.as_mut() { for point in line { *point = (point.0 + patch.dx, point.1 + patch.dy); } }
+        if let Some(endings) = patch.style.endings { access.arrow = endings != [LineEnding::None; 2]; }
     }
     access
 }
@@ -159,9 +162,13 @@ pub(crate) fn check_target(document: &Document, page_id: ObjectId, patch: &Shape
 /// Replays one net patch on `document` (S8, S13): `check_target`, then the move when the delta is not zero, then the
 /// restyle when any style value is set, each with `patch.modified` as `now`. The caller discards the document on an
 /// error, so a refusal never leaves a partial result.
-pub(crate) fn replay(document: &mut Document, page_id: ObjectId, patch: &ShapePatch, targets: &PatchTargets) -> Result<(), String> {
+///
+/// `own` is the target when it was one of the app's own shapes exactly as loaded (SM7 M1): it is written again in the
+/// app's form (M4) instead, with a `/Rect` that follows the new line, since it holds nothing of another program's.
+pub(crate) fn replay(document: &mut Document, page_id: ObjectId, patch: &ShapePatch, targets: &PatchTargets, own: Option<&ExactShape>) -> Result<(), String> {
     validate_shape_patch(patch)?;
     check_target(document, page_id, patch, targets)?;
+    if let Some(own) = own { return crate::annotation_shape_owned::rewrite(document, page_id, own, patch); }
     if patch.moves() { move_foreign_shape(document, patch.object, patch.dx, patch.dy, &patch.modified)?; }
     if patch.restyles() { restyle_foreign_shape(document, patch.object, &patch.style, &patch.modified)?; }
     Ok(())

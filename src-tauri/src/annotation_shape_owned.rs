@@ -8,8 +8,8 @@
 //! so the writer recognises the source before replaying any patch (M1) and writes the changed shape again in the app's
 //! own form (M4). The check on the written document is the same full check (M3).
 use crate::annotation_drawing_owned::same;
-use crate::annotation_shape_plan::ShapePatch;
-use crate::annotation_shapes::{prepare_shape, replace_shape, LineEnding, Shape, ShapeKind};
+use crate::annotation_shape_plan::{closed_paint_missing, open_stroke_missing, ShapePatch, CLOSED_SHAPE_NEEDS_PAINT, OPEN_SHAPE_NEEDS_STROKE};
+use crate::annotation_shapes::{fitted_rect, prepare_shape, replace_shape, LineEnding, Shape, ShapeKind};
 use crate::comments::{collect_references, page_annots};
 use crate::editor::CropBox;
 use lopdf::{Dictionary, Document, Object, ObjectId};
@@ -77,9 +77,10 @@ fn candidate(annotation: &Dictionary) -> bool {
 }
 
 /// M4: writes `own`, changed by `patch`, in the app's own form at the same object: same UUID and `/CreationDate`, the
-/// patch's date as `/M`, a new appearance. Call it only for a shape of the source as loaded (M1) whose patch `replay`
-/// accepted in this write (M2). An exact shape holds nothing of another program's, so nothing is lost (the exception
-/// to S7 and C5). What `replay` wrote is replaced, and the old appearance is left for `prune_unreachable`.
+/// patch's date as `/M`, a new appearance. `replay` calls it, after its target check, only for a shape of the source
+/// as loaded (M1, M2). An exact shape holds nothing of another program's, so nothing is lost (the exception to S7 and
+/// C5). A restyle fits `/Rect` to the new line or arrowhead, as an edit in the session that drew it does. The old
+/// appearance is left for `prune_unreachable`.
 pub(crate) fn rewrite(document: &mut Document, page_id: ObjectId, own: &ExactShape, patch: &ShapePatch) -> Result<(), String> {
     let mut shape = own.shape.clone();
     if patch.moves() {
@@ -90,6 +91,11 @@ pub(crate) fn rewrite(document: &mut Document, page_id: ObjectId, own: &ExactSha
     if let Some(interior) = &patch.style.interior { shape.interior = interior.clone(); }
     if let Some(width) = patch.style.width { shape.width = width; }
     if let Some(endings) = patch.style.endings { shape.endings = endings; }
+    if patch.restyles() {
+        if open_stroke_missing(&shape) { return Err(OPEN_SHAPE_NEEDS_STROKE.into()); }
+        if closed_paint_missing(&shape) { return Err(CLOSED_SHAPE_NEEDS_PAINT.into()); }
+        shape.rect = fitted_rect(&shape)?;
+    }
     let prepared = prepare_shape(&own.id, &shape, Some(&own.created), Some(&patch.modified))?;
     replace_shape(document, page_id, patch.object, prepared);
     Ok(())

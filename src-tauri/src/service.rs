@@ -1303,7 +1303,16 @@ impl PdfService {
                                 for (index, spec) in session.plan.iter().enumerate() {
                                     let listed = survey.pages.get(spec.source).map_or(&[][..], Vec::as_slice);
                                     let moved = listed.iter().map(|annotation| annotation.shape.as_ref().map(|access| crate::annotation_shape_plan::moved_access(access, &spec.shape_patches))).collect::<Vec<_>>();
-                                    let shapes = crate::annotation_shape_survey::page_shape_views(moved.iter().map(Option::as_ref), refused, |rects| documents.get(&id).ok_or("Document is closed")?.displayed_note_rects(spec, rects));
+                                    let mut shapes = crate::annotation_shape_survey::page_shape_views(moved.iter().map(Option::as_ref), refused, |rects| documents.get(&id).ok_or("Document is closed")?.displayed_note_rects(spec, rects));
+                                    // A line's ends go with its rectangle, through the page's frame.
+                                    let mut frame = None;
+                                    for (view, access) in shapes.iter_mut().zip(&moved) {
+                                        let (Some(view), Some([from, to])) = (view, access.as_ref().and_then(|access| access.line)) else { continue };
+                                        if view.rect.is_none() { continue; }
+                                        let frame = frame.get_or_insert_with(|| documents.get(&id).and_then(|document| crate::pdf_engine::planned_frame(&**document, spec).ok()));
+                                        let Some(frame) = frame else { continue };
+                                        if let (Ok(a), Ok(b)) = (frame.source_point(from.0, from.1), frame.source_point(to.0, to.1)) { view.line = Some([[a.0, a.1], [b.0, b.1]]); }
+                                    }
                                     for (annotation, shape) in listed.iter().zip(shapes) {
                                         result.view_only.push(crate::comments::ViewOnlyInfo { page: index, annotation: annotation.clone(), shape });
                                     }
@@ -3402,6 +3411,23 @@ mod tests {
         assert!(shape["rect"]["width"].as_f64().unwrap() > 0.49);
         let square = list["viewOnly"].as_array().unwrap().iter().find(|entry| entry["subtype"] == "Square").unwrap();
         assert!((square["shape"]["rect"]["x"].as_f64().unwrap() - (100.0 / 612.0 + 0.1)).abs() < 1e-5, "{square}");
+        call(&service, |reply| Request::Close(info.id, reply)).unwrap();
+    }
+    /// Trial of 2026-12-25: a line is listed with its two ends, where a planned move puts them, and whether it is an
+    /// arrow, so that it can be picked and named like the line it is.
+    #[test]
+    fn the_annotation_list_carries_the_ends_of_a_listed_line() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")); let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll")); let folder = tempfile::tempdir().unwrap();
+        let (mut pdf, object, _) = crate::annotation_shape_patch::tests::foreign_shape(crate::annotation_shapes::ShapeKind::Line, |_| {});
+        let path = folder.path().join("line-ends.pdf"); pdf.save(&path).unwrap();
+        let info = call(&service, |reply| Request::Open(path.clone(), reply)).unwrap();
+        let moved = call(&service, |reply| Request::Comment(info.id, 0, CommentMutation::MoveOtherShape(0, object.into(), 0.1, 0.0), reply)).unwrap();
+        let list = serde_json::to_value(call(&service, |reply| Request::Annotations(info.id, moved.revision, reply)).unwrap()).unwrap();
+        let shape = &list["viewOnly"][0]["shape"];
+        assert_eq!(shape["arrow"], serde_json::json!(true), "{shape}");
+        for (point, x, y) in [(0, 110.0, 510.0), (1, 190.0, 550.0)] {
+            assert!((shape["line"][point][0].as_f64().unwrap() - (x / 612.0 + 0.1)).abs() < 1e-5 && (shape["line"][point][1].as_f64().unwrap() - (1.0 - y / 792.0)).abs() < 1e-5, "{shape}");
+        }
         call(&service, |reply| Request::Close(info.id, reply)).unwrap();
     }
     /// SM7 N1 on 7e71faa: the commands refuse to move or restyle another app's locked or read-only shape, and the

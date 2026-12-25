@@ -117,7 +117,7 @@ pub fn validate_shape(shape: &Shape) -> Result<(), String> {
     }
     let drawn = drawn_bounds(shape)?;
     if drawn.left < rect.left - FIT_SLACK || drawn.bottom < rect.bottom - FIT_SLACK || drawn.right > rect.right + FIT_SLACK || drawn.top > rect.top + FIT_SLACK {
-        return Err("The drawn shape would not fit its rectangle.".into());
+        return Err(NOT_FIT.into());
     }
     Ok(())
 }
@@ -296,6 +296,9 @@ pub fn shape_appearance(shape: &Shape) -> Result<(Dictionary, Vec<u8>), String> 
         "BBox" => vec![Object::Real(rect.left), Object::Real(rect.bottom), Object::Real(rect.right), Object::Real(rect.top)], "Resources" => resources };
     Ok((form, content.into_bytes()))
 }
+
+/// `validate_shape`'s refusal when the drawn result reaches past `/Rect`.
+pub const NOT_FIT: &str = "The drawn shape would not fit its rectangle.";
 
 /// The smallest `/Rect` for a Line, Polygon or PolyLine: its drawn bounds. A Square or Circle keeps its own.
 pub fn fitted_rect(shape: &Shape) -> Result<CropBox, String> {
