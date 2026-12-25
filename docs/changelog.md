@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- CI runs every native test file (SM4; branch `sm4/test-gap`; `ci.yml`, `ci-workflow.test.ts`, `tests/searchable_pdf.rs`).
+  - `cargo test` in CI is now `--bins --tests` instead of `--bins --test recovery_store`. The other test files were only compiled, so two stale tests in `searchable_pdf.rs` went unnoticed.
+  - The tests still expected the output from before words were separated: no separator code in the CMap or between words, and a glyph map sized by the document. The writer is right: one map per file (16,388 bytes before compression), and `searchable_pdfium` checks the extracted text.
+
 - Shape bugs from the first trial in the running app (SM3; branch `sm3/shape-trial-fixes`). Tests for the first two faults failed before the change.
   - **Picking a saved line:** after a reopen, only the edges of an arrow's box selected it, and a click on the arrow opened a new comment. The annotation list now carries a line's two ends, and the page hit-tests along them.
   - **Wider saved arrow:** a restyle refused with "would not fit its rectangle". One of the app's own shapes, exactly as saved, is now written again with a `/Rect` fitted to the new line or head. Another app's shape keeps its `/Rect`, and the refusal now says that.
