@@ -207,6 +207,25 @@ enum Request {
 }
 #[derive(Default)]
 struct RequestQueue { deferred: VecDeque<Request>, cleanup_overtakes: usize, pending: Arc<std::sync::atomic::AtomicUsize> }
+/// How long the worker waits, at its start and again for each PDF to open, while another process prunes finished
+/// recovery records (`recovery_store::start_session`).
+const RECOVERY_SESSION_WAIT: std::time::Duration = if cfg!(test) { std::time::Duration::from_millis(500) } else { std::time::Duration::from_secs(10) };
+impl Request {
+    /// The requests that can open a PDF while none is open. All others need an open document or an earlier request.
+    fn opens_first_pdf(&self) -> bool {
+        matches!(self, Request::Open(..) | Request::BeginOpen(..) | Request::RestoreRecovery(..) | Request::CreateImagePdf(..) | Request::CreateMultiImagePdf(..))
+    }
+    fn refuse_open(self, message: String) {
+        match self {
+            Request::Open(_, reply) => { let _ = reply.send(Err(message)); }
+            Request::BeginOpen(_, reply) => { let _ = reply.send(Err(message)); }
+            Request::RestoreRecovery(_, _, reply) => { let _ = reply.send(Err(message)); }
+            Request::CreateImagePdf(_, _, _, reply) => { let _ = reply.send(Err(message)); }
+            Request::CreateMultiImagePdf(_, _, reply) => { let _ = reply.send(Err(message)); }
+            _ => {}
+        }
+    }
+}
 impl RequestQueue {
     fn received(&self, request: Request) -> Request {
         if !matches!(request, Request::Render(..)|Request::AdmittedRender(..)) { let _ = self.pending.fetch_update(std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire, |n| n.checked_sub(1)); }
@@ -280,6 +299,8 @@ impl PdfService {
         let queue_pending = sender.pending.clone();
         std::thread::Builder::new().name("pdf-worker".into()).spawn(move || {
             let _worker_alive = worker_alive;
+            // Before anything is opened, and kept as long as this thread, which owns `recovery_floors`, runs.
+            let mut recovery_session = recovery_root.as_deref().map(|root| crate::recovery_store::start_session(root, RECOVERY_SESSION_WAIT));
             let pdfium = Engine::bind(library);
             let mut documents = HashMap::new();
             let mut sessions = HashMap::<u64, (EditSession, DocumentInfo)>::new();
@@ -306,6 +327,10 @@ impl PdfService {
             let mut ocr_work = HashMap::<u64, OcrWork>::new();
             let mut requests = RequestQueue { pending: queue_pending, ..RequestQueue::default() };
             while let Ok(request) = requests.next(&receiver) {
+                if matches!(recovery_session, Some(Err(_))) && request.opens_first_pdf() {
+                    recovery_session = recovery_root.as_deref().map(|root| crate::recovery_store::start_session(root, RECOVERY_SESSION_WAIT));
+                    if let Some(Err(message)) = &recovery_session { request.refuse_open(message.clone()); continue; }
+                }
                 let request = match request {
                     Request::DurableEdit(id,edit,page,reply)=>{recovery_pages.insert(id,page);Request::Edit(id,edit,reply)},
                     Request::DurableEditAt(id,revision,edit,page,reply)=>{if sessions.get(&id).is_some_and(|(session,_)|session.revision!=revision){let _=reply.send(Err(STALE_PAGE_PLAN.into()));continue;}recovery_pages.insert(id,page);Request::Edit(id,edit,reply)},
@@ -2435,6 +2460,28 @@ mod tests {
     accepted_reply_values!((), Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, RasterRedactionPreflight, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields);
     fn call<T: TestReplyValue>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) -> Result<T::Accepted, String> {
         let (tx, rx) = oneshot::channel(); service.sender.send(request(tx)).unwrap(); rx.blocking_recv().unwrap().map(TestReplyValue::accept)
+    }
+    /// SM7, 2026-12-25: a process without its share of the recovery store opens no PDF. The library path is wrong on
+    /// purpose, so this needs no PDFium: with the lock free, the open gets as far as the missing engine.
+    #[test]
+    fn no_pdf_is_opened_while_another_process_prunes_recovery_records() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let recovery = folder.path().join("recovery");
+        std::fs::create_dir(&recovery).unwrap();
+        let pruning = std::fs::OpenOptions::new().write(true).create(true).share_mode(0).open(recovery.join(".smacrec-lifetime.lock")).unwrap();
+        let service = PdfService::start_worker(folder.path().join("missing.dll"), 32, Some(recovery.clone()));
+        let source = folder.path().join("source.pdf");
+        std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf"), &source).unwrap();
+        const BUSY: &str = "Recovery storage is busy in another process.";
+        assert_eq!(call(&service, |reply| Request::Open(source.clone(), reply)).err().unwrap(), BUSY);
+        assert_eq!(call(&service, |reply| Request::BeginOpen(source.clone(), reply)).err().unwrap(), BUSY);
+        let (reply, answer) = oneshot::channel();
+        service.sender.send(Request::RestoreRecovery(recovery.clone(), source.clone(), reply)).unwrap();
+        assert_eq!(answer.blocking_recv().unwrap().err().unwrap(), BUSY);
+        drop(pruning);
+        let error = call(&service, |reply| Request::Open(source.clone(), reply)).err().unwrap();
+        assert!(error.starts_with("PDF engine could not start"), "{error}");
     }
     fn ocr_raster(service: &PdfService, request: crate::ocr::OcrPageRequest, cancellation: crate::ocr_process::OcrCancellation) -> Result<crate::ocr::OcrPageRaster, String> {
         let operation = crate::ocr_process::OcrOperation::try_begin(&cancellation).map_err(|error| error.to_string())?;

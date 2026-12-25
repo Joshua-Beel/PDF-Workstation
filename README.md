@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- When crash-recovery storage is filling up, the app now clears old records of finished PDFs at startup; records that hold unsaved edits are never removed (SM5; source build).
 - Crash recovery now removes its own leftover temporary files; saved recovery data is not touched (SM5; source build).
 - Third-party notices now include Adobe's notice for the Core 14 AFM font widths compiled into the app (SM6; source build).
 - PDFium setup and draft reconstruction now run Windows' own `tar.exe` by full path, so a Git `tar` first on PATH no longer breaks extraction (SM6).

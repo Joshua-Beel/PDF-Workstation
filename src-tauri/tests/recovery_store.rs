@@ -17,7 +17,7 @@ use std::{
     path::PathBuf,
     sync::Arc,
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 fn owned_record_path(root: &std::path::Path, index: usize) -> PathBuf {
@@ -328,6 +328,116 @@ fn a_hard_linked_leftover_loses_only_its_name_here() {
     write_recovery(&root, &record(1, 1)).unwrap();
     assert!(!leftover.exists());
     assert_eq!(fs::read(&outside).unwrap(), b"SMACREC\0kept elsewhere");
+}
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The finished record of a made-up PDF, by number.
+fn finished(number: usize) -> RecoveryRecord {
+    let mut sha256 = [0x22; 32];
+    sha256[..8].copy_from_slice(&(number as u64).to_be_bytes());
+    RecoveryRecord { source: SourceIdentity { bytes: 4096, sha256 }, ..tombstone(3, 1) }
+}
+fn path_of(root: &std::path::Path, record: &RecoveryRecord) -> PathBuf {
+    root.join(format!("{}.smacrec", record.source.sha256.iter().map(|byte| format!("{byte:02x}")).collect::<String>()))
+}
+fn dated(path: &std::path::Path, bytes: &[u8], written: SystemTime) {
+    fs::write(path, bytes).unwrap();
+    OpenOptions::new().write(true).open(path).unwrap().set_modified(written).unwrap();
+}
+fn put(root: &std::path::Path, record: &RecoveryRecord, written: SystemTime) -> PathBuf {
+    let path = path_of(root, record);
+    dated(&path, &encode_recovery(record).unwrap(), written);
+    path
+}
+fn quarantined(root: &std::path::Path, count: usize) {
+    fs::create_dir(root.join("quarantine")).unwrap();
+    for index in 0..count { dated(&root.join("quarantine").join(format!("{index}")), &encode_recovery(&finished(index)).unwrap(), SystemTime::now() - 30 * DAY); }
+}
+/// Starts and ends a session, as an app start and exit do.
+fn start_and_end(root: &std::path::Path) { drop(start_session(root, Duration::ZERO).unwrap()); }
+
+#[test]
+fn a_start_prunes_the_oldest_finished_records_only_above_the_mark() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let now = SystemTime::now();
+    // The lower the number, the newer the record, so the order is not the name's.
+    let paths: Vec<PathBuf> = (0..512).map(|number| put(root, &finished(number), now - 30 * DAY - Duration::from_secs(number as u64 * 60))).collect();
+    assert_eq!(write_recovery(root, &record(1, 1)).unwrap_err(), STORAGE_LIMIT_MESSAGE);
+    start_and_end(root);
+    let kept: Vec<bool> = paths.iter().map(|path| path.exists()).collect();
+    assert!(kept[..256].iter().all(|kept| *kept) && kept[256..].iter().all(|kept| !*kept), "the 256 newest stay");
+    write_recovery(root, &record(1, 1)).unwrap();
+    for number in 256..383 { put(root, &finished(number), now - 30 * DAY); }
+    start_and_end(root);
+    assert_eq!(paths.iter().filter(|path| path.exists()).count(), 383, "384 files are not above the mark");
+    put(root, &finished(383), now - 30 * DAY);
+    start_and_end(root);
+    assert_eq!(paths.iter().filter(|path| path.exists()).count(), 255);
+    assert_eq!(read_recovery(root, identity(), None, 1).unwrap(), Some(record(1, 1)));
+}
+
+#[test]
+fn pruning_leaves_everything_that_is_not_an_old_finished_record() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let now = SystemTime::now();
+    let old = now - 30 * DAY;
+    quarantined(root, 400);
+    let mut keep = Vec::new();
+    let active = |number: usize| RecoveryRecord { source: finished(number).source, ..record(2, 2) };
+    keep.push(put(root, &active(1), old));
+    let mut unrestorable = active(2);
+    unrestorable.edit_state.pages[0].patches.push(RecoveryPatch { number: 5, generation: 0, subtype: RecoveryPatchSubtype::Ink, before: RecoveryRect { left: 10.0, bottom: 10.0, right: 20.0, top: 20.0 }, dx: 4.0, dy: 0.0, stroke: None, interior: None, width: None, endings: None, modified: "D:20261205120000Z".into() });
+    keep.push(put(root, &unrestorable, old));
+    // Finished, but too young, not yet written by the clock, or not certain.
+    keep.push(put(root, &finished(3), now - 7 * DAY + Duration::from_secs(600)));
+    keep.push(put(root, &finished(4), now + 30 * DAY));
+    let bytes = encode_recovery(&finished(5)).unwrap();
+    let mut add = |number: usize, bytes: &[u8]| { let path = path_of(root, &finished(number)); dated(&path, bytes, old); keep.push(path); };
+    add(6, &bytes);
+    add(5, &restamped(&bytes, 99));
+    add(7, &encode_recovery(&finished(7)).unwrap()[..100]);
+    add(8, b"");
+    add(9, &[encode_recovery(&finished(9)).unwrap(), b"x".to_vec()].concat());
+    let backup = root.join(format!("{}.bak", path_of(root, &finished(10)).file_name().unwrap().to_str().unwrap()));
+    dated(&backup, &encode_recovery(&finished(10)).unwrap(), old);
+    keep.push(backup);
+    let leftover = root.join(".smacrec-abc123.tmp");
+    dated(&leftover, &encode_recovery(&finished(11)).unwrap(), old);
+    keep.push(leftover);
+    let read_only = put(root, &finished(12), old);
+    let set_read_only = |on: bool| { let mut permissions = fs::metadata(&read_only).unwrap().permissions(); permissions.set_readonly(on); fs::set_permissions(&read_only, permissions).unwrap(); };
+    set_read_only(true);
+    let in_use = put(root, &finished(13), old);
+    let reader = held_open(&in_use);
+    let folder_named_like_a_record = path_of(root, &finished(14));
+    fs::create_dir(&folder_named_like_a_record).unwrap();
+    let candidates = [put(root, &finished(20), old), put(root, &finished(21), now - 7 * DAY - Duration::from_secs(600))];
+    let before: Vec<Vec<u8>> = keep.iter().map(|path| fs::read(path).unwrap()).collect();
+    start_and_end(root);
+    let read_only_stayed = read_only.exists();
+    set_read_only(false);
+    assert!(read_only_stayed && in_use.exists() && folder_named_like_a_record.is_dir());
+    drop(reader);
+    assert!(candidates.iter().all(|path| !path.exists()), "the low mark was out of reach, and only these two could go");
+    for (path, before) in keep.iter().zip(before) { assert_eq!(fs::read(path).unwrap(), before, "{path:?}"); }
+    assert_eq!(fs::read_dir(root.join("quarantine")).unwrap().count(), 400);
+}
+
+#[test]
+fn a_start_prunes_at_most_256_records() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    quarantined(root, 400);
+    let paths: Vec<PathBuf> = (0..300).map(|number| put(root, &finished(number), SystemTime::now() - 30 * DAY)).collect();
+    let left = || paths.iter().filter(|path| path.exists()).count();
+    start_and_end(root);
+    assert_eq!(left(), 44);
+    start_and_end(root);
+    assert_eq!(left(), 0);
+    assert_eq!(fs::read_dir(root.join("quarantine")).unwrap().count(), 400);
 }
 
 #[test]

@@ -161,6 +161,14 @@ fn store_process_child() {
         assert_eq!(std::fs::read(&own.path).expect("live temporary is still there"), MAGIC);
         drop(own);
         drop(guard);
+    } else if mode == "session" {
+        let ready = PathBuf::from(std::env::var_os(READY_ENV).expect("store-process ready"));
+        let release = PathBuf::from(std::env::var_os(RELEASE_ENV).expect("store-process release"));
+        let session = start_session(&root, CHILD_LIMIT).expect("start store session");
+        create_receipt(&ready, b"ready");
+        wait_for(&release, &root, "owned release marker", RELEASE_LIMIT);
+        drop(session);
+        return;
     } else if mode == "crash" {
         WRITE_FAULT.with(|next| next.set(Some(WriteFault::ExitBeforePublish)));
     } else {
@@ -455,4 +463,73 @@ fn cross_process_lock_serializes_admission_and_generations() {
             .expect("read final generation"),
         Some(record(0xf1, 2))
     );
+}
+
+/// Finished records, written straight to disk and dated 30 days back: enough of them to be pruned.
+fn seed_finished(root: &Path, count: usize) {
+    for index in 0..count {
+        let mut sha256 = [0x11; 32];
+        sha256[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        let finished = RecoveryRecord { active: false, source: SourceIdentity { bytes: 4096, sha256 }, edit_state: RecoveryEditState { pages: Vec::new() }, ..record(1, 2) };
+        let mut file = File::create_new(root.join(record_name(finished.source))).expect("create finished record");
+        file.write_all(&encode_recovery(&finished).expect("encode finished record")).expect("write finished record");
+        file.set_modified(SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60)).expect("date finished record");
+    }
+}
+
+/// The test SM7 requires: while another process has the store open, nothing is pruned.
+#[test]
+fn nothing_is_pruned_while_another_process_has_a_session() {
+    let nonce = random_nonce();
+    let folder = tempfile::tempdir().expect("store fixture root");
+    let root = owned_root(&plain_directory(folder.path()), &nonce, "session");
+    let (ready, release, result) = (root.join("session.ready"), root.join("session.release"), root.join("session.result"));
+    let mut other = child(&root, &nonce, "session", 0xd5, 1, &result, Some(&ready), Some(&release));
+    wait_for(&ready, &root, "other session readiness", CHILD_LIMIT);
+    seed_finished(&root, 400);
+    let beside = start_session(&root, Duration::ZERO).expect("sessions share the store");
+    assert_eq!(record_count(&root), 400);
+    drop(beside);
+    assert!(other.try_wait().expect("poll other session").is_none(), "the other session ended early");
+    assert_eq!(record_count(&root), 400);
+    create_receipt(&release, b"release");
+    wait_child(other, "other session");
+    let alone = start_session(&root, Duration::ZERO).expect("start alone");
+    assert_eq!(record_count(&root), PRUNE_TO);
+    drop(alone);
+}
+
+#[test]
+fn a_session_waits_for_a_pruner_and_fails_without_the_lock() {
+    let folder = tempfile::tempdir().expect("store fixture root");
+    let root = plain_directory(folder.path());
+    seed_finished(&root, 400);
+    let pruning = open_lifetime_lock(&root, 0).expect("hold the lock alone");
+    assert_eq!(start_session(&root, Duration::from_millis(100)).unwrap_err(), "Recovery storage is busy in another process.");
+    assert_eq!(record_count(&root), 400);
+    let holder = thread::spawn(move || { thread::sleep(Duration::from_millis(300)); drop(pruning); });
+    let session = start_session(&root, CHILD_LIMIT).expect("the wait ends with the pruner");
+    holder.join().expect("release the lock");
+    assert!(std::fs::remove_file(root.join(LIFETIME_LOCK_NAME)).is_err(), "a held lock file cannot be deleted");
+    drop(session);
+    std::fs::remove_file(root.join(LIFETIME_LOCK_NAME)).expect("remove the free lock file");
+    std::fs::create_dir(root.join(LIFETIME_LOCK_NAME)).expect("put a folder in its place");
+    for entry in std::fs::read_dir(&root).expect("list store").map(|entry| entry.expect("entry").path()).filter(|path| path.is_file()) { let _ = std::fs::remove_file(entry); }
+    seed_finished(&root, 400);
+    assert_eq!(start_session(&root, CHILD_LIMIT).unwrap_err(), "Recovery directory is unavailable.");
+    assert_eq!(record_count(&root), 400);
+}
+
+/// An installed version that does not know the lifetime lock still holds the writer lock while it writes.
+#[test]
+fn nothing_is_pruned_during_a_write_in_another_process() {
+    let folder = tempfile::tempdir().expect("store fixture root");
+    let root = plain_directory(folder.path());
+    seed_finished(&root, 400);
+    let writing = acquire_writer_lock(&root).expect("hold the writer lock");
+    drop(start_session(&root, Duration::ZERO).expect("start beside a writer"));
+    assert_eq!(record_count(&root), 400);
+    drop(writing);
+    drop(start_session(&root, Duration::ZERO).expect("start alone"));
+    assert_eq!(record_count(&root), PRUNE_TO);
 }
