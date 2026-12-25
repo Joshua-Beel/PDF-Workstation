@@ -257,8 +257,17 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
     expect(found.filter((test) => test.reason === '').map((test) => test.path)).toEqual(['service::tests::bare']);
   });
 
+  it('keeps local scratch off drive C: when the checkout is on another drive', () => {
+    const windows = 'C:\\WINDOWS\\temp';
+    expect(scratchParent({}, windows, 'E:\\work\\repo')).toBe(join('E:\\work\\repo', 'node_modules', '.cache'));
+    expect(scratchParent({}, 'c:\\users\\someone\\temp', 'E:\\work\\repo')).toBe(join('E:\\work\\repo', 'node_modules', '.cache'));
+    expect(scratchParent({}, 'E:\\work\\tmp', 'E:\\work\\repo')).toBe('E:\\work\\tmp');
+    expect(scratchParent({}, windows, 'C:\\src\\repo')).toBe(windows);
+    expect(scratchParent({ CI: 'true' }, windows, 'D:\\a\\repo')).toBe(windows);
+  });
+
   it('accepts only one exact passing receipt with exit 0 from a fake cargo', () => {
-    const root = join(tmpdir(), `pdf-workstation-ignored-probes-${randomUUID()}`);
+    const root = join(scratchParent(process.env, tmpdir(), process.cwd()), `pdf-workstation-ignored-probes-${randomUUID()}`);
     mkdirSync(root, { recursive: true });
     const probe = 'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit';
     const fake = (name: string, footer: string, code: number) => {
@@ -297,6 +306,11 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
 
 const aloneReason = 'must run alone because PDFium binding is process-global';
 const multiProcessParents = ['restart_recovery_survives_fresh_workers', 'cross_process_lock_serializes_admission_and_generations'];
+
+function scratchParent(env: Record<string, string | undefined>, temporary: string, checkout: string): string {
+  const onC = (path: string) => /^c:/i.test(path);
+  return env.CI || !onC(temporary) || onC(checkout) ? temporary : join(checkout, 'node_modules', '.cache');
+}
 
 type Token = { kind: 'word' | 'string' | 'punct'; text: string };
 type IgnoredTest = { path: string; reason: string };

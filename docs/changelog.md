@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Test only: local scratch of the ignored-probe fake-cargo test stays off drive C: (SM6; branch `sm6/followups-1224`). The test in `scripts/ci-workflow.test.ts` used `os.tmpdir()`, which is on C: when `TEMP` is unset or points there.
+  - Outside CI, when the temporary folder is on C: and the checkout is on another drive, the scratch now goes under the checkout's ignored `node_modules/.cache` and is removed afterwards. A checkout on C: and CI (`CI` set) use `os.tmpdir()` as before.
+  - `ci-workflow.test.ts` 19/19; the fake-cargo test also passed with `TEMP` pointed at `C:\WINDOWS\temp` and `CI` unset.
+
 - Test only: the ignored-probe contract test reads the Rust module tree (SM6; branch `sm6/followups-1224`). `scripts/ci-workflow.test.ts` compared only the last segment of each listed probe name, found by a regex over every `.rs` file.
   - It now follows `mod` declarations (including `#[path]` and inline modules) from `main.rs` and compares full test paths, so a probe listed under the wrong module fails here and not only as "0 passed" in CI.
   - It reads tokens, so a doc comment, `async` or `unsafe`, an attribute containing `]`, or a reason split with `\` no longer hides a probe, and text in comments or strings is not counted. The number of written "must run alone" reasons must equal the number of tests found.
