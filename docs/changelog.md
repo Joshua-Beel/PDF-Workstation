@@ -5,6 +5,8 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
 - Typed text is no longer kept by the web view (SM3; source build).
   - **Settings:** general autofill is off for the configured window (`generalAutofillEnabled`), and general autofill and password autosave are off in every web view as it is created. Text and password fields also set `autocomplete="off"`.
   - **Seen before the change:** in a debug build with a new test profile, made-up text from a named form field added for the check was stored in the profile's `Web Data` file. Made-up text typed into the search field and the PDF password prompt was not found anywhere in the profile.
+  - **If it fails:** "About this build" adds a warning; no document details are included. The failure path has not been triggered in the app.
+  - **Fill forms pick lists** (debug app, generated forms): an editable field's list opens and a mouse click sets the value. Choosing with the keyboard could not be scripted, with autofill on or off, so it still needs a check by hand. A fixed choice field accepts a choice by mouse and by the arrow keys.
   - **Existing profiles:** turning the settings off stops new saving and suggestions; it does not remove anything already stored. Removing it would take a separate step (clearing the profile's general autofill data). Nothing is deleted by this change.
 
 - Merge of `sm0/integration-i` into `sm3/delete-after-reopen` (SM3; source build). Conflicts in the README and this file only; both sides kept.

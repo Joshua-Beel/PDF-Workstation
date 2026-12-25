@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- "About this build" warns if autofill could not be switched off; Fill forms choice fields tried in a debug build (SM3; source build).
 - The app no longer lets WebView2 keep typed text: autofill and password saving are off (SM3; source build).
 - The mark for unsaved bookmark edits stays when a copy left such a bookmark out, or when replies arrive out of order (SM3; source build).
 - Three refusals about saved shapes and comments no longer blame other apps wrongly or leave comments out of a count (SM3; source build).

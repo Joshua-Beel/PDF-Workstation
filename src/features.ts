@@ -42,5 +42,7 @@ export const toolPlanned = (tool: string) => !toolWorks(tool, true);
 export const workingTools = (ocrAvailable: boolean) => sentence(working(ocrAvailable).flatMap(feature => feature.tool ? [feature.name] : []));
 export const workingSummary = (ocrAvailable: boolean) =>
   `Working now: ${working(ocrAvailable).map(feature => feature.name).join('; ')}.${ocrAvailable ? '' : ' OCR is not available in this build.'}`;
+/** Added to "About this build" when the desktop side could not switch WebView2's autofill off. */
+export const autofillWarning = 'Warning: autofill and password saving could not be switched off.';
 export const buildSummary = (ocrAvailable: boolean) =>
   `${workingSummary(ocrAvailable)} Save a Copy writes a new file and preserves your original. General text editing and signatures are not implemented yet.`;

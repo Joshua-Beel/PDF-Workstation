@@ -25,6 +25,7 @@ import PasswordDialog from './PasswordDialog';
 import PrintDialog from './PrintDialog';
 import DocumentProperties from './DocumentProperties';
 import DependencyNotices from './DependencyNotices';
+import { autofillOffFailed } from './autofillStatus';
 import CombineDialog from './CombineDialog';
 import ComparePanel from './ComparePanel';
 import InsertPagesDialog from './InsertPagesDialog';
@@ -59,7 +60,7 @@ import { useKeepFocus } from './keepFocus';
 import { restoreModalFocus } from './modalFocus';
 import { useHeldKeyGuard } from './heldKey';
 import { useMenuKeys } from './menuKeys';
-import { buildSummary, toolPlanned, toolWorks, workingSummary, workingTools } from './features';
+import { autofillWarning, buildSummary, toolPlanned, toolWorks, workingSummary, workingTools } from './features';
 import s from './Workspace.module.css';
 
 const icons: Record<string, LucideIcon> = { 'Create a PDF': FilePlus2, 'Combine files': Combine, 'Compare files': FileDiff, 'Organize pages': LayoutGrid, 'Edit a PDF': FilePenLine, 'Export a PDF': FileOutput, 'Scan & OCR': ScanLine, 'Fill forms': Signature, 'Protect a PDF': ShieldCheck, 'Redact a PDF': ShieldCheck, 'Comment': MessageSquare, 'Compress a PDF': ArrowDownToLine };
@@ -1057,7 +1058,7 @@ export default function App() {
       <button onClick={() => { setDark(v => !v); setMenu(false); }}>Switch to {dark ? 'light' : 'dark'} theme</button>
       <button disabled={busy || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) { setMenu(false); setUpdatesOpen(true); } }}>Check for updates…</button>
       <button disabled={busy || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) { setMenu(false); setNoticesOpen(true); } }}>Third-party notices…</button>
-      <button onClick={() => { setNotice(buildSummary(ocr.available)); setMenu(false); }}>About this build</button>
+      <button onClick={() => { const about = buildSummary(ocr.available); setNotice(about); setMenu(false); void autofillOffFailed().then(failed => { if (failed) setNotice(`${about} ${autofillWarning}`); }); }}>About this build</button>
     </div>}
     {updatesOpen && <Updates blocked={updateBlocked} setBusy={setBusy} close={() => setUpdatesOpen(false)} />}
     {recoveryOffer && <RecoveryOfferDialog name={recoveryOffer.document.name} revision={recoveryOffer.offer.revision} busy={busy} error={recoveryChoiceError} keep={() => void chooseRecovery(true)} original={() => void chooseRecovery(false)} />}

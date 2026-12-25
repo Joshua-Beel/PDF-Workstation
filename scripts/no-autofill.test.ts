@@ -39,6 +39,12 @@ describe('typed text is not kept by the webview', () => {
     expect(plugin).toMatch(/^\s*settings\.SetIsPasswordAutosaveEnabled\(false\)/m);
   });
 
+  it('shows a failure in About this build', () => {
+    expect(read('src-tauri/src/no_autofill.rs')).toContain('{ failed(error); }');
+    expect(read('src-tauri/src/main.rs')).toContain('no_autofill::autofill_off_failed');
+    expect(read('src/App.tsx')).toContain('autofillOffFailed().then(');
+  });
+
   it('sets autocomplete off on every field that takes typed text', () => {
     const typed = screens('src').flatMap(path => fields(read(path)).map(tag => ({ path, tag })))
       .filter(({ tag }) => !/\stype="(checkbox|radio|range|color|file|button)"/.test(tag));
