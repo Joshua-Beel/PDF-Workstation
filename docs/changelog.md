@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Crash-recovery record version 7: a format for edited bookmarks and page labels (slice 1 of 3, SM7 ruling B1 to B7 and B15; SM3; source build). No edit writes it and the app does not read it yet, so nothing changes for users: such edits are still not covered, and their tabs stay marked.
+  - **When it is used:** exactly when a record holds one of the two lists, whatever else it holds. All other records keep their version and bytes.
+  - **Bookmarks:** the whole edited list, with the PDF's own bookmarks as object numbers, and the ones the user deleted. A title is stored only for an added or renamed bookmark.
+  - **Page labels:** the whole edited list, with the PDF's own ranges as start pages, and the start pages of removed ranges. A range whose prefix the user left alone says so instead of copying it.
+  - **Limits:** the editors' own, held while the file is parsed. Tests keep the numbers and the text rules equal to the editors'.
+  - **Safe until it can be restored:** the app's reader still stops at version 6. It treats a version 7 record as made by a newer version, keeps it unchanged, and refuses to write one.
+  - **Largest record:** measured on encoded bytes, the lists add at most 1.4 MiB (bookmarks) and 2.3 MiB (labels) to the 28.0 MiB of the largest marks and drawings. A 65,536-page PDF with all of these at once goes over 32 MiB, and then no record is made.
+  - **Tests:** 131 targeted native tests, `--test recovery_store` and the five `recovery_journal` test files pass; the full suites were not run.
+
 - Three refusal texts are true in the narrow cases SM7 found (D1 to D3 of the delete-after-reopen review; SM3; source build; draft wording).
   - **Deleting or extracting pages:** also names annotations that something else in the PDF refers to or shares, not only links and other apps' annotations.
   - **A line too wide for a shape that keeps its rectangle:** says "This shape", because it can be the app's own.

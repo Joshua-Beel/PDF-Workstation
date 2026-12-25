@@ -588,6 +588,29 @@ fn quarantined_records_count_against_the_store_and_must_be_plain_files() {
     assert!(write_recovery(&root, &record(2, 2)).unwrap_err().contains("quarantine is unsafe"));
 }
 
+/// SM7 B2: until the app can restore edited bookmarks and page labels, it reads a record that holds them as newer, keeps it
+/// byte for byte, and does not write one.
+#[test]
+fn a_record_with_bookmarks_or_labels_is_newer_and_is_kept() {
+    let root = fresh_root("overlays");
+    let mut newer = record(5, 5);
+    newer.edit_state.outline = Some(RecoveryOutline { entries: vec![], deleted: vec![(4, 0)] });
+    let bytes = encode_recovery(&newer).unwrap();
+    assert!(write_recovery(&root, &newer).unwrap_err().contains("version is unsupported"));
+    assert!(matches!(read_recovery_classified(&root, identity()).unwrap(), StoredRecovery::Missing));
+    let path = write_recovery(&root, &record(1, 1)).unwrap();
+    let older = fs::read(&path).unwrap();
+    assert!(write_recovery(&root, &newer).is_err());
+    assert_eq!(fs::read(&path).unwrap(), older);
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(kind(&root), Some(Unreadable::Newer));
+    assert!(read_recovery(&root, identity(), None, 0).unwrap_err().contains("version is unsupported"));
+    for next in [record(6, 6), tombstone(6, 5)] { assert!(write_recovery(&root, &next).is_err()); }
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let kept = set_aside_unreadable(&root, identity(), |_| false).unwrap();
+    assert_eq!(fs::read(kept).unwrap(), bytes);
+}
+
 #[test]
 fn set_aside_moves_only_unreadable_records_and_never_deletes() {
     let root = fresh_root("set-aside");

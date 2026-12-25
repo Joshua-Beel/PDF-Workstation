@@ -23,7 +23,7 @@ fn shape_patch(number: u32) -> RecoveryPatch {
 }
 fn note(n: u64, contents: String) -> RecoveryAnnotation { RecoveryAnnotation { id: uuid(n), kind: RecoveryAnnotationKind::Note, rect: rect(1.0, 1.0, 2.0, 2.0), contents, quads: vec![], created: Some(DATE.into()), modified: Some(DATE.into()) } }
 fn page(source: u32) -> RecoveryPage { RecoveryPage { source, ..Default::default() } }
-fn record(pages: Vec<RecoveryPage>) -> RecoveryRecord { RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages: 3, source: identity(), edit_state: RecoveryEditState { pages, marks: None } } }
+fn record(pages: Vec<RecoveryPage>) -> RecoveryRecord { RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages: 3, source: identity(), edit_state: RecoveryEditState { pages, marks: None, ..Default::default() } } }
 fn boxes(text_boxes: Vec<RecoveryTextBox>) -> RecoveryRecord { record(vec![RecoveryPage { text_boxes, ..page(0) }]) }
 fn patches(text_patches: Vec<RecoveryTextPatch>) -> RecoveryRecord { record(vec![RecoveryPage { text_patches, ..page(0) }]) }
 fn v5_record() -> RecoveryRecord {

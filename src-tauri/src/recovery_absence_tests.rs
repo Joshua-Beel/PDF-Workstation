@@ -362,6 +362,6 @@ fn a_record_with_text_boxes_must_name_what_it_leaves_out() {
     patched.edit_state.pages[0].text_patches = vec![crate::recovery_journal::RecoveryTextPatch { number: object.0, generation: object.1, before: recovery_rect(kept.freetext.rect), source_text: None, dx: 5.0, dy: 0.0, fill: None, text_colour: None, text: None, modified: "D:20261225120000Z".into() }];
     assert_eq!(restored(&source, &patched).err().unwrap(), crate::annotation_shape_survey::APP_OWNED.text);
     // Text boxes alone must not read as content an older build could have written.
-    assert!(crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage::default()], marks: None }));
-    assert!(!crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage { text_boxes: record.edit_state.pages[0].text_boxes.clone(), ..Default::default() }], marks: None }));
+    assert!(crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage::default()], marks: None, ..Default::default() }));
+    assert!(!crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage { text_boxes: record.edit_state.pages[0].text_boxes.clone(), ..Default::default() }], marks: None, ..Default::default() }));
 }

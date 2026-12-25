@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 pub const MAX_ENTRIES: usize = 1000;
 pub const MAX_DEPTH: usize = 32;
-const MAX_TITLE_CHARS: usize = 512;
-const MAX_TOTAL_TITLE_BYTES: usize = 1_048_576;
+pub(crate) const MAX_TITLE_CHARS: usize = 512;
+pub(crate) const MAX_TOTAL_TITLE_BYTES: usize = 1_048_576;
 const MAX_UNDO: usize = 32;
 const UNDO_BUDGET: usize = 16 * 1024 * 1024;
 
@@ -109,7 +109,7 @@ fn valid_structure(entries: &[Entry]) -> Result<(), String> {
     Ok(())
 }
 
-fn clean_title(title: &str) -> Result<String, String> {
+pub(crate) fn clean_title(title: &str) -> Result<String, String> {
     let title = title.trim();
     if title.is_empty() { return Err("Enter a bookmark title.".into()); }
     if title.chars().count() > MAX_TITLE_CHARS { return Err(format!("A bookmark title can have at most {MAX_TITLE_CHARS} characters.")); }

@@ -2296,7 +2296,7 @@ pub(crate) fn recovery_record(session: &EditSession, source: crate::recovery_jou
         let text_patches = page.text_patches.iter().map(crate::annotation_freetext_plan::journal::patch).collect::<Result<_, _>>()?;
         Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, deleted, drawings, shapes, patches, text_boxes, text_patches })
     }).collect::<Result<Vec<_>, String>>()?;
-    Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages, marks: crate::fill_journal::sealed(&session.plan, source)? } })
+    Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages, marks: crate::fill_journal::sealed(&session.plan, source)?, outline: None, labels: None } })
 }
 fn accept_recovery_record(floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     if let Some(previous) = floors.get(&record.source) {
@@ -6492,7 +6492,7 @@ mod tests {
         let record_path=recovery.join(format!("{}.smacrec",identity.sha256.iter().map(|byte|format!("{byte:02x}")).collect::<String>()));
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
         let page=crate::recovery_journal::RecoveryPage{source:0,turns:1,..Default::default()};
-        let valid=crate::recovery_journal::encode_recovery(&crate::recovery_journal::RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:6,source:identity,edit_state:crate::recovery_journal::RecoveryEditState{pages:vec![page],marks:None}}).unwrap();
+        let valid=crate::recovery_journal::encode_recovery(&crate::recovery_journal::RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:6,source:identity,edit_state:crate::recovery_journal::RecoveryEditState{pages:vec![page],marks:None,..Default::default()}}).unwrap();
         let newer={let mut bytes=valid.clone();bytes[8..10].copy_from_slice(&(crate::recovery_journal::NEWEST_VERSION+1).to_le_bytes());let end=bytes.len()-32;let digest=sha2::Sha256::digest(&bytes[..end]);bytes[end..].copy_from_slice(&digest);bytes};
         let damaged={let mut bytes=valid.clone();bytes[90]^=1;bytes};
         for (frame,notice,kind) in [(newer,crate::recovery_store::NEWER_RECORD_NOTICE,"newer"),(damaged.clone(),crate::recovery_store::DAMAGED_RECORD_NOTICE,"damaged")] {
@@ -6684,7 +6684,7 @@ mod tests {
         let identity=recovery_source_identity(&source).unwrap();
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
         let stale=RecoveryPatch{number:object.0,generation:object.1,subtype:RecoveryPatchSubtype::Square,before:RecoveryRect{left:100.0,bottom:500.0,right:200.0,top:561.0},dx:1.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261207120000Z".into()};
-        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:1,source:identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,patches:vec![stale],..Default::default()}],marks:None}};
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:1,source:identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,patches:vec![stale],..Default::default()}],marks:None, ..Default::default() }};
         assert!(crate::recovery_store::restorable_here(&record));
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let held=std::fs::read(&path).unwrap();
         let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();
@@ -6706,7 +6706,7 @@ mod tests {
         use crate::recovery_journal::*;
         let identity=SourceIdentity{bytes:1,sha256:[1;32]};
         let page=|drawings:bool,shape:bool,patch:bool|RecoveryPage{source:0,drawings:if drawings{vec![journal_drawing("0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a")]}else{Vec::new()},shapes:if shape{vec![RecoveryShape{id:"5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(),kind:RecoveryShapeKind::Square,rect:RecoveryRect{left:50.0,bottom:50.0,right:150.0,top:120.0},inset:[0.0;4],points:PointBlob(Vec::new()),stroke:vec![1.0,0.0,0.0],interior:Vec::new(),width:1.0,opacity:1.0,dash:None,endings:[RecoveryLineEnding::None;2],created:"D:20261205120000Z".into(),modified:"D:20261205120000Z".into()}]}else{Vec::new()},patches:if patch{vec![RecoveryPatch{number:5,generation:0,subtype:RecoveryPatchSubtype::Ink,before:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},dx:4.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261205120000Z".into()}]}else{Vec::new()},..Default::default()};
-        let record=|pages:Vec<RecoveryPage>|RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:2,source:identity,edit_state:RecoveryEditState{pages,marks:None}};
+        let record=|pages:Vec<RecoveryPage>|RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:2,source:identity,edit_state:RecoveryEditState{pages,marks:None,..Default::default()}};
         assert!(crate::recovery_store::restorable_here(&record(vec![page(true,false,false)])));
         assert!(crate::recovery_store::restorable_here(&record(vec![page(false,false,false)])));
         for (drawings,shape) in [(true,true),(false,true)]{assert!(crate::recovery_store::restorable_here(&record(vec![page(drawings,shape,false)])),"{drawings} {shape}");}
@@ -6736,7 +6736,7 @@ mod tests {
         let source_path=folder.path().join(format!("source-{index}.pdf"));let mut bytes=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();bytes.extend_from_slice(format!("%variant {index}\n").as_bytes());std::fs::write(&source_path,&bytes).unwrap();
         let identity=recovery_source_identity(&bytes).unwrap();
         let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let pages=opened.pages.len() as u32;call(&service,|reply|Request::Close(opened.id,reply)).unwrap();
-        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:vec![page],marks:None}};
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:vec![page],marks:None,..Default::default()}};
         assert!(!crate::recovery_store::restorable_here(&record),"{label}");
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let before=std::fs::read(&path).unwrap();assert_eq!(u16::from_le_bytes([before[8],before[9]]),4);
         let (tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let error=rx.blocking_recv().unwrap().err().unwrap();assert_eq!(error,crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
@@ -6806,7 +6806,7 @@ mod tests {
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
         let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let pages=opened.pages.len() as u32;let unedited=call(&service,|reply|Request::Render(opened.id,1,240,reply)).unwrap();call(&service,|reply|Request::Close(opened.id,reply)).unwrap();
         let drawing=journal_drawing("0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a");
-        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:1,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:(0..pages).map(|source|RecoveryPage{source,drawings:if source==1{vec![drawing.clone()]}else{Vec::new()},..Default::default()}).collect(),marks:None}};
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:1,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:(0..pages).map(|source|RecoveryPage{source,drawings:if source==1{vec![drawing.clone()]}else{Vec::new()},..Default::default()}).collect(),marks:None, ..Default::default() }};
         assert!(crate::recovery_store::restorable_here(&record));
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let held=std::fs::read(&path).unwrap();assert_eq!(u16::from_le_bytes([held[8],held[9]]),4);
         // Explicit restore.
@@ -6831,7 +6831,7 @@ mod tests {
         // A drawing the writer refuses (its appearance passes 4 MiB) refuses the whole restore; the record stays.
         let other_path=folder.path().join("other.pdf");let mut other=source.clone();other.extend_from_slice(b"%other\n");std::fs::write(&other_path,&other).unwrap();let other_identity=recovery_source_identity(&other).unwrap();
         let mut huge=journal_drawing("7e1d2c3b-4a5f-4e6d-9c8b-7a6f5e4d3c2b");huge.strokes=vec![PointBlob(vec![(-9_999_999.0,-9_999_999.0);MAX_DRAWING_POINTS])];huge.width=1.0;
-        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:other_identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,drawings:vec![huge],..Default::default()}],marks:None}};
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:other_identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,drawings:vec![huge],..Default::default()}],marks:None, ..Default::default() }};
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let held=std::fs::read(&path).unwrap();
         let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),other_path.clone(),tx)).unwrap();assert!(rx.blocking_recv().unwrap().err().unwrap().contains("4 MiB"));
         let opened=call(&service,|reply|Request::BeginOpen(other_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_),..}=>document,_=>panic!("the record is offered")};

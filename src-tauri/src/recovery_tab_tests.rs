@@ -423,7 +423,7 @@ fn a_view_only_pdf_keeps_its_stored_edits_and_can_be_viewed_and_closed() {
         let service = &fixture.service;
         let page = crate::recovery_journal::RecoveryPage { source: 1, turns: 1, ..Default::default() };
         let pages = vec![crate::recovery_journal::RecoveryPage { source: 0, ..Default::default() }, page];
-        let record = crate::recovery_journal::RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 2, source: fixture.identity, edit_state: crate::recovery_journal::RecoveryEditState { pages, marks: None } };
+        let record = crate::recovery_journal::RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 2, source: fixture.identity, edit_state: crate::recovery_journal::RecoveryEditState { pages, marks: None, ..Default::default() } };
         crate::recovery_store::write_recovery(&fixture.recovery, &record).unwrap();
         let valid = fixture.record_bytes();
         for stored in [valid.clone(), valid[..valid.len() - 1].to_vec()] {

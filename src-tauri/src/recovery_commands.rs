@@ -238,6 +238,23 @@ mod tests {
         assert_eq!((journal::MAX_TEXT_BYTES, journal::MAX_TOTAL_TEXT_BYTES), (model::MAX_TEXT_BYTES, model::MAX_TOTAL_BYTES));
     }
 
+    /// SM7 B7: version 7's limits are the editors', and its text rules accept exactly what the editors keep.
+    #[test]
+    fn journal_bookmark_and_label_limits_equal_the_editors() {
+        use crate::{outline_edit as outline, page_label_edit as labels, page_labels, recovery_journal as journal};
+        assert_eq!((journal::MAX_BOOKMARKS, journal::MAX_BOOKMARK_DEPTH), (outline::MAX_ENTRIES, outline::MAX_DEPTH));
+        assert_eq!((journal::MAX_BOOKMARK_TITLE, journal::MAX_BOOKMARK_TITLE_BYTES), (outline::MAX_TITLE_CHARS, outline::MAX_TOTAL_TITLE_BYTES));
+        assert_eq!((journal::MAX_LABEL_RANGES, journal::MAX_LABEL_PREFIX), (page_labels::MAX_RANGES, page_labels::MAX_PREFIX_BYTES));
+        assert_eq!((journal::MAX_LABEL_PREFIX_BYTES, journal::MAX_LABEL_FIRST), (page_labels::MAX_OUTPUT_BYTES, labels::MAX_FIRST));
+        let texts = ["", " ", "a", " a", "a ", "\"\\", "caf\u{e9}", "\u{3000}a", "\u{1f4c4}"].map(String::from).into_iter()
+            .chain((0..=0x3000u32).chain([0xfeff, 0xe000]).filter_map(char::from_u32).map(|c| format!("a{c}b")))
+            .chain([255, 256, 512, 513].into_iter().flat_map(|count| ["x", "\u{e9}", "\u{1f4c4}"].map(|c| c.repeat(count))));
+        for text in texts {
+            assert_eq!(journal::valid_title(&text), outline::clean_title(&text).is_ok_and(|kept| kept == text), "title {text:?}");
+            assert_eq!(journal::valid_prefix(&text), labels::clean_prefix(&text).is_ok(), "prefix {text:?}");
+        }
+    }
+
     /// SM7 J1, the shared per-document point budget: the model's cap on drawing points plus shape vertices is the
     /// journal's 2,097,152 per record (Joshua item 169a). Since S3 (P2-10 8b) the plan's 4,096 shape patches are the
     /// journal's 4,096 too.

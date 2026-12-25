@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 
 const MAX_UNDO: usize = 32;
 const UNDO_BUDGET: usize = 16 * 1024 * 1024;
-const MAX_FIRST: u64 = 1_000_000_000;
+pub(crate) const MAX_FIRST: u64 = 1_000_000_000;
 
 pub const STRUCTURE_REFUSAL: &str = "Page labels can be edited only while the pages are in their original order. Undo the page reordering or deleting first.";
 pub const PENDING_REFUSAL: &str = "This document has unsaved page-label edits, and reordering or deleting pages would move them. Save a copy or discard the label edits first.";
@@ -84,7 +84,7 @@ pub fn encode_prefix(value: &str) -> Vec<u8> {
     }
 }
 
-fn clean_prefix(prefix: &str) -> Result<String, String> {
+pub(crate) fn clean_prefix(prefix: &str) -> Result<String, String> {
     if prefix.chars().any(char::is_control) { return Err("A page-label prefix cannot contain control characters.".into()); }
     if prefix.chars().any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200B}'..='\u{200F}' | '\u{FEFF}' | '\u{2060}' | '\u{00AD}')) { return Err("A page-label prefix cannot contain invisible or text-direction control characters.".into()); }
     if encode_prefix(prefix).len() > MAX_PREFIX_BYTES { return Err("A page-label prefix is too long (at most 512 bytes once encoded; 250 characters outside basic ASCII).".into()); }

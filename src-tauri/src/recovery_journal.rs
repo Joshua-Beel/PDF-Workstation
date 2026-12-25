@@ -14,7 +14,8 @@ pub(crate) const MAGIC: &[u8; 8] = b"SMACREC\0";
 const VERSION: u16 = MARKS_VERSION;
 /// The version for marks and signatures (SM7 A-17). The number is fixed when this reaches master.
 pub const MARKS_VERSION: u16 = 6;
-/// The newest record version this build reads; a record stamped higher was written by a newer build.
+/// The newest record version this build reads; a record stamped higher was written by a newer build. `OVERLAY_VERSION` (7)
+/// stays above it until the app can restore everything such a record holds (SM7 B2).
 pub const NEWEST_VERSION: u16 = VERSION;
 /// The fixed header every version shares: magic, version, generation, revision, page, page count, source, length.
 pub const HEADER_BYTES: usize = 78;
@@ -24,6 +25,11 @@ const DIGEST_BYTES: usize = 32;
 mod marks;
 #[allow(unused_imports)]
 pub use marks::*;
+#[path = "recovery_overlays.rs"]
+#[allow(dead_code)]
+mod overlays;
+#[allow(unused_imports)]
+pub use overlays::*;
 
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PAGES: usize = 65_536;
@@ -396,6 +402,11 @@ pub struct RecoveryEditState {
     /// The marks and signatures placed on these pages, encrypted; omitted when there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marks: Option<RecoveryMarks>,
+    /// The edited bookmarks and page labels (version 7); omitted when they are not edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<RecoveryOutline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<RecoveryLabels>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -423,12 +434,14 @@ pub fn valid_annotation_date(value: &str) -> bool {
     (1..=9999).contains(&year) && (1..=days).contains(&day) && field(8..10) <= 23 && field(10..12) <= 59 && field(12..14) <= 59
 }
 
-/// The lowest version that can hold `state`: `MARKS_VERSION` when it holds marks, whatever else it holds; 5 when any page
+/// The lowest version that can hold `state`: `OVERLAY_VERSION` when it holds edited bookmarks or page labels, whatever
+/// else it holds; `MARKS_VERSION` when it holds marks; 5 when any page
 /// holds a text box or a text box patch; 4 when any page holds a drawing, shape or patch; 3 when any
 /// annotation carries dates or a UUID ID (0.3.x reads only numbered IDs, SM7 M-1 on 684b33e) or a page names
 /// deleted annotations, so 0.3.x refuses the record instead of losing that; 2 otherwise, which
 /// is byte-identical to what 0.3.x writes.
 fn record_version(state: &RecoveryEditState) -> u16 {
+    if state.outline.is_some() || state.labels.is_some() { return OVERLAY_VERSION; }
     if state.marks.is_some() { return MARKS_VERSION; }
     if state.pages.iter().any(RecoveryPage::has_v5_content) { return 5; }
     if state.pages.iter().any(RecoveryPage::has_v4_content) { return 4; }
@@ -580,7 +593,7 @@ fn validate(record: &RecoveryRecord) -> Result<(), String> {
     if record.generation == 0 || record.source.bytes == 0 { return Err("Recovery identity is invalid.".into()); }
     let source_pages = usize::try_from(record.source_pages).map_err(|_| "Recovery page count is invalid.")?;
     if !record.active {
-        if source_pages == 0 || !record.edit_state.pages.is_empty() || record.edit_state.marks.is_some() || record.current_page != 0 { return Err("Recovery tombstone is invalid.".into()); }
+        if source_pages == 0 || !record.edit_state.pages.is_empty() || record.edit_state.marks.is_some() || record.edit_state.outline.is_some() || record.edit_state.labels.is_some() || record.current_page != 0 { return Err("Recovery tombstone is invalid.".into()); }
         return Ok(());
     }
     if record.revision == 0 { return Err("Recovery identity is invalid.".into()); }
@@ -649,6 +662,8 @@ fn validate(record: &RecoveryRecord) -> Result<(), String> {
     }
     if let Some(marks) = &record.edit_state.marks { marks.validate_within(&record.edit_state.pages, &mut ids)?; }
     if deleted.iter().any(|id| ids.contains(id)) { return Err("Recovery deletion state is invalid.".into()); }
+    if let Some(outline) = &record.edit_state.outline { outline.validate(source_pages)?; }
+    if let Some(labels) = &record.edit_state.labels { labels.validate(&record.edit_state.pages, source_pages)?; }
     Ok(())
 }
 
@@ -707,11 +722,23 @@ fn take<const N: usize>(bytes: &[u8], offset: &mut usize) -> Result<[u8; N], Str
 }
 
 pub fn decode_recovery(bytes: &[u8], expected_source: SourceIdentity, prior_generation: Option<u64>, minimum_revision: u64) -> Result<RecoveryRecord, String> {
+    decode_up_to(VERSION, bytes, expected_source, prior_generation, minimum_revision)
+}
+
+/// Tests only: reads versions up to `newest`, so version 7 can be tested before the app reads it, and an earlier build's
+/// limit can be stood in for.
+#[cfg(test)]
+#[allow(dead_code)]
+pub fn decode_format(bytes: &[u8], expected_source: SourceIdentity, newest: u16) -> Result<RecoveryRecord, String> {
+    decode_up_to(newest, bytes, expected_source, None, 0)
+}
+
+fn decode_up_to(newest: u16, bytes: &[u8], expected_source: SourceIdentity, prior_generation: Option<u64>, minimum_revision: u64) -> Result<RecoveryRecord, String> {
     if bytes.len() < HEADER_BYTES + DIGEST_BYTES || bytes.len() > MAX_FRAME_BYTES { return Err("Recovery record length is invalid.".into()); }
     let mut offset = 0usize;
     if &take::<8>(bytes, &mut offset)? != MAGIC { return Err("Recovery record header is invalid.".into()); }
     let version = u16::from_le_bytes(take(bytes, &mut offset)?);
-    if !(1..=VERSION).contains(&version) { return Err("Recovery record version is unsupported.".into()); }
+    if !(1..=newest).contains(&version) { return Err("Recovery record version is unsupported.".into()); }
     let generation = u64::from_le_bytes(take(bytes, &mut offset)?);
     let revision = u64::from_le_bytes(take(bytes, &mut offset)?);
     let current_page = u32::from_le_bytes(take(bytes, &mut offset)?);

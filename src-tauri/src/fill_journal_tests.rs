@@ -207,21 +207,69 @@ fn a_forged_picture_is_not_restored() {
     assert!(fresh.plan == before && !fresh.dirty());
 }
 
-/// A-17 and rule 7: the largest pictures, signatures and drawings together fit one record. With the longest texts
-/// and notes as well they do not, and then no record is made, so the edit is refused.
-#[test]
-fn the_largest_combined_record_fits_or_is_refused() {
+/// The largest pictures, signatures and drawings that are taken together, on one page.
+fn largest_record() -> (MarkContent, RecoveryRecord) {
     let id = |kind: u32, index: usize| format!("00000000-0000-4000-{:04x}-{index:012x}", 0x8000 + kind);
     let rect = RecoveryRect { left: 1.0, bottom: 1.0, right: 1_300.5, top: 9.25 };
     let mark = |index: usize, kind| RecoveryMark { id: id(1, index), rect, turns: 0, color: [0.1; 3], kind };
-    let mut content = MarkContent {
+    let content = MarkContent {
         pages: vec![MarkedPage { source: 0, items: (0..4).map(|index| mark(index, RecoveryMarkKind::SignaturePicture(index as u32))).chain((0..16).map(|index| mark(4 + index, RecoveryMarkKind::SignatureDrawing(index as u32)))).collect() }],
         drawings: vec![MarkDrawing { strokes: vec![vec![(0.123_4, 0.567_8); journal::MAX_SIGNATURE_POINTS]], width: 1.0 }; 16],
         pictures: vec![MarkPicture { width: 1_000, height: 1_000, rgb: noise(journal::MAX_PICTURE_BYTES, 5), alpha: None }; 4],
     };
     let date = "D:20261205120000Z".to_owned();
     let drawings = (0..journal::MAX_RECORD_POINTS / journal::MAX_DRAWING_POINTS).map(|index| RecoveryDrawing { id: id(2, index), strokes: vec![PointBlob(vec![(0.1, 700.3); journal::MAX_DRAWING_POINTS])], width: 1.0, color: [0.0; 3], opacity: 1.0, created: date.clone(), modified: date.clone() }).collect();
-    let mut record = RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: SOURCE, edit_state: RecoveryEditState { pages: vec![RecoveryPage { drawings, ..Default::default() }], marks: Some(RecoveryMarks::seal(content.clone(), SOURCE).unwrap()) } };
+    let record = RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: SOURCE, edit_state: RecoveryEditState { pages: vec![RecoveryPage { drawings, ..Default::default() }], marks: Some(RecoveryMarks::seal(content.clone(), SOURCE).unwrap()), ..Default::default() } };
+    (content, record)
+}
+
+/// SM7 B15: what version 7 adds at its largest, measured on encoded bytes. Every title and prefix is made of the characters
+/// that grow most in the record (quotes and backslashes, with four-byte characters where the byte limit leaves room), object
+/// numbers and pages are the longest there are, and the removed list is full.
+#[test]
+fn the_largest_bookmarks_and_labels_are_measured_beside_the_largest_marks() {
+    const SOURCES: u32 = 65_536;
+    let read = |bytes: &[u8]| journal::decode_format(bytes, SOURCE, journal::OVERLAY_VERSION);
+    let size = |record: &RecoveryRecord| encode_recovery(record).map(|bytes| bytes.len());
+    let title = |wide: usize| Some("\"\\".repeat((journal::MAX_BOOKMARK_TITLE - wide) / 2) + &"\u{1f4c4}".repeat(wide));
+    let outline = journal::RecoveryOutline {
+        entries: (0..journal::MAX_BOOKMARKS as u32).map(|index| journal::RecoveryBookmark { item: Some((u32::MAX - index, u16::MAX)), page: None, title: title(178), depth: (index as usize).min(journal::MAX_BOOKMARK_DEPTH - 1) as u8, open: false }).collect(), deleted: vec![],
+    };
+    let count = journal::MAX_LABEL_RANGES as u32;
+    let labels = journal::RecoveryLabels {
+        ranges: (0..count).map(|index| journal::RecoveryLabelRange { start: if index == 0 { 0 } else { SOURCES - 2 * count + index }, set: Some(journal::RecoveryLabelSet { style: Some(journal::RecoveryLabelStyle::RomanUpper), prefix: Some("\"\\".repeat(128)), first: journal::MAX_LABEL_FIRST }) }).collect(),
+        removed: (SOURCES - count..SOURCES).collect(),
+    };
+    let (_, mut record) = largest_record();
+    let before = size(&record).unwrap();
+    record.edit_state.outline = Some(outline.clone());
+    let bytes = encode_recovery(&record).unwrap(); assert!(read(&bytes).unwrap() == record);
+    let with_bookmarks = bytes.len(); drop(bytes);
+    // Labels need every page of the PDF in the record, so their own size is taken against the same pages without them.
+    let pages = |first: RecoveryPage| std::iter::once(first).chain((1..SOURCES).map(|source| RecoveryPage { source, ..Default::default() })).collect::<Vec<_>>();
+    let mut plain = RecoveryRecord { source_pages: SOURCES, edit_state: RecoveryEditState { pages: pages(RecoveryPage::default()), ..Default::default() }, ..record.clone() };
+    let empty_pages = size(&plain).unwrap();
+    plain.edit_state.labels = Some(labels.clone());
+    let bytes = encode_recovery(&plain).unwrap(); assert!(read(&bytes).unwrap() == plain);
+    let label_bytes = bytes.len() - empty_pages;
+    record.source_pages = SOURCES; let first = record.edit_state.pages.remove(0); record.edit_state.pages = pages(first);
+    record.edit_state.outline = None;
+    let without = size(&record);
+    record.edit_state.outline = Some(outline); record.edit_state.labels = Some(labels);
+    let everything = size(&record);
+    println!("largest version 7: marks and drawings {before}, bookmarks +{}, labels +{label_bytes}, 65,536 plain pages {empty_pages}, all without lists {without:?}, all {everything:?}, limit 33554432", with_bookmarks - before);
+    assert!(with_bookmarks - before < 3 * 512 * 1024 && label_bytes < 3 * 1024 * 1024);
+    for result in [without, everything] { if let Err(error) = result { assert_eq!(error, "Recovery record is too large."); } }
+}
+
+/// A-17 and rule 7: the largest pictures, signatures and drawings together fit one record. With the longest texts
+/// and notes as well they do not, and then no record is made, so the edit is refused.
+#[test]
+fn the_largest_combined_record_fits_or_is_refused() {
+    let id = |kind: u32, index: usize| format!("00000000-0000-4000-{:04x}-{index:012x}", 0x8000 + kind);
+    let (mut content, mut record) = largest_record();
+    let rect = content.pages[0].items[0].rect;
+    let mark = |index: usize, kind| RecoveryMark { id: id(1, index), rect, turns: 0, color: [0.1; 3], kind };
     let started = std::time::Instant::now();
     let bytes = encode_recovery(&record).unwrap();
     println!("largest record: {:.1} MiB, encoded in {:?}", bytes.len() as f64 / 1_048_576.0, started.elapsed());
