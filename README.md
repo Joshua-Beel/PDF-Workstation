@@ -50,6 +50,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
 - Comments and highlights (current source work): sticky notes, area highlights and selected-text highlights. [Guide](docs/tools/comments.md)
+- Shapes (source build): rectangle, oval, line and arrow; not tried in the running app. [Guide](docs/tools/comments.md)
 - Fill forms (current source work): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
@@ -67,6 +68,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 | Previous / next page; first / last page | Page Up / Page Down; Home / End |
 | Toggle page list / tools panel | F4 / Shift+F4 |
 | Toggle hand tool | H |
+| Draw / shape tools (source build) | D / S |
 
 ## What's still missing
 
@@ -118,9 +120,10 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Shape tools: draw rectangles, ovals, lines and arrows; move and restyle them and other apps' shapes; a drawing in progress blocks closing (SM3, P2-10 8c; source build, not tried in the app).
 - The old project name is gone from script and test names, variables, paths and doc links; recovery files keep `.smacrec`, and nothing changed for installed copies (SM0).
 - Test only: the ignored-probe contract test no longer depends on terminal colour or wrapping, which failed CI on `b906c13` (SM0).
-- Shapes review follow-up: refuse patch object 0 and lines that draw nothing; AltGr dead keys stay in text fields; more restore tests; 18th ignored probe (SM3, P2-10 8b-p3; source build).
+- Shapes review follow-up: refuse patch object 0 and lines with no stroke; AltGr dead keys stay in text fields; more restore tests; 18th ignored probe (SM3, P2-10 8b-p3; source build).
 - Test only: load-flake fixes. The cleanup-ordering test hands its backlog to the worker in one piece; child-process and qpdf tests no longer count child start-up against tight clocks (SM5).
 - Recovery storage P3s: overflow guards use the shared storage-limit text; app tests pin that closing a tab drops its recovery block (SM5, review nits; source build).
 - OCR tests load-tolerant (SM4, test code only): the stderr-allowlist test's fake engine now reads stdin first, and the prompt-pause test times only the stop's own wait (no disk in it) with a latched render.

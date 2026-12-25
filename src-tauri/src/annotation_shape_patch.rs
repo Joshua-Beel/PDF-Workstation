@@ -274,6 +274,8 @@ pub(crate) fn restyle_foreign_shape(document: &mut Document, id: ObjectId, style
         if !matches!(shape.kind, ShapeKind::Line | ShapeKind::PolyLine) { return Err("Only lines and polylines have line endings.".into()); }
         shape.endings = endings;
     }
+    // SM7 INFO-1 on 0fa44e3: a restyle never leaves another app's line or polyline with no stroke to draw it.
+    if crate::annotation_shape_plan::open_stroke_missing(&shape) { return Err(crate::annotation_shape_plan::OPEN_SHAPE_NEEDS_STROKE.into()); }
     let (form, content) = shape_appearance(&shape).map_err(|error| format!("{error} Nothing was changed."))?;
     // Every check that can fail runs before the new stream is added (code review and SM7 P3 on 52c2a78).
     let modified = date(now)?;

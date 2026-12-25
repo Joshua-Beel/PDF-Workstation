@@ -96,3 +96,32 @@ fn a_style_change_takes_only_colours_width_and_endings() {
     for bad in [json!({ "stroke": [0, 0] }), json!({ "interior": [1.5] }), json!({ "width": 100.5 }), json!({ "width": -0.1 })] { assert!(style(bad.clone()).unwrap().style().is_err(), "{bad}"); }
     assert!(style(json!({ "stroke": [0, 0, 0, 0, 0] })).is_err());
 }
+
+/// P2-10 8c: the values the annotation list sends for an app shape give the same shape back through `source_shape`,
+/// at every quarter turn.
+#[test]
+fn a_listed_app_shape_round_trips_through_the_input_at_every_quarter_turn() {
+    let line = json!({ "kind": "line", "points": [[0.25, 0.5], [0.75, 0.25]], "stroke": [0, 0, 1], "width": 2, "opacity": 0.5, "endings": ["None", "OpenArrow"] });
+    for turns in 0..4 {
+        for value in [square(), line.clone()] {
+            let shape = source_shape(&frame(turns), &input(value.clone()).unwrap()).unwrap();
+            let app = AppShape { id: "00000000-0000-4000-8000-000000000001".into(), shape: shape.clone(), created: "D:20261224120000Z".into(), modified: "D:20261224120000Z".into() };
+            let shown = displayed_shape(Some(&frame(turns)), 3, &app);
+            assert_eq!((shown.page, shown.endings[1], shown.width, shown.opacity), (3, shape.endings[1].name(), shape.width, shape.opacity), "{turns}");
+            let again = if shown.kind == "line" {
+                json!({ "kind": "line", "points": shown.points, "stroke": shown.stroke, "width": shown.width, "opacity": shown.opacity, "endings": shown.endings })
+            } else {
+                let rect = shown.rect.unwrap();
+                json!({ "kind": shown.kind, "rect": { "x": rect.x, "y": rect.y, "width": rect.width, "height": rect.height }, "stroke": shown.stroke, "width": shown.width, "opacity": shown.opacity })
+            };
+            let back = source_shape(&frame(turns), &input(again).unwrap()).unwrap();
+            let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+            assert!(near(back.rect.left, shape.rect.left) && near(back.rect.bottom, shape.rect.bottom) && near(back.rect.right, shape.rect.right) && near(back.rect.top, shape.rect.top), "{turns}: {:?} {:?}", back.rect, shape.rect);
+            assert!(back.points.iter().zip(&shape.points).all(|(a, b)| near(a.0, b.0) && near(a.1, b.1)), "{turns}");
+        }
+    }
+    let shape = source_shape(&frame(0), &input(square()).unwrap()).unwrap();
+    let app = AppShape { id: "00000000-0000-4000-8000-000000000002".into(), shape, created: "D:20261224120000Z".into(), modified: "D:20261224120000Z".into() };
+    let unread = displayed_shape(None, 0, &app);
+    assert!(unread.rect.is_none() && unread.points.is_empty());
+}

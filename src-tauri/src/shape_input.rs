@@ -1,7 +1,9 @@
 //! The shape commands' input (SM3 P2-10 8b; SM7 ruling `sm7-ruling-annot-p2-10-wiring.md`, S5, S6 and S15): the typed
 //! shape and style arguments, read through bounded visitors, and the mapping from displayed page fractions to a
 //! source-space `Shape`.
+use crate::annotation_model::{DisplayRect, ShapeInfo};
 use crate::annotation_shape_patch::ShapeStyle;
+use crate::annotation_shape_plan::AppShape;
 use crate::annotation_shapes::{fitted_rect, validate_dash, validate_shape, LineEnding, Shape, ShapeKind, MAX_DASH_ENTRIES, MAX_SHAPE_VERTICES, MAX_SHAPE_WIDTH};
 use crate::editor::CropBox;
 use crate::pdf_engine::PageFrame;
@@ -120,6 +122,18 @@ impl ShapeStyleInput {
         if self.width.is_some_and(|width| !(width.is_finite() && (0.0..=MAX_SHAPE_WIDTH).contains(&width))) { return Err("The shape width is out of range.".into()); }
         Ok(ShapeStyle { stroke: self.stroke.as_ref().map(|colour| colour.0.clone()), interior: self.interior.as_ref().map(|colour| colour.0.clone()), width: self.width, endings: self.endings.map(|endings| endings.map(|name| name.0)) })
     }
+}
+
+/// One of the app's shapes as the frontend shows it on `page` (the inverse of `source_shape`; P2-10 8c).
+pub fn displayed_shape(frame: Option<&PageFrame>, page: usize, shape: &AppShape) -> ShapeInfo {
+    let typed = &shape.shape;
+    let kind = match typed.kind { ShapeKind::Square => "square", ShapeKind::Circle => "circle", ShapeKind::Line => "line", ShapeKind::Polygon => "polygon", ShapeKind::PolyLine => "polyline" };
+    let rect = frame.and_then(|frame| {
+        let (a, b) = (frame.source_point(typed.rect.left, typed.rect.bottom).ok()?, frame.source_point(typed.rect.right, typed.rect.top).ok()?);
+        Some(DisplayRect { x: a.0.min(b.0), y: a.1.min(b.1), width: (a.0 - b.0).abs(), height: (a.1 - b.1).abs() })
+    });
+    let points = frame.and_then(|frame| typed.points.iter().map(|&(x, y)| frame.source_point(x, y).map(|(x, y)| [x, y])).collect::<Result<Vec<_>, _>>().ok()).unwrap_or_default();
+    ShapeInfo { id: shape.id.clone(), page, kind, rect, points, stroke: typed.stroke.clone(), interior: typed.interior.clone(), width: typed.width, opacity: typed.opacity, dash: typed.dash.clone(), endings: typed.endings.map(LineEnding::name) }
 }
 
 /// The source-space shape for `input` on a page shown under `frame` (S5): every point and both corners of the box map

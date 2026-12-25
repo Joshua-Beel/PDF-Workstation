@@ -2,6 +2,16 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- P2-10 8c, shape-drawing UI (SM3; branch `sm3/annot-p2-10-8c`). Source build and targeted tests only; nothing was exercised in the running app.
+  - **Tools:** a **Draw shapes (S)** quick-toolbar button with Rectangle, Oval, Line and Arrow. Defaults are red, 1 pt, no fill, 100% opacity, with the pen's preset colours and a custom picker. A drag shorter than 4 pt adds nothing. Escape or Ctrl+Z cancels a drag.
+  - **Editing:** in Comment mode, or from the Comments list, a shape moves (drag, arrow keys, 5 pt buttons) and restyles through `update_shape`; the app's own shapes of the session also delete. Other apps' shapes use `move_other_shape` and `restyle_other_shape`, send only the changed values, show the offer's reason or the command's refusal, and show the redraw notice.
+  - **Closing:** while pen strokes are held or a shape is being dragged, closing the window or tab is refused with "Finish or undo the drawing in progress before closing."
+  - **Annotation list:** it now carries the app's shapes in displayed fractions, and lists another app's shape where its planned move puts it.
+  - **Restyle refusal (SM7 INFO-1):** restyling another app's line or polyline to an empty stroke or zero width is refused by the plan and the writer, and the dictionary stays unchanged.
+  - **Review nits:** the open-shape comment and the README wording no longer say such a line "draws nothing"; a stray Ink-patch comment in `service.rs` moved to its assertions.
+  - **Not done:** deleting a shape after save and reopen; keyboard-only shape creation; polygons, polylines and dashes.
+  - Results: `cargo test --bins` filters `annotation_shape` 56/56, `shape_input` 5/5, `the_annotation_list` 2/2, `shapes_and_shape_patches` 1/1, `editor::shape_tests` 4/4; `tsc --noEmit` clean; vitest `App`, `CommentsPanel`, `Viewer`, `Pen`, `Shape` and `shapeInput` files 174/174. The source-pin test in `installed-reading-tools-workflow.test.ts` now includes the shape mode. `scripts` vitest: 444 passed, 1 skipped, 2 failed; one of the two passes when run alone, and the other (the locked-folder case in `pdfium-provenance.test.ts`) finds its expected PowerShell message split across lines in this shell.
+
 - Old project name removed from the code (Joshua's request; SM0; branch `sm0/rename`). The working name "Smacrobat" is now "PDF Workstation" in helper type names, temporary-folder prefixes, environment variables, example paths and test identities. The product name, app identifier, data folders, installer and update address already used PDF Workstation names and did not change. File formats and versions did not change either.
   - **Renamed environment variables:** every `SMACROBAT_*` variable is now `PDF_WORKSTATION_*`, including the debug-only `PDF_WORKSTATION_TEST_DATA_DIR` and `PDF_WORKSTATION_PDF_ENGINE_HELPER`. The old names are no longer read. Release builds read neither.
   - **Links:** workflow-run and commit links in the docs now use the current repository name; they open the same pages.

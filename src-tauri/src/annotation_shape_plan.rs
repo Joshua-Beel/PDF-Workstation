@@ -13,7 +13,7 @@
 //!   the 2,097,152-point document total; patches are capped at the journal's 4,096.
 use crate::annotation_model::{add_document_points, is_uuid, valid_pdf_date};
 use crate::annotation_shape_patch::{move_foreign_shape, read_foreign_shape, restyle_foreign_shape, ForeignShape, ShapeStyle};
-use crate::annotation_shape_survey::{addressable, ReferenceCounts, NOT_ON_PAGE};
+use crate::annotation_shape_survey::{addressable, ReferenceCounts, ShapeAccess, NOT_ON_PAGE};
 use crate::annotation_shapes::{fitted_rect, validate_shape, LineEnding, Shape, ShapeKind, MAX_SHAPE_COORDINATE, MAX_SHAPE_WIDTH};
 use crate::editor::{CropBox, PageSpec};
 use lopdf::{Document, Object, ObjectId};
@@ -44,10 +44,12 @@ impl ShapePatch {
 fn valid_colour(colour: &[f32]) -> bool { matches!(colour.len(), 0 | 1 | 3 | 4) && colour.iter().all(|value| (0.0..=1.0).contains(value)) }
 fn in_range(value: f32) -> bool { value.is_finite() && value.abs() <= MAX_SHAPE_COORDINATE }
 
-/// The refusal for a line or polyline that would draw nothing: only a stroke draws it (a fill does not), so it needs a
-/// stroke colour and a width above 0 (code review P3 2 on `fd7a02c`).
+/// The refusal for a line or polyline without a stroke: it needs a stroke colour and a width above 0, because a fill
+/// does not draw the line itself (code review P3 2 on `fd7a02c`). This also refuses one that would still draw
+/// something: with an interior colour and a closed ending (ClosedArrow, Square, Diamond, Circle...) only the ending
+/// head would be filled, with no line.
 pub const OPEN_SHAPE_NEEDS_STROKE: &str = "A line or polyline needs a stroke colour and a width above 0.";
-/// Whether `shape` is a line or polyline that nothing would draw.
+/// Whether `shape` is a line or polyline with no stroke to draw it.
 pub fn open_stroke_missing(shape: &Shape) -> bool { matches!(shape.kind, ShapeKind::Line | ShapeKind::PolyLine) && (shape.stroke.is_empty() || !(shape.width > 0.0)) }
 
 /// Checks an app shape on its own: UUID, both dates, `validate_shape`, a stroke or fill colour, an opacity above 0,
@@ -65,7 +67,7 @@ pub fn validate_app_shape(shape: &AppShape) -> Result<(), String> {
 
 /// Checks a patch on its own (no document): a finite delta within 2e7, a finite non-empty fingerprint within 1e7, a
 /// valid date, at least one change, and style values in range (colours with 0, 1, 3 or 4 components in 0 to 1, a
-/// width in 0 to 100, endings only on a Line or PolyLine).
+/// width in 0 to 100, endings only on a Line or PolyLine, and no empty stroke or zero width on those two).
 pub fn validate_shape_patch(patch: &ShapePatch) -> Result<(), String> {
     // Object 0 is the head of the free list, never an annotation; the journal refuses it too (J1).
     if patch.object.0 == 0 { return Err("The shape patch names an invalid object.".into()); }
@@ -77,8 +79,21 @@ pub fn validate_shape_patch(patch: &ShapePatch) -> Result<(), String> {
     let style = &patch.style;
     if style.stroke.as_deref().is_some_and(|colour| !valid_colour(colour)) || style.interior.as_deref().is_some_and(|colour| !valid_colour(colour)) { return Err("The shape colour is out of range.".into()); }
     if style.width.is_some_and(|width| !(width.is_finite() && (0.0..=MAX_SHAPE_WIDTH).contains(&width))) { return Err("The shape width is out of range.".into()); }
-    if style.endings.is_some() && !matches!(patch.kind, ShapeKind::Line | ShapeKind::PolyLine) { return Err("Only lines and polylines have line endings.".into()); }
+    let open = matches!(patch.kind, ShapeKind::Line | ShapeKind::PolyLine);
+    if style.endings.is_some() && !open { return Err("Only lines and polylines have line endings.".into()); }
+    if open && (style.stroke.as_ref().is_some_and(Vec::is_empty) || style.width.is_some_and(|width| !(width > 0.0))) { return Err(OPEN_SHAPE_NEEDS_STROKE.into()); }
     Ok(())
+}
+
+/// The survey's access to another app's shape with the page's planned move applied to its `/Rect`, so the list shows
+/// the shape where the page now draws it (P2-10 8c). The survey reads the unpatched source.
+pub(crate) fn moved_access(access: &ShapeAccess, patches: &[ShapePatch]) -> ShapeAccess {
+    let mut access = access.clone();
+    let patch = access.object.and_then(|object| patches.iter().find(|patch| patch.object == object.object_id()));
+    if let (Some(patch), Some(rect)) = (patch, access.rect.as_mut()) {
+        rect.left += patch.dx; rect.right += patch.dx; rect.bottom += patch.dy; rect.top += patch.dy;
+    }
+    access
 }
 
 /// The shape part of `annotation_model::validate_plan`: app shapes join `ids`, `count` and `points`; patches are
