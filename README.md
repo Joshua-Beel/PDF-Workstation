@@ -155,7 +155,6 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Redaction: marks work on every page on screen, are never dropped without a question, and a failed save no longer names the folder (SM2; source build).
 - Redaction memory measured: private bytes stay flat over 98 and 1,500 synthetic pages (SM2; release test build, documentation only).
 - Redaction marks on many pages, saved as an image-only new copy that is checked from disk before it gets its name (SM2; source build, not exercised in the running app).
-- Crash recovery now removes its own leftover temporary files; saved recovery data is not touched (SM5; source build).
 - Text boxes (groundwork, not wired): review fixes. Text with no colour of its own is black over a fill; spaces no longer add, indent or split lines (SM3; source and tests).
 - Text boxes (groundwork, not wired): real Adobe widths for the 12 Latin standard fonts now drive line breaks, alignment and overflow detection (SM3; source and tests).
 - Fixed: closing a tab during the first pen stroke no longer loses the stroke (SM3, P2-10 8c; source build).
