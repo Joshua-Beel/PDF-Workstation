@@ -38,7 +38,7 @@ export default function PenLayer({ page, pageWidth, pageHeight, view, imageBound
   const [offset, setOffset] = useState<{ id: string; dx: number; dy: number } | null>(null);
   const redraw = () => setFrame(value => value + 1);
   const cancel = () => { live.current = null; drag.current = null; setOffset(null); redraw(); };
-  useEffect(() => { cancel(); }, [view.active, layoutKey]);
+  useEffect(() => { cancel(); }, [view.active, view.selectable, layoutKey]);
   const stroking = live.current !== null || offset !== null;
   useEffect(() => {
     if (!stroking) return;

@@ -367,11 +367,23 @@ pub(crate) fn prepare_shape(id: &str, shape: &Shape, created: Option<&str>, modi
 /// Adds a prepared shape to `document` on `page_id` (its appearance first, then the annotation); it cannot fail.
 /// `set` keeps each key's place.
 pub(crate) fn add_shape(document: &mut Document, page_id: ObjectId, prepared: PreparedShape) -> ObjectId {
+    let annotation = with_appearance(document, page_id, prepared);
+    document.add_object(annotation)
+}
+
+/// `add_shape` over the annotation at `id`, which keeps its place in `/Annots`.
+pub(crate) fn replace_shape(document: &mut Document, page_id: ObjectId, id: ObjectId, prepared: PreparedShape) {
+    let annotation = with_appearance(document, page_id, prepared);
+    document.objects.insert(id, annotation);
+}
+
+/// Adds the appearance and returns the annotation that names it.
+fn with_appearance(document: &mut Document, page_id: ObjectId, prepared: PreparedShape) -> Object {
     let PreparedShape { mut annotation, form, content } = prepared;
     let appearance = document.add_object(Stream::new(form, content));
     annotation.set("P", page_id);
     annotation.set("AP", dictionary! { "N" => appearance });
-    document.add_object(Object::Dictionary(annotation))
+    Object::Dictionary(annotation)
 }
 
 #[cfg(test)]

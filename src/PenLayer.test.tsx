@@ -113,4 +113,17 @@ describe('PenLayer', () => {
     act(() => target().props.onKeyDown(key('a')));
     expect(vi.mocked(pen.onMove).mock.calls.slice(1)).toEqual([[drawing, 1 / 612, 0], [drawing, 0, 10 / 792]]);
   });
+
+  it('drops a move drag, and reports no stroke, when drawings stop being selectable', () => {
+    const onStroking = vi.fn();
+    const pen = view({ active: false, selectable: true, drawings: [drawing], onStroking });
+    const ui = render(pen);
+    const target = ui.root.findByType('button');
+    act(() => target.props.onPointerDown(pointer(100, 100)));
+    act(() => target.props.onPointerMove(pointer(160, 100)));
+    expect(onStroking).toHaveBeenLastCalledWith(true);
+    act(() => { ui.update(<PenLayer page={1} pageWidth={612} pageHeight={792} view={{ ...pen, selectable: false }} imageBounds={imageBounds} layoutKey="k" />); });
+    expect(onStroking).toHaveBeenLastCalledWith(false);
+    expect(pen.onMove).not.toHaveBeenCalled();
+  });
 });

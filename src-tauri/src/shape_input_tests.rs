@@ -154,3 +154,16 @@ fn an_app_shape_partly_off_the_page_can_be_restyled_but_not_moved_off_it() {
         }
     }
 }
+
+/// Code review P3 on b2b3d84: a 1 pt nudge is a move on the largest pages, not a restyle in place.
+#[test]
+fn a_one_point_nudge_on_a_very_large_page_is_a_move() {
+    let large = PageFrame::new(CropBox { left: 0.0, bottom: 0.0, right: 14_400.0, top: 14_400.0 }, 0).unwrap();
+    let current = source_shape(&large, &input(square()).unwrap()).unwrap();
+    let app = AppShape { id: "00000000-0000-4000-8000-000000000004".into(), shape: current.clone(), created: "D:20261225120000Z".into(), modified: "D:20261225120000Z".into() };
+    let shown = displayed_shape(Some(&large), 0, &app);
+    let rect = shown.rect.as_ref().unwrap();
+    let sent = |shift: f64| input(json!({ "kind": "square", "rect": { "x": rect.x + shift, "y": rect.y, "width": rect.width, "height": rect.height }, "stroke": [1, 0, 0], "width": 2, "opacity": 1 })).unwrap();
+    assert!(restyled_in_place(&large, &current, &sent(0.0)).is_some());
+    assert!(restyled_in_place(&large, &current, &sent(1.0 / 14_400.0)).is_none());
+}

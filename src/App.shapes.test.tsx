@@ -120,14 +120,14 @@ it('moves and restyles another app\u2019s shape with only the changed values, th
   act(() => ui.unmount());
 });
 
-it('refuses to close while a pen stroke is still under the pointer, and says why nothing draws while the list loads or fails', async () => {
+it('refuses to close the window while a pen stroke is still under the pointer, and says why nothing draws while the list loads or fails', async () => {
   const ui = await open();
   await act(async () => labelled(ui, 'Draw (D)').props.onClick());
   await act(async () => ui.root.findByType(Viewer).props.pen.onStroking(true));
   const preventDefault = vi.fn();
   await act(async () => closing.handler!({ preventDefault }));
   expect(preventDefault).toHaveBeenCalledOnce();
-  expect(JSON.stringify(ui.toJSON())).toContain('Finish or undo the drawing in progress before closing.');
+  expect(JSON.stringify(ui.toJSON())).toContain('Finish the current operation or dialog before closing.');
   act(() => ui.unmount());
   vi.mocked(documentAnnotations).mockRejectedValue('The list could not be read.');
   const failed = await open();

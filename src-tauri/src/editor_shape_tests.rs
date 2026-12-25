@@ -214,3 +214,120 @@ fn an_altered_or_referred_to_shape_still_blocks_deleting_pages() {
         assert!(error.contains("made by other apps"), "{label}: {error}");
     }
 }
+
+/// The ids of the `/Annots` entries of the first page of `bytes`, in order.
+fn first_page_entries(bytes: &[u8]) -> Vec<ObjectId> {
+    let document = lopdf::Document::load_mem(bytes).unwrap();
+    let page = *document.get_pages().values().next().unwrap();
+    crate::comments::page_annots(&document, page).unwrap().unwrap().1.iter().map(|entry| entry.as_reference().unwrap()).collect()
+}
+/// The saved copy of `with_app_shapes`, its six shapes' ids (square, oval, arrow, line, polygon, polyline).
+fn reopened() -> (Vec<u8>, Vec<ObjectId>) {
+    let saved = with_app_shapes().export(None).unwrap();
+    let ids = first_page_entries(&saved);
+    (saved, ids)
+}
+/// How many annotations and Form XObjects `bytes` holds.
+fn counts(bytes: &[u8]) -> (usize, usize) {
+    let document = lopdf::Document::load_mem(bytes).unwrap();
+    let forms = document.objects.values().filter(|object| object.as_stream().is_ok_and(|stream| stream.dict.get(b"Subtype").and_then(Object::as_name).is_ok_and(|name| name == b"Form"))).count();
+    (shapes_on(bytes).1, forms)
+}
+type Change = fn() -> PatchChange;
+const CHANGES: [(&str, Change); 2] = [("move", || PatchChange::Move(5.0, -10.0)), ("restyle", || style([0.0, 1.0, 0.0], 1.0))];
+
+/// SM7 M1 to M4: one of the app's shapes moved or restyled after reopening still goes with its page, in either order.
+#[test]
+fn a_reopened_shape_changed_and_a_page_deleted_saves_and_extracts_in_either_order() {
+    for (label, change) in CHANGES {
+        for (kind, delete_first) in [(0, false), (0, true), (2, false), (2, true)] {
+            let label = format!("{label}, shape {kind}, delete first {delete_first}");
+            let (saved_copy, ids) = reopened();
+            let mut session = EditSession::new(saved_copy.clone(), 3);
+            if delete_first { session.apply(PageEdit::Delete { pages: vec![1] }).unwrap(); }
+            let next = session.proposed_shape_patch(0, ids[kind], change()).unwrap_or_else(|error| panic!("{label}: {error}"));
+            session.commit_comments(next);
+            if !delete_first { session.apply(PageEdit::Delete { pages: vec![1] }).unwrap_or_else(|error| panic!("{label}: {error}")); }
+            let bytes = session.export(None).unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert_eq!((shapes_on(&bytes), counts(&bytes)), ((2, 6), (6, 6)), "{label}: six shapes, six appearances, nothing left over");
+            assert_eq!(first_page_entries(&bytes).len(), 6);
+            assert_eq!(shapes_on(&session.export(Some(&[0])).unwrap_or_else(|error| panic!("{label}: {error}"))), (1, 6), "{label}");
+            // M4: the changed shape is in the app's own form, so it can still go with its page after the next reopen.
+            let mut again = EditSession::new(bytes.clone(), 2);
+            again.apply(PageEdit::Delete { pages: vec![1] }).unwrap_or_else(|error| panic!("{label}, reopened: {error}"));
+            again.export(None).unwrap_or_else(|error| panic!("{label}, reopened: {error}"));
+            // Same slot, same UUID and /CreationDate, /P the page, the change applied, and no other app's shape.
+            let (before, after) = (lopdf::Document::load_mem(&saved_copy).unwrap(), lopdf::Document::load_mem(&bytes).unwrap());
+            let (old, changed) = (before.get_dictionary(ids[kind]).unwrap(), after.get_dictionary(first_page_entries(&bytes)[kind]).unwrap());
+            for key in [b"Subtype".as_slice(), b"NM", b"CreationDate"] { assert_eq!(changed.get(key).unwrap(), old.get(key).unwrap(), "{label}: {}", String::from_utf8_lossy(key)); }
+            assert_eq!(changed.get(b"P").unwrap().as_reference().unwrap(), *after.get_pages().values().next().unwrap(), "{label}");
+            assert_ne!(changed.get(b"AP").unwrap(), &Object::Null);
+            assert_eq!(crate::annotation_shape_owned::exact_app_shapes(&after).unwrap().shapes.len(), 6, "{label}");
+            // Undo of both steps returns to the saved file's own state.
+            for _ in 0..2 { session.apply(PageEdit::Undo).unwrap(); }
+            assert_eq!((session.plan.len(), session.plan[0].shape_patches.len()), (3, 0), "{label}");
+            session.apply(PageEdit::Redo).unwrap(); session.apply(PageEdit::Redo).unwrap();
+            session.export(None).unwrap();
+        }
+    }
+}
+
+/// M2: a shape that was not exact when the file was loaded stays another app's, whatever the plan then does to it.
+#[test]
+fn a_shape_another_program_changed_is_not_rewritten_as_the_apps() {
+    let (saved, ids) = reopened();
+    let mut document = lopdf::Document::load_mem(&saved).unwrap();
+    document.get_dictionary_mut(ids[0]).unwrap().set("T", Object::string_literal("x"));
+    let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
+    let mut session = EditSession::new(bytes, 3);
+    let next = session.proposed_shape_patch(0, ids[0], PatchChange::Move(5.0, -10.0)).unwrap(); session.commit_comments(next);
+    let kept = lopdf::Document::load_mem(&session.export(None).unwrap()).unwrap();
+    let entry = first_page_entries(&session.export(None).unwrap())[0];
+    assert!(kept.get_dictionary(entry).unwrap().has(b"T"), "another program's key is preserved (S7)");
+    assert!(session.apply(PageEdit::Delete { pages: vec![1] }).unwrap_err().contains("made by other apps"));
+}
+
+/// Anything still refused is refused at the edit: here the 1,000 shape cap, passed by a shape added after a page
+/// was deleted, or by deleting a page after it was added.
+#[test]
+fn past_the_shape_cap_the_edit_is_refused_and_not_the_save() {
+    let mut first = EditSession::new(three_pages(), 3);
+    let mut shape = square(); shape.stroke = vec![0.0];
+    first.plan[0].shapes = (0..1000).map(|index| crate::annotation_shape_plan::AppShape { id: format!("00000000-0000-4000-8000-{index:012}"), shape: shape.clone(), created: "D:20261225000000Z".into(), modified: "D:20261225000000Z".into() }).collect();
+    let saved = first.export(None).unwrap();
+    let mut session = EditSession::new(saved.clone(), 3);
+    session.apply(PageEdit::Delete { pages: vec![1] }).unwrap();
+    let error = session.proposed_shape(0, square()).unwrap_err();
+    assert!(error.contains("1,000 shapes"), "{error}");
+    session.export(None).unwrap();
+    let mut session = EditSession::new(saved, 3);
+    let next = session.proposed_shape(0, square()).unwrap(); session.commit_comments(next);
+    let error = session.apply(PageEdit::Delete { pages: vec![1] }).unwrap_err();
+    assert!(error.contains("1,000 shapes"), "{error}");
+    assert_eq!(session.plan.len(), 3);
+}
+
+/// Sharing and reference rules (SM7 I2), each refusing page removal; a link beside an exact shape refuses too.
+#[test]
+fn shared_listed_twice_referred_to_or_beside_a_link_keeps_the_refusal() {
+    let (saved, _) = reopened();
+    let changes: [(&str, fn(&mut lopdf::Document, ObjectId, Vec<ObjectId>)); 7] = [
+        ("a shared appearance", |document, _, ids| { let ap = document.get_dictionary(ids[0]).unwrap().get(b"AP").unwrap().clone(); let mut copy = document.get_dictionary(ids[0]).unwrap().clone(); copy.set("AP", ap); copy.set("NM", Object::string_literal("aaaaaaaa-0000-4000-8000-000000000000")); let copy = document.add_object(copy); let page = document.get_pages()[&1]; let annots = document.get_dictionary_mut(page).unwrap().get_mut(b"Annots").unwrap().as_array_mut().unwrap(); annots.push(Object::Reference(copy)); }),
+        ("listed twice", |document, page, ids| { document.get_dictionary_mut(page).unwrap().get_mut(b"Annots").unwrap().as_array_mut().unwrap().push(Object::Reference(ids[0])); }),
+        ("listed on two pages", |document, _, ids| { let page = document.get_pages()[&2]; document.get_dictionary_mut(page).unwrap().set("Annots", vec![Object::Reference(ids[0])]); }),
+        ("a shared /Annots array", |document, page, _| { let array = document.get_dictionary(page).unwrap().get(b"Annots").unwrap().clone(); let array = document.add_object(array); document.get_dictionary_mut(page).unwrap().set("Annots", array); let other = document.get_pages()[&2]; document.get_dictionary_mut(other).unwrap().set("Annots", array); }),
+        ("named by an inline annotation", |document, page, ids| { let inline = dictionary! { "Subtype" => "Popup", "Parent" => ids[0] }; document.get_dictionary_mut(page).unwrap().get_mut(b"Annots").unwrap().as_array_mut().unwrap().push(Object::Dictionary(inline)); }),
+        ("named by the trailer", |document, _, ids| document.trailer.set("Kept", ids[0])),
+        ("beside a link", |document, page, _| { let link = document.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()] }); document.get_dictionary_mut(page).unwrap().get_mut(b"Annots").unwrap().as_array_mut().unwrap().push(Object::Reference(link)); }),
+    ];
+    for (label, change) in changes {
+        let mut document = lopdf::Document::load_mem(&saved).unwrap();
+        let page = document.get_pages()[&1];
+        let ids = first_page_entries(&saved);
+        change(&mut document, page, ids);
+        let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
+        let mut session = EditSession::new(bytes, 3);
+        let result = session.apply(PageEdit::Delete { pages: vec![2] }).and_then(|()| session.export(None).map(drop));
+        assert!(result.is_err(), "{label}");
+    }
+}

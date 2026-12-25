@@ -182,16 +182,16 @@ export default function App() {
     }).catch(() => { if (!disposed) setOcr(unavailableOcr('OCR is unavailable in this build.')); });
     return () => { disposed = true; };
   }, []);
-  const latest = useRef({ documents, busy, active, dialogOpen: false, recoveryLocked: false, drawing: false });
+  const latest = useRef({ documents, busy, active, dialogOpen: false, recoveryLocked: false, shapeDrawing: false });
   latest.current = {
-    documents, busy, active, drawing: false,
+    documents, busy, active, shapeDrawing: false,
     dialogOpen: recoveryLocked.size > 0 || recoveryOffer !== null || updatesOpen || pageTextOpen || pageOcrTarget !== null || searchableOcrTarget !== null || multiImageOpen || imageReplacementTarget !== null || textReplacementTarget !== null || printOpen || propertiesOpen || noticesOpen || passwordRequest !== null || pendingClose !== null || createOpen || pageImageTarget !== null || combineOpen || insertOpen || replaceOpen || formsOpen || commentEditor !== null,
     recoveryLocked: recoveryLocked.size > 0,
   };
   useEffect(() => {
     if (!native) return;
     const unlisten = getCurrentWindow().onCloseRequested(event => {
-      if (latest.current.drawing && !latest.current.recoveryLocked) { event.preventDefault(); setNotice(DRAWING_CLOSE_REFUSED); }
+      if (latest.current.shapeDrawing && !latest.current.recoveryLocked) { event.preventDefault(); setNotice(DRAWING_CLOSE_REFUSED); }
       else if (latest.current.busy || closingDocument.current !== null || latest.current.dialogOpen || latest.current.recoveryLocked) { event.preventDefault(); setNotice(latest.current.recoveryLocked ? 'Close the recovery-locked PDF before closing the window.' : 'Finish the current operation or dialog before closing.'); }
       else if (latest.current.documents.some(document => document.dirty)) { event.preventDefault(); setPendingClose('window'); }
     });
@@ -219,8 +219,10 @@ export default function App() {
   const annotations = annotationsLoad.request === annotationsRequest ? annotationsLoad.annotations : null;
   const pen = usePenTool({ doc, busy, annotations, active: penMode, setActive: setPenMode, otherToolActive: hand || commentMode || highlightMode || !!redactionDraft || organizing || view !== 'document', selecting: commentMode && !hand && !highlightMode && !redactionDraft, mutate: operation => mutateAnnotation(operation), report: setError });
   const shapes = useShapeTool({ doc, busy, annotations, active: shapeMode, setActive: setShapeMode, otherToolActive: hand || commentMode || highlightMode || !!redactionDraft || organizing || view !== 'document', selecting: commentMode && !hand && !highlightMode && !redactionDraft, loadError: annotationsLoad.request === annotationsRequest ? annotationsLoad.error : '', mutate: operation => mutateAnnotation(operation), report: setError });
-  if (pen.pending || pen.stroking || pen.selected || shapes.drawing || shapes.selected) latest.current.dialogOpen = true;
-  latest.current.drawing = !!pen.pending || pen.stroking || shapes.drawing;
+  if (pen.pending || pen.selected) latest.current.dialogOpen = true;
+  // A stroke or shape under the pointer only: held and failed pen drawings are not part of these.
+  if (pen.stroking || shapes.drawing || shapes.selected) latest.current.dialogOpen = true;
+  latest.current.shapeDrawing = shapes.drawing;
   const formsRequest = doc ? `${doc.id}:${doc.revision}` : '';
   useEffect(() => {
     if (!doc || !formsOpen) { setFormsLoad({ request: '', fields: null, error: '' }); return; }
@@ -382,7 +384,7 @@ export default function App() {
   }
   const close = async (id: number, discard = false) => {
     const locked = recoveryLocked.has(id);
-    if (!locked && latest.current.drawing) { setNotice(DRAWING_CLOSE_REFUSED); return; }
+    if (!locked && latest.current.shapeDrawing) { setNotice(DRAWING_CLOSE_REFUSED); return; }
     if (busy || recoveryOffer && (!locked || recoveryOffer.document.id !== id) || redactionDraft || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
     if (!discard && !locked && documents.find(document => document.id === id)?.dirty) { setPendingClose(id); return; }
     if (pageOcrTarget?.id === id) setPageOcrTarget(null);

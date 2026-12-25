@@ -6306,6 +6306,37 @@ mod tests {
         let mut fresh=EditSession::new(source,6);let before=fresh.plan.clone();assert!(restore_recovery_session(&mut fresh,&clash).is_err());assert_eq!(fresh.plan,before);
     }
 
+    /// SM7 M1 to M4 (P2-10 8c): after a saved copy is reopened, one of the app's shapes moved or restyled and a page
+    /// deleted, in either order, restores from the recovery journal and saves.
+    #[test]
+    fn a_changed_reopened_shape_with_a_deleted_page_restores_from_the_journal(){
+        use crate::annotation_shape_patch::ShapeStyle;
+        use crate::annotation_shape_plan::PatchChange;
+        use crate::recovery_journal::{decode_recovery,encode_recovery};
+        let mut document=lopdf::Document::with_version("1.7");let root=document.new_object_id();
+        let kids:Vec<lopdf::Object>=(0..3).map(|_|lopdf::Object::Reference(document.add_object(lopdf::dictionary!{"Type"=>"Page","Parent"=>root,"MediaBox"=>vec![0.into(),0.into(),612.into(),792.into()]}))).collect();
+        document.objects.insert(root,lopdf::Object::Dictionary(lopdf::dictionary!{"Type"=>"Pages","Count"=>3,"Kids"=>kids}));
+        let catalog=document.add_object(lopdf::dictionary!{"Type"=>"Catalog","Pages"=>root});document.trailer.set("Root",catalog);
+        let mut blank=Vec::new();document.save_to(&mut blank).unwrap();
+        let mut first=EditSession::new(blank,3);let next=first.proposed_shape(0,crate::annotation_shapes::tests::square()).unwrap();first.commit_comments(next);
+        let source=first.export(None).unwrap();let identity=recovery_source_identity(&source).unwrap();
+        let saved=lopdf::Document::load_mem(&source).unwrap();
+        let object=crate::comments::page_annots(&saved,saved.get_pages()[&1]).unwrap().unwrap().1[0].as_reference().unwrap();
+        let restyle=||PatchChange::Style(ShapeStyle{stroke:Some(vec![0.0,1.0,0.0]),..ShapeStyle::default()});
+        for (change,delete_first) in [(PatchChange::Move(5.0,-10.0),false),(PatchChange::Move(5.0,-10.0),true),(restyle(),false),(restyle(),true)]{
+            let mut session=EditSession::new(source.clone(),3);
+            if delete_first{session.apply(PageEdit::Delete{pages:vec![1]}).unwrap();}
+            let next=session.proposed_shape_patch(0,object,change.clone()).unwrap();session.commit_comments(next);
+            if !delete_first{session.apply(PageEdit::Delete{pages:vec![1]}).unwrap();}
+            let record=recovery_record(&session,identity,1,0,3).unwrap();
+            let decoded=decode_recovery(&encode_recovery(&record).unwrap(),identity,None,0).unwrap();
+            let mut fresh=EditSession::new(source.clone(),3);
+            restore_recovery_session(&mut fresh,&decoded).unwrap_or_else(|error|panic!("{change:?}, delete first {delete_first}: {error}"));
+            fresh.export(None).unwrap_or_else(|error|panic!("{change:?}, delete first {delete_first}: {error}"));
+            assert_eq!(fresh.plan,session.plan);
+        }
+    }
+
     /// S3 (P2-10 8b): app shapes and patches to another app's shape map one for one into the journal, floats bit
     /// for bit; restore maps them back, runs `validate_plan` and the writer's own checks on the source (S8), and a
     /// restored session journals the same record. A patch whose fingerprint no longer matches its target refuses the

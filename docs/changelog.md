@@ -2,10 +2,17 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- P2-10 8c, shapes changed after reopening (SM3; branch `sm3/annot-p2-10-8c`): both reviews of `b2b3d84`, under SM7 conditions M1 to M4. Source build and targeted tests only; the app was not run.
+  - **Fault:** reopen a saved copy, move (or restyle) a shape and delete another page: Save a Copy and crash recovery refused. New tests failed on it before the change.
+  - **Fix:** the app's shapes are recognised in the file as loaded; a planned move or restyle of one is written again in the app's own form (same ID, creation date and place on the page, new date and appearance). Recognition now also needs a unique `/NM`. A shape another program changed is still not rewritten.
+  - **At the edit:** with pages removed and shapes in the plan, page edits, shape edits, Undo and Redo run the full save build first. Past 1,000 shapes the edit is refused with its own message.
+  - **Closing:** the drawing-in-progress refusal is now only for a shape under the pointer, so that held and failed pen drawings stay with the close handling on `sm1/ui-loss-fixes`. A pen stroke under the pointer still blocks closing the window.
+  - **Also:** switching to the Hand tool during a pen drag no longer leaves closing blocked; a 1 pt nudge moves a shape on very large pages; the selected swatch uses the theme colour; `docs/features.md` lists Shapes.
+
 - P2-10 8c, page removal with app shapes (SM3; branch `sm3/annot-p2-10-8c`). Source build and targeted tests only.
   - **Fault:** after a shape was added, Save a Copy refused a deleted page and Extract Pages refused, saying the PDF had annotations made by other apps, both in the same session and after the saved copy was reopened. A test reproduced it before the change.
   - **Fix:** page removal now allows a shape that is key for key what the app writes, with that appearance, listed once and referred to by nothing else (`annotation_shape_owned.rs`). Such a shape is still not editable as the app's own after reopening.
-  - **Still refused:** a shape moved or restyled after reopening (that edit does not keep the app's exact form), or changed by another program.
+  - **Still refused:** a shape changed by another program. (This entry also said a shape restyled after reopening is refused; that was wrong for a colour or width change that keeps the exact form. A move was refused. Both are handled in the entry above.)
   - Results, built in a cargo target of this branch only: `cargo test --bins` filters `editor::` 33/33; `shape` 79 passed, 4 ignored; `annotation` 159 passed, 6 ignored; `comment` 49 passed, 4 ignored. These replace the native counts of the entry below, which came from a target shared between worktrees.
 
 - P2-10 8c review follow-up (SM3; branch `sm3/annot-p2-10-8c`): the code review and SM7 review of `7e71faa`. Source build and targeted tests only; the app was not run. The two layers' hit testing was checked once in a browser with a temporary page.

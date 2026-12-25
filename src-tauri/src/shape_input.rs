@@ -136,15 +136,18 @@ pub fn displayed_shape(frame: Option<&PageFrame>, page: usize, shape: &AppShape)
     ShapeInfo { id: shape.id.clone(), page, kind, rect, points, stroke: typed.stroke.clone(), interior: typed.interior.clone(), width: typed.width, opacity: typed.opacity, dash: typed.dash.clone(), endings: typed.endings.map(LineEnding::name) }
 }
 
-/// How close an input's displayed geometry must be to the listed one to count as unchanged: the frontend snaps a
-/// value this near a page edge onto it, and no move step is as small.
-const SAME_GEOMETRY: f64 = 2e-4;
+/// How close an input's displayed geometry must be to the listed one to count as unchanged: only rounding, so that a
+/// 1 pt move is a move on a page of any size PDF allows.
+const SAME_GEOMETRY: f64 = 1e-6;
+/// The frontend's `EDGE`: a listed value this little off the page is sent as the edge itself.
+const SNAPPED: f64 = 1e-4;
 
 /// The app shape `current` restyled by `input`, when `input` carries `current`'s own listed geometry: its source
 /// geometry is kept, so a shape that a later crop left partly off the page can still be restyled (P2-10 8c). `None`
 /// when the geometry differs, and `source_shape` then maps it, refusing anything off the page.
 pub fn restyled_in_place(frame: &PageFrame, current: &Shape, input: &ShapeInput) -> Option<Result<Shape, String>> {
-    let near = |a: f64, b: f64| (a - b).abs() <= SAME_GEOMETRY;
+    let near = |sent: f64, listed: f64| (sent - listed).abs() <= SAME_GEOMETRY
+        || [(0.0, listed < 0.0), (1.0, listed > 1.0)].iter().any(|&(edge, off)| off && (sent - edge).abs() <= SAME_GEOMETRY && (listed - edge).abs() < SNAPPED);
     if kind_of(input.kind) != current.kind { return None; }
     let same = match (current.kind, input.rect, &input.points) {
         (ShapeKind::Square | ShapeKind::Circle, Some(rect), None) => {
