@@ -37,7 +37,7 @@ function DraftLine({ page, scale, draft, view }: { page: number; scale: number; 
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => { field.current?.focus({ preventScroll: true }); }, [draft.refusals]);
   const [x, y] = draft.corner, size = view.style.textSize * scale;
-  return <input ref={field} type="text" className={s.textDraft} data-fill-surface="" aria-label={`${draft.tool === 'date' ? 'Date' : 'Text'} to add on page ${page + 1}`} aria-describedby="fill-status" aria-invalid={draft.error ? true : undefined} maxLength={1000} value={draft.text} readOnly={view.sending} style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `calc(${Math.max(8, draft.text.length + 2)}ch)`, maxWidth: `${(1 - x) * 100}%`, height: size * LINE_HEIGHT, minWidth: 24, fontSize: size, lineHeight: LINE_HEIGHT, padding: 0, color: colorToHex(view.style.colour) }} onChange={event => view.onText(event.target.value)} onPointerDown={event => event.stopPropagation()} onKeyDown={event => { if ((event.key === 'Escape' || event.key === 'Enter') && !event.nativeEvent?.isComposing) { event.preventDefault(); event.stopPropagation(); view.onFinish(); } }} />;
+  return <input ref={field} type="text" autoComplete="off" spellCheck={false} className={s.textDraft} data-fill-surface="" aria-label={`${draft.tool === 'date' ? 'Date' : 'Text'} to add on page ${page + 1}`} aria-describedby="fill-status" aria-invalid={draft.error ? true : undefined} maxLength={1000} value={draft.text} readOnly={view.sending} style={{ left: `${x * 100}%`, top: `${y * 100}%`, width: `calc(${Math.max(8, draft.text.length + 2)}ch)`, maxWidth: `${(1 - x) * 100}%`, height: size * LINE_HEIGHT, minWidth: 24, fontSize: size, lineHeight: LINE_HEIGHT, padding: 0, color: colorToHex(view.style.colour) }} onChange={event => view.onText(event.target.value)} onPointerDown={event => event.stopPropagation()} onKeyDown={event => { if ((event.key === 'Escape' || event.key === 'Enter') && !event.nativeEvent?.isComposing) { event.preventDefault(); event.stopPropagation(); view.onFinish(); } }} />;
 }
 
 export default function FillSignLayer({ page, pageWidth, pageHeight, scale, view, imageBounds, layoutKey }: { page: number; pageWidth: number; pageHeight: number; scale: number; view: FillSignView; imageBounds: () => DOMRect | null; layoutKey: string }) {
@@ -99,6 +99,8 @@ export default function FillSignLayer({ page, pageWidth, pageHeight, scale, view
     view.onMove(current.mark, dx, dy);
   };
   const press = (mark: PlacedMark) => (event: KeyboardEvent<HTMLButtonElement>) => {
+    // The click that ends a drag may never come, because the target goes away; Enter afterwards is a new click.
+    dragged.current = false;
     if (event.key === 'Delete') { event.preventDefault(); event.stopPropagation(); view.onDelete(mark); return; }
     const step = event.shiftKey ? 10 : 1;
     const directions: Record<string, [number, number]> = { ArrowLeft: [-step / pageWidth, 0], ArrowRight: [step / pageWidth, 0], ArrowUp: [0, -step / pageHeight], ArrowDown: [0, step / pageHeight] };

@@ -2,6 +2,18 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Fill & Sign: fixes after the two reviews, and the points left open by the merges (SM3; branch `sm3/fill-sign-join`; source build).
+  - **Hidden additions:** Combine, Insert pages and Replace pages now ask, as Save already did, when something added is hidden by a crop or covered. The question names the file. Replace does not ask about pages that are replaced. These three and Split also wait while refused text is still on the page, which they would have left out.
+  - **Compare files:** typed Fill & Sign text is now compared. Before, the panel said that unsaved edits were included while it read the page without that text. Ticks, drawings and pictures are not compared.
+  - **Tall signatures:** a drawn signature or a picture is at most half as high as the chosen width. A single upright stroke used to fill 90% of the page height.
+  - **Place on page:** a typed signature is centred, and text and dates start near the left edge, so longer ones fit.
+  - **After a drag:** Enter opens the addition at once.
+  - **Typed text on disk:** the spelling check and autofill are off for the three Fill & Sign fields. A typed line, a typed signature and an edited one were entered in the app, which was then closed normally; none of the three strings was in any of the 325 files of its data and WebView2 folders, as UTF-8 or UTF-16. The search did find text typed with an earlier source build in WebView2's autofill table. **Turning autofill off does not remove what was stored before.**
+  - **Recovery:** additions and deletions of saved shapes and text boxes share record version 6 and are recovered together. Source builds of `sm3/fill-sign-wiring` do not know those deletions. A tab with only Fill & Sign additions has no "No crash recovery" mark; an owner-unlocked file has it.
+  - **Left as it is:** very fine lines in a large picture get fainter when it is made smaller. The guide says so.
+  - **Tried in the app** (debug source build, generated files): the crop warning on Save and Combine with both answers, Compare with typed text, large-document OCR refused with its reason, an owner-unlocked file, Select as the start tool, and Enter after a drag. Not tried: OCR of a page (no OCR engine here), printing, a screen reader, the installed app, other PDF programs.
+  - **Results:** interface tests 587 of 587 in 85 related files; `npx tsc --noEmit` clean. A new rendered test places and then moves a typed line and a drawn signature at every page rotation and quarter turn, with and without a crop: 64 cases, all where they were asked for and upright. Native tests for the touched areas passed; four Compare tests stopped with "The PDF engine is busy" in a loaded parallel run, and all 23 passed one at a time. All 37 separate probes passed before the last fixes (tall signatures, Place on page); the seven for Fill & Sign passed again after them, now with combined, inserted and replaced copies. The full suites were not run.
+
 - Second merge of `sm3/no-autofill` into `sm3/fill-sign-join`, for the warning in "About this build" (SM3; source build). Conflicts in the README and the command list in `main.rs` only; both sides kept. The new field test still fails on this commit alone.
 
 - Merge of `sm3/no-autofill` into `sm3/fill-sign-join` (SM3; source build). Conflicts in the README and this file only; both sides kept. The new field test fails on this commit alone: two Fill & Sign fields get their attribute in the next one.

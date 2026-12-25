@@ -8,6 +8,7 @@ import { SIGNATURE_LINE, UNPROTECTED } from './FillSignTool';
 import { today } from './fillSignInput';
 import type { DocumentInfo } from './model';
 import Organizer from './Organizer';
+import { NO_CRASH_RECOVERY, PARTLY_NO_CRASH_RECOVERY } from './recoveryNotices';
 
 type CloseRequest = { preventDefault: () => void };
 const shell = vi.hoisted(() => ({ close: undefined as ((event: CloseRequest) => void) | undefined, drop: undefined as ((event: unknown) => void) | undefined, destroy: vi.fn() }));
@@ -165,6 +166,20 @@ it('keeps refused text with the reason, places nothing over it, and offers to di
   act(() => ui.unmount());
 });
 
+it('does not combine, insert, replace or split while refused text would be left out', async () => {
+  vi.mocked(placeMark).mockRejectedValue('This text does not fit on the page here.');
+  const ui = await open(2); await open(1, ui, 1); await act(async () => labelled(ui, 'Fill & Sign').props.onClick());
+  await type(ui, 'Too long'); await press(ui, 'Add text');
+  await act(async () => ui.root.findByProps({ title: 'Combine files' }).props.onClick());
+  expect(ui.root.findAllByProps({ 'aria-label': 'First PDF' })).toHaveLength(0); expect(shown(ui)).toContain('Finish or discard the text in progress first.');
+  await act(async () => ui.root.findByProps({ title: 'Organize pages' }).props.onClick());
+  const { insert, replace, split } = ui.root.findByType(Organizer).props;
+  await act(async () => { insert(); replace([1]); }); expect(ui.root.findAllByProps({ 'aria-label': 'Donor PDF' })).toHaveLength(0);
+  await act(async () => expect(await split(1)).toBeNull()); expect(splitDocument).not.toHaveBeenCalled();
+  act(() => ui.root.findByType(Organizer).props.close()); expect(view(ui)!.draft).toMatchObject({ text: 'Too long' });
+  act(() => ui.unmount());
+});
+
 it('drops blank text without asking', async () => {
   const ui = await start(); await type(ui, '  '); expect(captured.has('click')).toBe(false); expect(await closeWindow()).toBe(false);
   await act(async () => view(ui)!.onFinish()); expect(view(ui)!.draft).toBeNull(); expect(placeMark).not.toHaveBeenCalled();
@@ -204,6 +219,17 @@ it('says that a saved copy fixes the marks, and asks first when one is hidden or
   await act(async () => ui.root.findAllByType('button').find(item => item.children.some(child => typeof child !== 'string' && child.children.join('') === 'Organize pages'))!.props.onClick());
   await act(async () => ui.root.findByType(Organizer).props.save([1])); expect(saveCopy).toHaveBeenCalledTimes(3); expect(checkMarks).toHaveBeenCalledTimes(3);
   await act(async () => { void ui.root.findByType(Organizer).props.split(1); }); expect(splitDocument).not.toHaveBeenCalled(); await press(ui, 'Cancel'); expect(splitDocument).not.toHaveBeenCalled();
+  act(() => ui.unmount());
+});
+
+it('takes over from Select, and marks a tab as without crash recovery only for edits recovery does not hold', async () => {
+  const ui = await start(); expect(ui.root.findByType(Viewer).props.hand).toBe(false);
+  await press(ui, 'Tick'); await click(ui);
+  expect(placeMark).toHaveBeenCalledOnce(); expect(ui.root.findAllByProps({ 'aria-label': NO_CRASH_RECOVERY })).toHaveLength(0); expect(ui.root.findAllByProps({ 'aria-label': PARTLY_NO_CRASH_RECOVERY })).toHaveLength(0);
+  vi.mocked(placeMark).mockResolvedValue({ ...document(2), outside_recovery: 'also', overlay_version: 1 }); await click(ui);
+  expect(ui.root.findAllByProps({ 'aria-label': PARTLY_NO_CRASH_RECOVERY })).not.toHaveLength(0); expect(ui.root.findAllByProps({ 'aria-label': NO_CRASH_RECOVERY })).toHaveLength(0);
+  await act(async () => labelled(ui, 'Pan document').props.onClick()); expect(view(ui)).toBeUndefined(); expect(ui.root.findByType(Viewer).props.hand).toBe(true);
+  await act(async () => labelled(ui, 'Fill & Sign').props.onClick()); expect(ui.root.findByType(Viewer).props.hand).toBe(false); expect(view(ui)!.active).toBe(true);
   act(() => ui.unmount());
 });
 

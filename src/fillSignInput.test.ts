@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { PlacedMark, ShapePoint } from './bridge';
-import { addPoint, boxAround, drawnSignature, FILL_DEFAULT_STYLE, LINE_HEIGHT, markAt, MAX_SIGNATURE_POINTS, moved, scaled, textCorner, today } from './fillSignInput';
+import { addPoint, boxAround, drawnSignature, FILL_DEFAULT_STYLE, keyboardPoint, LINE_HEIGHT, markAt, MAX_SIGNATURE_POINTS, moved, scaled, textCorner, today } from './fillSignInput';
 
 const page = { width: 600, height: 800 };
 const mark = (extra: Partial<PlacedMark> = {}): PlacedMark => ({ id: 'a', page: 0, rect: { x: .5, y: .5, width: .1, height: .05 }, turned: 0, kind: 'tick', colour: [0, 0, 0], ...extra });
@@ -67,4 +67,22 @@ it('moves by the corner alone and resizes around the middle', () => {
   expect(scaled(mark({ rect: { x: 0, y: 0, width: 1, height: .1 } }), 2, page)).toBeNull();
   expect(scaled(mark({ rect: { x: 0, y: 0, width: .004, height: .003 } }), .5, page)).toBeNull();
   expect(scaled(mark({ kind: 'text' }), 2, page)).toBeNull();
+});
+
+it('keeps a tall signature to half its chosen width in height, in its own proportions', () => {
+  const letter = { width: 612, height: 792 };
+  for (const aspect of [.06, .4, 1, 2, 7.5]) {
+    for (const signature of [{ kind: 'drawing' as const, strokes: [[[0, 0], [1, 1]] as [number, number][]], aspect }, { kind: 'picture' as const, picture: 'token', aspect, url: 'blob:x' }]) {
+      const mark = markAt('signature', [.5, .5], letter, FILL_DEFAULT_STYLE, signature)!, width = mark.width! * 612, height = mark.height! * 792;
+      expect(width).toBeLessThanOrEqual(150.001); expect(height).toBeLessThanOrEqual(75.001); expect(width / height).toBeCloseTo(aspect);
+      expect(Math.max(width / 150, height / 75)).toBeCloseTo(1);
+    }
+  }
+});
+
+it('leaves room for text that is placed from the keyboard', () => {
+  const letter = { width: 612, height: 792 }, sign = (text: string) => keyboardPoint('signature', letter, FILL_DEFAULT_STYLE, { kind: 'text', text });
+  expect(keyboardPoint('text', letter, FILL_DEFAULT_STYLE, null)).toEqual([.1, .5]); expect(keyboardPoint('date', letter, FILL_DEFAULT_STYLE, null)).toEqual([.1, .5]);
+  expect(keyboardPoint('tick', letter, FILL_DEFAULT_STYLE, null)).toEqual([.5, .5]);
+  expect(sign('A'.repeat(33))[0]).toBeCloseTo(.5 - 33 * 24 * .55 / 612 / 2); expect(sign('A'.repeat(33))[0]).toBeGreaterThan(0); expect(sign('A'.repeat(200))[0]).toBe(0);
 });

@@ -19,7 +19,7 @@ Unsaved edits are included, and the panel says so. If you edit or close either f
 
 ## What the result does not cover
 
-- Pictures, drawings, comments and form entries are not compared.
+- Pictures, drawings, comments and form entries are not compared. Text typed with **Fill & Sign** is compared; ticks, crosses, dots and drawn or picture signatures are not.
 - A page can look different from the text stored in it, and only the stored text is compared. Check important pages yourself.
 - A scanned page has no text until OCR adds it. Pages without text are listed as not compared.
 - Pages with characters that the file does not explain are listed as not read reliably, never as compared. Some fonts store bullets this way.

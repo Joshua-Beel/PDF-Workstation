@@ -11,7 +11,7 @@ export type SignatureToPlace =
   | { kind: 'picture'; picture: string; aspect: number; url: string };
 
 export type SignatureSize = 'small' | 'medium' | 'large';
-/** The size of a typed signature and the width of a drawn one or a picture, in points. */
+/** The size of a typed signature and the width of a drawn one or a picture, in points. A tall one is at most half as high. */
 export const SIGNATURE_SIZES: Record<SignatureSize, { text: number; width: number }> = { small: { text: 16, width: 100 }, medium: { text: 24, width: 150 }, large: { text: 36, width: 240 } };
 export const MARK_SIZES: readonly number[] = [8, 10, 12, 14, 18, 24, 36];
 export type FillStyle = { colour: number[]; textSize: number; markSize: number; signatureSize: SignatureSize };
@@ -38,6 +38,20 @@ export function textCorner(point: ShapePoint, page: Page, size: number): ShapePo
   return [Math.max(0, Math.min(1, point[0])), Math.max(0, Math.min(1 - height, point[1] - height / 2))];
 }
 
+/** How wide `text` is in Helvetica, whose widths Arial shares. Without a canvas, an average. */
+const textWidth = (text: string, size: number) => {
+  const context = typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(1, 1).getContext('2d');
+  if (!context) return text.length * size * .55;
+  context.font = '100px Arial, Helvetica'; return context.measureText(text).width * size / 100;
+};
+
+/** Where Place on page puts something: the middle. A typed signature is centred there; a line still to be typed starts near the left edge, so that it has room. */
+export function keyboardPoint(tool: FillTool, page: Page, style: FillStyle, signature: SignatureToPlace | null): ShapePoint {
+  if (tool === 'text' || tool === 'date') return [.1, .5];
+  if (tool !== 'signature' || signature?.kind !== 'text') return [.5, .5];
+  return [Math.max(0, .5 - textWidth(signature.text, SIGNATURE_SIZES[style.signatureSize].text) / page.width / 2), .5];
+}
+
 /** The box of `width` by `height` points around `point`, made smaller to fit the page and kept on it. */
 export function boxAround(point: ShapePoint, page: Page, width: number, height: number): CommentRect | null {
   if (!usable(point, page) || !(width > 0) || !(height > 0)) return null;
@@ -61,7 +75,8 @@ export function markAt(tool: FillTool, point: ShapePoint, page: Page, style: Fil
     const corner = textCorner(point, page, size.text);
     return corner && { x: corner[0], y: corner[1], colour, kind: { signatureText: { text: signature.text, size: size.text } } };
   }
-  const box = boxAround(point, page, size.width, size.width / signature.aspect);
+  const width = Math.min(size.width, size.width / 2 * signature.aspect);
+  const box = boxAround(point, page, width, width / signature.aspect);
   return box && { ...box, colour, kind: signature.kind === 'drawing' ? { signatureDrawing: { strokes: signature.strokes, width: DRAWN_LINE } } : { signaturePicture: { picture: signature.picture } } };
 }
 

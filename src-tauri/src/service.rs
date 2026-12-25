@@ -1185,10 +1185,12 @@ impl PdfService {
                     Request::ComparePage(source, page, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
-                            let document = documents.get(&source.id).map(|document| &**document);
-                            let session = comparison_session(&sessions, document, source)?;
+                            let original = documents.get(&source.id).ok_or("Document is closed")?;
+                            let session = comparison_session(&sessions, Some(&**original), source)?;
                             let spec = session.plan.get(usize::from(page)).ok_or("Page is out of range")?;
-                            Ok(match document.ok_or("Document is closed")?.comparable_text(PageTarget::Planned(spec)) {
+                            // The document the page is drawn from: text typed with Fill & Sign is in no other.
+                            let document = note_document(pdfium.as_ref().map_err(Clone::clone)?, original, session, &mut note_documents, source.id)?;
+                            Ok(match document.comparable_text(PageTarget::Planned(spec)) {
                                 Ok(page) if page.text.len() > MAX_READ_TEXT_BYTES => crate::compare::PageRead::TooLong,
                                 Ok(page) => crate::compare::PageRead::Text(page),
                                 Err(_) => crate::compare::PageRead::Unreadable,

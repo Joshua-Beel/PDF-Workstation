@@ -50,6 +50,8 @@ it('drags, moves and deletes with the keyboard, and stops at the page edge', () 
   expect(vi.mocked(fill.onMove).mock.calls[0]).toEqual([mark(), expect.closeTo(.1), expect.closeTo(.1)]); expect(fill.onDragging).toHaveBeenLastCalledWith(false); expect(focus).toHaveBeenCalledOnce();
   act(() => target().props.onClick()); expect(fill.onSelect).not.toHaveBeenCalled();
   act(() => target().props.onClick()); expect(fill.onSelect).toHaveBeenCalledOnce();
+  act(() => target().props.onPointerDown(pointer(15, 25))); act(() => target().props.onPointerMove(pointer(25, 45))); act(() => target().props.onPointerUp(pointer(25, 45)));
+  act(() => { target().props.onKeyDown(key('Enter')); target().props.onClick(); }); expect(fill.onSelect).toHaveBeenCalledTimes(2);
   act(() => target().props.onKeyDown(key('ArrowRight', true))); expect(fill.onMove).toHaveBeenLastCalledWith(mark(), expect.closeTo(10 / 600), 0); expect(fill.refocus!.current).toBe('a');
   act(() => target().props.onKeyDown(key('Delete'))); expect(fill.onDelete).toHaveBeenCalledExactlyOnceWith(mark());
   act(() => ui.unmount());

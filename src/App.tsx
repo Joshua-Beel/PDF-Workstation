@@ -683,12 +683,23 @@ export default function App() {
   };
   /** Asks before a copy is made in which something added is hidden or covered. `marked` says whether it holds any. */
   const checkedMarks = async (document: DocumentInfo, pages?: number[]): Promise<{ save: boolean; marked: boolean }> => {
-    if (!document.dirty) return { save: true, marked: false };
-    const within = (page: number) => !pages || pages.includes(page);
+    const { marked, message } = await marksIn(document, page => !pages || pages.includes(page));
+    return { save: await saveAnyway(message), marked };
+  };
+  const marksIn = async (document: DocumentInfo, within: (page: number) => boolean): Promise<{ marked: boolean; message: string }> => {
+    if (!document.dirty) return { marked: false, message: '' };
     const marked = (await documentMarks(document.id, document.revision, false)).marks.some(mark => within(mark.page));
-    if (!marked) return { save: true, marked };
-    const message = markWarnings((await checkMarks(document.id, document.revision)).notices.filter(notice => within(notice.page)));
-    return { save: !message || await new Promise<boolean>(answer => setMarkWarning({ message, answer: save => { setMarkWarning(null); answer(save); } })), marked };
+    return { marked, message: marked ? markWarnings((await checkMarks(document.id, document.revision)).notices.filter(notice => within(notice.page))) : '' };
+  };
+  const saveAnyway = async (message: string): Promise<boolean> => !message || await new Promise<boolean>(answer => setMarkWarning({ message, answer: save => { setMarkWarning(null); answer(save); } }));
+  /** The same question for a file made from two PDFs. `kept` leaves out pages of the first that do not go into it. */
+  const checkedSources = async (first: DocumentInfo, second: DocumentInfo, kept: (page: number) => boolean = () => true): Promise<boolean> => {
+    const messages: string[] = [];
+    for (const [document, within] of [[first, kept], [second, () => true]] as const) {
+      const { message } = await marksIn(document, within);
+      if (message) messages.push(`${document.name}: ${message}`);
+    }
+    return saveAnyway(messages.join(' '));
   };
   const save = async (pages?: number[]) => {
     if (!doc || busy || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
@@ -702,7 +713,7 @@ export default function App() {
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   };
   const split = async (pagesPerFile: number): Promise<SplitOutput | null> => {
-    if (!doc || busy || closingDocument.current !== null) return null;
+    if (!doc || busy || closingDocument.current !== null || textInTheWay()) return null;
     setBusy(true); setError(''); setNotice('');
     try { return (await checkedMarks(doc)).save ? await splitDocument(doc.id, doc.revision, pagesPerFile) : null; }
     finally { setBusy(false); }
@@ -881,6 +892,7 @@ export default function App() {
     if (firstDocument.pages.length + secondDocument.pages.length > 4096) throw new Error('These PDFs exceed the 4,096-page combine limit.');
     setBusy(true); setError(''); setNotice('');
     try {
+      if (!await checkedSources(firstDocument, secondDocument)) return null;
       const result = await combineDocuments(first, second);
       if (result) opened(result.document, false);
       return result;
@@ -898,6 +910,7 @@ export default function App() {
     if (targetDocument.pages.length + donorDocument.pages.length > 4096) throw new Error('These PDFs exceed the 4,096-page insert limit.');
     setBusy(true); setError(''); setNotice('');
     try {
+      if (!await checkedSources(targetDocument, donorDocument)) return null;
       const result = await insertPagesCopy(target, donor, at);
       if (result) opened(result.document, false);
       return result;
@@ -915,6 +928,7 @@ export default function App() {
     if (targetDocument.pages.length + donorDocument.pages.length > 4096) throw new Error('These input PDFs exceed the 4,096-page replace limit.');
     setBusy(true); setError(''); setNotice('');
     try {
+      if (!await checkedSources(targetDocument, donorDocument, page => page < start || page >= start + count)) return null;
       const result = await replacePagesCopy(target, donor, start, count);
       if (result) opened(result.document, false);
       return result;
@@ -974,6 +988,7 @@ export default function App() {
   const launchCombine = () => {
     if (busy || redactionDraft || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
     if (documents.length < 2) { setNotice('Open two PDFs to combine them.'); return; }
+    if (textInTheWay()) return;
     setMenu(false); setOrganizing(false); setView('document'); setCombineOpen(true);
   };
   const launchCompare = () => {
@@ -1017,11 +1032,13 @@ export default function App() {
   const launchInsert = () => {
     if (busy || newCopyModalOpen || closingDocument.current !== null) return;
     if (documents.length < 2) { setNotice('Open two PDFs to insert pages into a new copy.'); return; }
+    if (textInTheWay()) return;
     setMenu(false); setInsertOpen(true);
   };
   const launchReplace = (selected: number[]) => {
     if (busy || newCopyModalOpen || closingDocument.current !== null) return;
     if (documents.length < 2) { setNotice('Open two PDFs to replace pages in a new copy.'); return; }
+    if (textInTheWay()) return;
     if (!selected.length || selected.some((pageNumber, index) => pageNumber !== selected[0] + index)) { setNotice('Select one contiguous target page range to replace.'); return; }
     setReplaceRange({ start: selected[0], count: selected.length }); setMenu(false); setReplaceOpen(true);
   };

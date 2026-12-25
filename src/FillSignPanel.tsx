@@ -53,7 +53,7 @@ export default function FillSignPanel({ fill, pageSize }: { fill: FillSignState;
     <h2 id="mark-title">{name} on page {mark.page + 1}</h2>
     {!mark.rect && <p>This is outside the visible page area.</p>}
     {isText(mark) && <>
-      <input className={s.signatureText} style={mark.kind === 'text' ? { fontStyle: 'normal' } : undefined} type="text" aria-label="Text" maxLength={1000} value={changes.text ?? mark.text ?? ''} disabled={busy} onChange={event => set({ text: event.target.value })} />
+      <input className={s.signatureText} style={mark.kind === 'text' ? { fontStyle: 'normal' } : undefined} type="text" autoComplete="off" spellCheck={false} aria-label="Text" maxLength={1000} value={changes.text ?? mark.text ?? ''} disabled={busy} onChange={event => set({ text: event.target.value })} />
       <fieldset><SizeSelect label="Text size" value={changes.size ?? mark.size ?? 12} disabled={busy} change={value => set({ size: value })} /></fieldset>
     </>}
     {mark.kind !== 'signaturePicture' && <fieldset><legend>Colour</legend><ColourSwatches legend="Colour" custom="Custom colour" value={changes.colour ?? mark.colour} disabled={busy} change={colour => set({ colour })} /></fieldset>}

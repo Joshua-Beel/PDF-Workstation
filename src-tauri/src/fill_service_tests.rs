@@ -197,6 +197,55 @@ fn marks_and_text_boxes_are_recovered_together_after_every_edit() {
     fixture.assert_emptied("after discard");
 }
 
+/// Marks beside the app's own saved shape and text box: a deletion is still a deletion after a crash, whatever the record's
+/// version, no longer covers a mark, and does not stop pages from being removed. Marks are in the record, so they alone
+/// do not make a tab one without crash recovery.
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn marks_and_deletions_of_saved_items_are_recovered_together() {
+    let mut first = EditSession::new(std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/resources/welcome.pdf")).unwrap(), 6);
+    let next = first.proposed_shape(0, crate::annotation_shapes::tests::square()).unwrap(); first.commit_comments(next);
+    let next = first.proposed_text_box(0, crate::annotation_freetext_plan::tests::plain("Saved box")).unwrap(); first.commit_comments(next);
+    let source = first.export(None).unwrap();
+    let fixture = fixture_of(source.clone()); let service = &fixture.service;
+    let edit = |info: &DocumentInfo, mutation| direct(service, |reply| Request::DurableComment(info.id, info.revision, mutation, 0, reply)).unwrap();
+    let render = |info: &DocumentInfo| direct(service, |reply| Request::Render(info.id, 0, 480, reply)).unwrap();
+    let covered = |info: &DocumentInfo| tauri::async_runtime::block_on(service.check_marks(info.id, info.revision)).unwrap().notices.len();
+    let version = || u16::from_le_bytes(fixture.record_bytes()[8..10].try_into().unwrap());
+    let again = |info: DocumentInfo, label: &str| {
+        let drawn = render(&info); direct(service, |reply| Request::Close(info.id, reply)).unwrap();
+        let (offered, offer, blocked) = fixture.open(); assert!(offer && blocked.is_none(), "{label}");
+        let info = direct(service, |reply| Request::KeepRecoveredEdits(offered.id, 0, reply)).unwrap().document;
+        assert!(info.dirty && info.outside_recovery.is_none() && render(&info) == drawn, "{label}: the same page after recovery"); info
+    };
+    let (info, _, _) = fixture.open();
+    let saved = direct(service, |reply| Request::Annotations(info.id, info.revision, reply)).unwrap();
+    let (shape, text_box) = (saved.shapes[0].id.clone(), saved.text_boxes[0].id.clone());
+
+    let marked = edit(&info, CommentMutation::PlaceMark(0, mark_at(0.82, kinds().remove(0).1)));
+    assert_eq!((marked.outside_recovery, version(), covered(&marked)), (None, MARKS_VERSION, 1), "over the saved shape");
+    let marked = again(marked, "marks only");
+    let deleted = edit(&marked, CommentMutation::DeleteShape(shape.clone()));
+    assert_eq!((deleted.outside_recovery, version(), covered(&deleted)), (None, MARKS_VERSION, 0));
+    let deleted = edit(&again(deleted, "shape deleted"), CommentMutation::DeleteTextBox(text_box.clone()));
+    let deleted = again(deleted, "both deleted");
+    let state = fixture.record().edit_state; let mut gone = state.pages[0].deleted.clone(); gone.sort(); let mut expected = vec![shape, text_box]; expected.sort();
+    assert_eq!((gone, state.marks.as_ref().unwrap().content().unwrap().pages[0].items.len()), (expected, 1));
+    let left = direct(service, |reply| Request::Annotations(deleted.id, deleted.revision, reply)).unwrap(); assert!(left.shapes.is_empty() && left.text_boxes.is_empty());
+
+    // A bookmark beside them is what crash recovery does not hold.
+    let bookmark = direct(service, |reply| Request::BookmarkEdit(deleted.id, deleted.revision, None, reply)).unwrap();
+    let bookmark = direct(service, |reply| Request::BookmarkEdit(deleted.id, deleted.revision, Some((bookmark.view.version, crate::outline_edit::BookmarkOp::Add { page: 0, title: "Mine".into(), after: None })), reply)).unwrap();
+    assert_eq!(bookmark.document.outside_recovery, Some(OutsideRecovery::Also));
+
+    let fewer = direct(service, |reply| Request::DurableEdit(deleted.id, PageEdit::Delete { pages: vec![3] }, 0, reply)).unwrap();
+    let copy = fixture.folder.path().join("copy.pdf");
+    let saved = direct(service, |reply| Request::SaveAt(fewer.id, fewer.revision, None, copy.clone(), reply)).unwrap(); assert_eq!(saved.document.outside_recovery, None);
+    let copy = std::fs::read(copy).unwrap(); let holds = |part: &[u8]| copy.windows(part.len()).any(|window| window == part);
+    assert!(holds(b"PdfWorkstationMarks") && !holds(b"Saved box") && lopdf::Document::load_mem(&copy).unwrap().get_pages().len() == 5);
+    assert_eq!(std::fs::read(&fixture.path).unwrap(), source);
+}
+
 /// A-18: marks Windows does not decrypt for this user. The PDF opens for viewing with that notice; the record is kept
 /// until the person sets it aside, and then it is still kept, under another name.
 #[test]
@@ -347,21 +396,38 @@ fn every_other_command_shows_the_marks_or_refuses() {
     let raster = |info: &DocumentInfo| { let cancellation = OcrCancellation::default(); let operation = OcrOperation::try_begin(&cancellation).unwrap(); let raster = direct(service, |reply| Request::OcrRaster(OcrPageRequest { document_id: info.id, revision: info.revision, page: 0 }, cancellation, operation.worker_hold(), reply)); drop(operation); raster.map(|raster| raster.p6) };
     let large = |info: &DocumentInfo| { let cancellation = OcrCancellation::default(); let operation = OcrOperation::try_begin(&cancellation).unwrap(); let raster = direct(service, |reply| Request::OcrJobRaster(OcrPageRequest { document_id: info.id, revision: info.revision, page: 0 }, cancellation, operation.worker_hold(), reply)); drop(operation); raster.map(|_| ()) };
     let redacted = |info: &DocumentInfo| { let mut plan = service.redaction_plan_blocking(info.id, info.revision, vec![serde_json::from_value(serde_json::json!({ "page": 0, "rectangles": [{ "x": 1, "y": 1, "width": 5, "height": 5 }] })).unwrap()], None).unwrap(); service.redaction_page_blocking(info.id, info.revision, 0, plan.pages.remove(0)).unwrap().pixels_sha256() };
+    let compared = |info: &DocumentInfo| { let source = CombineSource { id: info.id, revision: info.revision }; let state = tauri::async_runtime::block_on(service.compare_source(source)).unwrap(); match tauri::async_runtime::block_on(service.compare_page(source, 0)).unwrap() { crate::compare::PageRead::Text(page) => (state.unsaved, page.reliable, page.text), other => panic!("{other:?}") } };
     let jobs_folder = fixture.folder.path().join("ocr-jobs");
     let jobs = crate::large_ocr_commands::LargeOcrJobs::new(service.clone(), fixture.folder.path().join("no-resources"), jobs_folder.clone());
     let start = |info: &DocumentInfo| tauri::async_runtime::block_on(crate::large_ocr_source(&jobs, info.id, info.revision)).map(|_| ());
     let before = (page_image(&info, "before.png"), printed(&info), raster(&info).unwrap(), redacted(&info));
-    start(&info).unwrap(); large(&info).unwrap();
+    start(&info).unwrap(); large(&info).unwrap(); let (unsaved, reliable, words) = compared(&info); assert!(!unsaved && !words.contains("Shown everywhere"));
 
     let marked = command(service, &info, 0, text(0.2, 0.3, "Shown everywhere")).unwrap();
     assert!(page_image(&marked, "after.png") != before.0, "page image"); assert!(printed(&marked) != before.1, "print");
     assert!(raster(&marked).unwrap() != before.2, "OCR of a page"); assert!(redacted(&marked) != before.3, "redaction");
+    let read = compared(&marked); assert!(read.0 && read.1 == reliable && read.2.contains("Shown everywhere"), "comparing reads typed text");
     assert_eq!(start(&marked).unwrap_err(), crate::editor::MARKS_JOB_REFUSAL); assert_eq!(large(&marked).unwrap_err(), crate::editor::MARKS_JOB_REFUSAL);
     assert!(!jobs_folder.exists() || std::fs::read_dir(&jobs_folder).unwrap().next().is_none(), "no job folder");
     let refused = |result: Result<(), String>, reason: &str| { let error = result.unwrap_err(); assert!(error.contains(reason), "{reason}: {error}"); };
     refused(direct(service, |reply| Request::InspectTextReplacement(info.id, marked.revision, 0, reply)).map(|_| ()), "unedited");
     refused(direct(service, |reply| Request::InspectImageReplacement(info.id, marked.revision, 0, reply)).map(|_| ()), "unedited");
     let fields = direct(service, |reply| Request::FormFields(info.id, marked.revision, reply)).unwrap(); assert!(fields.status != "supported");
+
+    // Combined, inserted and replaced copies hold the marks of the PDF they come from.
+    let other = fixture.folder.path().join("other.pdf");
+    let mut second = lopdf::Document::load(&fixture.path).unwrap(); let title = second.add_object(lopdf::dictionary! { "Title" => lopdf::Object::string_literal("Second") }); second.trailer.set("Info", title); second.save(&other).unwrap();
+    let second = direct(service, |reply| Request::Open(other.clone(), reply)).unwrap().accept();
+    let source = |info: &DocumentInfo| CombineSource { id: info.id, revision: info.revision };
+    let written = |name: &str, request: &dyn Fn(PathBuf, Reply<ReplyLease<SavedCopy>>) -> Request| {
+        let path = fixture.folder.path().join(name);
+        let copy = direct(service, |reply| request(path.clone(), reply)).map(ReplyLease::accept).unwrap_or_else(|error| panic!("{name}: {error}")).document;
+        let (unsaved, _, words) = compared(&copy); assert!(!unsaved && words.contains("Shown everywhere"), "{name}");
+        direct(service, |reply| Request::Close(copy.id, reply)).unwrap();
+    };
+    written("combined.pdf", &|path, reply| Request::Combine(source(&marked), source(&second), path, reply));
+    written("inserted.pdf", &|path, reply| Request::InsertPages(source(&second), source(&marked), 0, path, reply));
+    written("replaced.pdf", &|path, reply| Request::ReplacePages(source(&second), source(&marked), 0, 1, path, reply));
 
     // Undone, everything is as it was.
     let undone = direct(service, |reply| Request::DurableEdit(info.id, PageEdit::Undo, 0, reply)).unwrap();

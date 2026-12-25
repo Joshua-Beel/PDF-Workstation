@@ -128,13 +128,14 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Fill & Sign: Combine, Insert and Replace ask about hidden additions; Compare reads typed text; tall signatures stay small; no spelling check on its fields (SM3; source build).
 - Merge: Fill & Sign with the warning in "About this build" when autofill stays on (SM3; source build).
 - "About this build" warns if autofill could not be switched off; Fill forms choice fields tried in a debug build (SM3; source build).
 - Merge: Fill & Sign with autofill and password saving switched off (SM3; source build).
 - Merge: Fill & Sign with Compare files, Select as the start tool, deleting saved shapes and text boxes, and the no-recovery tab mark (SM3; source build).
 - Fill & Sign tool: text, date, tick, cross, dot and a picture of a signature on a page; not a digital signature (SM3; source build).
 - Fill & Sign, back end only: commands to place, change and check text, ticks and signature pictures, with refusals and warnings; no controls yet (SM3; source build).
-- The app no longer lets WebView2 keep typed text: autofill and password saving are off (SM3; source build).
+- WebView2 autofill and password saving are now off, so typed text can't be kept that way (SM3; source build).
 - The mark for unsaved bookmark edits stays when a copy left such a bookmark out, or when replies arrive out of order (SM3; source build).
 - Three refusals about saved shapes and comments no longer blame other apps wrongly or leave comments out of a count (SM3; source build).
 - A tab with unsaved bookmark or page-label edits is marked as without crash recovery until a full copy is saved (SM3; source build).

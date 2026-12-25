@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { deleteMark, documentMarks, forgetSignaturePicture, placeMark, updateMark, type CommentRect, type MarkChange, type MarkInput, type MarkList, type PlacedMark, type ShapePoint } from './bridge';
 import type { DocumentInfo } from './model';
 import type { FillSignView } from './FillSignLayer';
-import { FILL_DEFAULT_STYLE, FILL_TOOLS, LINE_HEIGHT, markAt, MARK_SIZES, markName, moved, textCorner, today, type FillStyle, type FillTool, type SignatureSize, type SignatureToPlace } from './fillSignInput';
+import { FILL_DEFAULT_STYLE, FILL_TOOLS, keyboardPoint, LINE_HEIGHT, markAt, MARK_SIZES, markName, moved, textCorner, today, type FillStyle, type FillTool, type SignatureSize, type SignatureToPlace } from './fillSignInput';
 import { altGraph, MODIFIER_KEYS, textField } from './PenTool';
 import { ColourSwatches } from './ShapeStylePanel';
 import { SizeSelect } from './TextBoxTool';
@@ -166,8 +166,8 @@ export function useFillSignTool({ doc, busy, active, setActive, otherToolActive,
     unprotected: active && !!list?.unprotected,
     waiting: !active || !doc || list ? null : loadError ? `Fill & Sign is unavailable. ${loadError}` : 'Checking this PDF\u2026',
     reason: active && list?.reason ? `Fill & Sign is unavailable. ${list.reason}` : null,
-    /** Places the chosen kind in the middle of `page`, for the keyboard. */
-    placeOn: (page: number) => void place(page, [.5, .5]),
+    /** Places the chosen kind halfway down `page`, for the keyboard. */
+    placeOn: (page: number) => { const size = doc?.pages[page]; if (size) void place(page, keyboardPoint(tool, size, style, signature)); },
     sign: (next: SignatureToPlace) => { setSignature(next); setSigning(false); if (next.kind !== 'picture') void forgetSignaturePicture().catch(() => {}); },
     /** `replaced` says that a picture chosen in the dialog took the place of the one held natively. */
     cancelSigning: (replaced: boolean) => { setSigning(false); if (!replaced) return; setSignature(current => current?.kind === 'picture' ? null : current); void forgetSignaturePicture().catch(() => {}); },
