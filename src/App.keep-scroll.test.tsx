@@ -2,10 +2,10 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import Viewer from './Viewer';
-import { createShape, documentAnnotations, editPages, moveOtherShape, openDocument, saveCopy } from './bridge';
+import { createShape, documentAnnotations, editPages, moveOtherShape, moveOtherTextBox, openDocument, saveCopy } from './bridge';
 import { pageLayout, type DocumentInfo } from './model';
 
-vi.mock('./bridge', () => ({ native: false, openDocument: vi.fn(), closeDocument: vi.fn(), editPages: vi.fn(), createShape: vi.fn(), moveOtherShape: vi.fn(), saveCopy: vi.fn(), documentAnnotations: vi.fn(), documentPageLabels: vi.fn(() => new Promise(() => {})), renderPage: vi.fn(() => new Promise(() => {})) }));
+vi.mock('./bridge', () => ({ native: false, openDocument: vi.fn(), closeDocument: vi.fn(), editPages: vi.fn(), createShape: vi.fn(), moveOtherShape: vi.fn(), moveOtherTextBox: vi.fn(), saveCopy: vi.fn(), documentAnnotations: vi.fn(), documentPageLabels: vi.fn(() => new Promise(() => {})), renderPage: vi.fn(() => new Promise(() => {})) }));
 vi.mock('./BookmarksPanel', () => ({ default: ({ onDocument }: { onDocument: typeof panel.changed }) => { panel.changed = onDocument; return null; } }));
 vi.mock('./Organizer', () => ({ default: ({ close, edit }: { close: () => void; edit: (action: object) => void }) => <><button aria-label="Close organizer" onClick={close} /><button aria-label="Delete first page" onClick={() => edit({ kind: 'delete', pages: [0] })} /></> }));
 
@@ -128,16 +128,16 @@ it('puts focus back where an edit took it from, or on the document', async () =>
   expect(top).toBe(700);
 });
 
-it('leaves the focus to a shape moved with an arrow key, so the next arrow key does not scroll the page', async () => {
+it.each([['shape', 'shapes', moveOtherShape], ['text box', 'texts', moveOtherTextBox]] as const)('leaves the focus to a %s moved with an arrow key, so the next arrow key does not scroll the page', async (_, layer, sent) => {
   await open(); await scrollTo(700);
   await press('Add comment'); await settle(); viewport.focus.mockClear();
-  // The moved shape is off the page until the page is drawn again, and then takes the focus back.
+  // What moved is off the page until the page is drawn again, and then takes the focus back.
   const target = { isConnected: false, matches: () => false, closest: () => null, focus: vi.fn() };
-  const shapes = () => ui.root.findByType(Viewer).props.shapes;
+  const view = () => ui.root.findByType(Viewer).props[layer];
   const move = async (revision: number, waiting: string | null) => {
-    let finish!: (value: DocumentInfo) => void; vi.mocked(moveOtherShape).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-    active = target; shapes().refocus.current = waiting;
-    await act(async () => { shapes().onMove({ type: 'other', key: 'other:7.0', shape: { page: 0, object: [7, 0] } }, 0, .01); });
+    let finish!: (value: DocumentInfo) => void; vi.mocked(sent as typeof moveOtherShape).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    active = target; view().refocus.current = waiting;
+    await act(async () => { view().onMove({ type: 'other', key: 'other:7.0', [layer === 'shapes' ? 'shape' : 'box']: { page: 0, object: [7, 0] } }, 0, .01); });
     active = body; await act(async () => finish(info(revision)));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 30)); });
     expect(ui.root.findByType(Viewer).props.document.revision).toBe(revision);

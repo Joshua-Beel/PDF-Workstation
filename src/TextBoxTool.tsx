@@ -156,6 +156,8 @@ export function useTextBoxTool({ doc, busy, annotations, active, setActive, othe
     },
     selectKey: (key: string) => { const found = find(key); if (found) select(found); },
     closeEditor: () => setSelectedKey(null),
+    /** Whether a text box moved with the keyboard still has to take focus back. */
+    refocusing: () => refocus.current !== null,
     move: shift,
     values: (box: OtherTextBox) => doc ? otherTextBox(doc.id, doc.revision, box.page, box.object) : Promise.reject(new Error('The document is closed.')),
     revision: doc?.revision,

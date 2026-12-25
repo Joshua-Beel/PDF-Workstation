@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Arrow keys keep moving a text box (SM1; branch `sm1/compare-memory-2`; source build; interface only), as for shapes: the document no longer takes the focus while a moved text box is waiting for it. Tested with the simulated page view.
+
 - Compare says exactly what it covers (SM1; branch `sm1/compare-memory`; source build). The panel said that unsaved edits are included, but a text box is not page text, so its words were not compared.
   - The panel, the result line, the guide, the feature list and the README now say: the text of the pages is compared, with unsaved page changes; comments, text boxes and other marks added on top are not. The wording is a proposal.
   - A new test compares a page with the same page plus a text box, once saved in the file and once added and not saved. Both give no differences, which confirms that text boxes are left out.
