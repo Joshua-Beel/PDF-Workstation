@@ -124,6 +124,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Large-document OCR: a pause or cancel no longer writes the finished pages still waiting; up to 5 are redone on resume (SM4; source build).
 - A saved copy no longer gives a new object a number that a broken reference in the file already names, and object numbers above 8,388,607 are refused (SM5; source build).
 - Closing the window, closing a tab and installing an update now share one check, which covers shapes and pen strokes under the pointer (SM2; source build).
 - Escape now asks before dropping redaction marks; the same key press used to cancel its own question (SM2; source build).
