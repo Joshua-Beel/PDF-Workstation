@@ -10,14 +10,14 @@ fn direct<T>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) ->
 /// The tab, whether recovered edits were offered, and whether it opened view-only.
 fn open(service: &PdfService, path: &std::path::Path) -> (DocumentInfo, bool, bool) {
     match direct(service, |reply| Request::BeginOpen(path.to_path_buf(), reply)).unwrap().accept() {
-        OpenResult::Opened { document, recovery, blocked } => (document, recovery.is_some(), blocked.is_some()),
+        OpenResult::Opened { document, recovery, blocked, .. } => (document, recovery.is_some(), blocked.is_some()),
         OpenResult::PasswordRequired { .. } => panic!("the fixture has no password"),
     }
 }
 fn rotate(service: &PdfService, id: u64) -> Result<DocumentInfo, String> {
     direct(service, |reply| Request::DurableEdit(id, PageEdit::Rotate { pages: vec![0], clockwise: true }, 0, reply))
 }
-struct Fixture { _folder: tempfile::TempDir, recovery: PathBuf, path: PathBuf, source: Vec<u8>, identity: crate::recovery_journal::SourceIdentity, service: PdfService }
+struct Fixture { recovery: PathBuf, path: PathBuf, source: Vec<u8>, identity: crate::recovery_journal::SourceIdentity, service: PdfService, _folder: tempfile::TempDir }
 fn fixture() -> Fixture {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let temporary = tempfile::tempdir().unwrap();
@@ -28,7 +28,7 @@ fn fixture() -> Fixture {
     let path = folder.join("source.pdf");
     std::fs::write(&path, &source).unwrap();
     let service = PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"), 4096, Some(recovery.clone()));
-    Fixture { _folder: temporary, recovery, path, identity: recovery_source_identity(&source).unwrap(), source, service }
+    Fixture { recovery, path, identity: recovery_source_identity(&source).unwrap(), source, service, _folder: temporary }
 }
 impl Fixture {
     fn record_path(&self) -> PathBuf {
@@ -82,9 +82,9 @@ fn a_record_another_app_owns_is_not_offered_replaced_or_set_aside() {
     let live = fixture.record_bytes();
     let (second, offered, blocked) = open(service, &fixture.path);
     assert_eq!((offered, blocked), (false, false));
-    assert!(rotate(service, second.id).err().unwrap().contains("Another open tab owns recovery"));
+    assert!(rotate(service, second.id).err().unwrap().contains("Another window or copy of the app owns recovery"));
     let restore = || direct(service, |reply| Request::RestoreRecovery(fixture.recovery.clone(), fixture.path.clone(), reply));
-    assert!(restore().err().unwrap().contains("Another open tab already owns recovery"));
+    assert!(restore().err().unwrap().contains("Another window or copy of the app already owns recovery"));
     assert_eq!(fixture.record_bytes(), live);
 
     // A record this build cannot read may be a newer app's live one, so it is not set aside either.
@@ -92,7 +92,7 @@ fn a_record_another_app_owns_is_not_offered_replaced_or_set_aside() {
     std::fs::write(&record, b"unreadable").unwrap();
     let (blocked_tab, offered, blocked) = open(service, &fixture.path);
     assert_eq!((offered, blocked), (false, true));
-    assert!(direct(service, |reply| Request::SetAsideRecovery(blocked_tab.id, reply)).err().unwrap().contains("Another open tab"));
+    assert!(direct(service, |reply| Request::SetAsideRecovery(blocked_tab.id, reply)).err().unwrap().contains("Another window or copy of the app"));
     assert_eq!(std::fs::read(&record).unwrap(), b"unreadable");
     std::fs::write(&record, &live).unwrap();
 
@@ -167,4 +167,56 @@ fn a_moved_or_changed_source_can_be_copied_undone_discarded_and_closed() {
     direct(service, |reply| Request::Close(tab.id, reply)).unwrap();
     assert!(!fixture.path.exists() && !moved.exists(), "no source is written back");
     assert_eq!(std::fs::read(&gone).unwrap(), fixture.source);
+}
+
+/// The tab, whether recovered edits were offered, and what the user is told when they could not be.
+fn open_explained(service: &PdfService, path: &std::path::Path) -> (u64, bool, String) {
+    let opened = serde_json::to_value(direct(service, |reply| Request::BeginOpen(path.to_path_buf(), reply)).unwrap().accept()).unwrap();
+    assert!(opened["blocked"].is_null());
+    (opened["document"]["id"].as_u64().unwrap(), !opened["recovery"].is_null(), opened["notice"].as_str().unwrap_or_default().to_owned())
+}
+
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn recovery_data_that_cannot_be_offered_is_explained_and_the_pdf_still_opens() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = fixture();
+    let service = &fixture.service;
+    let (first, _, _) = open(service, &fixture.path);
+    rotate(service, first.id).unwrap();
+    direct(service, |reply| Request::Close(first.id, reply)).unwrap();
+    fixture.settle();
+    let live = fixture.record_bytes();
+
+    let mut other = RecoveryClaims::default();
+    assert!(other.claim(&fixture.recovery, fixture.identity).unwrap());
+    let (tab, offered, notice) = open_explained(service, &fixture.path);
+    assert!(!offered && notice.contains("another window or copy of the app"), "{notice}");
+    direct(service, |reply| Request::Close(tab, reply)).unwrap();
+
+    drop(other);
+    let (tab, offered, notice) = open_explained(service, &fixture.path);
+    assert!(offered && notice.is_empty(), "{notice}");
+    direct(service, |reply| Request::Close(tab, reply)).unwrap();
+    fixture.settle();
+
+    // The owner lock cannot be used.
+    let lock = fixture.recovery.join(".smacrec-owners.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let (tab, offered, notice) = open_explained(service, &fixture.path);
+    assert!(!offered && notice.contains("could not be checked"), "{notice}");
+    assert!(rotate(service, tab).is_err(), "edits still fail closed");
+    direct(service, |reply| Request::Close(tab, reply)).unwrap();
+    std::fs::remove_dir(&lock).unwrap();
+
+    // Another program holds the record itself.
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(fixture.record_path()).unwrap();
+    let (tab, offered, notice) = open_explained(service, &fixture.path);
+    assert!(!offered && notice.contains("could not be checked"), "{notice}");
+    assert!(rotate(service, tab).is_err());
+    drop(held);
+    direct(service, |reply| Request::Close(tab, reply)).unwrap();
+    assert_eq!(fixture.record_bytes(), live, "nothing was changed");
+    assert!(open(service, &fixture.path).1);
 }

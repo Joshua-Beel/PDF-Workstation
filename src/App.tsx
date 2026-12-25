@@ -269,6 +269,7 @@ export default function App() {
       opened(result.document, organize);
       const blocked = result.blocked;
       if (blocked) setRecoveryBlockedDocs(current => ({ ...current, [result.document.id]: blocked }));
+      if (result.notice) setNotice(result.notice);
       if (offer) { setRecoveryChoiceError(''); setRecoveryOffer({ document: result.document, offer }); }
     }
     else if (result?.status === 'password_required') { passwordBlocking.current = true; setPasswordRequest({ challenge: result, organize }); }

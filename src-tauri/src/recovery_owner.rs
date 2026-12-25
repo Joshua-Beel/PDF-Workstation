@@ -2,8 +2,8 @@
 //!
 //! The worker's own maps settle this between the tabs of one app. Two apps that share a recovery folder settle it
 //! here: a claim is an exclusive lock on one byte of `.smacrec-owners.lock`, at an offset taken from the source's
-//! SHA-256. Nothing is written to that file. Windows drops the lock when the process ends for any reason, so the
-//! record of an app that crashed can be offered again at once.
+//! SHA-256. Nothing is written to that file, and it cannot be deleted or renamed while a claim is held. Windows drops the
+//! lock when the process ends for any reason, sometimes a moment later; the record can then be offered again.
 use crate::recovery_journal::SourceIdentity;
 use std::{
     collections::HashMap,
@@ -23,6 +23,18 @@ use windows::Win32::{
 const OWNERS_LOCK_NAME: &str = ".smacrec-owners.lock";
 const REPARSE_POINT: u32 = 0x400;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// Read and write, but not delete: a new lock file beside a held one would let two apps claim the same PDF.
+const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+const CLAIM_RETRIES: u32 = 10;
+const CLAIM_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
+pub(crate) const OWNED_BY_TAB: &str = "Another open tab already owns recovery for this PDF.";
+pub(crate) const OWNED_ELSEWHERE: &str = "Another window or copy of the app already owns recovery for this PDF.";
+pub(crate) const EDIT_OWNED_BY_TAB: &str = "Another open tab owns recovery for this PDF. Close or resolve it before editing this tab.";
+pub(crate) const EDIT_OWNED_ELSEWHERE: &str = "Another window or copy of the app owns recovery for this PDF. Close or resolve it there before editing this tab.";
+/// Shown when a PDF opens without an offer although it has, or may have, crash-recovery data.
+pub(crate) const HELD_ELSEWHERE_NOTICE: &str = "This PDF has crash-recovery data that another window or copy of the app is using, so it is not offered here. It was not changed. If no other window has this PDF open, close it here and open it again in a moment.";
+pub(crate) const UNCHECKED_NOTICE: &str = "Crash-recovery data for this PDF could not be checked, so no recovered edits are offered. Nothing was changed. Close this PDF and open it again to retry. Edits that need crash recovery are refused until it can be checked.";
 
 /// The byte that stands for `source`. Two sources that shared one would only refuse each other's edits.
 fn range(source: &SourceIdentity) -> OVERLAPPED {
@@ -55,7 +67,7 @@ impl RecoveryClaims {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err("Recovery owner lock is unavailable.".into()),
         }
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).custom_flags(OPEN_REPARSE_POINT).open(&path).map_err(|_| "Recovery owner lock is unavailable.")?;
+        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).share_mode(SHARE_READ_WRITE).custom_flags(OPEN_REPARSE_POINT).open(&path).map_err(|_| "Recovery owner lock is unavailable.")?;
         let metadata = file.metadata().map_err(|_| "Recovery owner lock is unsafe.")?;
         if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 { return Err("Recovery owner lock is unsafe.".into()); }
         match unsafe { LockFileEx(HANDLE(file.as_raw_handle()), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, None, 1, 0, &mut range(&source)) } {
@@ -63,6 +75,18 @@ impl RecoveryClaims {
             Err(error) if error.code() == ERROR_LOCK_VIOLATION.to_hresult() || error.code() == ERROR_IO_PENDING.to_hresult() => Ok(false),
             Err(_) => Err("Recovery owner lock is unavailable.".into()),
         }
+    }
+
+    /// `claim`, waiting briefly for an app that is still ending to let go.
+    pub(crate) fn claim_soon(&mut self, root: &Path, source: SourceIdentity) -> Result<bool, String> {
+        self.claim_retrying(root, source, || std::thread::sleep(CLAIM_RETRY_DELAY))
+    }
+    fn claim_retrying(&mut self, root: &Path, source: SourceIdentity, mut pause: impl FnMut()) -> Result<bool, String> {
+        for _ in 0..CLAIM_RETRIES {
+            if self.claim(root, source)? { return Ok(true); }
+            pause();
+        }
+        self.claim(root, source)
     }
 
     /// Releases every claim that `in_use` does not name.
@@ -91,6 +115,32 @@ mod tests {
         assert!(second.claim(folder.path(), source(1)).unwrap());
         assert!(!first.claim(folder.path(), source(1)).unwrap());
         assert_eq!(fs::metadata(folder.path().join(OWNERS_LOCK_NAME)).unwrap().len(), 0, "nothing is written");
+    }
+
+    #[test]
+    fn the_lock_file_cannot_be_removed_or_renamed_while_a_claim_is_held() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(OWNERS_LOCK_NAME);
+        let mut claims = RecoveryClaims::default();
+        assert!(claims.claim(folder.path(), source(1)).unwrap());
+        assert!(fs::remove_file(&path).is_err() && fs::rename(&path, folder.path().join("moved")).is_err());
+        assert!(!RecoveryClaims::default().claim(folder.path(), source(1)).unwrap());
+        assert!(RecoveryClaims::default().claim(folder.path(), source(2)).unwrap(), "other claims still share the file");
+        claims.release_unused(|_| false);
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_claim_released_during_the_wait_is_taken_and_the_wait_is_bounded() {
+        let folder = tempfile::tempdir().unwrap();
+        let (mut ending, mut waiting) = (RecoveryClaims::default(), RecoveryClaims::default());
+        assert!(ending.claim(folder.path(), source(1)).unwrap());
+        let mut pauses = 0;
+        assert!(!waiting.claim_retrying(folder.path(), source(1), || pauses += 1).unwrap());
+        assert_eq!(pauses, CLAIM_RETRIES);
+        pauses = 0;
+        assert!(waiting.claim_retrying(folder.path(), source(1), || { pauses += 1; if pauses == 3 { ending.release_unused(|_| false); } }).unwrap());
+        assert_eq!(pauses, 3);
     }
 
     #[test]
@@ -126,6 +176,6 @@ mod tests {
         child.wait().unwrap();
         assert!(ready, "the child process did not claim in time");
         assert!(!while_running.unwrap(), "another running process holds the claim");
-        assert!(claims.claim(folder.path(), source(7)).unwrap(), "a killed process holds nothing");
+        assert!(claims.claim_soon(folder.path(), source(7)).unwrap(), "a killed process holds nothing");
     }
 }

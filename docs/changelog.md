@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Crash-recovery data that cannot be offered is explained (SM5; branch `sm5/tab-recovery`; source build).
+  - When another window or copy of the app holds the data, the app waits up to about half a second for it to let go, then opens the PDF without the offer and shows a notice. The data is read again once this copy owns it.
+  - A recovery record or owner lock file that cannot be used no longer stops the PDF opening. A notice says the data could not be checked. Edits are still refused in that state.
+  - Refusals name "another window or copy of the app" when the owner is not a tab of this one.
+  - The owner lock file cannot be deleted or renamed while it is in use.
+  - Tests: one service probe, run alone (added to `scripts/run-ignored-probes.ps1`), lock-file unit tests and an App test for the notice.
+
 - A PDF that was moved or changed on disk after it was edited no longer holds its tab open (SM5; branch `sm5/tab-recovery`; source build).
   - Discard, Undo and Redo no longer read the file on disk. They work from the bytes the tab opened, and recovery data stays tied to those bytes. The file on disk is not written or used.
   - Undo and Redo only return to states that were already kept for recovery, and the state they return to is kept too. A new edit is still refused, because it could not be offered again after a crash.
@@ -15,7 +22,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - Tests: the bookmark and page-label service tests and the window-discard tests cover a discard that is not followed by a close.
 
 - Crash-recovery data has one owner at a time (SM5; branch `sm5/tab-recovery`; source build).
-  - Opening a PDF that another tab is editing no longer offers that tab's edits as recovered ones. Open original, Keep, Restore and Set aside refuse while another tab owns the data, as editing already did, and with the same messages.
+  - Opening a PDF that another tab is editing no longer offers that tab's edits as recovered ones. Open original, Keep and Restore refuse while another tab owns the data, as editing already did. Set aside refuses while another running copy owns it.
   - The rule now also holds between running copies of the app that share a recovery folder. The new `src-tauri/src/recovery_owner.rs` takes a Windows byte-range lock on `.smacrec-owners.lock` in that folder, one byte per source PDF. The file stays empty. Windows drops the lock when a process ends for any reason, so edits left by a crash are still offered.
   - A copy holds the lock while one of its tabs has recovery-protected edits or an undecided offer. Versions before this one do not take the lock.
   - Tests: two service probes, run alone (both added to `scripts/run-ignored-probes.ps1`), and unit tests for the lock, one of them with a second process.

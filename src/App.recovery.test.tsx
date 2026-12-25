@@ -45,6 +45,13 @@ it('creates a manual checkpoint for the exact dirty revision and current page', 
   expect(JSON.stringify(ui.toJSON())).toContain('power-loss durability is not proven');
 });
 
+it('opens a PDF whose recovery data is not offered and says why', async () => {
+  vi.mocked(openDocument).mockResolvedValueOnce({ status: 'opened', document: cleanSource, recovery: null, blocked: null, notice: 'Recovery data is in use elsewhere.' });
+  await mount();
+  expect(ui.root.findAllByProps({ 'data-viewed-document': 7 })).toHaveLength(1);
+  expect(JSON.stringify(ui.toJSON())).toContain('Recovery data is in use elsewhere.');
+});
+
 it('refuses clean sessions and rejects a mismatched checkpoint acknowledgement', async () => {
   vi.mocked(openDocument).mockResolvedValueOnce({ status: 'opened', document: { ...source, dirty: false } });
   await mount();
