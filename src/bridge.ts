@@ -13,6 +13,8 @@ export async function openDocument(example = false): Promise<OpenResult | null> 
   if (!native) throw new Error('Open the Windows desktop application to load a PDF. This browser view previews the workspace only.');
   return example ? { status: 'opened', document: await invoke<DocumentInfo>('open_example') } : invoke<OpenResult | null>('open_document');
 }
+/** Settles once the PDF worker has finished its start, which may tidy or wait for the crash-recovery folder. */
+export const engineStarted = () => invoke<void>('engine_started');
 export const closeDocument = (id: number) => invoke<void>('close_document', { id });
 export const retryPdfEngine = (id: number) => invoke<void>('retry_pdf_engine', { id });
 export const reopenDocument = (path: string) => invoke<OpenResult>('reopen_document', { path });

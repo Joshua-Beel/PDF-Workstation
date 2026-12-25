@@ -125,6 +125,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A held Enter or Space no longer runs on from a Menu item into the dialog it opens, and a PDF that waits for crash recovery at start says so (SM1; source build).
 - Files the app cannot read completely are now view-only: editing, saving and unlocking refuse with a plain message, viewing is unaffected (SM5; source build).
 - The unreachable page-marks groundwork uses the shared object-number rule, and refuses a mark that could not be saved when it is placed (SM3; source build).
 - The unreachable page-marks groundwork limits memory and repeated reading, and drops colours hidden under transparent pixels (SM3; source build).

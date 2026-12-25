@@ -135,6 +135,7 @@ enum Request {
     Unlock(u64, String, Reply<ReplyLease<OpenResult>>),
     OwnerUnlock(u64, u64, String, Reply<()>),
     CancelPassword(u64, Reply<()>),
+    Started(Reply<()>),
     BeginPrint(u64, u64, Reply<PrintSnapshotInfo>),
     PrintRender(u64, usize, u32, u32, Reply<PrintBitmap>),
     EndPrint(u64, Reply<()>),
@@ -711,6 +712,7 @@ impl PdfService {
                     }
                     Request::BeginOpen(_, _)|Request::DurableEdit(..)|Request::DurableEditAt(..)|Request::SaveAt(..)|Request::DurableCrop(..)|Request::DurableCropPages(..)|Request::DurableResetCrops(..)|Request::DurableComment(..) => unreachable!(),
                     Request::CancelPassword(id, reply) => { pending.remove(&id); let _ = reply.send(Ok(())); }
+                    Request::Started(reply) => { let _ = reply.send(Ok(())); }
                     Request::Unlock(request_id, password, reply) => {
                         if reply.is_closed() { pending.remove(&request_id); continue; }
                         let result = (|| {
@@ -1809,6 +1811,11 @@ impl PdfService {
     pub async fn owner_unlock(&self, id: u64, revision: u64, password: String) -> Result<(), String> {
         if password.len() > MAX_PASSWORD_BYTES { return Err("Passwords cannot be longer than 1 KiB.".into()); }
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::OwnerUnlock(id, revision, password, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
+    }
+    /// Answers once the worker has started. Its start may prune finished recovery records, or wait for another copy
+    /// of the app that is pruning, and every request waits behind that.
+    pub async fn started(&self) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::Started(tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?
     }
     pub async fn cancel_password(&self, id: u64) -> Result<(), String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::CancelPassword(id, tx)).map_err(|e| e.to_string())?; rx.await.map_err(|e| e.to_string())?

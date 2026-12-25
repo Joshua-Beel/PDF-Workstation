@@ -449,3 +449,18 @@ fn a_view_only_pdf_keeps_its_stored_edits_and_can_be_viewed_and_closed() {
         std::fs::remove_file(fixture.record_path()).unwrap();
     }
 }
+
+/// No PDFium here, so it need not run alone.
+#[test]
+fn started_answers_only_after_the_wait_for_the_recovery_folder() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("recovery");
+    std::fs::create_dir(&root).unwrap();
+    let pruning = std::fs::OpenOptions::new().read(true).write(true).create_new(true).share_mode(0).open(root.join(".smacrec-lifetime.lock")).unwrap();
+    let begun = std::time::Instant::now();
+    let service = PdfService::start_worker(folder.path().join("no-engine.dll"), 1, Some(root));
+    tauri::async_runtime::block_on(service.started()).unwrap();
+    assert!(begun.elapsed() >= std::time::Duration::from_millis(400), "it answered while the start still waited");
+    drop(pruning);
+}

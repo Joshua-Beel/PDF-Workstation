@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Fixes from trying the new tools in the running app (SM1; source build).
+  - **Held keys:** Enter or Space held on a Menu item opened its dialog, then closed it and opened the Menu again. Repeats of a held key now count only on the control where the key was first pressed. This covers every Menu item and every other button that moves focus (`src/heldKey.ts`). The first press is forgotten when the window loses focus.
+  - **Waiting at start:** a PDF opened while the app is still starting crash recovery (tidying finished records, or waiting for another copy that is) left only greyed-out buttons. After one second a message now says why, and it goes when the start is done. The new `engine_started` command answers once the PDF worker has started.
+  - **Redact:** Review and Clear all look disabled while no area is marked.
+  - **Closing:** "Finish the current operation or dialog before closing." goes away once nothing holds the close, also after Split, Crop or Delete in Organize pages is cancelled.
+  - **Docs:** the Organize pages page said that saving a copy clears the unsaved mark. It keeps it, as the native tests require.
+
 - Files the app cannot read completely are now view-only (SM5; branch `sm5/faithful-load`; source build, not exercised in the running app).
   - New `src-tauri/src/faithful_load.rs`, run by `pdf_load::load` after the cross-reference check, compares what was loaded with the source file. When they differ, every editing and saving feature refuses at its first use with "Some parts of this PDF could not be read completely, so it cannot be edited or saved safely. Viewing is unaffected." Viewing and text selection keep working.
   - Removing security with the owner password has its own check and refuses with "...so an unlocked copy could lose content. Nothing was changed." It also decrypts text stored inside stream dictionaries, such as an image's colour table. A stream that is only an attachment does not stop the unlock when it cannot be decrypted; every copy is then refused and names it.
