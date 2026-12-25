@@ -124,6 +124,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Crash recovery now removes its own leftover temporary files; saved recovery data is not touched (SM5; source build).
 - Text boxes (groundwork, not wired): review fixes. Text with no colour of its own is black over a fill; spaces no longer add, indent or split lines (SM3; source and tests).
 - Text boxes (groundwork, not wired): real Adobe widths for the 12 Latin standard fonts now drive line breaks, alignment and overflow detection (SM3; source and tests).
 - Fixed: closing a tab during the first pen stroke no longer loses the stroke (SM3, P2-10 8c; source build).

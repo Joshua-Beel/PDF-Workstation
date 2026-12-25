@@ -1,10 +1,11 @@
-use crate::recovery_journal::{decode_recovery, encode_recovery, header_version, RecoveryRecord, SourceIdentity, HEADER_BYTES, NEWEST_VERSION};
+use crate::recovery_journal::{decode_recovery, encode_recovery, header_version, RecoveryRecord, SourceIdentity, HEADER_BYTES, MAGIC, NEWEST_VERSION};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
     },
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -14,11 +15,16 @@ use tempfile::Builder;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::{
     core::PCWSTR,
-    Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
+    Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{FileDispositionInfo, MoveFileExW, SetFileInformationByHandle, FILE_DISPOSITION_INFO, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
+    },
 };
 
 pub(crate) const MAX_RECORD_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_RETAINED_TEMPS: usize = 4;
+const TEMP_PREFIX: &str = ".smacrec-";
+const TEMP_SUFFIX: &str = ".tmp";
+const TEMP_RANDOM_CHARS: usize = 6;
 pub(crate) const MAX_PERSISTENT_RECORDS: usize = 512;
 pub(crate) const MAX_PERSISTENT_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 4096;
@@ -27,12 +33,24 @@ const WRITER_LOCK_NAME: &str = ".smacrec-writer.lock";
 pub(crate) const QUARANTINE_DIR: &str = "quarantine";
 const REPARSE_POINT: u32 = 0x400;
 const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const READ_AND_DELETE_ACCESS: u32 = 0x8000_0000 | 0x0001_0000;
 static WRITER: OnceLock<Mutex<()>> = OnceLock::new();
 #[cfg(test)]
 static FAIL_AFTER_PUBLISH: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
 pub(crate) fn fail_next_verification_after_publish() { FAIL_AFTER_PUBLISH.store(true, Ordering::Release); }
+
+/// Faults for the next write on this thread, so tests that run at the same time do not meet them.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WriteFault { DiskFullWhileWriting, SynchronizeFails, WrittenBytesDiffer, ExitBeforePublish }
+#[cfg(test)]
+thread_local! { static WRITE_FAULT: std::cell::Cell<Option<WriteFault>> = const { std::cell::Cell::new(None) }; }
+#[cfg(test)]
+fn write_fault(fault: WriteFault) -> bool {
+    WRITE_FAULT.with(|next| next.get() == Some(fault) && next.replace(None).is_some())
+}
 
 fn writer() -> &'static Mutex<()> {
     WRITER.get_or_init(|| Mutex::new(()))
@@ -55,6 +73,16 @@ pub(crate) fn is_record_name(name: &str) -> bool {
         && name[..64].bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// Any name in the temporary form. Such a file still in the recovery folder takes space, so admission counts it.
+fn is_temp_name(name: &str) -> bool { name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX) }
+
+/// Exactly a name `create_temp` makes. Only these are ever removed.
+fn is_own_temp_name(name: &str) -> bool {
+    is_temp_name(name)
+        && name.len() == TEMP_PREFIX.len() + TEMP_RANDOM_CHARS + TEMP_SUFFIX.len()
+        && name[TEMP_PREFIX.len()..name.len() - TEMP_SUFFIX.len()].bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
 pub(crate) fn admit_persistent(root: &Path, destination: &Path, candidate_bytes: u64) -> Result<(), String> {
     let mut entries = 0usize;
     let mut records = 0usize;
@@ -65,6 +93,13 @@ pub(crate) fn admit_persistent(root: &Path, destination: &Path, candidate_bytes:
         if entries > MAX_DIRECTORY_ENTRIES { return Err("Recovery directory entry limit was reached.".into()); }
         let entry = entry.map_err(|_| "Recovery directory is unavailable.")?;
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        if is_temp_name(&name) {
+            // One that could not be removed does not block writes by itself; it uses up the same totals instead.
+            let len = fs::symlink_metadata(entry.path()).or_else(|_| entry.metadata()).map_or(MAX_RECORD_BYTES, |metadata| metadata.len());
+            records = records.checked_add(1).ok_or(STORAGE_LIMIT_MESSAGE)?;
+            bytes = bytes.checked_add(len).ok_or(STORAGE_LIMIT_MESSAGE)?;
+            continue;
+        }
         if !is_record_name(&name) { continue; }
         let path = entry.path();
         // A record over the size limit is not this build's to read: classify it from its header and fail closed
@@ -196,29 +231,54 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
-fn create_temp(root: &Path) -> Result<(PathBuf, File), String> {
-    let mut retained = 0usize;
-    for entry in fs::read_dir(root).map_err(|_| "Recovery directory is unavailable.")? {
-        let entry = entry.map_err(|_| "Recovery directory is unavailable.")?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name.starts_with(".smacrec-") && name.ends_with(".tmp") {
-            retained = retained.saturating_add(1);
-        }
-    }
-    if retained >= MAX_RETAINED_TEMPS {
-        return Err("Recovery temporary record limit was reached.".into());
-    }
+/// A temporary file this write created. Unless it was published, it is removed when the write ends, whatever the
+/// reason; if that fails (another program holds it), a later write's sweep tries again. Declare it before the open
+/// file, so the file is closed first.
+struct OwnTemp { path: PathBuf, published: bool }
+impl Drop for OwnTemp {
+    fn drop(&mut self) { if !self.published { let _ = fs::remove_file(&self.path); } }
+}
+
+fn create_temp(root: &Path) -> Result<(OwnTemp, File), String> {
     let temporary = Builder::new()
-        .prefix(".smacrec-")
-        .suffix(".tmp")
+        .prefix(TEMP_PREFIX)
+        .suffix(TEMP_SUFFIX)
+        .rand_bytes(TEMP_RANDOM_CHARS)
         .tempfile_in(root)
         .map_err(|_| "Recovery temporary record could not be created.")?;
+    // `keep` clears the Windows "temporary" attribute, so the published record is an ordinary, durable file.
     let (file, path) = temporary
         .keep()
         .map_err(|_| "Recovery temporary record could not be retained.")?;
-    Ok((path, file))
+    Ok((OwnTemp { path, published: false }, file))
 }
+
+/// Removes temporaries that an ended write left behind (a crash, or a file that was in use at the time). The caller
+/// holds both writer locks, and a write holds them from creating its temporary to publishing it, so none found here
+/// is in use by a write in any process. They were never published, so no edit was ever acknowledged from one, and
+/// nothing reads them. Best effort: what stays is counted by `admit_persistent`.
+fn sweep_abandoned_temps(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else { return };
+    let found: Vec<PathBuf> = entries.take(MAX_DIRECTORY_ENTRIES).filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_str().is_some_and(is_own_temp_name)).map(|entry| entry.path()).collect();
+    for path in found { remove_abandoned_temp(&path); }
+}
+
+/// Removes one temporary through a single exclusive handle, so the file checked is the file removed. It is left in
+/// place when anyone has it open, when it is a link, folder or other reparse point, or when it does not hold the
+/// start of a record: its first 8 bytes are the record marker, a cut-short part of it, or all zero, as an interrupted
+/// write may leave them. Nothing after those bytes is checked.
+fn remove_abandoned_temp(path: &Path) -> bool {
+    let Ok(mut file) = OpenOptions::new().access_mode(READ_AND_DELETE_ACCESS).share_mode(0).custom_flags(OPEN_REPARSE_POINT).open(path) else { return false };
+    let Ok(metadata) = file.metadata() else { return false };
+    if !metadata.is_file() || metadata.file_attributes() & REPARSE_POINT != 0 || metadata.len() > MAX_RECORD_BYTES { return false; }
+    let mut start = Vec::with_capacity(MAGIC.len());
+    if (&mut file).take(MAGIC.len() as u64).read_to_end(&mut start).is_err() { return false; }
+    if !MAGIC.starts_with(&start) && start.iter().any(|byte| *byte != 0) { return false; }
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+    unsafe { SetFileInformationByHandle(HANDLE(file.as_raw_handle()), FileDispositionInfo, (&raw const disposition).cast(), std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) }.is_ok()
+}
+
 fn publish(source: &Path, destination: &Path, replace: bool) -> Result<(), String> {
     let source = wide(source);
     let destination = wide(destination);
@@ -249,6 +309,7 @@ fn write_recovery_inner(root: &Path, record: &RecoveryRecord, published: &mut bo
     ensure_plain_directory(root)?;
     let _process_guard = acquire_writer_lock(root)?;
     ensure_plain_directory(root)?;
+    sweep_abandoned_temps(root);
     let encoded = encode_recovery(record)?;
     if encoded.len() as u64 > MAX_RECORD_BYTES {
         return Err("Recovery record is too large.".into());
@@ -272,16 +333,25 @@ fn write_recovery_inner(root: &Path, record: &RecoveryRecord, published: &mut bo
         }
     }
     admit_persistent(root, &destination, encoded.len() as u64)?;
-    let (temp_path, mut temp) = create_temp(root)?;
+    let (mut own, mut temp) = create_temp(root)?;
+    #[cfg(test)]
+    if write_fault(WriteFault::DiskFullWhileWriting) {
+        temp.write_all(&encoded[..encoded.len() / 2]).unwrap();
+        return Err("Recovery record could not be written.".into());
+    }
     temp.write_all(&encoded)
         .map_err(|_| "Recovery record could not be written.")?;
     temp.flush()
         .map_err(|_| "Recovery record could not be flushed.")?;
+    #[cfg(test)]
+    if write_fault(WriteFault::SynchronizeFails) { return Err("Recovery record could not be synchronized.".into()); }
     temp.sync_all()
         .map_err(|_| "Recovery record could not be synchronized.")?;
     drop(temp);
+    #[cfg(test)]
+    if write_fault(WriteFault::WrittenBytesDiffer) { fs::write(&own.path, &encoded[..encoded.len() - 1]).unwrap(); }
     let verified = decode_recovery(
-        &read_bounded(&temp_path)?,
+        &read_bounded(&own.path)?,
         record.source,
         None,
         record.revision,
@@ -289,7 +359,10 @@ fn write_recovery_inner(root: &Path, record: &RecoveryRecord, published: &mut bo
     if &verified != record {
         return Err("Recovery record verification failed.".into());
     }
-    publish(&temp_path, &destination, replacing)?;
+    #[cfg(test)]
+    if write_fault(WriteFault::ExitBeforePublish) { std::process::exit(process_tests::EXIT_BEFORE_PUBLISH); }
+    publish(&own.path, &destination, replacing)?;
+    own.published = true;
     *published = true;
     #[cfg(test)]
     if FAIL_AFTER_PUBLISH.swap(false, Ordering::AcqRel) { return Err("Injected recovery verification failure.".into()); }
