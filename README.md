@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Comparing encrypted files that open without a password also needs less memory (SM1; source build).
 - Moving a text box with the arrow keys no longer scrolls the page between two moves (SM1; source build).
 - Compare says that comments, text boxes and other marks added on top of a page are not compared (SM1; source build).
 - Compare marks only differences near an unread character as uncertain, and never says "no differences" while there is one (SM1; source build).

@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Comparing encrypted files that open without a password also needs less memory (SM1; branch `sm1/compare-memory-2`; source build). Every encrypted file was read through the open document, because opening it a second time can need the password and the password is not kept. A file that only restricts what is allowed opens without one, so it now uses the short-lived document too, also when it was opened with the owner password. Whether text may be extracted is still decided by the open document, before every page.
+  - A file that asks for a password on opening still keeps the data of every page that was read, until it is closed. It is tried once for each comparison, then read directly.
+  - What it would take for those: keep the password in memory while the file is open, and clear it on close. Today the app drops it after opening; only the unused helper process path keeps it. That is a security decision. A decrypted copy in memory would double the size of the file and hold its content unprotected.
+  - Tested with 128-bit RC4: no user password, with and without the owner password, and a user password, with both passwords. Memory was not measured for encrypted files.
+
 - Arrow keys keep moving a text box (SM1; branch `sm1/compare-memory-2`; source build; interface only), as for shapes: the document no longer takes the focus while a moved text box is waiting for it. Tested with the simulated page view.
 
 - Compare says exactly what it covers (SM1; branch `sm1/compare-memory`; source build). The panel said that unsaved edits are included, but a text box is not page text, so its words were not compared.

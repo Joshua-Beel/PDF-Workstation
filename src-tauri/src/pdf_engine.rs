@@ -171,7 +171,7 @@ impl InProcessEngine {
     fn document<'a>(&'a self, inner: PdfDocument<'a>) -> InProcessDocument<'a> {
         let handle = self.raw.get_handle_from_document(&inner);
         let bits = unsafe { self.raw.FPDF_GetDocPermissions(handle) } as u64;
-        InProcessDocument { inner, raw: &*self.raw, text_extraction_allowed: extraction_bits_allow(bits), _source: None, pdfium: &self.pdfium, reader: std::cell::RefCell::new(None), reader_pages: std::cell::Cell::new(READER_PAGES) }
+        InProcessDocument { inner, raw: &*self.raw, text_extraction_allowed: extraction_bits_allow(bits), _source: None, pdfium: &self.pdfium, reader: std::cell::RefCell::new(None), reader_pages: std::cell::Cell::new(READER_PAGES), no_reader: std::cell::Cell::new(false) }
     }
 }
 
@@ -241,7 +241,7 @@ struct Reader<'a> { document: PdfDocument<'a>, pages: usize, opening: std::time:
 
 /// A document loaded in this process. Its PDFium handle is private to this module: the worker can
 /// reach it only through [`EngineDocument`]. Field order matters: `inner` and `reader` must drop before `_source`.
-pub(crate) struct InProcessDocument<'a> { inner: PdfDocument<'a>, reader: std::cell::RefCell<Option<Reader<'a>>>, reader_pages: std::cell::Cell<usize>, pdfium: &'a Pdfium, raw: &'a dyn PdfiumLibraryBindings, text_extraction_allowed: bool, _source: Option<crate::editor::SourceBytes> }
+pub(crate) struct InProcessDocument<'a> { inner: PdfDocument<'a>, reader: std::cell::RefCell<Option<Reader<'a>>>, reader_pages: std::cell::Cell<usize>, no_reader: std::cell::Cell<bool>, pdfium: &'a Pdfium, raw: &'a dyn PdfiumLibraryBindings, text_extraction_allowed: bool, _source: Option<crate::editor::SourceBytes> }
 
 impl<'a> InProcessDocument<'a> {
     /// Whether pdfium-render bound a form-fill environment (`FPDFDOC_InitFormFillEnvironment`) for this document.
@@ -255,20 +255,20 @@ impl<'a> InProcessDocument<'a> {
     }
     fn with_target<T>(&self, target: PageTarget<'_>, action: impl FnOnce(&PdfPage<'_>) -> T) -> Result<T, String> { Self::on(&self.inner, target, action) }
     /// As [`Self::with_target`], but through the [`Reader`], which is opened anew after every few pages. A document
-    /// without its own bytes, or with encryption (its password is not kept), is read directly.
+    /// without its own bytes, or one that does not open without its password (which is not kept), is read directly.
     fn with_reader<T>(&self, target: PageTarget<'_>, action: impl FnOnce(&PdfPage<'_>) -> T) -> Result<T, String> {
         let mut reader = self.reader.borrow_mut();
         if let Some(full) = reader.take_if(|reader| reader.pages >= self.reader_pages.get()) {
             // Opening a file with very many objects can take longer than reading a few pages.
             if full.opening > full.since.elapsed() / 2 { self.reader_pages.set(self.reader_pages.get().saturating_mul(2)); }
         }
-        if reader.is_none() { *reader = self.open_reader(); }
+        if reader.is_none() && !self.no_reader.get() { *reader = self.open_reader(); self.no_reader.set(reader.is_none()); }
         let Some(reader) = reader.as_mut() else { return self.with_target(target, action) };
         reader.pages += 1;
         Self::on(&reader.document, target, action)
     }
     fn open_reader(&self) -> Option<Reader<'a>> {
-        let source = self._source.as_ref().filter(|_| self.is_unprotected())?;
+        let source = self._source.as_ref()?;
         let started = std::time::Instant::now();
         // SAFETY: as in `load_shared`. `_source` is dropped after `reader`, and the reader never leaves this document.
         let view: &'a [u8] = unsafe { std::slice::from_raw_parts(source.as_ptr(), source.len()) };
@@ -339,7 +339,7 @@ impl EngineDocument for InProcessDocument<'_> {
             comparable_text(self.raw, page, visible)
         }).map_err(TextError::Page)?
     }
-    fn end_comparison(&self) { *self.reader.borrow_mut() = None; self.reader_pages.set(READER_PAGES); }
+    fn end_comparison(&self) { *self.reader.borrow_mut() = None; self.reader_pages.set(READER_PAGES); self.no_reader.set(false); }
     fn text_geometry(&self, target: PageTarget<'_>, id: u64, index: u16, revision: u64) -> Result<crate::text_geometry::PageTextGeometry, String> {
         self.with_target(target, |page| crate::text_geometry::inspect(page, id, index, revision))?
     }
@@ -620,14 +620,25 @@ mod tests {
         shared.end_comparison();
         assert!(shared.reader.borrow().is_none());
 
-        // Encrypted files are read directly, because the password is not kept.
-        let mut protected = lopdf::Document::load_mem(&std::fs::read(root.join("resources/welcome.pdf")).unwrap()).unwrap();
-        protected.trailer.set("ID", vec![lopdf::Object::string_literal("reader"), lopdf::Object::string_literal("reader")]);
-        let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 { document: &protected, owner_password: "owner", user_password: "user", key_length: 128, permissions: lopdf::Permissions::all() }).unwrap();
-        protected.encrypt(&state).unwrap();
-        let mut bytes = Vec::new(); protected.save_to(&mut bytes).unwrap();
-        let protected = engine.load_shared(&bytes.into(), Some("user")).unwrap();
-        assert!(!protected.comparable_text(PageTarget::Source(0)).unwrap().text.is_empty() && protected.reader.borrow().is_none());
+        // An encrypted file that opens without a password has a reader too, whichever password it was opened with. One
+        // that needs its password is read directly, because the password is not kept, and is not tried again each page.
+        let mut plain = lopdf::Document::load_mem(&std::fs::read(root.join("resources/welcome.pdf")).unwrap()).unwrap();
+        plain.trailer.set("ID", vec![lopdf::Object::string_literal("reader"), lopdf::Object::string_literal("reader")]);
+        let mut bytes = Vec::new(); plain.save_to(&mut bytes).unwrap();
+        let expected = engine.load_shared(&bytes.into(), None).unwrap().comparable_text(PageTarget::Source(0)).unwrap();
+        assert!(!expected.text.is_empty());
+        for (user, password, reads) in [("", None, true), ("", Some("owner"), true), ("user", Some("user"), false), ("user", Some("owner"), false)] {
+            let mut protected = plain.clone();
+            let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 { document: &protected, owner_password: "owner", user_password: user, key_length: 128, permissions: lopdf::Permissions::all() }).unwrap();
+            protected.encrypt(&state).unwrap();
+            let mut bytes = Vec::new(); protected.save_to(&mut bytes).unwrap();
+            let protected = engine.load_shared(&bytes.into(), password).unwrap();
+            assert!(!protected.is_unprotected());
+            assert_eq!(protected.comparable_text(PageTarget::Source(0)).unwrap(), expected);
+            assert_eq!((protected.reader.borrow().is_some(), protected.no_reader.get()), (reads, !reads), "{user:?} {password:?}");
+            protected.end_comparison();
+            assert!(protected.reader.borrow().is_none() && !protected.no_reader.get());
+        }
         println!("reader-ok");
     }
 
