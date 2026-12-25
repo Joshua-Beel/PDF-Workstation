@@ -323,6 +323,10 @@ pub fn new_shape(document: &mut Document, page_id: ObjectId, id: &str, shape: &S
 /// An app shape checked and built but not yet in a document: the annotation without `/P` and `/AP`, and its
 /// appearance form and content.
 pub(crate) struct PreparedShape { annotation: Dictionary, form: Dictionary, content: Vec<u8> }
+impl PreparedShape {
+    /// The annotation (without `/P` and `/AP`), the appearance form and its content, to compare a saved shape with.
+    pub(crate) fn into_parts(self) -> (Dictionary, Dictionary, Vec<u8>) { (self.annotation, self.form, self.content) }
+}
 
 /// Every check of an app shape and its appearance, done before anything is added to a document (the `2414cbc` rule).
 /// A Line, Polygon or PolyLine gets the smallest `/Rect` that holds what is drawn. Acrobat-style keys: `/Subj`, a

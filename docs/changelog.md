@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- P2-10 8c, page removal with app shapes (SM3; branch `sm3/annot-p2-10-8c`). Source build and targeted tests only.
+  - **Fault:** after a shape was added, Save a Copy refused a deleted page and Extract Pages refused, saying the PDF had annotations made by other apps, both in the same session and after the saved copy was reopened. A test reproduced it before the change.
+  - **Fix:** page removal now allows a shape that is key for key what the app writes, with that appearance, listed once and referred to by nothing else (`annotation_shape_owned.rs`). Such a shape is still not editable as the app's own after reopening.
+  - **Still refused:** a shape moved or restyled after reopening (that edit does not keep the app's exact form), or changed by another program.
+  - Results, built in a cargo target of this branch only: `cargo test --bins` filters `editor::` 33/33; `shape` 79 passed, 4 ignored; `annotation` 159 passed, 6 ignored; `comment` 49 passed, 4 ignored. These replace the native counts of the entry below, which came from a target shared between worktrees.
+
 - P2-10 8c review follow-up (SM3; branch `sm3/annot-p2-10-8c`): the code review and SM7 review of `7e71faa`. Source build and targeted tests only; the app was not run. The two layers' hit testing was checked once in a browser with a temporary page.
   - **Clicks (P2-1):** a shape's target takes presses on its outline only, so a comment can be placed inside a page-sized shape. Shapes that cannot be edited, and hidden or no-view ones, get no target. Another app's line or polygon is hit on the edges of its box.
   - **Drawing in progress (P3-1, P3-2):** a drag is dropped when shapes stop being selectable or pointer capture is lost; a move drag and a pen stroke still under the pointer now block closing.

@@ -828,7 +828,8 @@ fn check_supported(document: &Document, structural: bool, removal: bool) -> Resu
         // removing pages under them stays refused until that cleanup exists; the app's own are page-local.
         match crate::comments::read_owned(document) {
             Err(reason) => return Err(format!("Deleting/extracting pages is not supported yet for this document's annotations: {reason}")),
-            Ok(owned) if owned.foreign > 0 => return Err("Deleting/extracting pages is not supported yet for PDFs with links or annotations made by other apps.".into()),
+            // The app's own shapes, untouched and unreferenced, are page-local too (P2-10 8c).
+            Ok(owned) if owned.foreign > crate::annotation_shape_owned::removable_app_shapes(document)? => return Err("Deleting/extracting pages is not supported yet for PDFs with links or annotations made by other apps.".into()),
             Ok(_) => {}
         }
     }

@@ -148,3 +148,69 @@ fn every_shape_edit_refuses_on_each_document_level_refusal() {
         assert_eq!(session.plan, plan, "{label}");
     }
 }
+
+/// A blank three-page source.
+fn three_pages() -> Vec<u8> {
+    let mut document = lopdf::Document::with_version("1.7");
+    let root = document.new_object_id();
+    let kids: Vec<Object> = (0..3).map(|_| Object::Reference(document.add_object(dictionary! { "Type" => "Page", "Parent" => root, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()] }))).collect();
+    document.objects.insert(root, Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => 3, "Kids" => kids }));
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+    document.trailer.set("Root", catalog);
+    let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
+    bytes
+}
+/// Every kind of shape the app writes, with fill, dash, opacity and endings among them, on the first page.
+fn with_app_shapes() -> EditSession {
+    let mut session = EditSession::new(three_pages(), 3);
+    let mut oval = square(); oval.kind = ShapeKind::Circle; oval.interior = vec![0.5]; oval.opacity = 0.4; oval.dash = Some(vec![3.0]);
+    let mut plain = arrow(); plain.endings = [LineEnding::None; 2]; plain.rect = fitted_rect(&plain).unwrap();
+    let mut polygon = square(); polygon.kind = ShapeKind::Polygon; polygon.points = vec![(100.0, 100.0), (200.0, 110.0), (150.0, 180.0)]; polygon.rect = fitted_rect(&polygon).unwrap();
+    let mut polyline = polygon.clone(); polyline.kind = ShapeKind::PolyLine; polyline.endings = [LineEnding::ClosedArrow, LineEnding::Circle]; polyline.rect = fitted_rect(&polyline).unwrap();
+    for shape in [square(), oval, arrow(), plain, polygon, polyline] { let next = session.proposed_shape(0, shape).unwrap(); session.commit_comments(next); }
+    session
+}
+fn shapes_on(bytes: &[u8]) -> (usize, usize) {
+    let document = lopdf::Document::load_mem(bytes).unwrap();
+    let pages: Vec<_> = document.get_pages().into_values().collect();
+    (pages.len(), pages.iter().map(|&page| crate::comments::page_annots(&document, page).unwrap().map_or(0, |(_, entries)| entries.len())).sum())
+}
+
+/// Page removal with the app's own shapes, in the session that added them and after the saved copy is opened again.
+#[test]
+fn the_apps_own_shapes_do_not_block_deleting_or_extracting_pages() {
+    for reopen in [false, true] {
+        let session = || { let session = with_app_shapes(); if reopen { EditSession::new(session.export(None).unwrap(), 3) } else { session } };
+        for (removed, shapes_left) in [(1, 6), (0, 0)] {
+            let mut deleting = session();
+            deleting.apply(PageEdit::Delete { pages: vec![removed] }).unwrap();
+            assert_eq!(shapes_on(&deleting.export(None).unwrap_or_else(|error| panic!("reopen {reopen}, delete {removed}: {error}"))), (2, shapes_left), "reopen {reopen}");
+        }
+        let extracting = session();
+        for (pages, shapes) in [([0], 6), ([2], 0)] {
+            assert_eq!(shapes_on(&extracting.export(Some(&pages)).unwrap_or_else(|error| panic!("reopen {reopen}, extract {pages:?}: {error}"))), (1, shapes), "reopen {reopen}");
+        }
+    }
+}
+
+/// Only a shape exactly as the app wrote it, referred to by nothing else, stops counting as another app's.
+#[test]
+fn an_altered_or_referred_to_shape_still_blocks_deleting_pages() {
+    let saved = with_app_shapes().export(None).unwrap();
+    let changes: [(&str, fn(&mut lopdf::Document, ObjectId)); 4] = [
+        ("an extra key", |document, id| document.get_dictionary_mut(id).unwrap().set("T", Object::string_literal("x"))),
+        ("a moved rectangle", |document, id| document.get_dictionary_mut(id).unwrap().set("Rect", vec![0.into(), 0.into(), 600.into(), 700.into()])),
+        ("another appearance", |document, id| { let appearance = document.get_dictionary(id).unwrap().get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap().as_reference().unwrap(); document.get_object_mut(appearance).unwrap().as_stream_mut().unwrap().content.push(b'\n'); }),
+        ("a reply", |document, id| { let reply = document.add_object(dictionary! { "IRT" => id }); document.catalog_mut().unwrap().set("Kept", reply); }),
+    ];
+    for (label, change) in changes {
+        let mut document = lopdf::Document::load_mem(&saved).unwrap();
+        let page = *document.get_pages().values().next().unwrap();
+        let first = crate::comments::page_annots(&document, page).unwrap().unwrap().1[0].as_reference().unwrap();
+        change(&mut document, first);
+        let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
+        let mut session = EditSession::new(bytes, 3);
+        let error = session.apply(PageEdit::Delete { pages: vec![1] }).and_then(|()| session.export(None).map(drop)).expect_err(label);
+        assert!(error.contains("made by other apps"), "{label}: {error}");
+    }
+}
