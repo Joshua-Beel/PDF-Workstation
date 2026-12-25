@@ -636,6 +636,7 @@ pub(crate) mod tests {
     use crate::searchable_pdf_stream::tests::manifest;
     use crate::searchable_pdf_stream::PartialWriter;
     use std::sync::atomic::{AtomicU32, AtomicUsize};
+    use std::sync::mpsc::TryRecvError;
 
     /// Synthetic pages: a 200 x 260 pixel raster (gray, bilevel or colour by
     /// page) on a 96 x 124.8 pt page (150 DPI would be 200 x 260).
@@ -1050,6 +1051,13 @@ pub(crate) mod tests {
         assert_eq!(failures, vec![(17, PageOutcome::Placeholder, PageIssue::InternalError)]);
     }
 
+    /// The pause test's bounds are relative to `STOP_WAIT`, so they follow it
+    /// if it grows; this is what notices that.
+    #[test]
+    fn a_stop_gives_up_on_a_stuck_worker_after_two_seconds() {
+        assert_eq!(STOP_WAIT, Duration::from_secs(2));
+    }
+
     #[test]
     fn pause_answers_promptly_even_when_a_render_cannot_be_interrupted() {
         let _serial = JOB_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1072,10 +1080,15 @@ pub(crate) mod tests {
         // Pages 0 to 5 are in the writer's queue before the one worker claims
         // page 6, and the worker then sticks in a render that ignores cancellation.
         // Getting there writes the job folder and six pages to disk, so how
-        // long it takes is the disk's business: no clock here, only a check
-        // that the job has not ended early.
+        // long it takes is the disk's business: the deadline is only there so
+        // that a job which never gets there reports instead of hanging.
+        let deadline = Instant::now() + Duration::from_secs(600);
         while !source.hang_entered.load(Ordering::Acquire) {
-            if let Ok(outcome) = receiver.try_recv() { panic!("the job ended before the render of page 7 was reached: {outcome:?}"); }
+            match receiver.try_recv() {
+                Err(TryRecvError::Empty) => {}
+                ended => panic!("the job ended before the render of page 7 was reached: {ended:?}"),
+            }
+            assert!(Instant::now() < deadline, "the render of page 7 was not reached in 600 s");
             std::thread::sleep(Duration::from_millis(1));
         }
         let paused_at = Instant::now();
@@ -1083,8 +1096,23 @@ pub(crate) mod tests {
         // Pages still queued for the writer are drained first, with their disk
         // flushes, so the stop begins at a disk-dependent time. Its own wait
         // for the workers touches no disk and is timed from where it begins.
+        let deadline = Instant::now() + Duration::from_secs(600);
+        // A slow test thread can see the finished job here; it is kept for the
+        // check below.
+        let mut early = None;
         let started = loop {
+            if early.is_none() {
+                match receiver.try_recv() {
+                    Ok(outcome) => early = Some(outcome),
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => panic!("the job thread died after the pause"),
+                }
+            }
+            // Read after the channel: a job that stopped its workers set this
+            // before it sent its outcome.
             if let Some(started) = *STOP_WAIT_STARTED_AT.lock().unwrap() { break started; }
+            assert!(early.is_none(), "the job ended without stopping its workers: {early:?}");
+            assert!(Instant::now() < deadline, "the stop did not begin within 600 s of the pause");
             std::thread::sleep(Duration::from_millis(1));
         };
         let bound = STOP_WAIT + Duration::from_secs(30);
@@ -1102,7 +1130,7 @@ pub(crate) mod tests {
         // waiting for it. The checkpoint behind this is disk-bound, hence the
         // generous wait.
         assert!(!source.hang_release.load(Ordering::Acquire));
-        let outcome = receiver.recv_timeout(Duration::from_secs(600)).expect("pause did not return while a render was stuck");
+        let outcome = early.unwrap_or_else(|| receiver.recv_timeout(Duration::from_secs(600)).expect("pause did not return while a render was stuck"));
         source.hang_release.store(true, Ordering::Release);
         runner.join().unwrap();
         assert!(matches!(outcome, JobOutcome::Paused { reason: PauseReason::User, next_page: 6, .. }), "{outcome:?}");

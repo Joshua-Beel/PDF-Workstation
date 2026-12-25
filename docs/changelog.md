@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- OCR test robustness (SM4; branch `sm4/timing-followups`; test code only, `large_ocr_job.rs` and `ocr_process.rs`).
+  - The prompt-pause test had two loops with no clock. Both now have a 600 s deadline and watch the job's channel with `try_recv`, so a job that ends early, dies, or never gets there fails with a message instead of hanging.
+  - New tests pin `STOP_WAIT` (2 s; the pause test's bounds are relative to it) and the production engine timeout (30 s).
+  - The fake-engine tests that ran under the 30 s production timeout now use 600 s through `recognize_p6_patiently`; only the timeout differs, and no assertion changed. The real-engine tests (ignored by default) keep the production timeout.
+  - `ocr_process::` and `large_ocr_job::` tests: 46 passed, 3 ignored, on a busy machine. Temporary mutants each made their test fail: stop wait 20 s, engine timeout 31 s, a stop that never gives up, a stop that is never stamped, ignored exit code, ignored stdout cap, any stderr accepted.
 - Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
   - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.
   - The text is the copyright line of each of the 14 AFM files, Adobe's paragraph unchanged, and a line saying only extracted advance widths are included. It was copied from Apache PDFBox's copy of the AFM set and `MustRead.html`; the paragraph matches PDFBox's `LICENSE.txt` and SPDX `APAFML`.
