@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- CI runs every native test file (SM4; branch `sm4/test-gap`; `ci.yml`, `ci-workflow.test.ts`, `tests/searchable_pdf.rs`).
+  - `cargo test` in CI is now `--bins --tests` instead of `--bins --test recovery_store`. The other test files were only compiled, so two stale tests in `searchable_pdf.rs` went unnoticed.
+  - The tests still expected the output from before words were separated: no separator code in the CMap or between words, and a glyph map sized by the document. The writer is right: one map per file (16,388 bytes before compression), and `searchable_pdfium` checks the extracted text.
 - Recovery ownership and the check for unlisted notes and drawings now work together (SM5; merge of `sm5/restore-missing` into `sm5/tab-recovery`; source build).
   - Opening a PDF settles who owns its recovery data first, then reads the data again and decides from that read only. Data in use by another tab or copy is never reported as unusable, and data that changed in between gets every check.
   - Set aside refuses data that can be read when another open tab owns it. Data that cannot be read can still be set aside from a blocked tab, because it no longer protects the tab that wrote it.

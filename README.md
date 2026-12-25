@@ -124,6 +124,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- CI runs every native test file, not only the app's own tests and the recovery store; two stale searchable-PDF tests are fixed (SM4).
 - Set aside refuses crash-recovery data that another open tab is using, and data that restore would refuse is checked again once this copy owns it (SM5; source build).
 - A PDF without crash recovery says so for as long as that lasts: a notice over that PDF only, and a mark on its tab (SM5; source build).
 - A tab left open after Discard and close could not finish can always be discarded again, and its edits get crash recovery back (SM5; source build).
