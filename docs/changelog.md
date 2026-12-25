@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A tab without crash recovery says so for as long as that lasts (SM5; branch `sm5/tab-recovery`; source build).
+  - The notice now belongs to the PDF it is about. It shows only over that PDF, stays through other work, and cannot be dismissed. Before, the next action cleared it and it could show over another PDF.
+  - The tab has a mark labelled "No crash recovery", also when its recovery data is blocked. Screen readers hear the notice, and the names of other open PDFs without crash recovery.
+  - The notice and mark go away when an edit or a recovery point in that tab is kept again, when the edits are saved, or when the blocked data is set aside.
+  - A single tab that was discarded but could not close now gets its crash recovery created again, as a window close already did. If that fails, the tab says so.
+  - A PDF unlocked with the owner password has no crash recovery until it closes; it now says so outside Document properties too.
+  - Bookmark and page-label edits are still not part of crash recovery. Their panels say so; the tab is not marked for them.
+  - Tests: App tests for each case. The running app was not exercised.
+
 - After a Discard and close that could not finish, the open tabs stay usable and protected (SM5; branch `sm5/tab-recovery`; source build).
   - Discard now succeeds whenever the tab has no active crash-recovery record of its own. A missing, unusable or already discarded record, or one that belongs to another tab, is left as it is and no longer keeps the tab or window open.
   - A tab that is still open with discarded edits keeps ownership of its PDF until it closes or the edits are undone, so another tab cannot take over in between.

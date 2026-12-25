@@ -40,7 +40,9 @@ import CommentEditor, { type AnnotationDraft } from './CommentEditor';
 import { DrawingEditor, PenOptions, usePenTool } from './PenTool';
 import RecoveryOfferDialog from './RecoveryOfferDialog';
 import RecoveryBlockedBanner from './RecoveryBlockedBanner';
-import { DISCARD_UNCONFIRMED_NOTICE, showsQuarantineFolder, withoutCrashRecovery } from './recoveryNotices';
+import NoCrashRecoveryStatus, { NoCrashRecoveryMark } from './NoCrashRecovery';
+import { afterUpdate, withoutUnprotected, type UnprotectedDocs } from './recoveryUnprotected';
+import { DISCARD_UNCONFIRMED_NOTICE, OWNER_UNLOCKED_NOTICE, showsQuarantineFolder, withoutCrashRecovery } from './recoveryNotices';
 import { withoutBlocked } from './recoveryBlocked';
 import type { TextHighlightSelection, TextHighlightSelectionSource } from './textHighlightSelection';
 import { appendRedaction, type RedactionDraft } from './redaction';
@@ -142,6 +144,7 @@ export default function App() {
   const [recoveryChoiceError, setRecoveryChoiceError] = useState('');
   const [recoveryLocked, setRecoveryLocked] = useState<Set<number>>(() => new Set());
   const [recoveryBlockedDocs, setRecoveryBlockedDocs] = useState<Record<number, RecoveryBlocked>>({});
+  const [unprotectedDocs, setUnprotectedDocs] = useState<UnprotectedDocs>({});
   const menuButton = useRef<HTMLButtonElement | null>(null);
   const lastWorkspaceFocus = useRef<HTMLElement | null>(null);
   const modalReturnFocus = useRef<HTMLElement | null>(null);
@@ -193,6 +196,8 @@ export default function App() {
     return () => { void unlisten.then(stop => stop()); };
   }, []);
   const doc = documents.find(d => d.id === active);
+  const lacksRecovery = (id: number) => id in unprotectedDocs || id in recoveryBlockedDocs;
+  const onScreen = view === 'document' ? doc?.id : undefined;
   const receiveSearch = useCallback((search: ActiveSearch | null) => setActiveSearch(search), []);
   const closeSearch = useCallback(() => { setSearchOpen(false); setActiveSearch(null); }, []);
   useEffect(() => { setActiveSearch(null); }, [active, doc?.revision, organizing, searchOpen]);
@@ -269,7 +274,8 @@ export default function App() {
       opened(result.document, organize);
       const blocked = result.blocked;
       if (blocked) setRecoveryBlockedDocs(current => ({ ...current, [result.document.id]: blocked }));
-      if (result.notice) setNotice(result.notice);
+      const { notice } = result;
+      if (notice) setUnprotectedDocs(current => ({ ...current, [result.document.id]: { notice, revision: result.document.revision, until: 'journaled', edits: false } }));
       if (offer) { setRecoveryChoiceError(''); setRecoveryOffer({ document: result.document, offer }); }
     }
     else if (result?.status === 'password_required') { passwordBlocking.current = true; setPasswordRequest({ challenge: result, organize }); }
@@ -325,6 +331,7 @@ export default function App() {
     try {
       const receipt = await checkpointRecovery(captured.id, captured.revision, captured.currentPage);
       if (receipt.documentId !== captured.id || receipt.revision !== captured.revision || receipt.currentPage !== captured.currentPage) throw new Error('Recovery checkpoint acknowledgement did not match this document revision.');
+      if (mounted.current) setUnprotectedDocs(current => withoutUnprotected(current, [captured.id]));
       if (mounted.current) setNotice('Recovery point saved for this revision. It holds page edits only; any bookmark or page-label edits are not included, so save a copy to keep them. Recovery is manual, not automatic; full power-loss durability is not proven.');
     } catch (e) {
       if (!await handleCommittedRecoveryFailure(captured.id, captured.revision, e) && mounted.current) setError(String(e));
@@ -364,7 +371,7 @@ export default function App() {
     try {
       await closeDocument(id);
       readingPages.current.delete(id); setDocuments(list => list.filter(document => document.id !== id));
-      setRecoveryBlockedDocs(current => withoutBlocked(current, [id]));
+      setRecoveryBlockedDocs(current => withoutBlocked(current, [id])); setUnprotectedDocs(current => withoutUnprotected(current, [id]));
       setRecoveryLocked(current => { const next = new Set(current); next.delete(id); return next; });
       if (latest.current.active === id) { setActive(null); setView('home'); }
       setRecoveryOffer(current => current?.document.id === id ? null : current);
@@ -374,21 +381,32 @@ export default function App() {
     }
     return true;
   }
+  // For tabs that stay open although their recovery data was discarded.
+  const recreateRecovery = async (list: { id: number; revision: number; name: string }[]) => {
+    for (const { id, revision, name } of list) {
+      let kept = false;
+      try { await checkpointRecovery(id, revision, readingPages.current.get(id) ?? 0); kept = true; } catch {}
+      if (!mounted.current) continue;
+      setUnprotectedDocs(current => kept ? withoutUnprotected(current, [id]) : current[id]?.until === 'closed' ? current : { ...current, [id]: { notice: withoutCrashRecovery([name]), revision, until: 'journaled', edits: true } });
+    }
+  };
   const close = async (id: number, discard = false) => {
     const locked = recoveryLocked.has(id);
     if (busy || recoveryOffer && (!locked || recoveryOffer.document.id !== id) || redactionDraft || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
     if (!discard && !locked && documents.find(document => document.id === id)?.dirty) { setPendingClose(id); return; }
     if (pageOcrTarget?.id === id) setPageOcrTarget(null);
     closingDocument.current = id; setBusy(true); setError('');
+    let discarded: DocumentInfo | null = null;
     try {
       if (discard) {
         const current = documents.find(document => document.id === id);
         if (!current?.dirty) throw new Error('The document changed before its recovery edits could be discarded.');
         const receipt = await discardRecovery(current.id, current.revision);
+        discarded = current;
         if (receipt.documentId !== current.id || receipt.revision !== current.revision) throw new Error('Recovery discard acknowledgement did not match this document revision.');
       }
       await closeDocument(id); readingPages.current.delete(id); setDocuments(list => list.filter(d => d.id !== id));
-      setRecoveryBlockedDocs(current => withoutBlocked(current, [id]));
+      setRecoveryBlockedDocs(current => withoutBlocked(current, [id])); setUnprotectedDocs(current => withoutUnprotected(current, [id]));
       if (locked) {
         setRecoveryLocked(current => { const next = new Set(current); next.delete(id); return next; });
         setRecoveryOffer(current => current?.document.id === id ? null : current);
@@ -397,7 +415,7 @@ export default function App() {
       if (latest.current.active === id) { setActive(null); setView('home'); }
     } catch (e) {
       const revision = documents.find(document => document.id === id)?.revision;
-      if (revision === undefined || !await handleCommittedRecoveryFailure(id, revision, e)) setError(String(e));
+      if (revision === undefined || !await handleCommittedRecoveryFailure(id, revision, e)) { if (discarded) await recreateRecovery([discarded]); setError(String(e)); }
     }
     finally { closingDocument.current = null; setBusy(false); }
   };
@@ -412,24 +430,21 @@ export default function App() {
       for (const document of dirty) {
         currentId = document.id;
         const receipt = await discardRecovery(document.id, document.revision);
-        if (receipt.documentId !== document.id || receipt.revision !== document.revision) throw new Error('Recovery discard acknowledgement did not match this document revision.');
         discarded.push(document);
+        if (receipt.documentId !== document.id || receipt.revision !== document.revision) throw new Error('Recovery discard acknowledgement did not match this document revision.');
       }
       await getCurrentWindow().destroy();
     } catch (reason) {
       windowDiscarding.current = false;
       const current = dirty.find(document => document.id === currentId);
       const unconfirmed = current !== undefined && recoveryCommittedReopenRequired(reason, current.id, current.revision);
-      const unprotected: string[] = [];
-      for (const document of unconfirmed ? [...discarded, current] : discarded) {
-        try { await checkpointRecovery(document.id, document.revision, readingPages.current.get(document.id) ?? 0); }
-        catch { unprotected.push(document.name); }
-      }
-      if (mounted.current) setError([unconfirmed ? DISCARD_UNCONFIRMED_NOTICE : String(reason), ...unprotected.length ? [withoutCrashRecovery(unprotected)] : []].join(' '));
+      await recreateRecovery(unconfirmed ? [...discarded, current] : discarded);
+      if (mounted.current) setError(unconfirmed ? DISCARD_UNCONFIRMED_NOTICE : String(reason));
       if (mounted.current) setBusy(false);
     }
   };
   const updateDocument = (info: DocumentInfo) => {
+    setUnprotectedDocs(current => afterUpdate(current, info));
     setDocuments(list => list.map(document => document.id === info.id ? info : document));
     const next = clampPage(page, info.pages.length); readingPages.current.set(info.id, next); setPage(next); setTarget(value => ({ page: next, token: value.token + 1 }));
   };
@@ -798,7 +813,7 @@ export default function App() {
       <div className={s.appMark}><Files size={21} /></div>
       <button ref={menuButton} className={s.menuButton} onClick={() => setMenu(v => !v)} aria-expanded={menu} aria-controls="app-menu"><Menu size={17} /> Menu</button>
       <button className={`${s.homeTab} ${view === 'home' ? s.selectedTab : ''}`} aria-label="Home" aria-current={view === 'home' ? 'page' : undefined} disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setView('home'); }}><Home size={19} /></button>
-      <div className={s.documentTabs}>{documents.map(document => <div key={document.id} className={`${s.documentTab} ${view === 'document' && active === document.id ? s.selectedTab : ''}`}><button aria-current={view === 'document' && active === document.id ? 'page' : undefined} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={() => activate(document.id)}><File size={15} /><span>{document.name}{document.dirty ? ' *' : ''}</span></button><IconButton icon={X} label={`Close ${document.name}`} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={() => void close(document.id)} /></div>)}</div>
+      <div className={s.documentTabs}>{documents.map(document => <div key={document.id} className={`${s.documentTab} ${view === 'document' && active === document.id ? s.selectedTab : ''}`}><button aria-current={view === 'document' && active === document.id ? 'page' : undefined} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={() => activate(document.id)}><File size={15} /><span>{document.name}{document.dirty ? ' *' : ''}</span>{lacksRecovery(document.id) && <NoCrashRecoveryMark className={s.tabMark} />}</button><IconButton icon={X} label={`Close ${document.name}`} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={() => void close(document.id)} /></div>)}</div>
       <button className={s.createButton} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchCreate} title="Create a PDF from an image"><Plus size={17} /> Create</button>
       <span className={s.windowTitle}>PDF Workstation</span>
     </header>
@@ -829,7 +844,7 @@ export default function App() {
     {native && <LargeOcrPanel document={doc ? { id: doc.id, revision: doc.revision } : null} refresh={largeOcrRefresh} openCopy={path => void reopen(path)} />}
     {passwordRequest && <PasswordDialog key={passwordRequest.challenge.request_id} challenge={passwordRequest.challenge} onOpened={info => { passwordBlocking.current = false; opened(info, passwordRequest.organize); setPasswordRequest(null); }} onClose={() => { passwordBlocking.current = false; setPasswordRequest(null); }} onRefused={message => { passwordBlocking.current = false; setPasswordRequest(null); setError(message); }} />}
     {printOpen && doc && <PrintDialog document={doc} page={page} setBusy={setBusy} close={() => setPrintOpen(false)} />}
-    {propertiesOpen && doc && <DocumentProperties key={`${doc.id}-${doc.revision}`} document={doc} close={() => setPropertiesOpen(false)} />}
+    {propertiesOpen && doc && <DocumentProperties key={`${doc.id}-${doc.revision}`} document={doc} close={() => setPropertiesOpen(false)} onUnlocked={() => setUnprotectedDocs(current => ({ ...current, [doc.id]: { notice: OWNER_UNLOCKED_NOTICE, revision: doc.revision, until: 'closed', edits: false } }))} />}
     {noticesOpen && <DependencyNotices close={() => setNoticesOpen(false)} />}
     {createOpen && <CreatePdfDialog busy={busy} create={createPdf} close={() => setCreateOpen(false)} />}
     {multiImageOpen && <MultiImagePdfDialog busy={busy} choose={chooseImagePdfSources} create={createMultiImagePdf} cancel={cancelImagePdfSources} close={() => setMultiImageOpen(false)} />}
@@ -851,6 +866,7 @@ export default function App() {
       <div className={s.globalActions}><IconButton icon={Search} label="Find text" disabled={!doc || busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen} active={searchOpen} onClick={() => { if (!newCopyModalOpen) { setView('document'); setOrganizing(false); searchOpen ? closeSearch() : setSearchOpen(true); } }} /><span className={s.divider} /><IconButton icon={Undo2} label="Undo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || (!doc?.can_undo && !pen.pending)} penSurface={!!pen.pending} onClick={() => { if (pen.pending) pen.undoStroke(); else void edit({ kind: 'undo' }); }} /><IconButton icon={Redo2} label="Redo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc?.can_redo} onClick={() => void edit({ kind: 'redo' })} /><IconButton icon={Save} label="Save a copy" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => void save()} /><IconButton icon={Printer} label="Print" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => { if (!searchableOcrTarget && !newCopyModalOpen) setPrintOpen(true); }} /><IconButton icon={Sun} label="Toggle theme" onClick={() => setDark(v => !v)} /><IconButton icon={CircleHelp} label="Build information" onClick={() => setNotice('Organize Pages and document search are available. Other tools marked unavailable are planned for later milestones. Save a Copy writes a new file and preserves your original.')} /><button className={s.openButton} onClick={() => void open()} disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen}><FolderOpen size={16} /> {busy ? 'Working…' : 'Open a file'}</button></div>
     </div>
     {(error || notice) && <div className={`${s.banner} ${error ? s.error : ''}`} role={error ? 'alert' : 'status'}><span>{error || notice}</span>{error && showsQuarantineFolder(error) && <button onClick={revealQuarantine}>Show quarantine folder</button>}<IconButton icon={X} label="Dismiss message" onClick={() => { setError(''); setNotice(''); }} /></div>}
+    <NoCrashRecoveryStatus className={s.banner} hiddenClassName={s.visuallyHidden} notice={onScreen === undefined ? undefined : unprotectedDocs[onScreen]?.notice} others={documents.filter(document => document.id !== onScreen && lacksRecovery(document.id)).map(document => document.name)} />
     {doc && recoveryBlockedDocs[doc.id] && <RecoveryBlockedBanner className={s.banner} notice={recoveryBlockedDocs[doc.id].notice} busy={busy} setAside={() => void setAside(doc.id)} showFolder={revealQuarantine} />}
     <main className={s.main}>
       {view === 'home' ? <>

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import { checkpointRecovery, closeDocument, discardRecovery, openDocument } from './bridge';
 import type { DocumentInfo } from './model';
-import { DISCARD_UNCONFIRMED_NOTICE, withoutCrashRecovery } from './recoveryNotices';
+import { DISCARD_UNCONFIRMED_NOTICE, NO_CRASH_RECOVERY } from './recoveryNotices';
 
 const nativeWindow = vi.hoisted(() => ({ close: null as null | ((event: { preventDefault: () => void }) => void), destroy: vi.fn() }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({
@@ -57,7 +57,7 @@ it('keeps every tab and the window open when a later discard fails', async () =>
   expect(ui.root.findAllByProps({ 'aria-label': 'Close a.pdf' })).toHaveLength(1);
   expect(ui.root.findAllByProps({ 'aria-label': 'Close b.pdf' })).toHaveLength(1);
   expect(vi.mocked(checkpointRecovery).mock.calls).toEqual([[1, 3, 0]]);
-  expect(JSON.stringify(ui.toJSON())).not.toContain('crash recovery');
+  expect(JSON.stringify(ui.toJSON())).not.toContain(NO_CRASH_RECOVERY);
   expect(JSON.stringify(ui.toJSON())).toContain('journal unavailable');
 
   vi.mocked(discardRecovery).mockImplementation(async (id, revision) => ({ documentId: id, revision }));
@@ -74,7 +74,7 @@ it('says which PDFs have no crash recovery when it cannot be created again', asy
   act(() => nativeWindow.close!({ preventDefault: vi.fn() }));
   await act(async () => confirm().props.onClick());
   expect(vi.mocked(checkpointRecovery).mock.calls).toEqual([[1, 3, 0], [2, 5, 0]]);
-  expect(JSON.stringify(ui.toJSON())).toContain(withoutCrashRecovery(['a.pdf']));
+  expect(JSON.stringify(ui.toJSON())).toContain(`${NO_CRASH_RECOVERY}: a.pdf`);
   expect(JSON.stringify(ui.toJSON())).toContain('window stayed open');
 });
 

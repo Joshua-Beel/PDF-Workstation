@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A PDF without crash recovery says so for as long as that lasts: a notice over that PDF only, and a mark on its tab (SM5; source build).
 - A tab left open after Discard and close could not finish can always be discarded again, and its edits get crash recovery back (SM5; source build).
 - A PDF whose crash-recovery data cannot be offered right now opens anyway and says why; messages name another window or copy of the app when that is the owner (SM5; source build).
 - A PDF that was moved or changed on disk after editing can now be undone, saved as a copy, discarded and closed (SM5; source build).
