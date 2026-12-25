@@ -2,7 +2,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import Viewer from './Viewer';
-import { checkMarks, closeDocument, deleteMark, documentMarks, forgetSignaturePicture, openDocument, placeMark, saveCopy, splitDocument, startLargeOcr, updateMark, type MarkList, type PlacedMark } from './bridge';
+import { compareDocuments, checkMarks, closeDocument, deleteMark, documentMarks, forgetSignaturePicture, openDocument, placeMark, saveCopy, splitDocument, startLargeOcr, updateMark, type MarkList, type PlacedMark } from './bridge';
 import type { FillSignView } from './FillSignLayer';
 import { SIGNATURE_LINE, UNPROTECTED } from './FillSignTool';
 import { today } from './fillSignInput';
@@ -13,7 +13,7 @@ import { NO_CRASH_RECOVERY, PARTLY_NO_CRASH_RECOVERY } from './recoveryNotices';
 type CloseRequest = { preventDefault: () => void };
 const shell = vi.hoisted(() => ({ close: undefined as ((event: CloseRequest) => void) | undefined, drop: undefined as ((event: unknown) => void) | undefined, destroy: vi.fn() }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ onCloseRequested: async (handler: typeof shell.close) => { shell.close = handler; return () => {}; }, onDragDropEvent: async (handler: typeof shell.drop) => { shell.drop = handler; return () => {}; }, destroy: shell.destroy }) }));
-vi.mock('./bridge', () => ({ native: true, openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(async () => {}), editPages: vi.fn(), saveCopy: vi.fn(), splitDocument: vi.fn(), documentAnnotations: vi.fn(() => new Promise(() => {})), documentPageLabels: vi.fn(async () => null), startLargeOcr: vi.fn(), ocrCapability: vi.fn(async () => ({ available: true, reason: null, language: 'eng', searchablePdfAvailable: true, searchablePdfReason: null, searchablePdfDpi: 150, searchablePdfMaxPages: 32, searchablePdfMaxPixels: 33_554_432, searchablePdfMaxWords: 100_000, searchablePdfMaxTextBytes: 8_388_608, searchablePdfCharacters: 'Unicode words without control or whitespace characters' })), recoveryOffers: vi.fn(async () => []), documentMarks: vi.fn(), checkMarks: vi.fn(), placeMark: vi.fn(), updateMark: vi.fn(), deleteMark: vi.fn(), forgetSignaturePicture: vi.fn(async () => {}), chooseSignaturePicture: vi.fn(), signaturePicturePreview: vi.fn() }));
+vi.mock('./bridge', () => ({ native: true, compareDocuments: vi.fn(), comparisonProgress: vi.fn(async () => null), cancelComparison: vi.fn(async () => {}), openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(async () => {}), editPages: vi.fn(), saveCopy: vi.fn(), splitDocument: vi.fn(), documentAnnotations: vi.fn(() => new Promise(() => {})), documentPageLabels: vi.fn(async () => null), startLargeOcr: vi.fn(), ocrCapability: vi.fn(async () => ({ available: true, reason: null, language: 'eng', searchablePdfAvailable: true, searchablePdfReason: null, searchablePdfDpi: 150, searchablePdfMaxPages: 32, searchablePdfMaxPixels: 33_554_432, searchablePdfMaxWords: 100_000, searchablePdfMaxTextBytes: 8_388_608, searchablePdfCharacters: 'Unicode words without control or whitespace characters' })), recoveryOffers: vi.fn(async () => []), documentMarks: vi.fn(), checkMarks: vi.fn(), placeMark: vi.fn(), updateMark: vi.fn(), deleteMark: vi.fn(), forgetSignaturePicture: vi.fn(async () => {}), chooseSignaturePicture: vi.fn(), signaturePicturePreview: vi.fn() }));
 vi.mock('./Viewer', () => ({ default: () => <div /> }));
 vi.mock('./Organizer', () => ({ default: () => <div /> }));
 vi.mock('./LargeOcrPanel', () => ({ default: () => null }));
@@ -177,6 +177,18 @@ it('does not combine, insert, replace or split while refused text would be left 
   await act(async () => { insert(); replace([1]); }); expect(ui.root.findAllByProps({ 'aria-label': 'Donor PDF' })).toHaveLength(0);
   await act(async () => expect(await split(1)).toBeNull()); expect(splitDocument).not.toHaveBeenCalled();
   act(() => ui.root.findByType(Organizer).props.close()); expect(view(ui)!.draft).toMatchObject({ text: 'Too long' });
+  act(() => ui.unmount());
+});
+
+it('does not compare while refused text would be left out, whether the panel is open or not', async () => {
+  vi.mocked(placeMark).mockRejectedValue('This text does not fit on the page here.');
+  const ui = await open(2); await open(1, ui, 1); const compare = () => act(async () => ui.root.findByProps({ title: 'Compare files' }).props.onClick());
+  const panel = () => ui.root.findAllByProps({ 'aria-label': 'Old file' });
+  await compare(); expect(panel()).not.toHaveLength(0);
+  await act(async () => labelled(ui, 'Fill & Sign').props.onClick()); await type(ui, 'Too long'); await press(ui, 'Add text');
+  await press(ui, 'Compare text'); expect(compareDocuments).not.toHaveBeenCalled(); expect(shown(ui)).toContain('Finish or discard the text in progress first.');
+  await act(async () => labelled(ui, 'Close compare').props.onClick()); await compare(); expect(panel()).toHaveLength(0);
+  expect(view(ui)!.draft).toMatchObject({ text: 'Too long' });
   act(() => ui.unmount());
 });
 

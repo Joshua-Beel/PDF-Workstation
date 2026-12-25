@@ -8,7 +8,7 @@ import c from './ComparePanel.module.css';
 type Result = { old: DocumentInfo; next: DocumentInfo; comparison: TextComparison };
 
 /** Compares the text of two open PDFs. It only reads, so the rest of the app stays usable while it runs. */
-export default function ComparePanel({ documents, activeId, blocked, show, close }: { documents: DocumentInfo[]; activeId: number | null; blocked: boolean; show: (id: number, page: number) => void; close: () => void }) {
+export default function ComparePanel({ documents, activeId, blocked, waiting, show, close }: { documents: DocumentInfo[]; activeId: number | null; blocked: boolean; /** Says so and returns true while typed text would be left out. */ waiting?: () => boolean; show: (id: number, page: number) => void; close: () => void }) {
   const [newId, setNewId] = useState(() => (documents.find(document => document.id === activeId) ?? documents[0])?.id ?? -1);
   const [oldId, setOldId] = useState(() => documents.find(document => document.id !== newId)?.id ?? -1);
   const [result, setResult] = useState<Result | null>(null);
@@ -35,7 +35,7 @@ export default function ComparePanel({ documents, activeId, blocked, show, close
   const choose = (set: (id: number) => void, value: string) => { set(Number(value)); setResult(null); setError(''); };
   const compare = async () => {
     const old = open(oldId), next = open(newId);
-    if (job.current || blocked) return;
+    if (job.current || blocked || waiting?.()) return;
     if (!old || !next || old.id === next.id) { setError('Choose two different open PDFs.'); return; }
     const mine = { cancelled: false };
     job.current = mine; setRunning(true); setResult(null); setError('');

@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Compare files: the result says that the place of text is not compared (SM3; branch `sm3/fill-sign-join`; source build).
+  - **Why:** Fill & Sign text that moved on its page, such as an X now in another box, gives no difference, and the guide said that it would. The sentence comes right after the number of differences, whenever text was compared. Moves are not detected: that needs the position of every word.
+  - **Refused text:** Compare now waits while refused text is still on the page, like Combine and Save. It used to say that unsaved edits were included, without that text.
+  - **Correction to the entry below:** the old text in WebView2's autofill table was typed in Fill & Sign's own page text and signature fields, which have no name or id.
+  - **Results:** interface tests 317 of 317 in 42 related files; `npx tsc --noEmit` clean. No native code changed, so no native tests were run. Not tried in the running app.
+
 - Fill & Sign: fixes after the two reviews, and the points left open by the merges (SM3; branch `sm3/fill-sign-join`; source build).
   - **Hidden additions:** Combine, Insert pages and Replace pages now ask, as Save already did, when something added is hidden by a crop or covered. The question names the file. Replace does not ask about pages that are replaced. These three and Split also wait while refused text is still on the page, which they would have left out.
   - **Compare files:** typed Fill & Sign text is now compared. Before, the panel said that unsaved edits were included while it read the page without that text. Ticks, drawings and pictures are not compared.

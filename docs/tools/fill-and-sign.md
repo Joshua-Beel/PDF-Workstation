@@ -32,4 +32,4 @@ A signature is not remembered for the next time you open the app, and there is n
 
 Redaction of several pages and OCR write pictures of the pages to a work folder while they run, and those show your additions. If the app stops during OCR, that picture can stay in the Windows temporary folder until OCR is used again a day or more later. OCR of a large document can outlast the app, so it does not start or resume while the document has any: save a copy first, then run OCR on that copy.
 
-Screen readers do not announce the additions in the saved copy. The output has not been tested in Acrobat. **Find text** and text selection do not see text you added until you open the saved copy; **Compare files** does.
+Screen readers do not announce the additions in the saved copy. The output has not been tested in Acrobat. **Find text** and text selection do not see text you added until you open the saved copy; **Compare files** does, but it does not compare where the text is.

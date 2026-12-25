@@ -20,6 +20,7 @@ export function comparisonSummary({ old, new: next, hasText, changeCount, coarse
   const found = changeCount ? count(changeCount, 'text difference') : 'No text differences';
   return [
     !hasText ? `Nothing was compared: no text was read in ${empty}.` : reliable ? `${found} found on ${where}.` : `${found} found, but no page could be compared reliably.`,
+    hasText && 'Where text is on a page was not compared: for example, an X moved to another box may not show.',
     pagesThat(old.noText, next.noText, 'has no text and was not compared', 'have no text and were not compared'),
     pagesThat(old.unreliable, next.unreliable, 'could not be read reliably, so differences there can be missing or wrong', 'could not be read reliably, so differences there can be missing or wrong'),
     pagesThat(old.unreadable, next.unreadable, 'could not be read and was not compared', 'could not be read and were not compared'),

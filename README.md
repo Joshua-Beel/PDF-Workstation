@@ -32,7 +32,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Page text (source build): view and copy the current page's embedded text.
 - On-page text selection (in 0.3.1): select supported embedded text directly on the page.
 - Search (in 0.3.1): Ctrl+F across embedded text, with case matching, one excerpt per matching page (up to 500 pages) and on-page highlights where text geometry is supported.
-- Compare files (source build, tried once with synthetic files): list the text differences between two open PDFs. Pictures, drawings, comments and form entries are not compared. [Guide](docs/tools/compare.md)
+- Compare files (source build, tried once with synthetic files): list the text differences between two open PDFs. Pictures, drawings, comments, form entries and the place of text on a page are not compared. [Guide](docs/tools/compare.md)
 
 **[OCR](docs/features.md#ocr)** (in the 0.3.1 installer; installed use checked only on the packaged sample, including on the published installer, run 40672496983)
 - Current-page OCR: recognize one page into a copyable dialog with a local English engine; accuracy and real-document use unverified.
@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Compare files says that the place of text on a page is not compared, and waits while refused text is unfinished (SM3; source build).
 - Fill & Sign: Combine, Insert and Replace ask about hidden additions; Compare reads typed text; tall signatures stay small; no spelling check on its fields (SM3; source build).
 - Merge: Fill & Sign with the warning in "About this build" when autofill stays on (SM3; source build).
 - "About this build" warns if autofill could not be switched off; Fill forms choice fields tried in a debug build (SM3; source build).
