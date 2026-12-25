@@ -210,7 +210,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
   });
 
   it('accepts only one exact passing receipt with exit 0 from a fake cargo', () => {
-    const root = join(tmpdir(), `smacrobat-ignored-probes-${randomUUID()}`);
+    const root = join(tmpdir(), `pdf-workstation-ignored-probes-${randomUUID()}`);
     mkdirSync(root, { recursive: true });
     const probe = 'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit';
     const fake = (name: string, footer: string, code: number) => {

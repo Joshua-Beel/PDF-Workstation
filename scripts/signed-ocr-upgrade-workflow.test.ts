@@ -549,14 +549,14 @@ describe('manual signed OCR installer upgrade workflow', () => {
       if(-not$rejected-or$script:PublisherUiChildCategory-cne'invoke-running'){throw 'Running publisher UI task deadline was not categorized.'}
       $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('[Console]::Out.Write($PID);[Console]::Out.Flush();Start-Sleep -Seconds 30'))
       $arguments=@('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$encoded)
-      $result=[Smacrobat.PublisherUiIsolation.BoundedProcess]::Run((Join-Path $PSHOME 'pwsh.exe'),$arguments,(Get-Location).Path,(Get-PublisherUiMinimalEnvironment),300,4096,2048)
+      $result=[PdfWorkstation.PublisherUiIsolation.BoundedProcess]::Run((Join-Path $PSHOME 'pwsh.exe'),$arguments,(Get-Location).Path,(Get-PublisherUiMinimalEnvironment),300,4096,2048)
       if(-not$result.TimedOut-or-not$result.JobAssigned-or-not$result.JobTerminated-or-not$result.ProcessStopped-or$result.ElapsedMilliseconds-gt2500){throw 'Hung publisher UI helper was not killed inside its hard deadline.'}
       $sameProcess=$false
       try{$process=Get-Process -Id $result.ProcessId -ErrorAction Stop;$sameProcess=$process.StartTime.ToUniversalTime().Ticks-eq$result.ProcessStartTimeUtcTicks}catch{}
       if($sameProcess){throw 'Timed-out publisher UI helper identity is still running.'}
 
       $overflow=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('[Console]::Out.Write((''X''*8192));[Console]::Out.Flush();Start-Sleep -Seconds 30'))
-      $overflowResult=[Smacrobat.PublisherUiIsolation.BoundedProcess]::Run((Join-Path $PSHOME 'pwsh.exe'),@('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$overflow),(Get-Location).Path,(Get-PublisherUiMinimalEnvironment),5000,128,128)
+      $overflowResult=[PdfWorkstation.PublisherUiIsolation.BoundedProcess]::Run((Join-Path $PSHOME 'pwsh.exe'),@('-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',$overflow),(Get-Location).Path,(Get-PublisherUiMinimalEnvironment),5000,128,128)
       if(-not$overflowResult.StdoutExceeded-or-not$overflowResult.ProcessStopped-or$overflowResult.Stdout.Length-ne128){throw 'Publisher UI helper stdout cap was not enforced.'}
 
       $json=([pscustomobject][ordered]@{uiCulture='en-US';shellPropertiesDialog=$true;digitalSignaturesTab=$true;signerRowMatched=$true;detailsDialog=$true;statusTextMatched=$true;cleanupVerified=$true;screenshotsUsed=$false}|ConvertTo-Json -Compress)

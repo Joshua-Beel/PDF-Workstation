@@ -116,7 +116,7 @@ describe('signed installed expanded page-tools workflow', () => {
       $definition=$ast.Find({param($node)$node-is[Management.Automation.Language.FunctionDefinitionAst]-and$node.Name-ceq'New-ExpandedPageSequencePdf'},$true);Invoke-Expression $definition.Extent.Text
       function Assert-NoReparseAncestors{param($Path)}
       function Get-ExpandedReceipt{param($Path)$item=Get-Item -LiteralPath $Path;[pscustomobject][ordered]@{bytes=[uint64]$item.Length;sha256=(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash}}
-      $root=Join-Path $env:TEMP ('smacrobat-expanded-fixture-test-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($root)|Out-Null
+      $root=Join-Path $env:TEMP ('pdf-workstation-expanded-fixture-test-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($root)|Out-Null
       try{
         $target=Join-Path $root 'organizer-source.pdf';$donor=Join-Path $root 'structural-donor.pdf'
         $targetReceipt=New-ExpandedPageSequencePdf -Path $target -Kind TARGET;$donorReceipt=New-ExpandedPageSequencePdf -Path $donor -Kind DONOR

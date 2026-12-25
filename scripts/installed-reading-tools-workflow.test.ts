@@ -10,14 +10,14 @@ function normalizeNewlines(value: string) {
 }
 
 function runPowerShell(source: string) {
-  const root = mkdtempSync(join(tmpdir(), 'smacrobat-reading-tools-'));
+  const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-reading-tools-'));
   const path = join(root, 'run.ps1');
   try {
     writeFileSync(path, source, 'utf8');
     return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], {
       encoding: 'utf8',
       timeout: 30_000,
-      env: { ...process.env, SMACROBAT_TEST_ROOT: root },
+      env: { ...process.env, PDF_WORKSTATION_TEST_ROOT: root },
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -482,7 +482,7 @@ public static class ReadingNativePickerApi {
     const source = String.raw`
       $ErrorActionPreference='Stop';Set-StrictMode -Version Latest
       . '${process.cwd().replaceAll("'", "''")}\scripts\installed-reading-tools.ps1'
-      $root=Join-Path $env:SMACROBAT_TEST_ROOT ('reading-receipt-'+[Guid]::NewGuid().ToString('N'))
+      $root=Join-Path $env:PDF_WORKSTATION_TEST_ROOT ('reading-receipt-'+[Guid]::NewGuid().ToString('N'))
       [IO.Directory]::CreateDirectory($root)|Out-Null
       $path=Join-Path $root 'receipt.bin';[IO.File]::WriteAllBytes($path,[byte[]](1,2,3,4))
       $sha=Get-ExactSha256 -Path $path
@@ -504,7 +504,7 @@ public static class ReadingNativePickerApi {
     ], String.raw`
       . '${process.cwd().replaceAll("'", "''")}\scripts\installed-reading-tools.ps1'
       $script:ReadingVerificationPins=[ordered]@{ProtectedFixtureBytes=[uint64]912;ProtectedFixtureSha256='9BE85022232671CFD796C711E0B8B06847E7020D49AA07FA20DBD6DADE168A37'}
-      $root=Join-Path $env:SMACROBAT_TEST_ROOT ('reading-fixture-'+[Guid]::NewGuid().ToString('N'))
+      $root=Join-Path $env:PDF_WORKSTATION_TEST_ROOT ('reading-fixture-'+[Guid]::NewGuid().ToString('N'))
       [IO.Directory]::CreateDirectory($root)|Out-Null
       New-ProtectedReadingFixture -Destination (Join-Path $root 'first.pdf')
       New-ProtectedReadingFixture -Destination (Join-Path $root 'second.pdf')

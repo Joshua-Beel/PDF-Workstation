@@ -9,7 +9,7 @@ const verifierPath = 'scripts/verify-default-comments-forms.ps1';
 const workflowPath = '.github/workflows/default-comments-forms-verification.yml';
 
 function runPowerShell(source: string) {
-  const root = join(tmpdir(), `smacrobat-comments-forms-${randomUUID()}`);
+  const root = join(tmpdir(), `pdf-workstation-comments-forms-${randomUUID()}`);
   mkdirSync(root, { recursive: true });
   const path = join(root, 'run.ps1');
   writeFileSync(path, source, 'utf8');

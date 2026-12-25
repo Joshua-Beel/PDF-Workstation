@@ -57,14 +57,14 @@ $target=[IO.Path]::GetFullPath($TargetSourceRoot).TrimEnd('\');$work=[IO.Path]::
 if(Test-Path -LiteralPath $work){throw 'PDFium preparation root must be fresh.'};[IO.Directory]::CreateDirectory($work)|Out-Null
 $handler=[Net.Http.HttpClientHandler]::new();$handler.AllowAutoRedirect=$false;$client=[Net.Http.HttpClient]::new($handler);$client.Timeout=[TimeSpan]::FromSeconds(120);$downloadHandler=$null;$downloadClient=$null
 try{
- $client.DefaultRequestHeaders.UserAgent.ParseAdd('Smacrobat-DraftVerifier')
+ $client.DefaultRequestHeaders.UserAgent.ParseAdd('PDF-Workstation-DraftVerifier')
  $metadata=Invoke-PdfiumFetchWithRetry -Kind 'metadata' -Action {
   $metadataResponse=$client.GetAsync($metadataUrl,[Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
   try{if(-not$metadataResponse.IsSuccessStatusCode-or$metadataResponse.RequestMessage.RequestUri.AbsoluteUri-cne$metadataUrl){throw ('Pinned PDFium metadata request failed with HTTP status '+[int]$metadataResponse.StatusCode+'.')};$metadataStream=$metadataResponse.Content.ReadAsStreamAsync().GetAwaiter().GetResult();$memory=[IO.MemoryStream]::new();try{$buffer=[byte[]]::new(16384);while(($read=$metadataStream.Read($buffer,0,$buffer.Length))-gt0){if($memory.Length+$read-gt1MB){throw 'Pinned PDFium metadata exceeded its bound.'};$memory.Write($buffer,0,$read)};$metadata=[Text.Encoding]::UTF8.GetString($memory.ToArray())|ConvertFrom-Json}finally{$memory.Dispose();$metadataStream.Dispose()}}finally{$metadataResponse.Dispose()}
   $metadata
  }
  Assert-PdfiumReleaseMetadata $metadata
- $archive=Join-Path $work $assetName;$downloadHandler=[Net.Http.HttpClientHandler]::new();$downloadHandler.AllowAutoRedirect=$true;$downloadHandler.MaxAutomaticRedirections=5;$downloadClient=[Net.Http.HttpClient]::new($downloadHandler);$downloadClient.Timeout=[TimeSpan]::FromSeconds(120);$downloadClient.DefaultRequestHeaders.UserAgent.ParseAdd('Smacrobat-DraftVerifier')
+ $archive=Join-Path $work $assetName;$downloadHandler=[Net.Http.HttpClientHandler]::new();$downloadHandler.AllowAutoRedirect=$true;$downloadHandler.MaxAutomaticRedirections=5;$downloadClient=[Net.Http.HttpClient]::new($downloadHandler);$downloadClient.Timeout=[TimeSpan]::FromSeconds(120);$downloadClient.DefaultRequestHeaders.UserAgent.ParseAdd('PDF-Workstation-DraftVerifier')
  $null=Invoke-PdfiumFetchWithRetry -Kind 'download' -Action {
   if(Test-Path -LiteralPath $archive){[IO.File]::Delete($archive)}
   $response=$downloadClient.GetAsync($downloadUrl,[Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()

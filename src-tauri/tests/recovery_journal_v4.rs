@@ -333,12 +333,12 @@ impl Rng {
 }
 
 /// SM7 J8: mutate v4 (and earlier) frames, re-sign them, and require `Err` or a record that `validate` accepts
-/// (re-encoding succeeds), never a panic. `SMACROBAT_JOURNAL_MUTATIONS` and `SMACROBAT_JOURNAL_SEEDS` scale it for
+/// (re-encoding succeeds), never a panic. `PDF_WORKSTATION_JOURNAL_MUTATIONS` and `PDF_WORKSTATION_JOURNAL_SEEDS` scale it for
 /// the recorded long run; CI uses the small default.
 #[test]
 fn mutated_frames_never_panic_and_never_decode_to_an_invalid_record() {
-    let iterations: u64 = std::env::var("SMACROBAT_JOURNAL_MUTATIONS").ok().and_then(|value| value.parse().ok()).unwrap_or(3_000);
-    let seeds: Vec<u64> = std::env::var("SMACROBAT_JOURNAL_SEEDS").ok().map(|value| value.split(',').filter_map(|seed| seed.trim().parse().ok()).collect()).unwrap_or_else(|| vec![0x5eed_0001, 0x5eed_0002, 0x5eed_0003]);
+    let iterations: u64 = std::env::var("PDF_WORKSTATION_JOURNAL_MUTATIONS").ok().and_then(|value| value.parse().ok()).unwrap_or(3_000);
+    let seeds: Vec<u64> = std::env::var("PDF_WORKSTATION_JOURNAL_SEEDS").ok().map(|value| value.split(',').filter_map(|seed| seed.trim().parse().ok()).collect()).unwrap_or_else(|| vec![0x5eed_0001, 0x5eed_0002, 0x5eed_0003]);
     let mut v3 = v4_record();
     for page in &mut v3.edit_state.pages { page.drawings.clear(); page.shapes.clear(); page.patches.clear(); }
     v3.edit_state.pages[0].annotations.push(RecoveryAnnotation { id: uuid(70), kind: RecoveryAnnotationKind::TextHighlight, rect: rect(1.0, 1.0, 4.0, 4.0), contents: String::new(), quads: vec![rect(1.0, 1.0, 2.0, 4.0), rect(2.0, 1.0, 4.0, 4.0)], created: Some(DATE.into()), modified: Some(DATE.into()) });

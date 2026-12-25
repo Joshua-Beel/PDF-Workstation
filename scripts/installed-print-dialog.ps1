@@ -75,7 +75,7 @@ function Initialize-PrintUiAutomation {
 }
 
 function Initialize-PrintNativeWindowInterop {
-    if ('Smacrobat.PrintVerification.NativeWindows' -as [type]) { return }
+    if ('PdfWorkstation.PrintVerification.NativeWindows' -as [type]) { return }
     Add-Type -AssemblyName Accessibility
     Add-Type -TypeDefinition @'
 using System;
@@ -86,7 +86,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace Smacrobat.PrintVerification {
+namespace PdfWorkstation.PrintVerification {
     public sealed class NativeWindowRecord {
         public long HandleValue { get; set; }
         public long ParentHandleValue { get; set; }
@@ -1227,7 +1227,7 @@ function Get-ProcessNativeWindowRecords {
     if ($null -ne $EnumerationStage) { $EnumerationStage.Value = 'native-enumeration-started' }
     $records = @(if ($WindowProvider) { & $WindowProvider $ProcessId $RootHandleValue ([bool]$TopLevelOnly) } else {
         Initialize-PrintNativeWindowInterop
-        [Smacrobat.PrintVerification.NativeWindows]::Enumerate($ProcessId,$RootHandleValue,[bool]$TopLevelOnly)
+        [PdfWorkstation.PrintVerification.NativeWindows]::Enumerate($ProcessId,$RootHandleValue,[bool]$TopLevelOnly)
     })
     if ([datetime]::UtcNow -ge $Deadline) { throw 'Native window enumeration exceeded its deadline.' }
     if ($records.Count -lt 1 -or $records.Count -gt $script:PrintPins.UiElementMaximum) { throw 'Native window enumeration was missing or oversized.' }
@@ -2080,7 +2080,7 @@ function Set-BoundNativeSaveFileNameExact {
     $settles = ($null -eq $SetProvider) -or ($null -ne $ReadProvider)
     $readName = {
         if ($ReadProvider) { [string](& $ReadProvider $ProcessId $ProcessStartUtcTicks $rootHandleValue $editHandleValue $DeadlineTickCount) }
-        else { [string][Smacrobat.PrintVerification.NativeWindows]::ReadSaveFileNameBounded($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,$editHandleValue,$DeadlineTickCount) }
+        else { [string][PdfWorkstation.PrintVerification.NativeWindows]::ReadSaveFileNameBounded($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,$editHandleValue,$DeadlineTickCount) }
     }
     $pause = { if ([Environment]::TickCount64 + $SettleMilliseconds -ge $DeadlineTickCount) { throw 'Native save filename deadline expired.' }; Start-Sleep -Milliseconds $SettleMilliseconds }
     $awaiting = $settles -and ($AwaitSuggestion -or $SuggestedName.Length -gt 0)
@@ -2108,7 +2108,7 @@ function Set-BoundNativeSaveFileNameExact {
     if ($AcceptSuggestion) {
         $final = & $readName
         if (-not (& $isSuggestion $final)) { & $diag 'suggestion-not-kept' $final; throw 'The Save dialog suggestion changed before it could be accepted.' }
-        $folder = if ($FolderProvider) { [string](& $FolderProvider $ProcessId $ProcessStartUtcTicks $rootHandleValue $DeadlineTickCount) } else { [string][Smacrobat.PrintVerification.NativeWindows]::ReadSaveFolderBounded($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,$DeadlineTickCount) }
+        $folder = if ($FolderProvider) { [string](& $FolderProvider $ProcessId $ProcessStartUtcTicks $rootHandleValue $DeadlineTickCount) } else { [string][PdfWorkstation.PrintVerification.NativeWindows]::ReadSaveFolderBounded($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,$DeadlineTickCount) }
         $expectedFolder = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Value)).TrimEnd('\')
         $folderState = if ($folder.Length -eq 0) { 'unavailable' } elseif ($folder.TrimEnd('\').Equals($expectedFolder,[StringComparison]::OrdinalIgnoreCase)) { 'match' } else { 'mismatch' }
         [Console]::Out.WriteLine(('NATIVE_SAVE_DIAG t={0} phase=dialog-folder state={1}' -f ([Environment]::TickCount64 - $diagStart),$folderState))
@@ -2118,9 +2118,9 @@ function Set-BoundNativeSaveFileNameExact {
     }
     for ($attempt = 1; $attempt -le 4; $attempt++) {
         $set = if ($SetProvider) { & $SetProvider $ProcessId $ProcessStartUtcTicks $rootHandleValue $editHandleValue $Value $DeadlineTickCount } elseif ($Transport -ceq 'keyboard') {
-            [Smacrobat.PrintVerification.NativeWindows]::TypeSaveFileNameExact($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,$editHandleValue,$Value,$DeadlineTickCount)
+            [PdfWorkstation.PrintVerification.NativeWindows]::TypeSaveFileNameExact($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,$editHandleValue,$Value,$DeadlineTickCount)
         } else {
-            [Smacrobat.PrintVerification.NativeWindows]::SetSaveFileNameExact($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,$editHandleValue,$Value,$DeadlineTickCount)
+            [PdfWorkstation.PrintVerification.NativeWindows]::SetSaveFileNameExact($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,$editHandleValue,$Value,$DeadlineTickCount)
         }
         if ($set -isnot [bool] -or -not $set -or [Environment]::TickCount64 -ge $DeadlineTickCount) { throw 'Native save filename action was not exactly accepted before its deadline.' }
         if (-not $settles) { return }
@@ -2152,14 +2152,14 @@ function Invoke-BoundNativeSaveButtonExact {
     if ($null -eq $ClickProvider -or ($checking -and $null -eq $ReadProvider)) { Initialize-PrintNativeWindowInterop }
     if ($checking) {
         $editRecord = Get-BoundNativeSaveRoleRecord -ProcessId $ProcessId -Binding $Binding -Role 'filenameEdit' -DeadlineTickCount $DeadlineTickCount -NativeWindowProvider $NativeWindowProvider
-        $current = if ($ReadProvider) { [string](& $ReadProvider $ProcessId $ProcessStartUtcTicks $rootHandleValue ([long]$editRecord.HandleValue) $DeadlineTickCount) } else { [string][Smacrobat.PrintVerification.NativeWindows]::ReadSaveFileNameBounded($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,[long]$editRecord.HandleValue,$DeadlineTickCount) }
+        $current = if ($ReadProvider) { [string](& $ReadProvider $ProcessId $ProcessStartUtcTicks $rootHandleValue ([long]$editRecord.HandleValue) $DeadlineTickCount) } else { [string][PdfWorkstation.PrintVerification.NativeWindows]::ReadSaveFileNameBounded($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,[long]$editRecord.HandleValue,$DeadlineTickCount) }
         $nameMatches = if ($ExpectedSuggestion.Length -gt 0) { $current.Length -gt 0 -and ($current.Equals($ExpectedSuggestion,[StringComparison]::OrdinalIgnoreCase) -or $current.Equals([IO.Path]::GetFileNameWithoutExtension($ExpectedSuggestion),[StringComparison]::OrdinalIgnoreCase)) } else { $current -ceq $ExpectedFileName }
         $kind = if ($ExpectedSuggestion.Length -gt 0) { 'suggested' } else { 'typed' }
         [Console]::Out.WriteLine(('NATIVE_SAVE_DIAG phase=pre-click name={0}' -f $(if ($nameMatches) { $kind } elseif ($current.Length -eq 0) { 'empty' } else { 'replaced' })))
         if (-not $nameMatches) { throw 'Native save filename was replaced before the Save button was pressed.' }
     }
     $clicked = if ($ClickProvider) { & $ClickProvider $ProcessId $ProcessStartUtcTicks $rootHandleValue $buttonHandleValue $DeadlineTickCount } else {
-        [Smacrobat.PrintVerification.NativeWindows]::ClickSaveButtonExact($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,$buttonHandleValue,$DeadlineTickCount)
+        [PdfWorkstation.PrintVerification.NativeWindows]::ClickSaveButtonExact($ProcessId,$ProcessStartUtcTicks,$rootHandleValue,$buttonHandleValue,$DeadlineTickCount)
     }
     if ($clicked -isnot [bool] -or -not $clicked -or [Environment]::TickCount64 -ge $DeadlineTickCount) { throw 'Native save button action was not exactly accepted before its deadline.' }
 }
@@ -2180,7 +2180,7 @@ function Invoke-BoundNativeButtonRole {
     if ([datetime]::UtcNow -ge $Deadline) { throw 'Native print role action deadline expired.' }
     $remainingMilliseconds = [int][Math]::Min(120000,[Math]::Max(1,[Math]::Ceiling(($Deadline - [datetime]::UtcNow).TotalMilliseconds)))
     if ($null -eq $ClickProvider) { Initialize-PrintNativeWindowInterop }
-    $clicked = if ($ClickProvider) { & $ClickProvider $ProcessId $handleValue ($Role -ceq 'currentPage') $remainingMilliseconds } else { [Smacrobat.PrintVerification.NativeWindows]::ClickButton($ProcessId,$handleValue,($Role -ceq 'currentPage'),$remainingMilliseconds) }
+    $clicked = if ($ClickProvider) { & $ClickProvider $ProcessId $handleValue ($Role -ceq 'currentPage') $remainingMilliseconds } else { [PdfWorkstation.PrintVerification.NativeWindows]::ClickButton($ProcessId,$handleValue,($Role -ceq 'currentPage'),$remainingMilliseconds) }
     if ($clicked -isnot [bool] -or -not $clicked) { throw 'Native print role action was not accepted.' }
     if ([datetime]::UtcNow -ge $Deadline) { throw 'Native print role action exceeded its deadline.' }
     return $true
@@ -2525,7 +2525,7 @@ function Wait-BoundProcessUiSurfaceClosed {
                                 $diagnosticDeadlineTick = [Environment]::TickCount64 + $remainingMilliseconds
                                 $filenameMatches = if ($NativeSaveFileNameMatchProvider) { & $NativeSaveFileNameMatchProvider $ProcessId $ProcessStartUtcTicks $boundHandleValue $editHandleValue $ExpectedNativeSaveFileName $diagnosticDeadlineTick } else {
                                     Initialize-PrintNativeWindowInterop
-                                    [Smacrobat.PrintVerification.NativeWindows]::SaveFileNameEqualsExact($ProcessId,$ProcessStartUtcTicks,$boundHandleValue,$editHandleValue,$ExpectedNativeSaveFileName,$diagnosticDeadlineTick)
+                                    [PdfWorkstation.PrintVerification.NativeWindows]::SaveFileNameEqualsExact($ProcessId,$ProcessStartUtcTicks,$boundHandleValue,$editHandleValue,$ExpectedNativeSaveFileName,$diagnosticDeadlineTick)
                                 }
                                 if ($filenameMatches -isnot [bool]) { throw 'Native Save filename diagnostic returned an invalid result.' }
                                 $filenameStatus = if ($filenameMatches) { 'exact' } else { 'changed' }
@@ -2956,16 +2956,16 @@ function Invoke-IsolatedNativeAccessiblePrinterSelection {
     if ($initialRemainingMilliseconds -le 0 -or $initialRemainingMilliseconds -gt 120000 -or [string]::IsNullOrWhiteSpace($script:InstalledPrintDialogScriptPath)) { throw 'Native accessible printer worker inputs were invalid.' }
     $workerSource = @'
 $ErrorActionPreference = 'Stop'
-. $env:SMACROBAT_PRINT_ACCESSIBLE_SCRIPT
+. $env:PDF_WORKSTATION_PRINT_ACCESSIBLE_SCRIPT
 Initialize-PrintNativeWindowInterop
-$selected = [Smacrobat.PrintVerification.NativeWindows]::SelectAccessibleChildExact(
-    [int]$env:SMACROBAT_PRINT_ACCESSIBLE_PROCESS,
-    [long]$env:SMACROBAT_PRINT_ACCESSIBLE_START_TICKS,
-    [long]$env:SMACROBAT_PRINT_ACCESSIBLE_DIALOG_ROOT,
-    [long]$env:SMACROBAT_PRINT_ACCESSIBLE_HANDLE,
-    [int]$env:SMACROBAT_PRINT_ACCESSIBLE_CONTROL_ID,
-    [string]$env:SMACROBAT_PRINT_ACCESSIBLE_NAME,
-    [long]$env:SMACROBAT_PRINT_ACCESSIBLE_DEADLINE_TICK)
+$selected = [PdfWorkstation.PrintVerification.NativeWindows]::SelectAccessibleChildExact(
+    [int]$env:PDF_WORKSTATION_PRINT_ACCESSIBLE_PROCESS,
+    [long]$env:PDF_WORKSTATION_PRINT_ACCESSIBLE_START_TICKS,
+    [long]$env:PDF_WORKSTATION_PRINT_ACCESSIBLE_DIALOG_ROOT,
+    [long]$env:PDF_WORKSTATION_PRINT_ACCESSIBLE_HANDLE,
+    [int]$env:PDF_WORKSTATION_PRINT_ACCESSIBLE_CONTROL_ID,
+    [string]$env:PDF_WORKSTATION_PRINT_ACCESSIBLE_NAME,
+    [long]$env:PDF_WORKSTATION_PRINT_ACCESSIBLE_DEADLINE_TICK)
 if ($selected) { [Console]::Out.Write('selected') } else { [Console]::Out.Write('missing') }
 '@
     $encodedWorker = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($workerSource))
@@ -2976,14 +2976,14 @@ if ($selected) { [Console]::Out.Write('selected') } else { [Console]::Out.Write(
     $startInfo.RedirectStandardOutput = $true
     $startInfo.RedirectStandardError = $true
     $startInfo.ArgumentList.Add('-NoProfile'); $startInfo.ArgumentList.Add('-NonInteractive'); $startInfo.ArgumentList.Add('-EncodedCommand'); $startInfo.ArgumentList.Add($encodedWorker)
-    $startInfo.Environment['SMACROBAT_PRINT_ACCESSIBLE_SCRIPT'] = $script:InstalledPrintDialogScriptPath
-    $startInfo.Environment['SMACROBAT_PRINT_ACCESSIBLE_PROCESS'] = $ProcessId.ToString([Globalization.CultureInfo]::InvariantCulture)
-    $startInfo.Environment['SMACROBAT_PRINT_ACCESSIBLE_START_TICKS'] = $ProcessStartUtcTicks.ToString([Globalization.CultureInfo]::InvariantCulture)
-    $startInfo.Environment['SMACROBAT_PRINT_ACCESSIBLE_DIALOG_ROOT'] = $DialogRootHandleValue.ToString([Globalization.CultureInfo]::InvariantCulture)
-    $startInfo.Environment['SMACROBAT_PRINT_ACCESSIBLE_HANDLE'] = $ListHandleValue.ToString([Globalization.CultureInfo]::InvariantCulture)
-    $startInfo.Environment['SMACROBAT_PRINT_ACCESSIBLE_CONTROL_ID'] = $ExpectedControlId.ToString([Globalization.CultureInfo]::InvariantCulture)
-    $startInfo.Environment['SMACROBAT_PRINT_ACCESSIBLE_NAME'] = $ExactName
-    $startInfo.Environment['SMACROBAT_PRINT_ACCESSIBLE_DEADLINE_TICK'] = $DeadlineTickCount.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $startInfo.Environment['PDF_WORKSTATION_PRINT_ACCESSIBLE_SCRIPT'] = $script:InstalledPrintDialogScriptPath
+    $startInfo.Environment['PDF_WORKSTATION_PRINT_ACCESSIBLE_PROCESS'] = $ProcessId.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $startInfo.Environment['PDF_WORKSTATION_PRINT_ACCESSIBLE_START_TICKS'] = $ProcessStartUtcTicks.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $startInfo.Environment['PDF_WORKSTATION_PRINT_ACCESSIBLE_DIALOG_ROOT'] = $DialogRootHandleValue.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $startInfo.Environment['PDF_WORKSTATION_PRINT_ACCESSIBLE_HANDLE'] = $ListHandleValue.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $startInfo.Environment['PDF_WORKSTATION_PRINT_ACCESSIBLE_CONTROL_ID'] = $ExpectedControlId.ToString([Globalization.CultureInfo]::InvariantCulture)
+    $startInfo.Environment['PDF_WORKSTATION_PRINT_ACCESSIBLE_NAME'] = $ExactName
+    $startInfo.Environment['PDF_WORKSTATION_PRINT_ACCESSIBLE_DEADLINE_TICK'] = $DeadlineTickCount.ToString([Globalization.CultureInfo]::InvariantCulture)
     $workerProcess = [Diagnostics.Process]::new(); $workerProcess.StartInfo = $startInfo; $workerStarted = $false
     try {
         if (-not $workerProcess.Start()) { throw 'Native accessible printer worker did not start.' }
@@ -3063,7 +3063,7 @@ function Select-BoundNativeComboItemExact {
         if ([datetime]::UtcNow -ge $Deadline) { throw 'Native printer combo query deadline expired.' }
         $handleValue = Get-NativeSurfaceHandleValue -Identity ([string]$entry.runtimeIdentity)
         $remainingMilliseconds = [int][Math]::Min(120000,[Math]::Max(1,[Math]::Ceiling(($Deadline - [datetime]::UtcNow).TotalMilliseconds)))
-        $contains = if ($ComboContainsProvider) { & $ComboContainsProvider $ProcessId $handleValue $Value $remainingMilliseconds } else { [Smacrobat.PrintVerification.NativeWindows]::ComboContainsExact($ProcessId,$handleValue,$Value,$remainingMilliseconds) }
+        $contains = if ($ComboContainsProvider) { & $ComboContainsProvider $ProcessId $handleValue $Value $remainingMilliseconds } else { [PdfWorkstation.PrintVerification.NativeWindows]::ComboContainsExact($ProcessId,$handleValue,$Value,$remainingMilliseconds) }
         if ($contains -isnot [bool]) { throw 'Native printer combo exact lookup returned an invalid result.' }
         if ($contains) { $comboMatches += $handleValue }
         if ([datetime]::UtcNow -ge $Deadline) { throw 'Native printer combo query deadline expired.' }
@@ -3072,7 +3072,7 @@ function Select-BoundNativeComboItemExact {
     if ($comboMatches.Count -ne 1) { throw 'Microsoft Print to PDF was ambiguous inside native printer combo boxes.' }
     if ([datetime]::UtcNow -ge $Deadline) { throw 'Native printer combo action deadline expired.' }
     $remainingMilliseconds = [int][Math]::Min(120000,[Math]::Max(1,[Math]::Ceiling(($Deadline - [datetime]::UtcNow).TotalMilliseconds)))
-    $selected = if ($ComboSelectProvider) { & $ComboSelectProvider $ProcessId ([long]$comboMatches[0]) $Value $remainingMilliseconds } else { [Smacrobat.PrintVerification.NativeWindows]::SelectComboExact($ProcessId,[long]$comboMatches[0],$Value,$remainingMilliseconds) }
+    $selected = if ($ComboSelectProvider) { & $ComboSelectProvider $ProcessId ([long]$comboMatches[0]) $Value $remainingMilliseconds } else { [PdfWorkstation.PrintVerification.NativeWindows]::SelectComboExact($ProcessId,[long]$comboMatches[0],$Value,$remainingMilliseconds) }
     if ($selected -isnot [bool] -or -not $selected) { throw 'Microsoft Print to PDF could not be selected in its exact native combo box.' }
     if ([datetime]::UtcNow -ge $Deadline) { throw 'Native printer combo action exceeded its deadline.' }
     return $true

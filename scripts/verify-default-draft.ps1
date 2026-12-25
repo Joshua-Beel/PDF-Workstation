@@ -57,7 +57,7 @@ function New-GitHubGetRequest {
     param([string]$Uri,[string]$Token,[string]$Accept)
     $request=[Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get,$Uri)
     $request.Headers.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$Token)
-    $request.Headers.Accept.ParseAdd($Accept);$request.Headers.UserAgent.ParseAdd('Smacrobat-DraftVerifier');$request.Headers.Add('X-GitHub-Api-Version','2022-11-28')
+    $request.Headers.Accept.ParseAdd($Accept);$request.Headers.UserAgent.ParseAdd('PDF-Workstation-DraftVerifier');$request.Headers.Add('X-GitHub-Api-Version','2022-11-28')
     return $request
 }
 

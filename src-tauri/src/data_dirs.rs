@@ -1,7 +1,7 @@
 //! Where the app keeps its app data (recovery records, the update-attempt note) and its WebView2 profile.
 //!
 //! Release builds always use Tauri's folders under the user profile. Debug builds (local runs, `cargo test`, the
-//! UI Automation verifiers) may set `SMACROBAT_TEST_DATA_DIR` to an absolute folder; the app then keeps its app data in
+//! UI Automation verifiers) may set `PDF_WORKSTATION_TEST_DATA_DIR` to an absolute folder; the app then keeps its app data in
 //! `<folder>\app-data` and the WebView2 profile in `<folder>\webview`, so nothing is written to the user profile. The
 //! override, its variable name and the code that reads it are compiled out of release builds.
 
@@ -10,7 +10,7 @@ use tauri::Manager;
 
 /// Debug builds only: the absolute folder that replaces the app-data and WebView2 folders.
 #[cfg(any(test, debug_assertions))]
-pub(crate) const TEST_DATA_DIR_VARIABLE: &str = "SMACROBAT_TEST_DATA_DIR";
+pub(crate) const TEST_DATA_DIR_VARIABLE: &str = "PDF_WORKSTATION_TEST_DATA_DIR";
 
 /// Whether this build honours the override at all.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -100,9 +100,9 @@ mod tests {
 
     #[test]
     fn absolute_override_moves_app_data_and_webview_under_it() {
-        let dirs = override_from(Some(OsString::from(r"E:\Coding Projects\Smacrobat\tmp\run"))).unwrap().unwrap();
-        assert_eq!(dirs.app_data, Path::new(r"E:\Coding Projects\Smacrobat\tmp\run\app-data"));
-        assert_eq!(dirs.webview, Path::new(r"E:\Coding Projects\Smacrobat\tmp\run\webview"));
+        let dirs = override_from(Some(OsString::from(r"E:\Coding Projects\PDF Workstation\tmp\run"))).unwrap().unwrap();
+        assert_eq!(dirs.app_data, Path::new(r"E:\Coding Projects\PDF Workstation\tmp\run\app-data"));
+        assert_eq!(dirs.webview, Path::new(r"E:\Coding Projects\PDF Workstation\tmp\run\webview"));
         let resolved = resolve_app_data(Some(dirs.clone()), || panic!("the default folder must not be consulted")).unwrap();
         assert_eq!(resolved, dirs.app_data);
     }

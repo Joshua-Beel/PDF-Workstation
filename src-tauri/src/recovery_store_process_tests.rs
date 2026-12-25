@@ -9,14 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ROOT_ENV: &str = "SMACROBAT_STORE_PROCESS_ROOT";
-const NONCE_ENV: &str = "SMACROBAT_STORE_PROCESS_NONCE";
-const MODE_ENV: &str = "SMACROBAT_STORE_PROCESS_MODE";
-const SEED_ENV: &str = "SMACROBAT_STORE_PROCESS_SEED";
-const GENERATION_ENV: &str = "SMACROBAT_STORE_PROCESS_GENERATION";
-const READY_ENV: &str = "SMACROBAT_STORE_PROCESS_READY";
-const RELEASE_ENV: &str = "SMACROBAT_STORE_PROCESS_RELEASE";
-const RESULT_ENV: &str = "SMACROBAT_STORE_PROCESS_RESULT";
+const ROOT_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_ROOT";
+const NONCE_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_NONCE";
+const MODE_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_MODE";
+const SEED_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_SEED";
+const GENERATION_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_GENERATION";
+const READY_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_READY";
+const RELEASE_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_RELEASE";
+const RESULT_ENV: &str = "PDF_WORKSTATION_STORE_PROCESS_RESULT";
 const MAX_RECEIPT_BYTES: u64 = 1024;
 
 fn plain_directory(path: &Path) -> PathBuf {
@@ -225,7 +225,7 @@ fn random_nonce() -> String {
 }
 
 fn owned_root(parent: &Path, nonce: &str, label: &str) -> PathBuf {
-    let root = parent.join(format!("smacrobat-store-process-{label}-{nonce}"));
+    let root = parent.join(format!("pdf-workstation-store-process-{label}-{nonce}"));
     std::fs::create_dir(&root).expect("create store-process root");
     let root = plain_directory(&root);
     assert!(root.starts_with(parent));

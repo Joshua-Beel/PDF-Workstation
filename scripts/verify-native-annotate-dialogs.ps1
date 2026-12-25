@@ -37,7 +37,7 @@ $siblingRoot = $null
 for ($ancestor = $projectRoot; $ancestor; $ancestor = Split-Path -Parent $ancestor) {
     if ((Test-Path -LiteralPath (Join-Path $ancestor 'tmp') -PathType Container) -and (Test-Path -LiteralPath (Join-Path $ancestor 'wt') -PathType Container)) { $siblingRoot = $ancestor; break }
 }
-if (-not $siblingRoot) { throw 'Could not find the Smacrobat tmp folder (a tmp folder next to wt) above the repo.' }
+if (-not $siblingRoot) { throw 'Could not find the PDF Workstation tmp folder (a tmp folder next to wt) above the repo.' }
 $tmpBase = [IO.Path]::GetFullPath((Join-Path $siblingRoot 'tmp'))
 $sharedTarget = [IO.Path]::GetFullPath((Join-Path $siblingRoot 'target'))
 $targetBases = @($sharedTarget, $(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { $null }), (Join-Path $projectRoot 'src-tauri\target'))

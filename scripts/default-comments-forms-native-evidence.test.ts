@@ -47,7 +47,7 @@ describe('comments and forms native evidence', () => {
   });
 
   it('rejects a non-exact fake Cargo footer and accepts the exact six-test sequence', () => {
-    const root = join(process.cwd(), 'target', `smacrobat-native-evidence-${randomUUID()}`);
+    const root = join(process.cwd(), 'target', `pdf-workstation-native-evidence-${randomUUID()}`);
     const project = join(root, 'project'); const output = join(root, 'receipt.json');
     mkdirSync(join(project, 'src-tauri', 'src'), { recursive: true });
     mkdirSync(join(project, 'src-tauri', 'resources', 'pdfium', 'bin'), { recursive: true });
@@ -60,14 +60,14 @@ describe('comments and forms native evidence', () => {
     writeFileSync(join(project, 'src-tauri', 'resources', 'pdfium', 'bin', 'pdfium.dll'), 'fixture-engine', 'utf8');
     for (const name of ['comments.rs', 'forms.rs', 'service.rs']) writeFileSync(join(project, 'src-tauri', 'src', name), '', 'utf8');
     const fake = join(root, 'cargo.cmd');
-    writeFileSync(fake, '@echo off\r\necho test %5 ... ok\r\nif "%SMACROBAT_BAD_FOOTER%"=="1" (echo test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s) else (echo test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s)\r\n', 'utf8');
+    writeFileSync(fake, '@echo off\r\necho test %5 ... ok\r\nif "%PDF_WORKSTATION_BAD_FOOTER%"=="1" (echo test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s) else (echo test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s)\r\n', 'utf8');
     try {
       for (const args of [['init'], ['config', 'user.name', 'Fixture'], ['config', 'user.email', 'fixture@example.invalid'], ['add', '.'], ['commit', '-m', 'fixture']]) {
         const result = spawnSync('git', args, { cwd: project, encoding: 'utf8' });
         expect(result.status, result.stderr).toBe(0);
       }
       const command = ['-NoProfile', '-NonInteractive', '-File', join(process.cwd(), scriptPath), '-ProjectRoot', project, '-OutputPath', output, '-CargoPath', fake, '-TestTimeoutMilliseconds', '10000'];
-      const rejected = spawnSync('pwsh.exe', command, { encoding: 'utf8', timeout: 90_000, env: { ...process.env, SMACROBAT_BAD_FOOTER:'1' } });
+      const rejected = spawnSync('pwsh.exe', command, { encoding: 'utf8', timeout: 90_000, env: { ...process.env, PDF_WORKSTATION_BAD_FOOTER:'1' } });
       expect(rejected.status).not.toBe(0);
       expect(rejected.stderr).toContain('exact native evidence test footer was missing');
       expect(existsSync(output)).toBe(false);

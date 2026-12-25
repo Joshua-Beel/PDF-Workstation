@@ -40,14 +40,14 @@ function Initialize-PublisherUiInterop {
         Add-Type -AssemblyName UIAutomationClient
         Add-Type -AssemblyName UIAutomationTypes
     }
-    if (-not ('Smacrobat.PublisherUi.NativeShell' -as [type])) {
+    if (-not ('PdfWorkstation.PublisherUi.NativeShell' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
-namespace Smacrobat.PublisherUi {
+namespace PdfWorkstation.PublisherUi {
     public static class NativeShell {
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct SHELLEXECUTEINFO {
@@ -112,7 +112,7 @@ namespace Smacrobat.PublisherUi {
 }
 '@
     }
-    if (-not ('Smacrobat.PublisherUi.AutomationInvoke' -as [type])) {
+    if (-not ('PdfWorkstation.PublisherUi.AutomationInvoke' -as [type])) {
         $automationReferences = @(
             [Windows.Automation.AutomationElement].Assembly.Location,
             [Windows.Automation.ControlType].Assembly.Location
@@ -123,7 +123,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Automation;
 
-namespace Smacrobat.PublisherUi {
+namespace PdfWorkstation.PublisherUi {
     public static class AutomationInvoke {
         public static Task InvokeExactButtonAsync(long rootHandleValue, string rootTitle, string rootClass, string buttonName) {
             if (rootHandleValue == 0) throw new ArgumentOutOfRangeException(nameof(rootHandleValue));
@@ -180,7 +180,7 @@ function New-PublisherUiChildFailureToken {
 }
 
 function Initialize-PublisherUiIsolation {
-    if ('Smacrobat.PublisherUiIsolation.BoundedProcess' -as [type]) { return }
+    if ('PdfWorkstation.PublisherUiIsolation.BoundedProcess' -as [type]) { return }
     if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Windows publisher UI helper isolation requires PowerShell 7 or newer.' }
     Add-Type -TypeDefinition @'
 using System;
@@ -193,7 +193,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace Smacrobat.PublisherUiIsolation {
+namespace PdfWorkstation.PublisherUiIsolation {
     public sealed class BoundedProcessResult {
         public string Stdout { get; set; }
         public string Stderr { get; set; }
@@ -464,7 +464,7 @@ function Wait-PublisherUiExactWindow {
         Assert-PublisherUiDeadline -Deadline $Deadline
         $found = @(Get-PublisherUiExactWindows -Title $Title -Deadline $Deadline)
         if ($ExpectedOwner -ne 0) {
-            $found = @($found | Where-Object { [Smacrobat.PublisherUi.NativeShell]::OwnerOf([long]$_.Current.NativeWindowHandle) -eq $ExpectedOwner })
+            $found = @($found | Where-Object { [PdfWorkstation.PublisherUi.NativeShell]::OwnerOf([long]$_.Current.NativeWindowHandle) -eq $ExpectedOwner })
         }
         if ($found.Count -eq 1) { return $found[0] }
         if ($found.Count -gt 1) { throw 'Windows publisher UI top-level identity was ambiguous.' }
@@ -480,7 +480,7 @@ function Get-PublisherUiExactOwnedWindows {
         [Parameter(Mandatory = $true)][datetime]$Deadline
     )
     Assert-PublisherUiDeadline -Deadline $Deadline
-    $ownedHandles = @([Smacrobat.PublisherUi.NativeShell]::OwnedBy($ExpectedOwner))
+    $ownedHandles = @([PdfWorkstation.PublisherUi.NativeShell]::OwnedBy($ExpectedOwner))
     if ($ownedHandles.Count -gt $script:PublisherUiPins.ElementMaximum) { throw 'Windows publisher UI owned-window result exceeded its bound.' }
     return @($ownedHandles | ForEach-Object {
         $element = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]$_)
@@ -564,7 +564,7 @@ function Invoke-PublisherUiButton {
         [Parameter(Mandatory = $true)][datetime]$Deadline
     )
     Assert-PublisherUiDeadline -Deadline $Deadline
-    $task = [Smacrobat.PublisherUi.AutomationInvoke]::InvokeExactButtonAsync(
+    $task = [PdfWorkstation.PublisherUi.AutomationInvoke]::InvokeExactButtonAsync(
         $RootHandle,
         $RootTitle,
         $script:PublisherUiPins.PropertyClass,
@@ -627,8 +627,8 @@ function Close-PublisherUiWindow {
     param([long]$HandleValue,[Parameter(Mandatory = $true)][datetime]$Deadline)
     if ($HandleValue -eq 0) { return }
     Assert-PublisherUiDeadline -Deadline $Deadline
-    [Smacrobat.PublisherUi.NativeShell]::CloseWindow($HandleValue)
-    while ([Smacrobat.PublisherUi.NativeShell]::WindowExists($HandleValue)) {
+    [PdfWorkstation.PublisherUi.NativeShell]::CloseWindow($HandleValue)
+    while ([PdfWorkstation.PublisherUi.NativeShell]::WindowExists($HandleValue)) {
         Assert-PublisherUiDeadline -Deadline $Deadline
         Start-Sleep -Milliseconds $script:PublisherUiPins.PollMilliseconds
     }
@@ -666,7 +666,7 @@ function Invoke-WindowsShellPublisherSurface {
     $primaryFailureCategory = $null
     try {
         Set-PublisherUiChildStage -Stage 'open-properties'
-        [Smacrobat.PublisherUi.NativeShell]::ShowProperties($Path)
+        [PdfWorkstation.PublisherUi.NativeShell]::ShowProperties($Path)
         $propertiesInvoked = $true
         Set-PublisherUiChildStage -Stage 'wait-properties'
         $properties = Wait-PublisherUiExactWindow -Title $propertiesTitle -Deadline $interactionDeadline
@@ -781,19 +781,19 @@ function Invoke-PublisherUiExactCleanup {
         [Parameter(Mandatory = $true)][datetime]$Deadline
     )
     foreach ($title in @($script:PublisherUiPins.DetailsTitle,$PropertiesTitle)) {
-        $found = @([Smacrobat.PublisherUiIsolation.NativeWindow]::Exact($title,$script:PublisherUiPins.PropertyClass))
+        $found = @([PdfWorkstation.PublisherUiIsolation.NativeWindow]::Exact($title,$script:PublisherUiPins.PropertyClass))
         if ($found.Count -gt 1) { throw 'Windows publisher UI cleanup topology was ambiguous.' }
         if ($found.Count -eq 1) {
             $identity = $found[0]
-            if (-not [Smacrobat.PublisherUiIsolation.NativeWindow]::CloseExact($identity)) { throw 'Windows publisher UI cleanup identity changed.' }
-            while ([Smacrobat.PublisherUiIsolation.NativeWindow]::StillMatches($identity)) {
+            if (-not [PdfWorkstation.PublisherUiIsolation.NativeWindow]::CloseExact($identity)) { throw 'Windows publisher UI cleanup identity changed.' }
+            while ([PdfWorkstation.PublisherUiIsolation.NativeWindow]::StillMatches($identity)) {
                 if ([datetime]::UtcNow -ge $Deadline) { throw 'Windows publisher UI cleanup exceeded its deadline.' }
                 Start-Sleep -Milliseconds $script:PublisherUiPins.PollMilliseconds
             }
         }
     }
-    if (@([Smacrobat.PublisherUiIsolation.NativeWindow]::Exact($PropertiesTitle,$script:PublisherUiPins.PropertyClass)).Count -ne 0 -or
-        @([Smacrobat.PublisherUiIsolation.NativeWindow]::Exact($script:PublisherUiPins.DetailsTitle,$script:PublisherUiPins.PropertyClass)).Count -ne 0) {
+    if (@([PdfWorkstation.PublisherUiIsolation.NativeWindow]::Exact($PropertiesTitle,$script:PublisherUiPins.PropertyClass)).Count -ne 0 -or
+        @([PdfWorkstation.PublisherUiIsolation.NativeWindow]::Exact($script:PublisherUiPins.DetailsTitle,$script:PublisherUiPins.PropertyClass)).Count -ne 0) {
         throw 'Windows publisher UI cleanup was incomplete.'
     }
 }
@@ -874,8 +874,8 @@ function Invoke-PublisherUiHelperProcess {
     Initialize-PublisherUiIsolation
     $totalDeadline = [datetime]::UtcNow.AddMilliseconds($script:PublisherUiPins.DeadlineMilliseconds)
     $propertiesTitle = "$(Split-Path -Leaf $Path) Properties"
-    if (@([Smacrobat.PublisherUiIsolation.NativeWindow]::Exact($propertiesTitle,$script:PublisherUiPins.PropertyClass)).Count -ne 0 -or
-        @([Smacrobat.PublisherUiIsolation.NativeWindow]::Exact($script:PublisherUiPins.DetailsTitle,$script:PublisherUiPins.PropertyClass)).Count -ne 0) {
+    if (@([PdfWorkstation.PublisherUiIsolation.NativeWindow]::Exact($propertiesTitle,$script:PublisherUiPins.PropertyClass)).Count -ne 0 -or
+        @([PdfWorkstation.PublisherUiIsolation.NativeWindow]::Exact($script:PublisherUiPins.DetailsTitle,$script:PublisherUiPins.PropertyClass)).Count -ne 0) {
         throw 'Windows publisher UI verification requires a fresh exact desktop surface.'
     }
     $payloadJson = [pscustomobject][ordered]@{
@@ -890,7 +890,7 @@ function Invoke-PublisherUiHelperProcess {
     )
     $result = $null
     try {
-        $result = [Smacrobat.PublisherUiIsolation.BoundedProcess]::Run(
+        $result = [PdfWorkstation.PublisherUiIsolation.BoundedProcess]::Run(
             (Join-Path $PSHOME 'pwsh.exe'),
             $arguments,
             (Split-Path -Parent $script:PublisherUiScriptPath),

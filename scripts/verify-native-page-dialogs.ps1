@@ -22,7 +22,7 @@ for ($ancestor = $projectRoot; $ancestor; $ancestor = Split-Path -Parent $ancest
     $candidate = Join-Path $ancestor 'tmp'
     if ((Test-Path -LiteralPath $candidate -PathType Container) -and (Test-Path -LiteralPath (Join-Path $ancestor 'wt') -PathType Container)) { $tmpBase = [IO.Path]::GetFullPath($candidate); break }
 }
-if (-not $tmpBase) { throw 'Could not find the Smacrobat tmp folder (a tmp folder next to wt) above the repo.' }
+if (-not $tmpBase) { throw 'Could not find the PDF Workstation tmp folder (a tmp folder next to wt) above the repo.' }
 if (-not $WorkRoot) { $WorkRoot = Join-Path $tmpBase ('sm2-dialogs\run-' + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
 $WorkRoot = [IO.Path]::GetFullPath($WorkRoot)
 $systemDrive = [IO.Path]::GetPathRoot([Environment]::GetFolderPath('Windows'))

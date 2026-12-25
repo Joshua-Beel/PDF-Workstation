@@ -12,7 +12,7 @@ const currentVersion: string = JSON.parse(readFileSync('package.json', 'utf8')).
 const wrongVersion = '0.0.0';
 
 function versionFixture(lineEnding: '\n' | '\r\n') {
-  const root = mkdtempSync(join(tmpdir(), 'smacrobat-release-version-'));
+  const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-release-version-'));
   for (const path of ['package.json', 'package-lock.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock']) {
     const target = join(root, path);
     mkdirSync(dirname(target), { recursive: true });

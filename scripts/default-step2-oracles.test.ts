@@ -201,7 +201,7 @@ describe('default Step 2 oracles', () => {
     expect(typed).toContain('ValidateSaveFileNameEdit(processId, root, edit);');
     expect(typed).toContain('was not exactly revalidated after keyboard input');
     expect(typed).not.toContain('WM_SETTEXT');
-    expect(source).toContain("elseif ($Transport -ceq 'keyboard') {\n            [Smacrobat.PrintVerification.NativeWindows]::TypeSaveFileNameExact(".replace(/\n/g, source.includes('\r\n') ? '\r\n' : '\n'));
+    expect(source).toContain("elseif ($Transport -ceq 'keyboard') {\n            [PdfWorkstation.PrintVerification.NativeWindows]::TypeSaveFileNameExact(".replace(/\n/g, source.includes('\r\n') ? '\r\n' : '\n'));
     const folder = source.slice(source.indexOf('public static string ReadSaveFolderBounded'), source.indexOf('public static string ReadSaveFileNameBounded'));
     expect(folder).toContain('GetDlgCtrlID(hwnd) == 1001 && ClassOf(GetParent(hwnd)).Equals("Breadcrumb Parent", StringComparison.Ordinal)');
     expect(folder).toContain('if (crumbs.Count != 1) return "";');

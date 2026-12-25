@@ -7127,7 +7127,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes controlled native outputs only when SMACROBAT_CROSS_VIEWER_OUTPUT_DIR names an existing empty target directory"]
+    #[ignore = "writes controlled native outputs only when PDF_WORKSTATION_CROSS_VIEWER_OUTPUT_DIR names an existing empty target directory"]
     fn export_controlled_cross_viewer_outputs() {
         use lopdf::{content::{Content, Operation}, dictionary, Dictionary, Document, Object, Stream};
         use std::{fs::OpenOptions, io::Write as _, path::Path};
@@ -7177,7 +7177,7 @@ mod tests {
             let mut bytes=Vec::new(); pdf.save_to(&mut bytes).unwrap(); bytes
         }
 
-        let requested = PathBuf::from(std::env::var_os("SMACROBAT_CROSS_VIEWER_OUTPUT_DIR").expect("set SMACROBAT_CROSS_VIEWER_OUTPUT_DIR"));
+        let requested = PathBuf::from(std::env::var_os("PDF_WORKSTATION_CROSS_VIEWER_OUTPUT_DIR").expect("set PDF_WORKSTATION_CROSS_VIEWER_OUTPUT_DIR"));
         let root = std::fs::canonicalize(&requested).unwrap();
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
         let target = std::fs::canonicalize(repo.join("target")).unwrap();

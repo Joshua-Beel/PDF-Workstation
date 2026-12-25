@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 function runPowerShell(source: string, timeout = 60_000) {
-  const root = join(tmpdir(), `smacrobat-image-page-tools-${randomUUID()}`);
+  const root = join(tmpdir(), `pdf-workstation-image-page-tools-${randomUUID()}`);
   mkdirSync(root, { recursive: true });
   const path = join(root, 'run.ps1');
   writeFileSync(path, source, 'utf8');

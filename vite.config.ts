@@ -10,7 +10,7 @@ export default defineConfig({
       'target/**',
       'dist/**',
       'artifacts/**',
-      'Smacrobat-private/**',
+      'private/**',
       'scripts/%SystemDrive%/**',
       'src-tauri/target/**',
       'src-tauri/gen/**',

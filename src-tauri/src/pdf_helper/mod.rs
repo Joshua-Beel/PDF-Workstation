@@ -40,7 +40,7 @@ pub(crate) use remote::{RemoteDocument, RemotePdfEngine};
 pub(crate) use supervisor::HELPER_MODE_FLAG;
 
 /// Debug builds only: set to `1` to run PDFium in the helper process instead of in the app.
-pub(crate) const HELPER_SETTING_VARIABLE: &str = "SMACROBAT_PDF_ENGINE_HELPER";
+pub(crate) const HELPER_SETTING_VARIABLE: &str = "PDF_WORKSTATION_PDF_ENGINE_HELPER";
 
 /// Whether the app uses the helper. Always `false` in release builds.
 pub(crate) fn helper_enabled() -> bool {

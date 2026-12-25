@@ -20,7 +20,7 @@ function functionsPreamble(names: string[]) {
 }
 
 function runPowerShellAsync(source: string): Promise<{ status: number | null; stdout: string; stderr: string }> {
-  const root = mkdtempSync(join(tmpdir(), 'smacrobat-webdriver-error-'));
+  const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-webdriver-error-'));
   const path = join(root, 'run.ps1');
   writeFileSync(path, source, 'utf8');
   return new Promise(resolve => {

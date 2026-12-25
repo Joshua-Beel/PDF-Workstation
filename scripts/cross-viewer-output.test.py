@@ -39,7 +39,7 @@ class CrossViewerOutputTests(unittest.TestCase):
         poppler = shutil.which("pdftoppm")
         if not poppler:
             self.skipTest("pdftoppm is unavailable")
-        with tempfile.TemporaryDirectory(prefix="smacrobat-cross-viewer-test-") as folder:
+        with tempfile.TemporaryDirectory(prefix="pdf-workstation-cross-viewer-test-") as folder:
             root = pathlib.Path(folder)
             fixture = root / "controlled.pdf"
             shutil.copyfile(FIXTURE, fixture)
@@ -82,7 +82,7 @@ class CrossViewerOutputTests(unittest.TestCase):
         poppler = shutil.which("pdftoppm")
         if not poppler:
             self.skipTest("pdftoppm is unavailable")
-        with tempfile.TemporaryDirectory(prefix="smacrobat-cross-viewer-test-") as folder:
+        with tempfile.TemporaryDirectory(prefix="pdf-workstation-cross-viewer-test-") as folder:
             root = pathlib.Path(folder)
             manifest = root / "manifest.json"
             manifest.write_text('{"schema":1,"cases":[]}', encoding="utf-8")
@@ -99,7 +99,7 @@ class CrossViewerOutputTests(unittest.TestCase):
         poppler = shutil.which("pdftoppm")
         if not poppler:
             self.skipTest("pdftoppm is unavailable")
-        with tempfile.TemporaryDirectory(prefix="smacrobat-cross-viewer-test-") as folder:
+        with tempfile.TemporaryDirectory(prefix="pdf-workstation-cross-viewer-test-") as folder:
             root = pathlib.Path(folder)
             fixture = root / "oversized.pdf"
             fixture.write_bytes(minimal_pdf(100000, 100000))
@@ -120,7 +120,7 @@ class CrossViewerOutputTests(unittest.TestCase):
         poppler = shutil.which("pdftoppm")
         if not poppler:
             self.skipTest("pdftoppm is unavailable")
-        with tempfile.TemporaryDirectory(prefix="smacrobat-cross-viewer-test-") as folder:
+        with tempfile.TemporaryDirectory(prefix="pdf-workstation-cross-viewer-test-") as folder:
             root = pathlib.Path(folder)
             fixture = root / "controlled.pdf"
             shutil.copyfile(FIXTURE, fixture)

@@ -31,7 +31,7 @@ it('pins the same PDFium archive SHA-256 for setup and draft reconstruction', ()
 });
 
 it('refuses and deletes a downloaded PDFium archive whose SHA-256 differs from the pin, without extracting it', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'smacrobat-pdfium-pin-'));
+  const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-pdfium-pin-'));
   const server = createServer();
   try {
     mkdirSync(join(root, 'scripts'));
@@ -68,7 +68,7 @@ it('refuses and deletes a downloaded PDFium archive whose SHA-256 differs from t
 }, 90_000);
 
 async function withPinnedArchiveFixture(archive: Buffer, body: (fixture: { resources: string; requests: () => number; runSetup: (extra?: string[], host?: string) => Promise<{ code: number | null; output: string }> }) => Promise<void>) {
-  const root = mkdtempSync(join(tmpdir(), 'smacrobat-pdfium-swap-'));
+  const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-pdfium-swap-'));
   const server = createServer();
   try {
     mkdirSync(join(root, 'scripts'));
@@ -94,7 +94,7 @@ async function withPinnedArchiveFixture(archive: Buffer, body: (fixture: { resou
 }
 
 function packArchive(files: Record<string, string | Buffer>): Buffer {
-  const root = mkdtempSync(join(tmpdir(), 'smacrobat-pdfium-pack-'));
+  const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-pdfium-pack-'));
   try {
     for (const [relative, content] of Object.entries(files)) {
       mkdirSync(join(root, 'payload', relative, '..'), { recursive: true });
@@ -223,7 +223,7 @@ it('never reuses an orphaned backup, and removes stale backup and staging folder
 it.each(['pwsh.exe', 'powershell.exe'])('removes a junction named like a stale backup or staging folder without deleting its target (%s)', async host => {
   const archive = packArchive({ 'bin/pdfium.dll': 'verified binary', LICENSE: 'license text' });
   await withPinnedArchiveFixture(archive, async ({ resources, runSetup }) => {
-    const targets = mkdtempSync(join(tmpdir(), 'smacrobat-pdfium-junction-target-'));
+    const targets = mkdtempSync(join(tmpdir(), 'pdf-workstation-pdfium-junction-target-'));
     try {
       const sentinels = ['backup', 'staging', 'nested'].map(name => { mkdirSync(join(targets, name)); const file = join(targets, name, 'sentinel.txt'); writeFileSync(file, 'must survive'); return file; });
       mkdirSync(resources, { recursive: true });

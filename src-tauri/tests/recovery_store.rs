@@ -58,7 +58,7 @@ fn tombstone(generation: u64, revision: u64) -> RecoveryRecord {
 }
 fn fresh_root(label: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
-        "smacrobat-recovery-store-{label}-{}-{}",
+        "pdf-workstation-recovery-store-{label}-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

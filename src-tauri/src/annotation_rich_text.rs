@@ -1004,11 +1004,11 @@ mod tests {
     }
 
     /// The interim F9 (SM7 3b ruling, question 6): a seeded property test with no new dependency. 20,000
-    /// iterations by default; `SMACROBAT_RC_FUZZ_SEED` and `SMACROBAT_RC_FUZZ_ITERS` set a longer local run.
+    /// iterations by default; `PDF_WORKSTATION_RC_FUZZ_SEED` and `PDF_WORKSTATION_RC_FUZZ_ITERS` set a longer local run.
     #[test]
     fn rich_text_fuzz() {
-        let seed = std::env::var("SMACROBAT_RC_FUZZ_SEED").ok().and_then(|value| u64::from_str_radix(value.trim_start_matches("0x"), 16).ok()).unwrap_or(0x5eed_3b5c_0de0_1f4d);
-        let iterations = std::env::var("SMACROBAT_RC_FUZZ_ITERS").ok().and_then(|value| value.parse().ok()).unwrap_or(20_000);
+        let seed = std::env::var("PDF_WORKSTATION_RC_FUZZ_SEED").ok().and_then(|value| u64::from_str_radix(value.trim_start_matches("0x"), 16).ok()).unwrap_or(0x5eed_3b5c_0de0_1f4d);
+        let iterations = std::env::var("PDF_WORKSTATION_RC_FUZZ_ITERS").ok().and_then(|value| value.parse().ok()).unwrap_or(20_000);
         let started = std::time::Instant::now();
         fuzz(seed, iterations);
         eprintln!("rich-text fuzz: seed {seed:#x}, {iterations} iterations, {:?}", started.elapsed());

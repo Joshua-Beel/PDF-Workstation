@@ -531,10 +531,10 @@ function Get-UpdateConfirmationText {
 }
 
 function Initialize-UpdateConfirmationNative {
-    if ('SmacrobatUpdateConfirmNative' -as [type]) { return }
+    if ('PdfWorkstationUpdateConfirmNative' -as [type]) { return }
     Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
-public static class SmacrobatUpdateConfirmNative {
+public static class PdfWorkstationUpdateConfirmNative {
  delegate bool EnumProc(IntPtr window, IntPtr parameter);
  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr parameter);
  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
@@ -578,26 +578,26 @@ public static class SmacrobatUpdateConfirmNative {
 function Get-UpdateConfirmationFacts {
     param([Parameter(Mandatory = $true)][int]$ProcessId)
     Initialize-UpdateConfirmationNative
-    $dialogs = @([SmacrobatUpdateConfirmNative]::DialogsOf([uint32]$ProcessId))
+    $dialogs = @([PdfWorkstationUpdateConfirmNative]::DialogsOf([uint32]$ProcessId))
     if ($dialogs.Count -ne 1) { return [pscustomobject]@{ count = $dialogs.Count } }
     $dialog = $dialogs[0]
-    $owner = [SmacrobatUpdateConfirmNative]::GetWindow($dialog,[uint32]4)
-    $message = [SmacrobatUpdateConfirmNative]::GetDlgItem($dialog,0xFFFF)
+    $owner = [PdfWorkstationUpdateConfirmNative]::GetWindow($dialog,[uint32]4)
+    $message = [PdfWorkstationUpdateConfirmNative]::GetDlgItem($dialog,0xFFFF)
     $buttons = [ordered]@{}
-    foreach ($id in @(1,2,6,7)) { $buttons[[string]$id] = [SmacrobatUpdateConfirmNative]::GetDlgItem($dialog,$id) }
+    foreach ($id in @(1,2,6,7)) { $buttons[[string]$id] = [PdfWorkstationUpdateConfirmNative]::GetDlgItem($dialog,$id) }
     return [pscustomobject]@{
         count = 1; handle = $dialog
-        className = [SmacrobatUpdateConfirmNative]::ClassOf($dialog)
-        title = [SmacrobatUpdateConfirmNative]::TextOf($dialog)
-        text = if ($message -ne [IntPtr]::Zero) { [SmacrobatUpdateConfirmNative]::TextOf($message) } else { '' }
-        ownerSameProcess = $owner -ne [IntPtr]::Zero -and [SmacrobatUpdateConfirmNative]::ProcessOf($owner) -eq [uint32]$ProcessId
-        ownerDisabled = $owner -ne [IntPtr]::Zero -and -not [SmacrobatUpdateConfirmNative]::IsWindowEnabled($owner)
+        className = [PdfWorkstationUpdateConfirmNative]::ClassOf($dialog)
+        title = [PdfWorkstationUpdateConfirmNative]::TextOf($dialog)
+        text = if ($message -ne [IntPtr]::Zero) { [PdfWorkstationUpdateConfirmNative]::TextOf($message) } else { '' }
+        ownerSameProcess = $owner -ne [IntPtr]::Zero -and [PdfWorkstationUpdateConfirmNative]::ProcessOf($owner) -eq [uint32]$ProcessId
+        ownerDisabled = $owner -ne [IntPtr]::Zero -and -not [PdfWorkstationUpdateConfirmNative]::IsWindowEnabled($owner)
         okPresent = $buttons['1'] -ne [IntPtr]::Zero; cancelPresent = $buttons['2'] -ne [IntPtr]::Zero
-        yesText = if ($buttons['6'] -ne [IntPtr]::Zero) { [SmacrobatUpdateConfirmNative]::TextOf($buttons['6']) } else { '' }
-        noText = if ($buttons['7'] -ne [IntPtr]::Zero) { [SmacrobatUpdateConfirmNative]::TextOf($buttons['7']) } else { '' }
-        yesEnabled = $buttons['6'] -ne [IntPtr]::Zero -and [SmacrobatUpdateConfirmNative]::IsWindowEnabled($buttons['6'])
-        noEnabled = $buttons['7'] -ne [IntPtr]::Zero -and [SmacrobatUpdateConfirmNative]::IsWindowEnabled($buttons['7'])
-        defaultId = [SmacrobatUpdateConfirmNative]::DefaultIdOf($dialog)
+        yesText = if ($buttons['6'] -ne [IntPtr]::Zero) { [PdfWorkstationUpdateConfirmNative]::TextOf($buttons['6']) } else { '' }
+        noText = if ($buttons['7'] -ne [IntPtr]::Zero) { [PdfWorkstationUpdateConfirmNative]::TextOf($buttons['7']) } else { '' }
+        yesEnabled = $buttons['6'] -ne [IntPtr]::Zero -and [PdfWorkstationUpdateConfirmNative]::IsWindowEnabled($buttons['6'])
+        noEnabled = $buttons['7'] -ne [IntPtr]::Zero -and [PdfWorkstationUpdateConfirmNative]::IsWindowEnabled($buttons['7'])
+        defaultId = [PdfWorkstationUpdateConfirmNative]::DefaultIdOf($dialog)
     }
 }
 
@@ -633,9 +633,9 @@ function Wait-UpdateConfirmation {
 function Invoke-UpdateConfirmationAnswer {
     param([Parameter(Mandatory = $true)]$Facts,[Parameter(Mandatory = $true)][ValidateSet('Yes','No')][string]$Answer,[Parameter(Mandatory = $true)][datetime]$Deadline)
     Initialize-UpdateConfirmationNative
-    [SmacrobatUpdateConfirmNative]::Answer([IntPtr]$Facts.handle,$(if ($Answer -ceq 'Yes') { 6 } else { 7 }))
+    [PdfWorkstationUpdateConfirmNative]::Answer([IntPtr]$Facts.handle,$(if ($Answer -ceq 'Yes') { 6 } else { 7 }))
     do {
-        if (-not [SmacrobatUpdateConfirmNative]::IsWindow([IntPtr]$Facts.handle)) { return }
+        if (-not [PdfWorkstationUpdateConfirmNative]::IsWindow([IntPtr]$Facts.handle)) { return }
         Start-Sleep -Milliseconds 100
     } while ([datetime]::UtcNow -lt $Deadline)
     throw "The native update confirmation did not close after answering $Answer."
@@ -708,10 +708,10 @@ function Assert-FirewallEnforcing {
 function Test-ShellWindowPresent {
     param([scriptblock]$Provider)
     if ($Provider) { $value = & $Provider; if ($value -isnot [bool]) { throw 'Shell window probe returned a non-boolean.' }; return $value }
-    if (-not ('SmacrobatUpdateShellProbe' -as [type])) {
-        Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class SmacrobatUpdateShellProbe { [DllImport("user32.dll")] public static extern IntPtr GetShellWindow(); }'
+    if (-not ('PdfWorkstationUpdateShellProbe' -as [type])) {
+        Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class PdfWorkstationUpdateShellProbe { [DllImport("user32.dll")] public static extern IntPtr GetShellWindow(); }'
     }
-    return [SmacrobatUpdateShellProbe]::GetShellWindow() -ne [IntPtr]::Zero
+    return [PdfWorkstationUpdateShellProbe]::GetShellWindow() -ne [IntPtr]::Zero
 }
 
 function Get-UpdaterSetupProcesses {

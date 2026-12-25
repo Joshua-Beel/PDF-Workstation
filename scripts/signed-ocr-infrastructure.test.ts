@@ -85,11 +85,11 @@ describe('signed OCR installer infrastructure', () => {
       $function=$ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Assert-InstallerSourceRevision'},$true)
       if(-not $function){throw 'Source revision guard is missing.'}
       Invoke-Expression $function.Extent.Text
-      $repository=Join-Path ([IO.Path]::GetTempPath()) ('smacrobat-source-revision-'+[Guid]::NewGuid().ToString('N'))
+      $repository=Join-Path ([IO.Path]::GetTempPath()) ('pdf-workstation-source-revision-'+[Guid]::NewGuid().ToString('N'))
       [IO.Directory]::CreateDirectory($repository)|Out-Null
       git -C $repository init --quiet
-      git -C $repository config user.name 'Smacrobat Test'
-      git -C $repository config user.email 'smacrobat-test@example.invalid'
+      git -C $repository config user.name 'PDF Workstation Test'
+      git -C $repository config user.email 'pdf-workstation-test@example.invalid'
       [IO.File]::WriteAllText((Join-Path $repository 'tracked.txt'),'clean',[Text.UTF8Encoding]::new($false))
       git -C $repository add -- tracked.txt
       git -C $repository commit --quiet -m initial

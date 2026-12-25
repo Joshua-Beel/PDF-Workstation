@@ -151,7 +151,7 @@ describe('updater secret check script with throwaway keys', () => {
   }
 
   beforeAll(() => {
-    root = mkdtempSync(join(tmpdir(), 'smacrobat-secret-check-'));
+    root = mkdtempSync(join(tmpdir(), 'pdf-workstation-secret-check-'));
     const plain = generate('plain.key');
     const protectedOne = generate('protected.key', throwawayPassword);
     ({ key: plainKey, pinPath: plainPin, keyId: plainKeyId } = plain);

@@ -154,7 +154,7 @@ def main() -> None:
     version_text = (version.stderr or version.stdout).splitlines()[0]
     results: list[dict[str, object]] = []
     seen: set[str] = set()
-    with tempfile.TemporaryDirectory(prefix="smacrobat-cross-viewer-", dir=receipt_path.parent) as temporary:
+    with tempfile.TemporaryDirectory(prefix="pdf-workstation-cross-viewer-", dir=receipt_path.parent) as temporary:
         temporary_root = pathlib.Path(temporary)
         for index, case in enumerate(manifest["cases"]):
             identity = case.get("id")

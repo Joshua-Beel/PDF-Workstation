@@ -8,8 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const ROOT_ENV: &str = "SMACROBAT_RECOVERY_RESTART_ROOT";
-const NONCE_ENV: &str = "SMACROBAT_RECOVERY_RESTART_NONCE";
+const ROOT_ENV: &str = "PDF_WORKSTATION_RECOVERY_RESTART_ROOT";
+const NONCE_ENV: &str = "PDF_WORKSTATION_RECOVERY_RESTART_NONCE";
 const MAX_FIXTURE_BYTES: u64 = 32 * 1024 * 1024;
 
 fn direct<T>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) -> Result<T, String> {
@@ -223,7 +223,7 @@ fn restart_recovery_survives_fresh_workers() {
     random[6] = (random[6] & 0x0f) | 0x40;
     random[8] = (random[8] & 0x3f) | 0x80;
     let nonce = format!("{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}", random[0], random[1], random[2], random[3], random[4], random[5], random[6], random[7], random[8], random[9], random[10], random[11], random[12], random[13], random[14], random[15]);
-    let root = parent.join(format!("smacrobat-recovery-restart-{nonce}"));
+    let root = parent.join(format!("pdf-workstation-recovery-restart-{nonce}"));
     std::fs::create_dir(&root).expect("create unique owned restart fixture");
     let root = plain_directory(&root);
     assert!(root.starts_with(&parent), "owned restart fixture escaped the temporary parent");

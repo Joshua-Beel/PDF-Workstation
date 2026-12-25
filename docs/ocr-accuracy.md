@@ -50,7 +50,7 @@ On the six synthetic fixtures the shipped configuration moved total CER from 2.2
 
 ## Supplying real scans (kept outside the repository)
 
-Do not put scans or their ground truth in this repository. It is public. Use a folder outside it, for example `E:\Coding Projects\Smacrobat\ocr-corpus\`:
+Do not put scans or their ground truth in this repository. It is public. Use a folder outside it, for example `E:\Coding Projects\PDF Workstation\ocr-corpus\`:
 
 ```
 ocr-corpus\
@@ -94,7 +94,7 @@ CER is the Levenshtein distance over Unicode characters divided by the number of
 From a shell with the project environment variables set (see `CLAUDE.md`), and an engine built by `scripts/setup-ocr.ps1`:
 
 ```
-pwsh -NoProfile -Command "node scripts/ocr-accuracy.mjs --manifest 'E:\Coding Projects\Smacrobat\ocr-corpus\manifest.json' --engine-root '<setup-ocr output root>' --out 'E:\Coding Projects\Smacrobat\ocr-corpus\report.json'"
+pwsh -NoProfile -Command "node scripts/ocr-accuracy.mjs --manifest 'E:\Coding Projects\PDF Workstation\ocr-corpus\manifest.json' --engine-root '<setup-ocr output root>' --out 'E:\Coding Projects\PDF Workstation\ocr-corpus\report.json'"
 ```
 
 `--engine-root` may instead be given as `PDF_WORKSTATION_OCR_SETUP_ROOT`, the variable the native tests use. `--keep-text` adds the raw engine output for each entry to the JSON. The run prints a table, and `--out` writes the full report: engine identity, arguments, normalisation text, per-entry counts, CER, WER and time.

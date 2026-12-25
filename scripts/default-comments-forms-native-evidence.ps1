@@ -11,13 +11,13 @@ if ($TestTimeoutMilliseconds -lt 1000 -or $TestTimeoutMilliseconds -gt 900000) {
     throw 'The native evidence timeout is outside its fixed bounds.'
 }
 
-if (-not ('SmacrobatBoundedNativeTest' -as [type])) {
+if (-not ('PdfWorkstationBoundedNativeTest' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Diagnostics;
 using System.Text;
 using System.Threading.Tasks;
-public static class SmacrobatBoundedNativeTest {
+public static class PdfWorkstationBoundedNativeTest {
   static async Task<string> Read(System.IO.StreamReader reader, int cap, Action kill) {
     var result = new StringBuilder(); var buffer = new char[4096];
     while (true) { var count = await reader.ReadAsync(buffer, 0, buffer.Length); if (count == 0) break;
@@ -106,7 +106,7 @@ $pdfiumSha256 = (Get-FileHash -LiteralPath $pdfiumPath -Algorithm SHA256).Hash
 $passed = @()
 foreach ($test in $tests) {
     $arguments = @('test','--locked','--manifest-path',$manifest,$test.name,'--','--exact','--test-threads=1')
-    $output = [SmacrobatBoundedNativeTest]::Run($CargoPath, $arguments, $resolvedRoot, $TestTimeoutMilliseconds)
+    $output = [PdfWorkstationBoundedNativeTest]::Run($CargoPath, $arguments, $resolvedRoot, $TestTimeoutMilliseconds)
     Assert-ExactNativeTestResult -Output $output -Name $test.name
     $passed += $test.id
 }

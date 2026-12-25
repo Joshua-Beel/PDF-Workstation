@@ -76,7 +76,7 @@ public sealed class NativeAccessibleListFixture : IDisposable {
         $expiredBeforeSelection=$false
         try{Invoke-IsolatedNativeAccessiblePrinterSelection -ProcessId $processIdentifier -ProcessStartUtcTicks $startTicks -DialogRootHandleValue $fixture.RootHandle -ListHandleValue $fixture.ListHandle -ExpectedControlId 1 -ExactName 'Microsoft Print to PDF' -DeadlineTickCount ([Environment]::TickCount64+20)|Out-Null}catch{$expiredBeforeSelection=$true}
         if(-not$expiredBeforeSelection-or$fixture.IsSelected()){throw 'A delayed helper selected after the shared monotonic deadline.'}
-        $selected=[Smacrobat.PrintVerification.NativeWindows]::SelectAccessibleChildExact($processIdentifier,$startTicks,$fixture.RootHandle,$fixture.ListHandle,1,'Microsoft Print to PDF',[Environment]::TickCount64+5000)
+        $selected=[PdfWorkstation.PrintVerification.NativeWindows]::SelectAccessibleChildExact($processIdentifier,$startTicks,$fixture.RootHandle,$fixture.ListHandle,1,'Microsoft Print to PDF',[Environment]::TickCount64+5000)
         if(-not$selected-or-not$fixture.IsSelected()){throw 'The official native accessibility property/selection contract failed.'}
       }finally{$fixture.Dispose()}
     `);
@@ -136,7 +136,7 @@ public sealed class NativeSaveDialogFixture : IDisposable {
   void Register(string name,IntPtr instance){var value=new WNDCLASS{lpfnWndProc=Marshal.GetFunctionPointerForDelegate(defaultProcedure),hInstance=instance,lpszClassName=name};ushort atom=RegisterClass(ref value);if(atom==0&&Marshal.GetLastWin32Error()!=1410)throw new InvalidOperationException("Class registration failed.");}
   IntPtr Create(string cls,string text,uint style,IntPtr parent,int id,IntPtr instance){IntPtr hwnd=CreateWindowEx(0,cls,text,style,0,0,320,220,parent,new IntPtr(id),instance,IntPtr.Zero);if(hwnd==IntPtr.Zero)throw new InvalidOperationException("Window creation failed: "+cls);return hwnd;}
   public void Start(){thread=new Thread(Run);thread.SetApartmentState(ApartmentState.STA);thread.IsBackground=true;thread.Start();if(!ready.Wait(5000))throw new TimeoutException();if(failure!=null)throw new InvalidOperationException("Native save fixture failed.",failure);}
-  void Run(){try{threadId=GetCurrentThreadId();IntPtr instance=GetModuleHandle(null);Register("SmacrobatSaveOuter",instance);Register("SmacrobatSaveInner",instance);Register("DirectUIHWND",instance);IntPtr root=Create("#32770","",0x10CF0000,IntPtr.Zero,0,instance);previousRootProcedure=SetWindowLongPtr(root,-4,Marshal.GetFunctionPointerForDelegate(rootProcedure));if(previousRootProcedure==IntPtr.Zero)throw new InvalidOperationException("Dialog subclass failed.");IntPtr outer=Create("SmacrobatSaveOuter","",0x50000000,root,0,instance);alternateSaveParent=outer;IntPtr direct=Create("DirectUIHWND","",0x50000000,outer,0,instance);IntPtr inner=Create("SmacrobatSaveInner","",0x50000000,direct,0,instance);IntPtr combo=Create("ComboBox","",0x50000002,inner,0,instance);IntPtr edit=FindWindowEx(combo,IntPtr.Zero,"Edit",null);if(edit==IntPtr.Zero)throw new InvalidOperationException("Combo edit was unavailable.");previousEditProcedure=SetWindowLongPtr(edit,-4,Marshal.GetFunctionPointerForDelegate(editProcedure));if(previousEditProcedure==IntPtr.Zero)throw new InvalidOperationException("Edit subclass failed.");Create("Edit","",0x40000080,combo,41477,instance);IntPtr save=Create("Button","&Save",0x50000001,root,1,instance);previousSaveProcedure=SetWindowLongPtr(save,-4,Marshal.GetFunctionPointerForDelegate(saveProcedure));if(previousSaveProcedure==IntPtr.Zero)throw new InvalidOperationException("Save subclass failed.");Create("Button","Cancel",0x50000000,root,2,instance);RootHandle=root.ToInt64();EditHandle=edit.ToInt64();SaveHandle=save.ToInt64();ShowWindow(root,5);UpdateWindow(root);ready.Set();MSG message;while(GetMessage(out message,IntPtr.Zero,0,0)>0){TranslateMessage(ref message);DispatchMessage(ref message);}DestroyWindow(root);}catch(Exception error){failure=error;ready.Set();}}
+  void Run(){try{threadId=GetCurrentThreadId();IntPtr instance=GetModuleHandle(null);Register("PdfWorkstationSaveOuter",instance);Register("PdfWorkstationSaveInner",instance);Register("DirectUIHWND",instance);IntPtr root=Create("#32770","",0x10CF0000,IntPtr.Zero,0,instance);previousRootProcedure=SetWindowLongPtr(root,-4,Marshal.GetFunctionPointerForDelegate(rootProcedure));if(previousRootProcedure==IntPtr.Zero)throw new InvalidOperationException("Dialog subclass failed.");IntPtr outer=Create("PdfWorkstationSaveOuter","",0x50000000,root,0,instance);alternateSaveParent=outer;IntPtr direct=Create("DirectUIHWND","",0x50000000,outer,0,instance);IntPtr inner=Create("PdfWorkstationSaveInner","",0x50000000,direct,0,instance);IntPtr combo=Create("ComboBox","",0x50000002,inner,0,instance);IntPtr edit=FindWindowEx(combo,IntPtr.Zero,"Edit",null);if(edit==IntPtr.Zero)throw new InvalidOperationException("Combo edit was unavailable.");previousEditProcedure=SetWindowLongPtr(edit,-4,Marshal.GetFunctionPointerForDelegate(editProcedure));if(previousEditProcedure==IntPtr.Zero)throw new InvalidOperationException("Edit subclass failed.");Create("Edit","",0x40000080,combo,41477,instance);IntPtr save=Create("Button","&Save",0x50000001,root,1,instance);previousSaveProcedure=SetWindowLongPtr(save,-4,Marshal.GetFunctionPointerForDelegate(saveProcedure));if(previousSaveProcedure==IntPtr.Zero)throw new InvalidOperationException("Save subclass failed.");Create("Button","Cancel",0x50000000,root,2,instance);RootHandle=root.ToInt64();EditHandle=edit.ToInt64();SaveHandle=save.ToInt64();ShowWindow(root,5);UpdateWindow(root);ready.Set();MSG message;while(GetMessage(out message,IntPtr.Zero,0,0)>0){TranslateMessage(ref message);DispatchMessage(ref message);}DestroyWindow(root);}catch(Exception error){failure=error;ready.Set();}}
   public void ArmGrowthRace(){saveClicked=false;growOnLengthQuery=true;}
   public void ArmSaveReparentRace(){saveClicked=false;saveClickMessage=false;reparentOnLabelLength=true;}
   public string ReadEdit(){var value=new StringBuilder(1024);GetWindowText(new IntPtr(EditHandle),value,value.Capacity);return value.ToString();}
@@ -146,7 +146,7 @@ public sealed class NativeSaveDialogFixture : IDisposable {
       $fixture=[NativeSaveDialogFixture]::new()
       try{
         $fixture.Start();$processIdentifier=[Environment]::ProcessId;$owned=[Diagnostics.Process]::GetProcessById($processIdentifier);try{$startTicks=$owned.StartTime.ToUniversalTime().Ticks}finally{$owned.Dispose()}
-        $records=@([Smacrobat.PrintVerification.NativeWindows]::Enumerate($processIdentifier,$fixture.RootHandle,$false))
+        $records=@([PdfWorkstation.PrintVerification.NativeWindows]::Enumerate($processIdentifier,$fixture.RootHandle,$false))
         $roles=Get-ExactNativeSaveDialogRoles -ProcessId $processIdentifier -SurfaceRecords $records -RootHandleValue $fixture.RootHandle -Deadline ([datetime]::UtcNow.AddSeconds(5))
         if($null-eq$roles){throw 'The real native save topology was not bound.'}
         $rootIdentity='hwnd:'+([long]$fixture.RootHandle).ToString([Globalization.CultureInfo]::InvariantCulture)+'|native'
@@ -156,7 +156,7 @@ public sealed class NativeSaveDialogFixture : IDisposable {
         try{Set-BoundNativeSaveFileNameExact -ProcessId $processIdentifier -ProcessStartUtcTicks $startTicks -Binding $binding -Value $value -DeadlineTickCount $deadlineTick}catch{$rejected=$true}
         if(-not$rejected-or$fixture.SaveClicked){throw 'A native filename growth race reached the Save action.'}
         Set-BoundNativeSaveFileNameExact -ProcessId $processIdentifier -ProcessStartUtcTicks $startTicks -Binding $binding -Value $value -DeadlineTickCount $deadlineTick
-        if(-not[Smacrobat.PrintVerification.NativeWindows]::SaveFileNameEqualsExact($processIdentifier,$startTicks,$fixture.RootHandle,$fixture.EditHandle,$value,$deadlineTick)){throw 'The exact native filename diagnostic did not revalidate the real edit.'}
+        if(-not[PdfWorkstation.PrintVerification.NativeWindows]::SaveFileNameEqualsExact($processIdentifier,$startTicks,$fixture.RootHandle,$fixture.EditHandle,$value,$deadlineTick)){throw 'The exact native filename diagnostic did not revalidate the real edit.'}
         Invoke-BoundNativeSaveButtonExact -ProcessId $processIdentifier -ProcessStartUtcTicks $startTicks -Binding $binding -DeadlineTickCount $deadlineTick
         if($fixture.ReadEdit()-cne$value-or-not$fixture.SaveClicked-or-not$fixture.SaveClickMessage){throw 'The real native save mutations were not observed.'}
         $fixture.ArmSaveReparentRace();$rejected=$false
@@ -218,9 +218,9 @@ public sealed class NativeSaveDialogFixture : IDisposable {
       function New-SaveRecords{
         @(
           (New-SaveRecord 500 0 '#32770' 0 -1 $true $true),
-          (New-SaveRecord 501 500 'SmacrobatSaveOuter' 0 -1 $true $true),
+          (New-SaveRecord 501 500 'PdfWorkstationSaveOuter' 0 -1 $true $true),
           (New-SaveRecord 502 501 'DirectUIHWND' 0 -1 $true $true),
-          (New-SaveRecord 503 502 'SmacrobatSaveInner' 0 -1 $true $true),
+          (New-SaveRecord 503 502 'PdfWorkstationSaveInner' 0 -1 $true $true),
           (New-SaveRecord 504 503 'ComboBox' 0 -1 $true $true),
           (New-SaveRecord 505 504 'Edit' 1001 -1 $true $true),
           (New-SaveRecord 506 504 'Edit' 41477 -1 $false $true),
@@ -747,8 +747,8 @@ public static class PrintSpoolWriterFixture {
     expect(source).toContain('-NativeBaseline $firstNativeWindowBaseline');
     expect(source).toContain('-NativeBaseline $secondNativeWindowBaseline');
     expect(source).toContain('Get-ProcessUiElements -ProcessId $ProcessId -RootElement $list.element -Deadline $Deadline');
-    expect(source).toContain('[Smacrobat.PrintVerification.NativeWindows]::ComboContainsExact');
-    expect(source).toContain('[Smacrobat.PrintVerification.NativeWindows]::SelectComboExact');
+    expect(source).toContain('[PdfWorkstation.PrintVerification.NativeWindows]::ComboContainsExact');
+    expect(source).toContain('[PdfWorkstation.PrintVerification.NativeWindows]::SelectComboExact');
     expect(source).toContain('CB_FINDSTRINGEXACT');
     expect(source).toContain('CB_GETCURSEL');
     expect(source).not.toMatch(/CB_GETLBTEXT(?:LEN)?/);
@@ -764,8 +764,8 @@ public static class PrintSpoolWriterFixture {
       Set-Location -LiteralPath '${process.cwd().replaceAll("'", "''")}'
       . ./scripts/installed-print-dialog.ps1
       Initialize-PrintNativeWindowInterop
-      if(-not[Smacrobat.PrintVerification.NativeWindows]::IsUniqueExactIndex(3,1,1)-or[Smacrobat.PrintVerification.NativeWindows]::IsUniqueExactIndex(3,1,2)){throw 'Duplicate exact native combo indexes were not rejected.'}
-      if(-not[Smacrobat.PrintVerification.NativeWindows]::AllEqualToIndex(1,[int[]]@(1,1,1))-or[Smacrobat.PrintVerification.NativeWindows]::AllEqualToIndex(1,[int[]]@(1,2,1))){throw 'Native combo mutation/recheck results were not rejected.'}
+      if(-not[PdfWorkstation.PrintVerification.NativeWindows]::IsUniqueExactIndex(3,1,1)-or[PdfWorkstation.PrintVerification.NativeWindows]::IsUniqueExactIndex(3,1,2)){throw 'Duplicate exact native combo indexes were not rejected.'}
+      if(-not[PdfWorkstation.PrintVerification.NativeWindows]::AllEqualToIndex(1,[int[]]@(1,1,1))-or[PdfWorkstation.PrintVerification.NativeWindows]::AllEqualToIndex(1,[int[]]@(1,2,1))){throw 'Native combo mutation/recheck results were not rejected.'}
       function New-NativeHostedElement([int]$runtimePart,[long]$handle,[string]$type,[string]$name,[string]$automationId=''){
         $element=[pscustomobject]@{RuntimePart=$runtimePart;Current=[pscustomobject]@{ProcessId=7319;NativeWindowHandle=[int]$handle;ControlType=[pscustomobject]@{ProgrammaticName=$type};Name=$name;AutomationId=$automationId}}
         $element|Add-Member -MemberType ScriptMethod -Name GetRuntimeId -Value {[int[]]@(99,$this.RuntimePart)}
@@ -810,9 +810,9 @@ public static class PrintSpoolWriterFixture {
           if($rootHandle-eq500){
             return @(
               [pscustomobject]@{HandleValue=500L;ParentHandleValue=0L;ProcessId=7319;ClassName='#32770';ControlId=0;ButtonStyle=-1;IsVisible=$true;IsEnabled=$true;IsLabelSave=$false;IsLabelCancel=$false;Element=$nativeSaveRoot},
-              [pscustomobject]@{HandleValue=501L;ParentHandleValue=500L;ProcessId=7319;ClassName='SmacrobatSaveOuter';ControlId=0;ButtonStyle=-1;IsVisible=$true;IsEnabled=$true;IsLabelSave=$false;IsLabelCancel=$false},
+              [pscustomobject]@{HandleValue=501L;ParentHandleValue=500L;ProcessId=7319;ClassName='PdfWorkstationSaveOuter';ControlId=0;ButtonStyle=-1;IsVisible=$true;IsEnabled=$true;IsLabelSave=$false;IsLabelCancel=$false},
               [pscustomobject]@{HandleValue=502L;ParentHandleValue=501L;ProcessId=7319;ClassName='DirectUIHWND';ControlId=0;ButtonStyle=-1;IsVisible=$true;IsEnabled=$true;IsLabelSave=$false;IsLabelCancel=$false},
-              [pscustomobject]@{HandleValue=503L;ParentHandleValue=502L;ProcessId=7319;ClassName='SmacrobatSaveInner';ControlId=0;ButtonStyle=-1;IsVisible=$true;IsEnabled=$true;IsLabelSave=$false;IsLabelCancel=$false},
+              [pscustomobject]@{HandleValue=503L;ParentHandleValue=502L;ProcessId=7319;ClassName='PdfWorkstationSaveInner';ControlId=0;ButtonStyle=-1;IsVisible=$true;IsEnabled=$true;IsLabelSave=$false;IsLabelCancel=$false},
               [pscustomobject]@{HandleValue=504L;ParentHandleValue=503L;ProcessId=7319;ClassName='ComboBox';ControlId=0;ButtonStyle=-1;IsVisible=$true;IsEnabled=$true;IsLabelSave=$false;IsLabelCancel=$false},
               [pscustomobject]@{HandleValue=505L;ParentHandleValue=504L;ProcessId=7319;ClassName='Edit';ControlId=1001;ButtonStyle=-1;IsVisible=$true;IsEnabled=$true;IsLabelSave=$false;IsLabelCancel=$false},
               [pscustomobject]@{HandleValue=507L;ParentHandleValue=500L;ProcessId=7319;ClassName='Button';ControlId=1;ButtonStyle=1;IsVisible=$true;IsEnabled=$true;IsLabelSave=$true;IsLabelCancel=$false},
@@ -1004,13 +1004,13 @@ public static class PrintSpoolWriterFixture {
       Set-Location -LiteralPath '${process.cwd().replaceAll("'", "''")}'
       . ./scripts/installed-print-dialog.ps1
       Initialize-PrintNativeWindowInterop
-      if(-not[Smacrobat.PrintVerification.NativeWindows]::AccessKeyLabelEquals('&Print','Print')-or
-        -not[Smacrobat.PrintVerification.NativeWindows]::AccessKeyLabelEquals('Current &page','Current page')-or
-        -not[Smacrobat.PrintVerification.NativeWindows]::AccessKeyLabelEquals('Microsoft Print to &PDF','Microsoft Print to PDF')-or
-        [Smacrobat.PrintVerification.NativeWindows]::AccessKeyLabelEquals('&&Print','Print')-or
-        [Smacrobat.PrintVerification.NativeWindows]::AccessKeyLabelEquals('Print&','Print')-or
-        [Smacrobat.PrintVerification.NativeWindows]::AccessKeyLabelEquals('Print ','Print')-or
-        [Smacrobat.PrintVerification.NativeWindows]::AccessKeyLabelEquals('X&Print','Print')){throw 'Access-key normalization was broader than fixed exact label equality.'}
+      if(-not[PdfWorkstation.PrintVerification.NativeWindows]::AccessKeyLabelEquals('&Print','Print')-or
+        -not[PdfWorkstation.PrintVerification.NativeWindows]::AccessKeyLabelEquals('Current &page','Current page')-or
+        -not[PdfWorkstation.PrintVerification.NativeWindows]::AccessKeyLabelEquals('Microsoft Print to &PDF','Microsoft Print to PDF')-or
+        [PdfWorkstation.PrintVerification.NativeWindows]::AccessKeyLabelEquals('&&Print','Print')-or
+        [PdfWorkstation.PrintVerification.NativeWindows]::AccessKeyLabelEquals('Print&','Print')-or
+        [PdfWorkstation.PrintVerification.NativeWindows]::AccessKeyLabelEquals('Print ','Print')-or
+        [PdfWorkstation.PrintVerification.NativeWindows]::AccessKeyLabelEquals('X&Print','Print')){throw 'Access-key normalization was broader than fixed exact label equality.'}
       function New-RoleElement([int]$runtimePart,[long]$handle,[string]$type='ControlType.Pane',[string]$name=''){
         $element=[pscustomobject]@{RuntimePart=$runtimePart;Current=[pscustomobject]@{ProcessId=7319;NativeWindowHandle=[int]$handle;ControlType=[pscustomobject]@{ProgrammaticName=$type};Name=$name;AutomationId=''}}
         $element|Add-Member -MemberType ScriptMethod -Name GetRuntimeId -Value {[int[]]@(129,$this.RuntimePart)}
@@ -1054,10 +1054,10 @@ public static class PrintSpoolWriterFixture {
       $found=Find-BoundNativePrinterElement -ProcessId 7319 -Binding $binding -Deadline ([datetime]::UtcNow.AddSeconds(2)) -NativeWindowProvider $provider -TargetProvider $targetProvider
       if(-not[object]::ReferenceEquals($found,$printerItem)-or$script:printerRoots-ne1){throw 'Exact native printer-list binding changed.'}
       $script:expectedStartTicks=638500000000000000L
-      if(-not[Smacrobat.PrintVerification.NativeWindows]::AccessibleEnumerationStable(4,4,1,1,$true)-or
-        [Smacrobat.PrintVerification.NativeWindows]::AccessibleEnumerationStable(4,5,1,1,$true)-or
-        [Smacrobat.PrintVerification.NativeWindows]::AccessibleEnumerationStable(4,4,1,1,$false)-or
-        [Smacrobat.PrintVerification.NativeWindows]::AccessibleEnumerationStable(4,4,1,2,$true)){throw 'Accessible immediately-before-selection stability checks changed.'}
+      if(-not[PdfWorkstation.PrintVerification.NativeWindows]::AccessibleEnumerationStable(4,4,1,1,$true)-or
+        [PdfWorkstation.PrintVerification.NativeWindows]::AccessibleEnumerationStable(4,5,1,1,$true)-or
+        [PdfWorkstation.PrintVerification.NativeWindows]::AccessibleEnumerationStable(4,4,1,1,$false)-or
+        [PdfWorkstation.PrintVerification.NativeWindows]::AccessibleEnumerationStable(4,4,1,2,$true)){throw 'Accessible immediately-before-selection stability checks changed.'}
       $script:accessibleCalls=0
       $exactAccessible={param($requestedProcessId,$startTicks,$rootHandle,$listHandle,$controlId,$value,$deadlineTick)$script:accessibleCalls=$script:accessibleCalls+1;if($requestedProcessId-ne7319-or$startTicks-ne$script:expectedStartTicks-or$rootHandle-ne202-or$listHandle-ne302-or$controlId-ne1-or$value-cne'Microsoft Print to PDF'-or$deadlineTick-le[Environment]::TickCount64-or$deadlineTick-[Environment]::TickCount64-gt120000){throw 'Accessible selection escaped its exact process start, root, list, control ID, name, or deadline.'};$true}
       $selected=Select-BoundNativeAccessiblePrinterExact -ProcessId 7319 -ProcessStartUtcTicks $script:expectedStartTicks -Binding $binding -Value 'Microsoft Print to PDF' -Deadline ([datetime]::UtcNow.AddSeconds(2)) -NativeWindowProvider $provider -AccessibleSelectProvider $exactAccessible

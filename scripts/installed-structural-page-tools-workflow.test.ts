@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 const source = readFileSync('scripts/installed-structural-page-tools.ps1', 'utf8');
 
 function runPowerShell(sourceText: string) {
-  const root = mkdtempSync(join(tmpdir(), 'smacrobat-structural-page-tools-'));
+  const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-structural-page-tools-'));
   const path = join(root, 'run.ps1');
   try {
     writeFileSync(path, sourceText, 'utf8');

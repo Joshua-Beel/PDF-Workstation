@@ -254,7 +254,7 @@ describe('manual signed OCR artifact workflow', () => {
       $stale=New-Proof 'ocr-export-stale';[IO.File]::SetLastWriteTimeUtc($stale.Installer,(Get-Date).ToUniversalTime().AddMinutes(5))
       Assert-Rejected {Invoke-Export $stale 'ocr-export-stale-out'} 'Stale verification receipt'
       $junction=New-Proof 'ocr-export-junction';$junctionPath=Join-Path $junction.Root ('extracted-installer/resources/ocr/'+$junction.Identity+'/licenses')
-      $junctionTarget=Join-Path ([IO.Path]::GetTempPath()) ('smacrobat-ocr-junction-'+[Guid]::NewGuid().ToString('N'))
+      $junctionTarget=Join-Path ([IO.Path]::GetTempPath()) ('pdf-workstation-ocr-junction-'+[Guid]::NewGuid().ToString('N'))
       Move-Item -LiteralPath $junctionPath -Destination $junctionTarget
       $null=New-Item -ItemType Junction -Path $junctionPath -Target $junctionTarget
       Save-Receipt $junction.Root $junction.Receipt

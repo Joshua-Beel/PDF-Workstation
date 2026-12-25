@@ -57,13 +57,13 @@ function Expand-Checked([string]$Zip, [string]$Destination) {
 $pins = Get-Content -LiteralPath $PinsPath -Raw | ConvertFrom-Json
 if (-not $WorkRoot) {
     if ($env:RUNNER_TEMP) { $WorkRoot = Join-Path $env:RUNNER_TEMP 'qpdf' }
-    else { Fail 'pass -WorkRoot (for example E:\Coding Projects\Smacrobat\tmp\qpdf-run); only CI has a default (RUNNER_TEMP).' }
+    else { Fail 'pass -WorkRoot (for example E:\Coding Projects\PDF Workstation\tmp\qpdf-run); only CI has a default (RUNNER_TEMP).' }
 }
 $WorkRoot = [IO.Path]::GetFullPath($WorkRoot)
-if (-not $env:CI -and $WorkRoot -match '^[Cc]:') { Fail "work root $WorkRoot is on C:; local runs keep everything under E:\Coding Projects\Smacrobat." }
+if (-not $env:CI -and $WorkRoot -match '^[Cc]:') { Fail "work root $WorkRoot is on C:; local runs keep everything under E:\Coding Projects\PDF Workstation." }
 if ($ZipCache) {
     $ZipCache = [IO.Path]::GetFullPath($ZipCache)
-    if (-not $env:CI -and $ZipCache -match '^[Cc]:') { Fail "zip cache $ZipCache is on C:; local runs keep everything under E:\Coding Projects\Smacrobat." }
+    if (-not $env:CI -and $ZipCache -match '^[Cc]:') { Fail "zip cache $ZipCache is on C:; local runs keep everything under E:\Coding Projects\PDF Workstation." }
 }
 New-Item -ItemType Directory -Path $WorkRoot -Force | Out-Null
 Assert-NotReparse $WorkRoot
