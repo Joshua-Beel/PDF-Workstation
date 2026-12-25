@@ -1,6 +1,11 @@
-use super::is_signed;
+use super::{examine, is_signed, Work, MAX_WORK};
 use crate::editor::{CropBox, EditSession, PageEdit};
 use lopdf::{dictionary, Dictionary, Document, Object, Stream};
+
+thread_local! {
+    /// How often this thread asked `is_signed`.
+    pub(super) static CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn sample() -> Document { Document::load(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf")).unwrap() }
 
@@ -88,7 +93,11 @@ fn signed_files() -> Vec<(&'static str, Document)> {
         let field = d.add_object(dictionary! { "FT" => "Sig", "V" => Object::Reference((900_000, 0)) });
         with_form(d, vec![field.into()], dictionary! {});
     });
-    add("document time stamp", &|d| { d.add_object(dictionary! { "Type" => "DocTimeStamp" }); });
+    add("field type that cannot be read", &|d| {
+        let field = d.add_object(dictionary! { "FT" => Object::Reference((900_000, 0)), "V" => signature() });
+        with_form(d, vec![field.into()], dictionary! {});
+    });
+    add("document time stamp",&|d| { d.add_object(dictionary! { "Type" => "DocTimeStamp" }); });
     add("direct document time stamp", &|d| {
         let field = d.add_object(dictionary! { "V" => dictionary! { "Type" => "DocTimeStamp" } });
         with_form(d, vec![field.into()], dictionary! {});
@@ -143,6 +152,19 @@ fn unsigned_files() -> Vec<(&'static str, Document)> {
         d.objects.insert(a, dictionary! { "FT" => "Sig", "Parent" => b, "Kids" => vec![b.into()] }.into());
         d.objects.insert(b, dictionary! { "Parent" => a, "Kids" => vec![a.into()] }.into());
     });
+    add("looping field parents with a value, next to an empty signature field", &|d| {
+        let (a, b) = (d.new_object_id(), d.new_object_id());
+        d.objects.insert(a, dictionary! { "V" => Object::string_literal("x"), "Parent" => b, "Kids" => vec![b.into()] }.into());
+        d.objects.insert(b, dictionary! { "Parent" => a, "Kids" => vec![a.into()] }.into());
+        d.add_object(dictionary! { "FT" => "Sig" });
+    });
+    add("a large form with an empty signature field", &|d| {
+        let parent = d.new_object_id();
+        let mut kids: Vec<Object> = (0..5_000).map(|_| d.add_object(dictionary! { "FT" => "Tx", "V" => Object::string_literal("x"), "Parent" => parent }).into()).collect();
+        kids.push(d.add_object(dictionary! { "FT" => "Sig", "Parent" => parent }).into());
+        d.objects.insert(parent, dictionary! { "T" => Object::string_literal("group"), "Kids" => kids }.into());
+        with_form(d, vec![parent.into()], dictionary! { "SigFlags" => 1 });
+    });
     files
 }
 
@@ -170,6 +192,8 @@ fn unsigned_files_and_empty_signature_fields_stay_editable() {
 #[test]
 fn signed_files_refuse_rotate_crop_comments_forms_and_save_without_a_change() {
     let crop = CropBox { left: 30.0, bottom: 60.0, right: 590.0, top: 780.0 };
+    // The unchanged sample can be read for form filling, so a refusal below comes from what was added to it.
+    crate::forms::FormDocument::parse(&EditSession::new(bytes(&mut sample()), 6)).unwrap_or_else(|error| panic!("control: {error}"));
     for (name, mut document) in signed_files() {
         let source = bytes(&mut document);
         let mut session = EditSession::new(source.clone(), 6);
@@ -180,8 +204,51 @@ fn signed_files_refuse_rotate_crop_comments_forms_and_save_without_a_change() {
         refused(session.export(None).unwrap_err());
         refused(session.page_image_export_guard().unwrap_err());
         refused(crate::comments::read_owned(&Document::load_mem(&source).unwrap()).err().unwrap());
-        assert!(crate::forms::FormDocument::parse(&session).is_err(), "{name}: form filling");
+        // The form reader has an older refusal of its own that some of these files meet first.
+        let error = crate::forms::FormDocument::parse(&session).err().unwrap_or_else(|| panic!("{name}: form filling"));
+        assert!(["Signed or certified PDFs cannot be filled", "Forms with signatures, actions, calculations, or XFA"].iter().any(|text| error.contains(text)), "{name}: {error}");
+        if ["dictionary type held in its own object", "document time stamp", "certification transform", "usage rights transform", "newer usage rights transform", "field lock transform"].contains(&name) { assert!(error.contains("Signed or certified"), "{name}: {error}"); }
         assert_eq!((session.plan.clone(), session.revision, session.dirty()), (plan, 0, false), "{name}");
         assert_eq!(session.source, source, "{name}");
     }
+}
+
+fn work(document: &Document, limit: usize) -> (Option<bool>, usize) { let mut work = Work { used: 0, limit }; let answer = examine(document, &mut work); (answer, work.used) }
+
+/// Many parents that share one long list of children, and one child named many times in a list, cost what the file
+/// is long and not the product of the two. Counted, not timed.
+#[test]
+fn shared_child_lists_are_read_once_and_the_work_is_limited() {
+    const PARENTS: usize = 20_000;
+    const KIDS: usize = 30_000;
+    let mut document = sample();
+    let base = { let mut plain = sample(); plain.add_object(dictionary! { "FT" => "Sig" }); work(&plain, MAX_WORK).1 };
+    let kid = document.add_object(dictionary! { "T" => Object::string_literal("kid") });
+    let kids = document.add_object(vec![Object::Reference(kid); KIDS]);
+    document.add_object((0..PARENTS).map(|_| dictionary! { "Kids" => kids, "V" => 1 }.into()).collect::<Vec<Object>>());
+    document.add_object(dictionary! { "FT" => "Sig" });
+    let (answer, used) = work(&document, MAX_WORK);
+    assert_eq!(answer, Some(false));
+    assert!(used - base <= 4 * (PARENTS + KIDS), "{used} steps for {PARENTS} parents and {KIDS} children");
+    // Still found through the shared list when one of the parents makes the child a signature field.
+    document.add_object(dictionary! { "FT" => "Sig", "Kids" => kids });
+    assert!(is_signed(&document));
+    // Past the limit there is no answer, and no answer counts as signed.
+    let (_, document) = unsigned_files().pop().unwrap();
+    let (answer, used) = work(&document, MAX_WORK);
+    assert!(answer == Some(false) && used * 100 < MAX_WORK, "an ordinary large form uses {used} steps");
+    assert_eq!(work(&document, used).0, Some(false));
+    assert_eq!(work(&document, used - 1).0, None);
+}
+
+/// Opening a file asks once, and so does each check before an edit.
+#[test]
+fn opening_a_file_checks_it_once() {
+    let source = bytes(&mut sample());
+    let count = |action: &mut dyn FnMut()| { CHECKS.with(|checks| checks.set(0)); action(); CHECKS.with(std::cell::Cell::get) };
+    let mut session = None;
+    assert_eq!(count(&mut || session = Some(EditSession::new(source.clone(), 6))), 1);
+    let session = session.unwrap();
+    assert_eq!(count(&mut || session.page_image_export_guard().unwrap()), 1);
+    assert_eq!(count(&mut || { crate::comments::read_owned(&sample()).unwrap(); }), 1);
 }
