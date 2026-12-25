@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The page-marks groundwork is kept in crash recovery (SM3; branch `sm3/fill-sign-a2-recovery`; source build). Still no button or command reaches it.
+  - A recovery record with marks has version 6 (`MARKS_VERSION`, one constant; 5 is for text boxes, and the final number is set when this reaches master). Records without marks keep their lower versions. A lower version stamped on a record with marks is refused.
+  - The texts, drawings and pictures are encrypted for the Windows user and tied to that PDF, and nothing about them is readable in the record. This does not protect them from other programs the same user runs.
+  - If Windows cannot decrypt them, the PDF opens for viewing with a notice of its own. The record is kept until it is set aside, and then moved, not deleted.
+  - Limits are the model's and are checked while reading. All drawn signatures of a document together may now have at most 131,072 points, so that a record can hold them. An edit whose record would be over 32 MiB is refused and changes nothing.
+  - A picture from a record is fully decoded and checked before it is used, because its bytes go into saved files. Restoring marks runs every check that placing them does.
+  - A temporary recovery file left by a killed process is now cleared at the next start and not only at the next edit. This also covers records without marks.
+  - Tests: every kind restored by a new process to the same saved copy; a search for the texts, the picture and the drawing in the recovery folder after editing, save, undo, discard, close, a failed write and a killed process, and in the target folder after a failed save; damaged, altered and oversized records; the largest combination (28 MiB) and one that is too large; the OCR work folder stays empty while the engine runs.
+
 - The page-marks groundwork meets the other branches (SM3; merge of `sm0/integration-c` into `sm3/fill-sign-a1`; source build). Still nothing in the app reaches it.
   - Marks are numbered and saved by the shared rule in `object_numbers.rs`, so a broken reference in the source never ends up pointing at a mark.
   - A mark that would not fit in the object numbers left is refused when it is placed, not when the copy is saved (`object_numbers::check`).

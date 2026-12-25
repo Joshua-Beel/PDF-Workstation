@@ -23,6 +23,7 @@ $probes = @(
   'service::tests::a_saved_drawing_reopens_as_the_apps_own_and_can_be_deleted',
   'service::tests::recovery_checkpoint_ack_is_durable_and_explicit_restore_replays_exact_state',
   'service::recovery_restart_tests::restart_recovery_survives_fresh_workers',
+  'service::recovery_restart_tests::marks_survive_a_process_that_ends_without_closing',
   'service::recovery_tab_tests::a_second_tab_is_never_offered_the_live_record_of_the_first',
   'service::recovery_tab_tests::a_record_another_app_owns_is_not_offered_replaced_or_set_aside',
   'service::recovery_tab_tests::a_moved_or_changed_source_can_be_copied_undone_discarded_and_closed',
@@ -31,6 +32,8 @@ $probes = @(
   'service::recovery_tab_tests::refused_recovery_data_is_blocked_or_set_aside_only_when_nobody_else_owns_it',
   'service::recovery_tab_tests::without_the_lifetime_lock_pdfs_open_and_edits_wait_until_it_is_held',
   'service::recovery_tab_tests::a_later_try_for_the_lifetime_lock_prunes_nothing_and_no_one_prunes_beside_it',
+  'service::fill_service_tests::nothing_readable_of_a_signature_is_left_after_save_undo_discard_close_or_a_failure',
+  'service::fill_service_tests::marks_that_cannot_be_decrypted_open_the_pdf_view_only_with_a_notice',
   'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations'
 )
 

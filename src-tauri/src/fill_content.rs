@@ -145,7 +145,7 @@ fn plain_parameters(value: Option<&Object>) -> bool {
     }
 }
 
-fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, String> {
     if data.is_empty() { return Ok(Vec::new()); }
     let stream = Stream::new(lopdf::dictionary! { "Filter" => "FlateDecode" }, data.to_vec());
     let output = stream.decompressed_content_with_limit(limit).map_err(|error| if matches!(error, lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. })) { TOO_LARGE } else { UNREADABLE })?;

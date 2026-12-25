@@ -1140,6 +1140,29 @@ fn main() {
         assert!(one.path().is_dir() && two.path().is_dir());
     }
 
+    /// The page's picture goes through a pipe. The work folder stays empty while the engine runs, so a signature on a
+    /// page is not left there by an engine that is stopped.
+    #[test]
+    fn the_work_folder_never_holds_the_page() {
+        let _serial = test_lock();
+        let sleeping = fake_case("sleep");
+        let directory = sleeping.directory.clone();
+        let cancellation = OcrCancellation::default();
+        let worker_token = cancellation.clone();
+        let worker = std::thread::spawn(move || sleeping.recognize(TEST_P6, &worker_token));
+        wait_for_pid(&directory);
+        let deadline = std::time::Instant::now() + BACKSTOP;
+        let work = loop {
+            if let Some(path) = std::fs::read_to_string(directory.join("cwd.txt")).ok().filter(|text| !text.is_empty()) { break PathBuf::from(path); }
+            assert!(std::time::Instant::now() < deadline, "the engine did not report its folder");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+        cancellation.cancel();
+        let _ = worker.join().unwrap();
+        assert!(!work.exists());
+    }
+
     #[test]
     fn cancellation_before_spawn_and_while_suspended_runs_no_child_code() {
         let _serial = test_lock();

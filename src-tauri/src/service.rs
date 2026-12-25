@@ -15,7 +15,12 @@ pub struct CropRect { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
 pub struct CropInsets { pub top: f64, pub right: f64, pub bottom: f64, pub left: f64 }
 #[derive(Clone, Copy, Deserialize)]
 pub struct CombineSource { pub id: u64, pub revision: u64 }
-enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String), MoveDrawing(String, f64, f64), RestyleDrawing(String, crate::drawing_input::DrawingStyleInput), CreateShape(u16, crate::shape_input::ShapeInput), UpdateShape(String, crate::shape_input::ShapeInput), DeleteShape(String), MoveOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, f64, f64), RestyleOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, crate::shape_input::ShapeStyleInput) }
+enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String), MoveDrawing(String, f64, f64), RestyleDrawing(String, crate::drawing_input::DrawingStyleInput), CreateShape(u16, crate::shape_input::ShapeInput), UpdateShape(String, crate::shape_input::ShapeInput), DeleteShape(String), MoveOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, f64, f64), RestyleOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, crate::shape_input::ShapeStyleInput),
+    /// A mark in an upright box given as shares of the page as shown, and the removal of one. No app command sends these yet.
+    #[allow(dead_code)]
+    PlaceMark { page: u16, x: f64, y: f64, width: f64, height: f64, colour: [f32; 3], kind: crate::fill_items::FillKind },
+    #[allow(dead_code)]
+    DeleteMark(String) }
 
 #[derive(Clone, Serialize)]
 pub struct DocumentInfo { pub(crate) id: u64, name: String, path: String, pub(crate) pages: Vec<PageSize>, pub(crate) revision: u64, dirty: bool, can_undo: bool, can_redo: bool }
@@ -907,7 +912,7 @@ impl PdfService {
                             if !recovery_claims.claim(root, record.source)? { return Err(crate::recovery_owner::OWNED_ELSEWHERE.into()); }
                             let current=crate::recovery_store::read_recovery(root,record.source,None,0)?.ok_or("Recovery choice is no longer available.")?;
                             if current!=record || !current.active { return Err("Recovery choice is stale. Reopen the PDF.".into()); }
-                            let tombstone = crate::recovery_journal::RecoveryRecord { active: false, generation: record.generation.checked_add(1).ok_or("Recovery generation is exhausted.")?, revision: record.revision, current_page: 0, source_pages: record.source_pages, source: record.source, edit_state: crate::recovery_journal::RecoveryEditState { pages: Vec::new() } };
+                            let tombstone = crate::recovery_journal::RecoveryRecord { active: false, generation: record.generation.checked_add(1).ok_or("Recovery generation is exhausted.")?, revision: record.revision, current_page: 0, source_pages: record.source_pages, source: record.source, edit_state: crate::recovery_journal::RecoveryEditState::default() };
                             if let Err(error)=write_recovery_verified(root, &tombstone){if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{revision}:{}",tombstone.revision));}return Err(error);}
                             accept_recovery_record(&mut recovery_floors, &tombstone)?;
                             recovery_offers.retain(|_,offer|offer.source!=record.source);
@@ -927,7 +932,7 @@ impl PdfService {
                                 let crate::recovery_store::StoredRecovery::Readable(current) = crate::recovery_store::read_recovery_classified(root, lock.source)? else { return Ok(()); };
                                 if !current.active { return Ok(()); }
                                 if current.source != lock.source || current.revision != lock.committed_revision || current.generation != lock.generation { return Err(format!("Recovery discard is stale (record {}:{} != {}:{}).", current.revision, current.generation, lock.committed_revision, lock.generation)); }
-                                let tombstone = crate::recovery_journal::RecoveryRecord { active: false, generation: current.generation.checked_add(1).ok_or("Recovery generation is exhausted.")?, revision: lock.committed_revision, current_page: 0, source_pages: current.source_pages, source: current.source, edit_state: crate::recovery_journal::RecoveryEditState { pages: Vec::new() } };
+                                let tombstone = crate::recovery_journal::RecoveryRecord { active: false, generation: current.generation.checked_add(1).ok_or("Recovery generation is exhausted.")?, revision: lock.committed_revision, current_page: 0, source_pages: current.source_pages, source: current.source, edit_state: crate::recovery_journal::RecoveryEditState::default() };
                                 if let Err(error)=write_recovery_verified(root, &tombstone){if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{}:{}",lock.requested_revision,lock.committed_revision));}return Err(error);}
                                 accept_recovery_record(&mut recovery_floors, &tombstone)?;
                                 recovery_heads.remove(&id);
@@ -957,7 +962,7 @@ impl PdfService {
                             accept_recovery_record(&mut recovery_floors, &current)?;
                             // The record belongs to the bytes this tab opened, so the file on disk has no say: a PDF that was moved
                             // or changed since must not trap the tab.
-                            let tombstone = crate::recovery_journal::RecoveryRecord { active: false, generation: current.generation.checked_add(1).ok_or("Recovery generation is exhausted.")?, revision, current_page: 0, source_pages: u32::try_from(original.pages.len()).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages: Vec::new() } };
+                            let tombstone = crate::recovery_journal::RecoveryRecord { active: false, generation: current.generation.checked_add(1).ok_or("Recovery generation is exhausted.")?, revision, current_page: 0, source_pages: u32::try_from(original.pages.len()).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState::default() };
                             if let Err(error)=write_recovery_verified(root, &tombstone){if error.starts_with(RECOVERY_COMMITTED_REOPEN_REQUIRED){return Err(format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}:{id}:{revision}:{revision}"));}return Err(error);}
                             accept_recovery_record(&mut recovery_floors, &tombstone)?;
                             recovery_heads.remove(&id);
@@ -1416,6 +1421,12 @@ impl PdfService {
                                     let style = style.style()?;
                                     session.proposed_shape_patch(page as usize, object.object_id(), crate::annotation_shape_plan::PatchChange::Style(style))?
                                 }
+                                CommentMutation::PlaceMark { page, x, y, width, height, colour, kind } => {
+                                    let spec = session.plan.get(usize::from(page)).ok_or("Page is out of range")?;
+                                    let (rect, turns) = crate::fill_items::place(&crate::pdf_engine::planned_frame(&**document, spec)?, x, y, width, height)?;
+                                    session.proposed_fill(usize::from(page), rect, turns, colour, kind)?
+                                }
+                                CommentMutation::DeleteMark(mark_id) => session.proposed_fill_delete(&mark_id)?,
                             };
                             if next == session.plan { return current_info(session, original, document); }
                             let rendered = load_note_document(pdfium.as_ref().map_err(Clone::clone)?, document, session, &next)?;
@@ -2108,7 +2119,7 @@ pub struct RecoveryBlocked { kind: &'static str, notice: &'static str }
 impl From<crate::recovery_store::Unreadable> for RecoveryBlocked {
     fn from(kind: crate::recovery_store::Unreadable) -> Self {
         use crate::recovery_store::Unreadable;
-        let name = match kind { Unreadable::Newer => "newer", Unreadable::Damaged => "damaged", Unreadable::Unrestorable => "unrestorable", Unreadable::Unlisted => "unlisted" };
+        let name = match kind { Unreadable::Newer => "newer", Unreadable::Damaged => "damaged", Unreadable::Unrestorable => "unrestorable", Unreadable::Unlisted => "unlisted", Unreadable::Protected => "protected" };
         Self { kind: name, notice: crate::recovery_store::unreadable_notice(kind) }
     }
 }
@@ -2130,8 +2141,6 @@ fn restore_drawing(drawing: &crate::recovery_journal::RecoveryDrawing) -> crate:
     crate::comments::AppDrawing { id: drawing.id.clone(), ink: crate::comments::Ink { strokes: drawing.strokes.iter().map(|stroke| stroke.0.clone()).collect(), width: drawing.width, color: drawing.color, opacity: drawing.opacity }, created: drawing.created.clone(), modified: drawing.modified.clone() }
 }
 pub(crate) fn recovery_record(session: &EditSession, source: crate::recovery_journal::SourceIdentity, generation: u64, current_page: u32, source_pages: usize) -> Result<crate::recovery_journal::RecoveryRecord, String> {
-    // The journal cannot hold marks yet, and a record without them would lose them silently.
-    if crate::fill_write::has_items(&session.plan) { return Err("Unsaved text, marks and signatures on a page cannot be kept for recovery yet.".into()); }
     let pages = session.plan.iter().map(|page| {
         let annotations = page.notes.iter().map(|note| {
             let kind = match (note.kind, note.quads.is_some()) {
@@ -2149,7 +2158,7 @@ pub(crate) fn recovery_record(session: &EditSession, source: crate::recovery_jou
         let patches = page.shape_patches.iter().map(crate::annotation_shape_plan::journal::patch).collect();
         Ok(crate::recovery_journal::RecoveryPage { source: u32::try_from(page.source).map_err(|_| "Recovery page mapping is too large.")?, turns: u8::try_from(page.turns).map_err(|_| "Recovery rotation is invalid.")?, crop: page.crop.map(recovery_rect), annotations, deleted, drawings, shapes, patches })
     }).collect::<Result<Vec<_>, String>>()?;
-    Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages } })
+    Ok(crate::recovery_journal::RecoveryRecord { active: true, generation, revision: session.revision, current_page, source_pages: u32::try_from(source_pages).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages, marks: crate::fill_journal::sealed(&session.plan, source)? } })
 }
 fn accept_recovery_record(floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     if let Some(previous) = floors.get(&record.source) {
@@ -2201,7 +2210,7 @@ fn journal_recovery_state(root: Option<&std::path::Path>, floors: &mut HashMap<c
     let record = if session.dirty() {
         recovery_record(session, source, generation, current_page, original.pages.len())?
     } else {
-        crate::recovery_journal::RecoveryRecord { active: false, generation, revision: session.revision, current_page: 0, source_pages: u32::try_from(original.pages.len()).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState { pages: Vec::new() } }
+        crate::recovery_journal::RecoveryRecord { active: false, generation, revision: session.revision, current_page: 0, source_pages: u32::try_from(original.pages.len()).map_err(|_| "Recovery source has too many pages.")?, source, edit_state: crate::recovery_journal::RecoveryEditState::default() }
     };
     write_recovery_verified(root, &record)?;
     let verified = crate::recovery_store::read_recovery(root, source, None, record.revision).map_err(|_| format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Recovery was verified when published but its confirmation could not be repeated. Close and reopen this PDF."))?.ok_or_else(|| format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Recovery was verified when published but is no longer readable. Close and reopen this PDF."))?;
@@ -2250,7 +2259,7 @@ fn ensure_recovery_owner(root: Option<&std::path::Path>, sessions: &mut crate::r
 fn restore_crop(rect: crate::recovery_journal::RecoveryRect) -> CropBox {
     CropBox { left: rect.left, bottom: rect.bottom, right: rect.right, top: rect.top }
 }
-fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
+pub(crate) fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     if usize::try_from(record.source_pages).ok() != Some(session.plan.len()) { return Err("Recovery source page count changed.".into()); }
     // App drawings (S2, SM7 B8 and B9), app shapes and patches to other apps' shapes (S3, P2-10 8b) are restored.
     // Patches to other apps' drawings wait for P2-7c (SM7 J6); such a record refuses the whole restore and stays on
@@ -2258,6 +2267,7 @@ fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_
     if !crate::recovery_store::restorable_here(record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
     // SM7 N5: a saved note or drawing the record does not list is dropped only when the user deleted it.
     if crate::recovery_absence::unexplained(session, record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
+    let mut marks = crate::fill_journal::restored(record.edit_state.marks.as_ref())?;
     let plan = record.edit_state.pages.iter().map(|page| {
         let notes = page.annotations.iter().map(|annotation| {
             let (kind, quads) = match annotation.kind {
@@ -2268,14 +2278,15 @@ fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_
             crate::comments::Note { id: annotation.id.clone(), rect: restore_crop(annotation.rect), contents: annotation.contents.clone(), kind, quads, created: annotation.created.clone(), modified: annotation.modified.clone() }
         }).collect();
         Ok(PageSpec { source: usize::try_from(page.source).map_err(|_| "Recovery page mapping is invalid.")?, turns: i32::from(page.turns), crop: page.crop.map(restore_crop), notes, drawings: page.drawings.iter().map(restore_drawing).collect(),
-            shapes: page.shapes.iter().map(crate::annotation_shape_plan::journal::restored_shape).collect(), shape_patches: page.patches.iter().map(crate::annotation_shape_plan::journal::restored_patch).collect::<Result<_, _>>()?, fills: Vec::new() })
+            shapes: page.shapes.iter().map(crate::annotation_shape_plan::journal::restored_shape).collect(), shape_patches: page.patches.iter().map(crate::annotation_shape_plan::journal::restored_patch).collect::<Result<_, _>>()?, fills: usize::try_from(page.source).ok().and_then(|source| marks.remove(&source)).unwrap_or_default() })
     }).collect::<Result<Vec<_>, String>>()?;
     crate::comments::validate_plan(&plan)?;
+    crate::fill_items::validate_plan(&plan)?;
     // S3, SM7 S20: every patch is checked against the source as the writer checks it (S8: on that page, addressable,
     // same subtype and `/Rect`), and replayed; a failure refuses the whole restore with that reason (Joshua 169c).
     // Both callers then run `export`, a second writer pass over the same plan (SM5 review P3 d). It is kept: this
-    // function stays complete on its own (its tests call it directly), and the extra pass runs only when shapes are present.
-    if plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty()) { session.verify_plan(&plan)?; }
+    // function stays complete on its own (its tests call it directly), and the extra pass runs only when shapes or marks are present.
+    if crate::fill_write::has_items(&plan) || plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty()) { session.verify_plan(&plan)?; }
     if plan == session.plan { return Err("Recovery record contains no unsaved edits.".into()); }
     session.revision = record.revision.checked_sub(1).ok_or("Recovery revision is invalid.")?;
     session.commit_comments(plan);
@@ -2528,6 +2539,9 @@ mod object_numbers_service_tests;
 #[cfg(test)]
 #[path = "recovery_tab_tests.rs"]
 mod recovery_tab_tests;
+#[cfg(test)]
+#[path = "fill_service_tests.rs"]
+mod fill_service_tests;
 
 #[cfg(test)]
 mod tests {
@@ -6313,8 +6327,8 @@ mod tests {
         let record_path=recovery.join(format!("{}.smacrec",identity.sha256.iter().map(|byte|format!("{byte:02x}")).collect::<String>()));
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
         let page=crate::recovery_journal::RecoveryPage{source:0,turns:1,..Default::default()};
-        let valid=crate::recovery_journal::encode_recovery(&crate::recovery_journal::RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:6,source:identity,edit_state:crate::recovery_journal::RecoveryEditState{pages:vec![page]}}).unwrap();
-        let newer={let mut bytes=valid.clone();bytes[8..10].copy_from_slice(&5u16.to_le_bytes());let end=bytes.len()-32;let digest=sha2::Sha256::digest(&bytes[..end]);bytes[end..].copy_from_slice(&digest);bytes};
+        let valid=crate::recovery_journal::encode_recovery(&crate::recovery_journal::RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:6,source:identity,edit_state:crate::recovery_journal::RecoveryEditState{pages:vec![page],marks:None}}).unwrap();
+        let newer={let mut bytes=valid.clone();bytes[8..10].copy_from_slice(&(crate::recovery_journal::NEWEST_VERSION+1).to_le_bytes());let end=bytes.len()-32;let digest=sha2::Sha256::digest(&bytes[..end]);bytes[end..].copy_from_slice(&digest);bytes};
         let damaged={let mut bytes=valid.clone();bytes[90]^=1;bytes};
         for (frame,notice,kind) in [(newer,crate::recovery_store::NEWER_RECORD_NOTICE,"newer"),(damaged.clone(),crate::recovery_store::DAMAGED_RECORD_NOTICE,"damaged")] {
             std::fs::write(&record_path,&frame).unwrap();
@@ -6509,7 +6523,7 @@ mod tests {
         let identity=recovery_source_identity(&source).unwrap();
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
         let stale=RecoveryPatch{number:object.0,generation:object.1,subtype:RecoveryPatchSubtype::Square,before:RecoveryRect{left:100.0,bottom:500.0,right:200.0,top:561.0},dx:1.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261207120000Z".into()};
-        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:1,source:identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,patches:vec![stale],..Default::default()}]}};
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:1,source:identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,patches:vec![stale],..Default::default()}],marks:None}};
         assert!(crate::recovery_store::restorable_here(&record));
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let held=std::fs::read(&path).unwrap();
         let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();
@@ -6531,7 +6545,7 @@ mod tests {
         use crate::recovery_journal::*;
         let identity=SourceIdentity{bytes:1,sha256:[1;32]};
         let page=|drawings:bool,shape:bool,patch:bool|RecoveryPage{source:0,drawings:if drawings{vec![journal_drawing("0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a")]}else{Vec::new()},shapes:if shape{vec![RecoveryShape{id:"5d0f6e1a-3c2b-4a9d-8e7f-1a2b3c4d5e6f".into(),kind:RecoveryShapeKind::Square,rect:RecoveryRect{left:50.0,bottom:50.0,right:150.0,top:120.0},inset:[0.0;4],points:PointBlob(Vec::new()),stroke:vec![1.0,0.0,0.0],interior:Vec::new(),width:1.0,opacity:1.0,dash:None,endings:[RecoveryLineEnding::None;2],created:"D:20261205120000Z".into(),modified:"D:20261205120000Z".into()}]}else{Vec::new()},patches:if patch{vec![RecoveryPatch{number:5,generation:0,subtype:RecoveryPatchSubtype::Ink,before:RecoveryRect{left:10.0,bottom:10.0,right:20.0,top:20.0},dx:4.0,dy:0.0,stroke:None,interior:None,width:None,endings:None,modified:"D:20261205120000Z".into()}]}else{Vec::new()},..Default::default()};
-        let record=|pages:Vec<RecoveryPage>|RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:2,source:identity,edit_state:RecoveryEditState{pages}};
+        let record=|pages:Vec<RecoveryPage>|RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:2,source:identity,edit_state:RecoveryEditState{pages,marks:None}};
         assert!(crate::recovery_store::restorable_here(&record(vec![page(true,false,false)])));
         assert!(crate::recovery_store::restorable_here(&record(vec![page(false,false,false)])));
         for (drawings,shape) in [(true,true),(false,true)]{assert!(crate::recovery_store::restorable_here(&record(vec![page(drawings,shape,false)])),"{drawings} {shape}");}
@@ -6561,7 +6575,7 @@ mod tests {
         let source_path=folder.path().join(format!("source-{index}.pdf"));let mut bytes=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();bytes.extend_from_slice(format!("%variant {index}\n").as_bytes());std::fs::write(&source_path,&bytes).unwrap();
         let identity=recovery_source_identity(&bytes).unwrap();
         let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let pages=opened.pages.len() as u32;call(&service,|reply|Request::Close(opened.id,reply)).unwrap();
-        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:vec![page]}};
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:vec![page],marks:None}};
         assert!(!crate::recovery_store::restorable_here(&record),"{label}");
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let before=std::fs::read(&path).unwrap();assert_eq!(u16::from_le_bytes([before[8],before[9]]),4);
         let (tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();let error=rx.blocking_recv().unwrap().err().unwrap();assert_eq!(error,crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
@@ -6631,7 +6645,7 @@ mod tests {
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
         let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();let pages=opened.pages.len() as u32;let unedited=call(&service,|reply|Request::Render(opened.id,1,240,reply)).unwrap();call(&service,|reply|Request::Close(opened.id,reply)).unwrap();
         let drawing=journal_drawing("0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a");
-        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:1,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:(0..pages).map(|source|RecoveryPage{source,drawings:if source==1{vec![drawing.clone()]}else{Vec::new()},..Default::default()}).collect()}};
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:1,source_pages:pages,source:identity,edit_state:RecoveryEditState{pages:(0..pages).map(|source|RecoveryPage{source,drawings:if source==1{vec![drawing.clone()]}else{Vec::new()},..Default::default()}).collect(),marks:None}};
         assert!(crate::recovery_store::restorable_here(&record));
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let held=std::fs::read(&path).unwrap();assert_eq!(u16::from_le_bytes([held[8],held[9]]),4);
         // Explicit restore.
@@ -6656,7 +6670,7 @@ mod tests {
         // A drawing the writer refuses (its appearance passes 4 MiB) refuses the whole restore; the record stays.
         let other_path=folder.path().join("other.pdf");let mut other=source.clone();other.extend_from_slice(b"%other\n");std::fs::write(&other_path,&other).unwrap();let other_identity=recovery_source_identity(&other).unwrap();
         let mut huge=journal_drawing("7e1d2c3b-4a5f-4e6d-9c8b-7a6f5e4d3c2b");huge.strokes=vec![PointBlob(vec![(-9_999_999.0,-9_999_999.0);MAX_DRAWING_POINTS])];huge.width=1.0;
-        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:other_identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,drawings:vec![huge],..Default::default()}]}};
+        let record=RecoveryRecord{active:true,generation:1,revision:1,current_page:0,source_pages:pages,source:other_identity,edit_state:RecoveryEditState{pages:vec![RecoveryPage{source:0,drawings:vec![huge],..Default::default()}],marks:None}};
         let path=crate::recovery_store::write_recovery(&recovery,&record).unwrap();let held=std::fs::read(&path).unwrap();
         let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),other_path.clone(),tx)).unwrap();assert!(rx.blocking_recv().unwrap().err().unwrap().contains("4 MiB"));
         let opened=call(&service,|reply|Request::BeginOpen(other_path.clone(),reply)).unwrap().accept();let clean=match opened{OpenResult::Opened{document,recovery:Some(_),..}=>document,_=>panic!("the record is offered")};

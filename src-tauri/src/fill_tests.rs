@@ -563,17 +563,6 @@ fn a_picture_is_shared_between_undo_steps_and_counted_once() {
     assert!(steps > 40 && steps < 80, "about 33 pictures of one megabyte fit in 32 MiB: {steps} steps");
 }
 
-/// Until the journal can hold marks, a recovery record that would leave them out is refused (A-17).
-#[test]
-fn a_recovery_record_never_drops_marks_silently() {
-    let mut session = EditSession::new(manifest("resources/welcome.pdf"), 6);
-    session.apply(PageEdit::Rotate { pages: vec![0], clockwise: true }).unwrap();
-    let source = crate::recovery_journal::SourceIdentity { bytes: 1, sha256: [0; 32] };
-    crate::service::recovery_record(&session, source, 1, 0, 6).unwrap();
-    place(&mut session, 0, tick());
-    assert!(crate::service::recovery_record(&session, source, 1, 0, 6).unwrap_err().contains("recovery"));
-}
-
 /// A-11 and A-12: a later crop and an overlap with a field or annotation are reported, for the right marks only.
 #[test]
 fn hidden_and_covered_marks_are_reported() {

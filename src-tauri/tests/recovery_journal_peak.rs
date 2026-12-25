@@ -59,9 +59,25 @@ fn decode_peak_stays_under_128_mib_at_the_cap_and_for_hostile_frames() {
         strokes: vec![PointBlob((0..MAX_DRAWING_POINTS).map(|index| (index as f32 * 0.001 + 1.0, 700.123_45 - index as f32 * 0.002)).collect())],
         width: 2.0, color: [0.0, 0.0, 0.0], opacity: 1.0, created: "D:20261205120000Z".into(), modified: "D:20261205120000Z".into(),
     }).collect();
-    let record = RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages: 1, source: identity(), edit_state: RecoveryEditState { pages: vec![RecoveryPage { source: 0, drawings, ..Default::default() }] } };
+    let record = RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages: 1, source: identity(), edit_state: RecoveryEditState { pages: vec![RecoveryPage { source: 0, drawings, ..Default::default() }], ..Default::default() } };
+    let mut record = record;
     let frame = encode_recovery(&record).unwrap();
+    // The same with the largest signatures beside the drawings: 16 full drawings and 4 pictures of 1 MiB.
+    let mark = |index: usize, kind| RecoveryMark { id: format!("00000000-0000-4000-9000-{index:012x}"), rect: RecoveryRect { left: 1.0, bottom: 1.0, right: 50.0, top: 50.0 }, turns: 0, color: [0.0; 3], kind };
+    let content = MarkContent {
+        pages: vec![MarkedPage { source: 0, items: (0..16).map(|index| mark(index, RecoveryMarkKind::SignatureDrawing(index as u32))).chain((0..4).map(|index| mark(16 + index, RecoveryMarkKind::SignaturePicture(index as u32)))).collect() }],
+        drawings: (0..16).map(|_| MarkDrawing { strokes: vec![vec![(0.5, 0.25); MAX_SIGNATURE_POINTS]], width: 1.0 }).collect(),
+        pictures: (0..4).map(|_| MarkPicture { width: 1_000, height: 1_000, rgb: vec![7; MAX_PICTURE_BYTES], alpha: None }).collect(),
+    };
+    record.edit_state.marks = Some(RecoveryMarks::seal(content, identity()).unwrap());
+    let marked = encode_recovery(&record).unwrap();
     drop(record);
+    let mut decoded_ok = false;
+    let with_marks = peak_during(|| { decoded_ok = decode_recovery(&marked, identity(), None, 0).is_ok(); });
+    assert!(decoded_ok);
+    eprintln!("journal decode with marks at the cap: frame {:.1} MiB, peak heap {:.1} MiB above the frame", marked.len() as f64 / MIB as f64, with_marks as f64 / MIB as f64);
+    assert!(marked.len() + with_marks < BUDGET, "frame plus decode peak {} bytes with marks", marked.len() + with_marks);
+    drop(marked);
     let mut decoded_ok = false;
     let at_cap = peak_during(|| { decoded_ok = decode_recovery(&frame, identity(), None, 0).is_ok(); });
     assert!(decoded_ok);

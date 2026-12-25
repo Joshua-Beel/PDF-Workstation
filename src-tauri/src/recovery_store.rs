@@ -1,4 +1,4 @@
-use crate::recovery_journal::{decode_recovery, encode_recovery, header_source, header_version, RecoveryRecord, SourceIdentity, HEADER_BYTES, MAGIC, NEWEST_VERSION};
+use crate::recovery_journal::{decode_recovery, encode_recovery, header_source, header_version, RecoveryRecord, SourceIdentity, HEADER_BYTES, MAGIC, NEWEST_VERSION, PROTECTED_RECORD_NOTICE};
 use std::{
     collections::HashMap,
     fs::{self, File, OpenOptions},
@@ -324,9 +324,20 @@ fn open_lifetime_lock(root: &Path, share_mode: u32) -> Result<File, LifetimeLock
     Ok(file)
 }
 
-/// Prunes finished records, if no other process has a session, and then joins. Only for the start of a worker, before
-/// it has opened anything.
+/// Clears temporaries of an earlier run that was killed, so what they hold does not wait for the next write (SM7
+/// A-19). It takes the writer locks only when there is one, and leaves them to the write that is running, if any.
+fn sweep_at_start(root: &Path) {
+    let found = |root: &Path| fs::read_dir(root).is_ok_and(|entries| entries.take(MAX_DIRECTORY_ENTRIES).filter_map(Result::ok).any(|entry| entry.file_name().to_str().is_some_and(is_own_temp_name)));
+    if ensure_plain_directory(root).is_err() || !found(root) { return; }
+    let Ok(_guard) = writer().lock() else { return };
+    let Ok(_process_guard) = acquire_writer_lock(root) else { return };
+    sweep_abandoned_temps(root);
+}
+
+/// Clears leftovers, prunes finished records if no other process has a session, and then joins. Only for the start of
+/// a worker, before it has opened anything.
 pub(crate) fn start_session(root: &Path, wait: Duration) -> Result<StoreSession, String> {
+    sweep_at_start(root);
     prune_finished_records(root);
     join_session(root, wait)
 }
@@ -556,9 +567,9 @@ pub fn read_recovery(
 /// (`restorable_here`); it is handled at open exactly like a newer record, so it is never offered and never
 /// replaced by a tombstone (SM7 P3-1 on `38ad467`, closed on `b41e2fb`). `Unlisted`: restoring it could delete saved
 /// notes or drawings that a released build never listed (`recovery_absence`). Only the open path, which has the
-/// source, can tell; it is handled the same way.
+/// source, can tell; it is handled the same way. `Protected`: Windows does not decrypt its marks for this user (SM7 A-18).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Unreadable { Newer, Damaged, Unrestorable, Unlisted }
+pub(crate) enum Unreadable { Newer, Damaged, Unrestorable, Unlisted, Protected }
 
 /// The record for a source as the open path sees it.
 #[derive(Debug)]
@@ -589,7 +600,7 @@ pub(crate) fn restorable_here(record: &RecoveryRecord) -> bool {
 }
 
 pub(crate) fn unreadable_notice(kind: Unreadable) -> &'static str {
-    match kind { Unreadable::Newer => NEWER_RECORD_NOTICE, Unreadable::Damaged => DAMAGED_RECORD_NOTICE, Unreadable::Unrestorable => DAMAGED_RECORD_NOTICE, Unreadable::Unlisted => UNLISTED_RECORD_NOTICE }
+    match kind { Unreadable::Newer => NEWER_RECORD_NOTICE, Unreadable::Damaged => DAMAGED_RECORD_NOTICE, Unreadable::Unrestorable => DAMAGED_RECORD_NOTICE, Unreadable::Unlisted => UNLISTED_RECORD_NOTICE, Unreadable::Protected => PROTECTED_RECORD_NOTICE }
 }
 
 fn classify_prefix(prefix: &[u8]) -> Unreadable {
@@ -621,6 +632,7 @@ pub(crate) fn read_recovery_classified(root: &Path, source: SourceIdentity) -> R
     Ok(match decode_recovery(&bytes, source, None, 0) {
         Ok(record) if !restorable_here(&record) => StoredRecovery::Unreadable(Unreadable::Unrestorable),
         Ok(record) => StoredRecovery::Readable(record),
+        Err(error) if error == PROTECTED_RECORD_NOTICE => StoredRecovery::Unreadable(Unreadable::Protected),
         Err(_) => StoredRecovery::Unreadable(classify_prefix(&bytes[..bytes.len().min(HEADER_BYTES)])),
     })
 }
