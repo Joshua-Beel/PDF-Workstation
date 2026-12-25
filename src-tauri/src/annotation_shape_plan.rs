@@ -110,8 +110,9 @@ pub(crate) fn moved_access(access: &ShapeAccess, patches: &[ShapePatch]) -> Shap
 
 /// The shape part of `annotation_model::validate_plan`: app shapes join `ids`, `count` and `points`; patches are
 /// checked one by one, strictly ascending by object id within a page (the journal's canonical order), at most one per
-/// object in the whole plan (S11), and at most `MAX_SHAPE_PATCHES` in all.
-pub fn validate_plan_shapes<'a>(plan: &'a [PageSpec], ids: &mut HashSet<&'a String>, count: &mut usize, points: &mut usize) -> Result<(), String> {
+/// object in the whole plan (S11), and at most `MAX_SHAPE_PATCHES` in all. Returns the patched objects, which the
+/// text box patches may not name again.
+pub fn validate_plan_shapes<'a>(plan: &'a [PageSpec], ids: &mut HashSet<&'a String>, count: &mut usize, points: &mut usize) -> Result<HashSet<ObjectId>, String> {
     for shape in plan.iter().flat_map(|page| &page.shapes) {
         validate_app_shape(shape)?;
         if !ids.insert(&shape.id) { return Err("The PDF contains duplicate annotation IDs. Commenting is unavailable.".into()); }
@@ -127,12 +128,12 @@ pub fn validate_plan_shapes<'a>(plan: &'a [PageSpec], ids: &mut HashSet<&'a Stri
         }
     }
     if objects.len() > MAX_SHAPE_PATCHES { return Err("This document is limited to 4,096 changed shapes from other apps.".into()); }
-    Ok(())
+    Ok(objects)
 }
 
 /// What the writer and the commands need to check a patch target, taken from the document before it is changed: the
 /// reference counts over every page's `/Annots` (S2), and the app's own annotation objects and popups.
-pub(crate) struct PatchTargets { counts: ReferenceCounts, app_owned: HashSet<ObjectId> }
+pub(crate) struct PatchTargets { pub(crate) counts: ReferenceCounts, pub(crate) app_owned: HashSet<ObjectId> }
 
 impl PatchTargets {
     pub(crate) fn of(document: &Document, owned: &crate::comments::Owned) -> Self {

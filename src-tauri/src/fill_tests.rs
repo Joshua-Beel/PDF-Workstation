@@ -16,7 +16,7 @@ fn bytes(document: &mut Document) -> Vec<u8> { let mut bytes = Vec::new(); docum
 fn tick() -> FillKind { FillKind::Mark { mark: Mark::Tick, width: 2.0 } }
 fn typed(text: &str) -> FillKind { FillKind::Text(FillText { text: text.into(), size: 12.0 }) }
 fn item(kind: FillKind) -> FillItem { FillItem { id: crate::comments::new_id().unwrap(), rect: BOX, turns: 0, colour: BLACK, kind } }
-fn spec(source: usize, fills: Vec<FillItem>) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills } }
+fn spec(source: usize, fills: Vec<FillItem>) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills } }
 fn check(fills: Vec<FillItem>) -> Result<(), String> { fill_items::validate_plan(&[spec(0, fills)]) }
 
 /// Bytes that compression cannot shorten, the same every time.
@@ -166,7 +166,7 @@ fn balanced_content_is_accepted_and_inline_data_is_not_mistaken_for_operators() 
     let inline = "q BI /W 8 /H 1 /BPC 8 /CS /DeviceGray ID x EI Q q\nEI Q";
     check_content(inline.as_bytes()).unwrap();
     assert!(check_content(format!("{inline} Q").as_bytes()).unwrap_err().contains("never saved"));
-    let drawn = check_content(b"/A Do q /PdfWorkstationMarks7 Do Q").unwrap(); assert!(drawn.len() == 1 && drawn.contains(b"PdfWorkstationMarks7".as_slice()));
+    let drawn = check_content(b"/A Do q /PdfWorkstationMarks7 Do Q").unwrap(); assert!(drawn.len() == 1 && drawn.contains(&7));
 }
 
 fn flate(plain: &[u8]) -> Vec<u8> { let mut stream = Stream::new(Dictionary::new(), plain.to_vec()); stream.compress().unwrap(); assert!(stream.dict.has(b"Filter")); stream.content }
@@ -235,11 +235,11 @@ fn a_stream_used_again_and_again_is_refused() {
     // The reading stops at the limit, and all marked pages share one more.
     let (mut document, pages) = plain_pages();
     let plan = [spec(0, vec![item(tick())]), spec(1, vec![item(tick())])];
-    let mut work = Work::new(); fill_write::write_within(&mut document.clone(), &plan, &pages, &mut work).unwrap();
+    let mut work = Work::new(); fill_write::write_within(&mut document.clone(), &plan, &pages, &mut work, None).unwrap();
     let both = work.total(); assert!(both > 2 * PLAIN.len());
-    fill_write::write_within(&mut document.clone(), &plan, &pages, &mut Work::limited(both)).unwrap();
-    fill_write::write_within(&mut document.clone(), &plan[..1], &pages, &mut Work::limited(both - 1)).unwrap();
-    assert!(fill_write::write_within(&mut document, &plan, &pages, &mut Work::limited(both - 1)).unwrap_err().contains("together"));
+    fill_write::write_within(&mut document.clone(), &plan, &pages, &mut Work::limited(both), None).unwrap();
+    fill_write::write_within(&mut document.clone(), &plan[..1], &pages, &mut Work::limited(both - 1), None).unwrap();
+    assert!(fill_write::write_within(&mut document, &plan, &pages, &mut Work::limited(both - 1), None).unwrap_err().contains("together"));
 }
 
 /// `/Resources null` means the entry is absent, so the parent's resources apply. Viewers differ, so the page is refused
@@ -561,17 +561,6 @@ fn a_picture_is_shared_between_undo_steps_and_counted_once() {
     for seed in 1..60 { let next = session.proposed_fill(0, BOX, 0, BLACK, FillKind::Signature(Signature::Image(picture(500, 500, seed)))).unwrap(); session.commit_comments(next); let id = session.plan[0].fills[0].id.clone(); let next = session.proposed_fill_delete(&id).unwrap(); session.commit_comments(next); }
     let steps = std::iter::from_fn(|| session.apply(PageEdit::Undo).ok()).count();
     assert!(steps > 40 && steps < 80, "about 33 pictures of one megabyte fit in 32 MiB: {steps} steps");
-}
-
-/// Until the journal can hold marks, a recovery record that would leave them out is refused (A-17).
-#[test]
-fn a_recovery_record_never_drops_marks_silently() {
-    let mut session = EditSession::new(manifest("resources/welcome.pdf"), 6);
-    session.apply(PageEdit::Rotate { pages: vec![0], clockwise: true }).unwrap();
-    let source = crate::recovery_journal::SourceIdentity { bytes: 1, sha256: [0; 32] };
-    crate::service::recovery_record(&session, source, 1, 0, 6).unwrap();
-    place(&mut session, 0, tick());
-    assert!(crate::service::recovery_record(&session, source, 1, 0, 6).unwrap_err().contains("recovery"));
 }
 
 /// A-11 and A-12: a later crop and an overlap with a field or annotation are reported, for the right marks only.

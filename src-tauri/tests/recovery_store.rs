@@ -49,12 +49,13 @@ fn record(generation: u64, revision: u64) -> RecoveryRecord {
                 annotations: vec![],
                 ..Default::default()
             }],
+            ..Default::default()
         },
     }
 }
 
 fn tombstone(generation: u64, revision: u64) -> RecoveryRecord {
-    RecoveryRecord { active: false, generation, revision, current_page: 0, source_pages: 2, source: identity(), edit_state: RecoveryEditState { pages: Vec::new() } }
+    RecoveryRecord { active: false, generation, revision, current_page: 0, source_pages: 2, source: identity(), edit_state: RecoveryEditState::default() }
 }
 fn fresh_root(label: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -406,7 +407,6 @@ fn pruning_leaves_everything_that_is_not_an_old_finished_record() {
     keep.push(backup);
     let leftover = root.join(".smacrec-abc123.tmp");
     dated(&leftover, &encode_recovery(&finished(11)).unwrap(), old);
-    keep.push(leftover);
     let read_only = put(root, &finished(12), old);
     let set_read_only = |on: bool| { let mut permissions = fs::metadata(&read_only).unwrap().permissions(); permissions.set_readonly(on); fs::set_permissions(&read_only, permissions).unwrap(); };
     set_read_only(true);
@@ -419,6 +419,8 @@ fn pruning_leaves_everything_that_is_not_an_old_finished_record() {
     start_and_end(root);
     let read_only_stayed = read_only.exists();
     set_read_only(false);
+    // Not pruned but swept: a start clears what an interrupted write left (SM7 A-19).
+    assert!(!leftover.exists());
     assert!(read_only_stayed && in_use.exists() && folder_named_like_a_record.is_dir());
     drop(reader);
     assert!(candidates.iter().all(|path| !path.exists()), "the low mark was out of reach, and only these two could go");
@@ -641,6 +643,30 @@ fn set_aside_moves_only_unreadable_records_and_never_deletes() {
     fs::create_dir(&path).unwrap();
     assert!(set_aside_unreadable(&root, identity(), |_| false).unwrap_err().contains("unsafe"));
     assert!(path.is_dir());
+}
+
+/// SM7 W18: a version 5 record (text boxes) reads as an offer and may be replaced like any other, now that text boxes
+/// are wired. Beside an Ink patch it still reads as unrestorable and keeps its exact bytes.
+#[test]
+fn a_text_box_record_is_restorable_and_still_not_beside_an_ink_patch() {
+    let text_box = RecoveryTextBox { id: "0b4c6a3e-2f1d-4c8b-9a7e-5d3f2e1c0b9a".into(), rect: RecoveryRect { left: 50.0, bottom: 50.0, right: 150.0, top: 120.0 }, text: "Text".into(), font: RecoveryFont::Helvetica, size: 12.0, text_colour: vec![0.0], fill: Vec::new(), opacity: 1.0, align: RecoveryAlign::Left, rotation: RecoveryRotation::R0, created: "D:20261225120000Z".into(), modified: "D:20261225120000Z".into() };
+    let root = fresh_root("text-box");
+    let mut held = record(1, 1);
+    held.edit_state.pages[0].text_boxes.push(text_box);
+    assert!(restorable_here(&held));
+    let path = write_recovery(&root, &held).unwrap();
+    assert_eq!(u16::from_le_bytes(fs::read(&path).unwrap()[8..10].try_into().unwrap()), 5);
+    assert!(matches!(read_recovery_classified(&root, identity()).unwrap(), StoredRecovery::Readable(found) if found == held));
+    write_recovery(&root, &tombstone(2, 1)).unwrap();
+    let root = fresh_root("text-box-ink-patch");
+    held.edit_state.pages[0].patches.push(RecoveryPatch { number: 5, generation: 0, subtype: RecoveryPatchSubtype::Ink, before: RecoveryRect { left: 10.0, bottom: 10.0, right: 20.0, top: 20.0 }, dx: 4.0, dy: 0.0, stroke: None, interior: None, width: None, endings: None, modified: "D:20261225120000Z".into() });
+    assert!(!restorable_here(&held));
+    let path = write_recovery(&root, &held).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    assert!(matches!(read_recovery_classified(&root, identity()).unwrap(), StoredRecovery::Unreadable(Unreadable::Unrestorable)));
+    assert_eq!(write_recovery(&root, &tombstone(2, 1)).unwrap_err(), UNRESTORABLE_RECORD_NOTICE);
+    assert_eq!(write_recovery(&root, &record(2, 2)).unwrap_err(), UNRESTORABLE_RECORD_NOTICE);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }
 
 /// SM3 S2 (SM7 B9) and S3 (slice 8b): a record whose version 4 content is app drawings, app shapes or shape

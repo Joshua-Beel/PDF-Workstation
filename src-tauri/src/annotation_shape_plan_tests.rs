@@ -9,7 +9,7 @@ const DATE: &str = "D:20261207120000Z";
 const LATER: &str = "D:20261207120500Z";
 
 fn uuid(index: u32) -> String { format!("00000000-0000-4000-8000-{index:012x}") }
-fn page(source: usize) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() } }
+fn page(source: usize) -> PageSpec { PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() } }
 fn app(index: u32, shape: Shape) -> AppShape {
     let mut shape = shape;
     shape.rect = fitted_rect(&shape).unwrap();
@@ -33,12 +33,12 @@ fn app_shapes_share_the_object_count_the_id_set_and_the_point_total() {
     let shapes: Vec<AppShape> = (1..=1_000).map(|index| app(index, square())).collect();
     crate::comments::validate_plan(&with(page(0), |spec| spec.shapes = shapes.clone())).unwrap();
     let error = crate::comments::validate_plan(&with(page(0), |spec| { spec.shapes = shapes.clone(); spec.shapes.push(app(1_001, square())); })).unwrap_err();
-    assert!(error.contains("1,000 notes, highlights, drawings and shapes"), "{error}");
+    assert!(error.contains("1,000 notes, highlights, drawings, shapes and text boxes"), "{error}");
     // The 1,000 is shared: notes, drawings and shapes together (code review P3 9).
     let note = |index: u32| crate::comments::Note { id: uuid(10_000 + index), rect: CropBox { left: 10.0, bottom: 10.0, right: 40.0, top: 40.0 }, contents: "n".into(), kind: crate::comments::AnnotationKind::Note, quads: None, created: Some(DATE.into()), modified: Some(DATE.into()) };
     let mixed = |shapes: u32| with(page(0), |spec| { spec.notes = (0..300).map(note).collect(); spec.drawings = (0..300).map(|_| crate::comments::drawing_tests::drawing(1, 2)).collect(); spec.shapes = (1..=shapes).map(|index| app(index, square())).collect(); });
     crate::comments::validate_plan(&mixed(400)).unwrap();
-    assert!(crate::comments::validate_plan(&mixed(401)).unwrap_err().contains("1,000 notes, highlights, drawings and shapes"));
+    assert!(crate::comments::validate_plan(&mixed(401)).unwrap_err().contains("1,000 notes, highlights, drawings, shapes and text boxes"));
     // One ID set across drawings and shapes.
     let mut drawing = crate::comments::drawing_tests::drawing(1, 10);
     drawing.id = uuid(1);
@@ -343,7 +343,7 @@ fn every_kind_ending_and_subtype_round_trips_through_the_journal() {
     crate::comments::validate_plan(&plan).unwrap();
     let identity = SourceIdentity { bytes: 1, sha256: [7; 32] };
     let record = RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: identity,
-        edit_state: RecoveryEditState { pages: vec![RecoveryPage { source: 0, shapes: shapes.iter().map(journal::shape).collect(), patches: patches.iter().map(journal::patch).collect(), ..Default::default() }] } };
+        edit_state: RecoveryEditState { pages: vec![RecoveryPage { source: 0, shapes: shapes.iter().map(journal::shape).collect(), patches: patches.iter().map(journal::patch).collect(), ..Default::default() }], marks: None } };
     let decoded = decode_recovery(&encode_recovery(&record).unwrap(), identity, None, 0).unwrap();
     assert_eq!(decoded, record);
     let page = &decoded.edit_state.pages[0];

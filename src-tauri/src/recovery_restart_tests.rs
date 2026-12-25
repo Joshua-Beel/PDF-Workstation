@@ -207,9 +207,8 @@ fn run_child(name: &str, root: &Path, nonce: &str) {
     }
 }
 
-#[test]
-#[ignore = "uses three fresh PDFium worker processes and retained owned fixtures"]
-fn restart_recovery_survives_fresh_workers() {
+/// A new folder that only this run owns, with a copy of the source PDF and an empty recovery folder.
+fn owned_fixture() -> (PathBuf, String) {
     let parent = plain_directory(&std::env::temp_dir());
     let mut random = [0u8; 16];
     #[cfg(windows)]
@@ -241,6 +240,48 @@ fn restart_recovery_survives_fresh_workers() {
     ).expect("copy deterministic source fixture");
     plain_contained_file(&root.join("source.pdf"), &root);
 
+    (root, nonce)
+}
+
+/// SM7 A-17: every kind of mark, placed by one process and restored by the next, to the same saved copy.
+#[test]
+#[ignore = "spawned by marks_survive_a_process_that_ends_without_closing"]
+fn restart_child_marks_are_placed() {
+    let (source_path, recovery, _) = fixture_paths();
+    let service = worker(recovery);
+    let OpenResult::Opened { mut document, .. } = begin_open(&service, source_path).expect("open source") else { panic!() };
+    for (page, kind) in fill_service_tests::kinds() { document = fill_service_tests::place(&service, &document, page, kind).expect("place a mark"); }
+    direct(&service, |reply| Request::SaveAt(document.id, document.revision, None, fixture_root().join("placed.pdf"), reply)).expect("save the marks");
+    // It ends here, without closing the tab or the worker.
+    std::process::exit(0);
+}
+
+#[test]
+#[ignore = "spawned by marks_survive_a_process_that_ends_without_closing"]
+fn restart_child_marks_are_restored() {
+    let (source_path, recovery, _) = fixture_paths();
+    let service = worker(recovery);
+    let OpenResult::Opened { document, recovery: Some(_), .. } = begin_open(&service, source_path).expect("reopen source") else { panic!("nothing was offered") };
+    let kept = direct(&service, |reply| Request::KeepRecoveredEdits(document.id, 0, reply)).expect("keep recovery").document;
+    assert_eq!(kept.revision, fill_service_tests::kinds().len() as u64);
+    direct(&service, |reply| Request::SaveAt(kept.id, kept.revision, None, fixture_root().join("restored.pdf"), reply)).expect("save the restored marks");
+}
+
+#[test]
+#[ignore = "uses fresh PDFium worker processes and retained owned fixtures"]
+fn marks_survive_a_process_that_ends_without_closing() {
+    let (root, nonce) = owned_fixture();
+    run_child("service::recovery_restart_tests::restart_child_marks_are_placed", &root, &nonce);
+    assert!(fill_service_tests::search(&root.join("recovery"), "after a process ended") >= 1);
+    run_child("service::recovery_restart_tests::restart_child_marks_are_restored", &root, &nonce);
+    let (placed, restored) = (bounded_read(&root.join("placed.pdf")), bounded_read(&root.join("restored.pdf")));
+    assert!(placed.windows(19).any(|window| window == b"PdfWorkstationMarks") && placed == restored);
+}
+
+#[test]
+#[ignore = "uses three fresh PDFium worker processes and retained owned fixtures"]
+fn restart_recovery_survives_fresh_workers() {
+    let (root, nonce) = owned_fixture();
     let prefix = "service::recovery_restart_tests";
     run_child(&format!("{prefix}::restart_child_a_persists_without_close"), &root, &nonce);
     run_child(&format!("{prefix}::restart_child_b_keeps_and_undoes"), &root, &nonce);

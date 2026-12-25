@@ -100,7 +100,7 @@ fn test_config(memory: usize) -> HelperConfig {
 }
 
 fn spec(source: usize) -> PageSpec {
-    PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() }
+    PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() }
 }
 
 fn render(document: &RemoteDocument<'_>) -> Vec<u8> {
@@ -369,6 +369,23 @@ fn t13_the_helper_inherits_only_its_pipes() {
     unsafe { SetEvent(event) }.unwrap();
     assert_eq!(unsafe { WaitForSingleObject(event, 0) }, WAIT_OBJECT_0);
     unsafe { CloseHandle(event) }.unwrap();
+}
+
+/// The comparison gets PDFium's text and PDFium's doubt about it through the helper too.
+#[test]
+fn comparable_text_and_its_doubt_come_through_the_helper() {
+    use crate::compare::tests::{mapped_text, text_pdf, unnamed_glyph};
+    use crate::pdf_engine::ComparableText;
+    let engine = RemotePdfEngine::start(test_config(TEST_CAP)).unwrap();
+    for (bytes, text, reliable) in [
+        (text_pdf(&["An exam-\nple here.\nNext line."]), "An exam-\r\nple here.\r\nNext line.", true),
+        (mapped_text("0002", "(coBop) Tj"), "co\u{2}op", false),
+        (unnamed_glyph(), "coBop", false),
+        (text_pdf(&[""]), "", true),
+    ] {
+        let expected = ComparableText { text: text.into(), reliable };
+        assert_eq!(engine.load_from_vec(bytes, None).unwrap().comparable_text(PageTarget::Source(0)).unwrap(), expected);
+    }
 }
 
 /// T13, read-only half: a source section reaches the helper through a handle that allows reading only, so
@@ -814,7 +831,7 @@ fn remote_engine_matches_in_process_engine_on_the_fixtures() {
             let crop = CropBox { left: width * 0.1, bottom: height * 0.2, right: width * 0.8, top: height * 0.9 };
             for turns in 0..4 {
                 for crop in [None, Some(crop)] {
-                    let spec = PageSpec { source, turns, crop, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() };
+                    let spec = PageSpec { source, turns, crop, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() };
                     let case = format!("{page} turns {turns} crop {}", crop.is_some());
                     same(format!("{case} planned size"), format!("{:?}", left.planned_page_size(&spec)), format!("{:?}", right.planned_page_size(&spec)));
                     let viewer = |document: &dyn EngineDocument| document.render_viewer_png(&spec, 700).map(|png| (png.width, png.height, png.png));
@@ -822,6 +839,7 @@ fn remote_engine_matches_in_process_engine_on_the_fixtures() {
                     assert!(left_png == right_png, "{case} viewer PNG differs");
                     renders += 1;
                     same(format!("{case} text"), format!("{:?}", left.visible_text(PageTarget::Planned(&spec))), format!("{:?}", right.visible_text(PageTarget::Planned(&spec))));
+                    same(format!("{case} comparable text"), format!("{:?}", left.comparable_text(PageTarget::Planned(&spec))), format!("{:?}", right.comparable_text(PageTarget::Planned(&spec))));
                     let geometry = |document: &dyn EngineDocument| format!("{:?}", document.text_geometry(PageTarget::Planned(&spec), 7, source as u16, 3).map(|geometry| serde_json::to_string(&geometry).unwrap()));
                     same(format!("{case} geometry"), geometry(&left), geometry(&right));
                     same(format!("{case} bookmark view"), format!("{:?}", left.bookmark_page_view(&spec)), format!("{:?}", right.bookmark_page_view(&spec)));

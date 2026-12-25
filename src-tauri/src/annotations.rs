@@ -40,6 +40,9 @@ pub struct Surveyed {
     /// these fields.
     #[serde(skip)]
     pub shape: Option<crate::annotation_shape_survey::ShapeAccess>,
+    /// For a FreeText: what the app may offer for the text box. Kept apart from `shape`, whose edits do not fit it.
+    #[serde(skip)]
+    pub text_box: Option<crate::annotation_shape_survey::TextBoxAccess>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -127,6 +130,7 @@ pub fn survey(document: &Document, skip: &std::collections::HashSet<lopdf::Objec
     let counts = crate::annotation_shape_survey::ReferenceCounts::of(document);
     let mut shape_budget = crate::annotation_shape_survey::ReadBudget::default();
     let mut ink_budget = crate::annotation_shape_survey::ReadBudget::ink();
+    let mut text_budget = crate::annotation_shape_survey::ReadBudget::text();
     let (mut listed, mut text_bytes, mut examined) = (0usize, 0usize, 0usize);
     let (mut seen_arrays, mut seen_annotations) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     let mut cache = Decoded::new();
@@ -164,6 +168,7 @@ pub fn survey(document: &Document, skip: &std::collections::HashSet<lopdf::Objec
                 Some(b"Ink") => Some(crate::annotation_shape_survey::ink_access(document, entry, &counts, skip, &mut ink_budget)),
                 subtype => subtype.and_then(crate::annotation_shapes::ShapeKind::from_subtype).map(|_| crate::annotation_shape_survey::shape_access(document, entry, &counts, skip, &mut shape_budget)),
             };
+            let text_box = (subtype_name.as_deref() == Some(b"FreeText")).then(|| crate::annotation_shape_survey::text_box_access(document, entry, &counts, skip, &mut text_budget));
             page_list.push(Surveyed {
                 subtype,
                 author,
@@ -172,6 +177,7 @@ pub fn survey(document: &Document, skip: &std::collections::HashSet<lopdf::Objec
                 modified,
                 reply: dict.has(b"IRT"),
                 shape,
+                text_box,
             });
             listed += 1;
         }

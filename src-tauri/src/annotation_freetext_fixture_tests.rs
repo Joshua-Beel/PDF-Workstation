@@ -1,6 +1,7 @@
 //! P2-8: the `freetext.pdf` interchange fixture and the PDFium render evidence for the real font metrics. Synthetic
 //! content only. The fixture is read by pdf.js (`scripts/pdfjs-annotations.test.ts`) and qpdf (`qpdf_check.rs`).
 use super::*;
+use super::tests::{move_foreign_freetext, restyle_foreign_freetext, retext_foreign_freetext};
 use crate::annotation_freetext::StandardFont;
 use std::path::PathBuf;
 
@@ -26,7 +27,7 @@ const CASES: &[Case] = &[
 
 /// The fixture: one text box per case, made by another app (`foreign_freetext`) and then given its text by
 /// `retext_foreign_freetext` with the compiled-in metrics; then the overflowing box recoloured; then an untouched box
-/// moved down by 200, which keeps the other app's appearance. Not written by the editor: not wired yet.
+/// moved down by 200, which keeps the other app's appearance. Not written through the editor.
 fn freetext_fixture() -> (Document, Vec<ObjectId>) {
     let (mut document, base, _) = tests::foreign_freetext(|_, _| {});
     let page = document.get_pages()[&1];
@@ -150,7 +151,7 @@ fn freetext_with_real_metrics_renders_where_predicted_in_pdfium() {
     const SCALE: f32 = 2.0;
     const INK: u8 = 24;
     let engine = crate::pdf_engine::InProcessEngine::bind(library).unwrap();
-    let spec = crate::editor::PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() };
+    let spec = crate::editor::PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() };
     let (w, h) = ((612.0 * SCALE) as usize, (792.0 * SCALE) as usize);
     let render = |document: &Document| -> Vec<u8> {
         let loaded = engine.load_from_vec(saved(document), None).unwrap();

@@ -148,7 +148,7 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     effective_version(document)?;
     if crate::signed_guard::is_signed(document) { return Err("Signed or certified PDFs cannot be commented on in this build.".into()); }
     // Forms and the other structures are separate conditions, and a file must pass both (SM7 forms ruling, T-1).
-    if catalog.has(b"AcroForm") { return Err(STRUCTURE_REFUSAL.into()); }
+    if catalog.has(b"AcroForm") && !crate::form_shell::is_empty_shell(document) { return Err(STRUCTURE_REFUSAL.into()); }
     let refused = |key: &[u8]| catalog.has(key);
     #[cfg(test)]
     let refused = |key: &[u8]| refused(key) && !(key == b"StructTreeRoot" && tagged_gate::is_open());
@@ -462,7 +462,7 @@ mod tests {
     fn recovery_records_keep_annotation_dates_and_dateless_records_stay_canonical() {
         use crate::recovery_journal::*;
         let annotation = |created: Option<&str>| RecoveryAnnotation { id: id(1), kind: RecoveryAnnotationKind::Note, rect: RecoveryRect { left: 40.0, bottom: 60.0, right: 70.0, top: 90.0 }, contents: "x".into(), quads: Vec::new(), created: created.map(str::to_owned), modified: created.map(str::to_owned) };
-        let record = |annotation: RecoveryAnnotation| RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: SourceIdentity { bytes: 10, sha256: [7; 32] }, edit_state: RecoveryEditState { pages: vec![RecoveryPage { source: 0, turns: 0, crop: None, annotations: vec![annotation], ..Default::default() }] } };
+        let record = |annotation: RecoveryAnnotation| RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: SourceIdentity { bytes: 10, sha256: [7; 32] }, edit_state: RecoveryEditState { pages: vec![RecoveryPage { source: 0, turns: 0, crop: None, annotations: vec![annotation], ..Default::default() }], marks: None } };
         for created in [None, Some("D:20251106235959Z")] {
             let original = record(annotation(created));
             let bytes = encode_recovery(&original).unwrap();
@@ -580,7 +580,7 @@ mod tests {
         let Ok(owned) = read_owned(document) else { return false };
         if owned.app.contains_key(&id) { return false; }
         let page = document.get_pages().into_values().position(|page| page_annots(document, page).ok().flatten().is_some_and(|(_, entries)| entries.contains(&Object::Reference(id)))).unwrap();
-        let mut plan: Vec<PageSpec> = owned.notes.iter().enumerate().map(|(source, notes)| PageSpec { source, turns: 0, crop: None, notes: notes.clone(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() }).collect();
+        let mut plan: Vec<PageSpec> = owned.notes.iter().enumerate().map(|(source, notes)| PageSpec { source, turns: 0, crop: None, notes: notes.clone(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() }).collect();
         plan[page].notes.push(Note { id: self::id(owned.max_number + 1), rect: CropBox { left: 40.0, bottom: 60.0, right: 70.0, top: 90.0 }, contents: "added".into(), kind: AnnotationKind::Note, quads: None, created: None, modified: None });
         let before = document.get_object(id).unwrap().clone();
         let entries = |document: &Document| page_annots(document, document.get_pages().into_values().nth(page).unwrap()).unwrap().unwrap().1.to_vec();
@@ -611,7 +611,7 @@ mod tests {
         let session = EditSession::opened(Vec::<u8>::new(), Ok(document.clone()), pages, None);
         let open = started.elapsed();
         assert!(session.comments_reason().is_none());
-        let mut plan: Vec<PageSpec> = (0..pages).map(|source| PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() }).collect();
+        let mut plan: Vec<PageSpec> = (0..pages).map(|source| PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() }).collect();
         plan[0].notes.push(Note { id: id(1), rect: CropBox { left: 40.0, bottom: 60.0, right: 70.0, top: 90.0 }, contents: "added".into(), kind: AnnotationKind::Note, quads: None, created: None, modified: None });
         let mut written = document.clone();
         let started = std::time::Instant::now();

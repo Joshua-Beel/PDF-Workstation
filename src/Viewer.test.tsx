@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Viewer from './Viewer';
@@ -110,6 +111,19 @@ it('recomputes fit-page scale on resize while retaining the target-page anchor',
   act(() => resize?.([{ contentRect: { width: 744, height: 648 } }]));
   const nextScale = fitPageScale(info.pages[1], 744, 648), nextLayout = pageLayout(info.pages, nextScale);
   expect(viewport.scrollTop).toBeCloseTo(scaleAnchoredTop(oldLayout, nextLayout, oldScale, nextScale, oldTop));
+  act(() => ui.unmount());
+});
+
+it('keeps the last page in view when a smaller scale makes the document shorter', () => {
+  const info = document(4, 1, 6), old = pageLayout(info.pages, 96 / 72), next = pageLayout(info.pages, 48 / 72);
+  // The browser caps the scroll position as soon as the shorter content is in place, before the Viewer can correct it.
+  const Browser = ({ height }: { height: number }) => { useLayoutEffect(() => { viewport.scrollTop = Math.min(viewport.scrollTop, height - 800); }); return null; };
+  const at = (zoom: number, height: number) => <><Browser height={height} /><Viewer {...props(info)} zoom={zoom} /></>;
+  let ui!: ReactTestRenderer;
+  act(() => { ui = create(at(100, old.height), { createNodeMock: () => viewport }); });
+  viewport.scrollTop = old.offsets[5] + 40;
+  act(() => ui.update(at(50, next.height)));
+  expect(viewport.scrollTop).toBeCloseTo(next.offsets[5] + 20);
   act(() => ui.unmount());
 });
 

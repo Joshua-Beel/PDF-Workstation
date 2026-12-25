@@ -124,14 +124,17 @@ impl ShapeStyleInput {
     }
 }
 
+/// A source rectangle in displayed fractions of the shown page, not clipped to it.
+pub(crate) fn displayed_rect(frame: &PageFrame, rect: CropBox) -> Option<DisplayRect> {
+    let (a, b) = (frame.source_point(rect.left, rect.bottom).ok()?, frame.source_point(rect.right, rect.top).ok()?);
+    Some(DisplayRect { x: a.0.min(b.0), y: a.1.min(b.1), width: (a.0 - b.0).abs(), height: (a.1 - b.1).abs() })
+}
+
 /// One of the app's shapes as the frontend shows it on `page` (the inverse of `source_shape`; P2-10 8c).
 pub fn displayed_shape(frame: Option<&PageFrame>, page: usize, shape: &AppShape) -> ShapeInfo {
     let typed = &shape.shape;
     let kind = match typed.kind { ShapeKind::Square => "square", ShapeKind::Circle => "circle", ShapeKind::Line => "line", ShapeKind::Polygon => "polygon", ShapeKind::PolyLine => "polyline" };
-    let rect = frame.and_then(|frame| {
-        let (a, b) = (frame.source_point(typed.rect.left, typed.rect.bottom).ok()?, frame.source_point(typed.rect.right, typed.rect.top).ok()?);
-        Some(DisplayRect { x: a.0.min(b.0), y: a.1.min(b.1), width: (a.0 - b.0).abs(), height: (a.1 - b.1).abs() })
-    });
+    let rect = frame.and_then(|frame| displayed_rect(frame, typed.rect));
     let points = frame.and_then(|frame| typed.points.iter().map(|&(x, y)| frame.source_point(x, y).map(|(x, y)| [x, y])).collect::<Result<Vec<_>, _>>().ok()).unwrap_or_default();
     ShapeInfo { id: shape.id.clone(), page, kind, rect, points, stroke: typed.stroke.clone(), interior: typed.interior.clone(), width: typed.width, opacity: typed.opacity, dash: typed.dash.clone(), endings: typed.endings.map(LineEnding::name) }
 }
@@ -142,18 +145,23 @@ const SAME_GEOMETRY: f64 = 1e-6;
 /// The frontend's `EDGE`: a listed value this little off the page is sent as the edge itself.
 const SNAPPED: f64 = 1e-4;
 
+fn near(sent: f64, listed: f64) -> bool {
+    (sent - listed).abs() <= SAME_GEOMETRY || [(0.0, listed < 0.0), (1.0, listed > 1.0)].iter().any(|&(edge, off)| off && (sent - edge).abs() <= SAME_GEOMETRY && (listed - edge).abs() < SNAPPED)
+}
+
+/// Whether `sent` is the listed form of the source rectangle `current`.
+pub(crate) fn same_displayed_rect(frame: &PageFrame, current: CropBox, sent: DisplayedRect) -> bool {
+    let (Ok(a), Ok(b)) = (frame.source_point(current.left, current.bottom), frame.source_point(current.right, current.top)) else { return false };
+    near(sent.x, a.0.min(b.0)) && near(sent.y, a.1.min(b.1)) && near(sent.x + sent.width, a.0.max(b.0)) && near(sent.y + sent.height, a.1.max(b.1))
+}
+
 /// The app shape `current` restyled by `input`, when `input` carries `current`'s own listed geometry: its source
 /// geometry is kept, so a shape that a later crop left partly off the page can still be restyled (P2-10 8c). `None`
 /// when the geometry differs, and `source_shape` then maps it, refusing anything off the page.
 pub fn restyled_in_place(frame: &PageFrame, current: &Shape, input: &ShapeInput) -> Option<Result<Shape, String>> {
-    let near = |sent: f64, listed: f64| (sent - listed).abs() <= SAME_GEOMETRY
-        || [(0.0, listed < 0.0), (1.0, listed > 1.0)].iter().any(|&(edge, off)| off && (sent - edge).abs() <= SAME_GEOMETRY && (listed - edge).abs() < SNAPPED);
     if kind_of(input.kind) != current.kind { return None; }
     let same = match (current.kind, input.rect, &input.points) {
-        (ShapeKind::Square | ShapeKind::Circle, Some(rect), None) => {
-            let (a, b) = (frame.source_point(current.rect.left, current.rect.bottom).ok()?, frame.source_point(current.rect.right, current.rect.top).ok()?);
-            near(rect.x, a.0.min(b.0)) && near(rect.y, a.1.min(b.1)) && near(rect.x + rect.width, a.0.max(b.0)) && near(rect.y + rect.height, a.1.max(b.1))
-        }
+        (ShapeKind::Square | ShapeKind::Circle, Some(rect), None) => same_displayed_rect(frame, current.rect, rect),
         (ShapeKind::Line | ShapeKind::Polygon | ShapeKind::PolyLine, None, Some(points)) => points.0.len() == current.points.len()
             && points.0.iter().zip(&current.points).all(|(&(x, y), &(px, py))| frame.source_point(px, py).is_ok_and(|(px, py)| near(x, px) && near(y, py))),
         _ => false,

@@ -2,7 +2,6 @@
 //! compiled-in constants with no runtime font loading (SM7 P2-8 ruling), generated from Adobe's Core 14 AFM files by
 //! `scripts/standard-font-metrics.mjs`, which pins the source files by SHA-256. Symbol and ZapfDingbats have none:
 //! they do not use WinAnsi, and the FreeText generator refuses them.
-#![allow(dead_code, reason = "groundwork: used by the FreeText generator, wired in a later P2-8 slice")]
 use crate::annotation_freetext::StandardFont;
 
 #[path = "annotation_font_tables.rs"]

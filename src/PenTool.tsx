@@ -14,11 +14,11 @@ const near = (first: number, second: number, tolerance: number) => Math.abs(firs
 export const sameStyle = (first: DrawingStyle, second: DrawingStyle) => near(first.width, second.width, 1e-4) && near(first.opacity, second.opacity, 1e-4) && first.color.every((value, index) => near(value, second.color[index], 1 / 510));
 // A held drawing's PDF can only close under it when recovery locks it.
 const CLOSED = 'The unfinished drawing was not added because the PDF was closed. Draw it again after reopening.';
-const MODIFIER_KEYS = new Set(['Control', 'Meta', 'Alt', 'Shift', 'AltGraph', 'OS']);
+export const MODIFIER_KEYS = new Set(['Control', 'Meta', 'Alt', 'Shift', 'AltGraph', 'OS']);
 const TEXT_EDIT_KEYS = new Set(['a', 'c', 'v', 'x', 'y', 'z']);
 const TEXT_FIELD = 'textarea,input:not([type]),input[type=text],input[type=search],input[type=url],input[type=tel],input[type=email],input[type=password],input[type=number]';
-const textField = (target: EventTarget | null) => target instanceof Element && (target.matches(TEXT_FIELD) || (target as HTMLElement).isContentEditable === true);
-const altGraph = (event: KeyboardEvent) => (event.ctrlKey && event.altKey) || event.getModifierState?.('AltGraph') === true;
+export const textField = (target: EventTarget | null) => target instanceof Element && (target.matches(TEXT_FIELD) || (target as HTMLElement).isContentEditable === true);
+export const altGraph = (event: KeyboardEvent) => (event.ctrlKey && event.altKey) || event.getModifierState?.('AltGraph') === true;
 const widthLabel = (width: number) => `${Number(width.toFixed(2))} pt`;
 
 /**

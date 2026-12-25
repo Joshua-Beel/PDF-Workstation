@@ -19,7 +19,7 @@ use crate::comments::DisplayRect;
 use crate::document_properties::{DocumentProperties, MetadataEntry, PageDimensions, SecurityProperties};
 use crate::editor::{CropBox, PageSpec};
 use crate::forms::{ChoiceInfo, ChoiceOption, FormField, RadioInfo, RadioOption};
-use crate::pdf_engine::{EngineBookmark, PageSize, PageTarget, RenderMode};
+use crate::pdf_engine::{ComparableText, EngineBookmark, PageSize, PageTarget, RenderMode};
 use crate::text_geometry::{InspectedGeometry, PageTextGeometry, TextBounds, TextCharacter, MAX_CHARACTERS};
 
 pub(crate) const PROTOCOL_VERSION: u16 = 2;
@@ -85,6 +85,7 @@ pub(crate) mod kind {
     pub(crate) const RENDER_BGRA: u16 = 19;
     /// A viewer render in RGBA order into an app-owned section (step 4).
     pub(crate) const RENDER_VIEWER_RGBA: u16 = 21;
+    pub(crate) const COMPARABLE_TEXT: u16 = 22;
     #[cfg(test)]
     pub(crate) const PAGE_LABELS: u16 = 20;
     #[cfg(test)]
@@ -356,7 +357,7 @@ pub(crate) fn put_spec(writer: &mut FrameWriter, spec: &PageSpec) {
 
 /// The page plan entry without its notes or drawings: the engine applies only the source page, crop and turns.
 pub(crate) fn get_spec(reader: &mut WireReader<'_>) -> Result<PageSpec, Malformed> {
-    Ok(PageSpec { source: reader.usize()?, turns: reader.i32()?, crop: reader.opt(get_crop)?, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() })
+    Ok(PageSpec { source: reader.usize()?, turns: reader.i32()?, crop: reader.opt(get_crop)?, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() })
 }
 
 pub(crate) fn put_crop(writer: &mut FrameWriter, crop: CropBox) {
@@ -628,6 +629,15 @@ pub(crate) fn put_text(writer: &mut FrameWriter, text: &str) {
 
 pub(crate) fn get_text(reader: &mut WireReader<'_>) -> Result<String, Malformed> {
     reader.str(MAX_TEXT_REPLY_BYTES)
+}
+
+pub(crate) fn put_comparable_text(writer: &mut FrameWriter, page: &ComparableText) {
+    writer.bool(page.reliable);
+    writer.str(&page.text);
+}
+
+pub(crate) fn get_comparable_text(reader: &mut WireReader<'_>) -> Result<ComparableText, Malformed> {
+    Ok(ComparableText { reliable: reader.bool()?, text: reader.str(MAX_TEXT_REPLY_BYTES)? })
 }
 
 /// What a geometry reply must echo.

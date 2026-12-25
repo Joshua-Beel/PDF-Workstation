@@ -14,8 +14,24 @@ pub(crate) fn snapshot_bytes(snapshot: &Vec<PageSpec>) -> usize {
             + page.shapes.iter().map(shape_bytes).sum::<usize>()
             + page.shape_patches.capacity() * std::mem::size_of::<crate::annotation_shape_plan::ShapePatch>()
             + page.shape_patches.iter().map(patch_bytes).sum::<usize>()
+            + page.text_boxes.capacity() * std::mem::size_of::<crate::annotation_freetext_plan::AppTextBox>()
+            + page.text_boxes.iter().map(text_box_bytes).sum::<usize>()
+            + page.text_patches.capacity() * std::mem::size_of::<crate::annotation_freetext_plan::TextBoxPatch>()
+            + page.text_patches.iter().map(text_patch_bytes).sum::<usize>()
             // Pictures and strokes are shared between snapshots; `trim_history` counts them once.
             + crate::fill_items::own_bytes(&page.fills)).sum::<usize>()
+}
+
+/// The heap an app text box holds: its strings and colour capacity.
+fn text_box_bytes(text_box: &crate::annotation_freetext_plan::AppTextBox) -> usize {
+    let freetext = &text_box.freetext;
+    text_box.id.capacity() + text_box.created.capacity() + text_box.modified.capacity() + freetext.text.capacity()
+        + (freetext.text_colour.capacity() + freetext.fill.capacity() + freetext.border_colour.capacity()) * std::mem::size_of::<f32>()
+}
+
+/// The heap a text box patch holds: its date, its new text and its colour capacity.
+fn text_patch_bytes(patch: &crate::annotation_freetext_plan::TextBoxPatch) -> usize {
+    patch.modified.capacity() + patch.text.as_ref().map_or(0, String::capacity) + [&patch.style.fill, &patch.style.text_colour].into_iter().flatten().map(Vec::capacity).sum::<usize>() * std::mem::size_of::<f32>()
 }
 
 /// The heap an app shape holds: its strings, vertex, colour and dash capacity (SM7 S16).
@@ -52,6 +68,10 @@ pub struct PageSpec {
     pub shapes: Vec<crate::annotation_shape_plan::AppShape>,
     /// Net patches to other apps' shapes on this source page (P2-10 8b, SM7 S11), ascending by object id.
     pub shape_patches: Vec<crate::annotation_shape_plan::ShapePatch>,
+    /// The app's own text boxes on this page, all made in this session, written after the shapes in this order.
+    pub text_boxes: Vec<crate::annotation_freetext_plan::AppTextBox>,
+    /// Net patches to other apps' text boxes on this source page, ascending by object id.
+    pub text_patches: Vec<crate::annotation_freetext_plan::TextBoxPatch>,
     /// Marks written into the page's content (Fill & Sign), all made in this session, drawn in this order. They are
     /// not annotations: `notes_changed` and the annotation writer ignore them.
     pub fills: Vec<crate::fill_items::FillItem>,
@@ -61,8 +81,8 @@ impl PageSpec {
     /// Whether the plan adds or changes anything on the page. The page is taken apart field by field, so a new kind
     /// of content does not compile until it is counted here.
     pub(crate) fn has_overlays(&self) -> bool {
-        let Self { source: _, turns: _, crop: _, notes, drawings, shapes, shape_patches, fills } = self;
-        !notes.is_empty() || !drawings.is_empty() || !shapes.is_empty() || !shape_patches.is_empty() || !fills.is_empty()
+        let Self { source: _, turns: _, crop: _, notes, drawings, shapes, shape_patches, text_boxes, text_patches, fills } = self;
+        !notes.is_empty() || !drawings.is_empty() || !shapes.is_empty() || !shape_patches.is_empty() || !text_boxes.is_empty() || !text_patches.is_empty() || !fills.is_empty()
     }
     /// Whether this is source page `index`, unchanged: what tools that edit the source bytes themselves need.
     pub(crate) fn is_untouched(&self, index: usize) -> bool { self.source == index && self.turns == 0 && self.crop.is_none() && !self.has_overlays() }
@@ -182,7 +202,21 @@ pub struct EditSession {
     original_size: usize,
     owner_unlocked: bool,
     pub(crate) attachments: crate::attachments::SessionAttachments,
+    /// What placing and previewing marks need not read again. Saving reads everything again.
+    fill_pages: std::sync::Mutex<crate::fill_write::KnownPages>,
+    /// The document that the last placement wrote and serialized, until its preview takes it.
+    placed: std::sync::Mutex<Option<Placed>>,
 }
+/// A serialized copy with exactly `plan`'s annotations and marks, made at `revision`.
+struct Placed { revision: u64, plan: Vec<PageSpec>, bytes: Vec<u8> }
+/// Locks a value that is changed in one step, so one left by a panic is still whole.
+fn locked<T>(value: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> { value.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
+
+#[cfg(test)]
+thread_local! { static LOADED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+/// How often this thread has loaded a session's source.
+#[cfg(test)]
+pub(crate) fn pages_loaded() -> usize { LOADED.with(std::cell::Cell::get) }
 
 pub(crate) struct EditSessionSnapshot {
     plan: Vec<PageSpec>, undo: VecDeque<Vec<PageSpec>>, redo: VecDeque<Vec<PageSpec>>,
@@ -197,6 +231,7 @@ impl EditSession {
         self.plan = snapshot.plan; self.undo = snapshot.undo; self.redo = snapshot.redo;
         self.history_bytes = snapshot.history_bytes; self.saved = snapshot.saved;
         self.revision = snapshot.revision; self.next_note = snapshot.next_note;
+        locked(&self.placed).take();
     }
     pub fn new(source: impl Into<SourceBytes>, count: usize) -> Self {
         let source = source.into();
@@ -225,9 +260,9 @@ impl EditSession {
         // commenting is refused); the survey must see the same pages.
         let view_only = parsed.as_ref().ok().map(|document| crate::annotations::survey(document, &app_objects)).filter(|survey| survey.pages.len() == count);
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
-        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() }).collect();
+        let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() }).collect();
         let original_size = source.len();
-        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default() }
+        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), placed: Default::default() }
     }
     /// Marks a session built from the decrypted copy a correct owner password produced. Its `source` no longer matches the file on disk.
     pub(crate) fn mark_owner_unlocked(&mut self, original_size: usize) { self.original_size = original_size; self.owner_unlocked = true; }
@@ -494,6 +529,90 @@ impl EditSession {
         if let Some(patch) = patch { let at = patches.partition_point(|other| other.object < patch.object); patches.insert(at, patch); }
         crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
     }
+    /// The plan with one new app text box on `page`. `freetext` is already in source space (the caller maps it through
+    /// the page frame); it gets a fresh UUID and one service date for `created` and `modified`, and `validate_plan`
+    /// checks it and the shared caps. Refused while commenting is unavailable (W9).
+    pub fn proposed_text_box(&self, page: usize, freetext: crate::annotation_freetext::FreeText) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        let mut next = self.plan.clone();
+        let spec = next.get_mut(page).ok_or("Page is out of range")?;
+        let now = service_date()?;
+        spec.text_boxes.push(crate::annotation_freetext_plan::AppTextBox { id: self.fresh_id()?, freetext, created: now.clone(), modified: now });
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
+    }
+    fn find_text_box(&self, id: &str) -> Result<(usize, usize), String> {
+        self.plan.iter().enumerate()
+            .find_map(|(page, spec)| spec.text_boxes.iter().position(|text_box| text_box.id == id).map(|position| (page, position)))
+            .ok_or_else(|| "The text box no longer exists. Refresh annotations.".into())
+    }
+    /// The app text box `id` and the plan page that holds it, so the caller can map new geometry through that page's
+    /// frame.
+    pub fn text_box(&self, id: &str) -> Result<(usize, &crate::annotation_freetext::FreeText), String> { self.find_text_box(id).map(|(page, position)| (page, &self.plan[page].text_boxes[position].freetext)) }
+    /// The plan with the app text box `id` replaced by `freetext`. The ID and `created` are kept and `modified` is a
+    /// new service date; an unchanged box is a no-op that returns the current plan. Only boxes made in this session are
+    /// addressable, by UUID (W12). Refused while commenting is unavailable.
+    pub fn proposed_text_box_update(&self, id: &str, freetext: crate::annotation_freetext::FreeText) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        let (page, position) = self.find_text_box(id)?;
+        if self.plan[page].text_boxes[position].freetext == freetext { return Ok(self.plan.clone()); }
+        let now = service_date()?;
+        let mut next = self.plan.clone();
+        let current = &mut next[page].text_boxes[position];
+        current.freetext = freetext; current.modified = now;
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
+    }
+    /// The plan without the app text box `id`: one made in this session only, so no command deletes an annotation that
+    /// is in the file (W12). Refused while commenting is unavailable.
+    pub fn proposed_text_box_delete(&self, id: &str) -> Result<Vec<PageSpec>, String> {
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?; crate::comments::read(&document)?;
+        let (page, position) = self.find_text_box(id)?;
+        let mut next = self.plan.clone();
+        next[page].text_boxes.remove(position);
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok(next)
+    }
+    /// The plan with `change` merged into the net patch for another app's text box `object` on plan page `page`, and for
+    /// a text or colour change whether the text is then cut by its box (W20). The object is resolved again on a fresh
+    /// copy of the source and the net patch is replayed there from scratch, as the writer does (W2). The same change
+    /// again, or one that leaves nothing changed, keeps or removes the patch. Refused while commenting is unavailable.
+    pub fn proposed_text_box_patch(&self, page: usize, object: lopdf::ObjectId, change: crate::annotation_freetext_plan::TextBoxChange) -> Result<(Vec<PageSpec>, Option<bool>), String> {
+        use crate::annotation_freetext_plan::{net_patch, overflows, patched, replay, same_change, target, TextBoxChange};
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let mut document = self.load_source()?;
+        let owned = crate::comments::read_owned(&document)?;
+        let spec = self.plan.get(page).ok_or("Page is out of range")?;
+        let page_id = *document.get_pages().values().nth(spec.source).ok_or("Source page mapping is invalid.")?;
+        let targets = crate::annotation_shape_plan::PatchTargets::of(&document, &owned);
+        let position = spec.text_patches.iter().position(|patch| patch.object == object);
+        let current = position.map(|position| &spec.text_patches[position]);
+        let now = service_date()?;
+        let (annotation, original) = target(&document, page_id, object, &targets)?;
+        let patch = net_patch(&document, current, object, annotation, &original, &change, &now)?;
+        let overflow = match (&change, &original.edit) { (TextBoxChange::Edit { .. }, Ok(freetext)) => Some(overflows(&patched(freetext, patch.as_ref()))?), _ => None };
+        if let (Some(current), Some(patch)) = (current, &patch) { if same_change(current, patch) { return Ok((self.plan.clone(), overflow)); } }
+        if current.is_none() && patch.is_none() { return Ok((self.plan.clone(), overflow)); }
+        if let Some(patch) = &patch { replay(&mut document, page_id, patch, &targets)?; }
+        let mut next = self.plan.clone();
+        let patches = &mut next[page].text_patches;
+        if let Some(position) = position { patches.remove(position); }
+        if let Some(patch) = patch { let at = patches.partition_point(|other| other.object < patch.object); patches.insert(at, patch); }
+        crate::comments::validate_plan(&next)?; self.check_shape_removal(&next)?; Ok((next, overflow))
+    }
+    /// Another app's text box as the plan now has it, for the editor to open: its values with the current patch applied.
+    /// Refused with the reason when the app can only move the box, or not change it at all.
+    pub fn other_text_box(&self, page: usize, object: lopdf::ObjectId) -> Result<crate::annotation_freetext::FreeText, String> {
+        use crate::annotation_freetext_plan::{patch_for, patched, target};
+        if let Some(reason) = &self.comments_reason { return Err(reason.clone()); }
+        let document = self.load_source()?;
+        let owned = crate::comments::read_owned(&document)?;
+        let spec = self.plan.get(page).ok_or("Page is out of range")?;
+        let page_id = *document.get_pages().values().nth(spec.source).ok_or("Source page mapping is invalid.")?;
+        let (annotation, original) = target(&document, page_id, object, &crate::annotation_shape_plan::PatchTargets::of(&document, &owned))?;
+        if let Some(reason) = crate::annotation_freetext_patch::freetext_lock_refusal(&document, annotation, true) { return Err(reason.into()); }
+        Ok(patched(&original.edit?, patch_for(&spec.text_patches, object)))
+    }
     /// The plan with one new mark on `page`. `rect` is in source space, as `fill_items::place` gives it, and must be
     /// visible. The mark is written into a copy of the source first, so a file or page that cannot take it is refused
     /// here and not when saving. Unlike a comment this does not need `comments_reason` to be empty: forms and tagged
@@ -527,36 +646,45 @@ impl EditSession {
             .find_map(|(page, spec)| spec.fills.iter().position(|item| item.id == id).map(|position| (page, position)))
             .ok_or_else(|| "The mark no longer exists.".into())
     }
-    /// Checks `plan` and writes its marks into a copy of the source that is thrown away. `placed` is a mark that was
-    /// just placed or moved, which must lie on the visible page.
+    /// Checks `plan` by making the document that shows it, which is kept for the preview. `placed` is a mark that was
+    /// just placed or moved, which must lie on the visible page. Pages that took a mark before are not read again.
     fn check_fills(&self, plan: &[PageSpec], placed: Option<(usize, CropBox)>) -> Result<(), String> {
+        locked(&self.placed).take();
         crate::fill_items::validate_plan(plan)?;
-        let (mut document, numbers) = self.load_numbered()?;
+        let (document, numbers) = self.load_numbered()?;
         check_supported(&document, false, false)?;
         if let Some((page, rect)) = placed {
             let visible = match plan[page].crop { Some(crop) => crop, None => source_visible_box(&document, &plan[page])? };
             if !visible.contains(rect) { return Err("Place the mark on the visible part of the page.".into()); }
         }
-        self.write_overlays(&mut document, plan)?;
-        // Whether `object_numbers::save` would accept this trial copy. An object above the new ones may be unused, and a real copy is pruned first.
-        if document.objects.keys().next_back().is_some_and(|(number, _)| *number > document.max_id) { crate::pdf_load::prune_unreachable(&mut document); }
-        crate::object_numbers::settle(&mut document, &numbers)
+        let bytes = self.preview(document, &numbers, plan)?;
+        *locked(&self.placed) = Some(Placed { revision: self.revision, plan: plan.to_vec(), bytes });
+        Ok(())
     }
+    #[cfg(test)]
+    pub(crate) fn fill_pages_for_test<T>(&self, work: impl FnOnce(&mut crate::fill_write::KnownPages) -> T) -> T { work(&mut locked(&self.fill_pages)) }
     /// Marks of the current plan the user should be told about before saving: hidden by a crop, or under a form field
     /// or annotation.
     #[allow(dead_code)]
     pub(crate) fn fill_notices(&self) -> Result<Vec<crate::fill_write::FillNotice>, String> {
         let mut document = self.load_source()?;
-        self.write_overlays(&mut document, &self.plan)?;
+        self.write_overlays(&mut document, &self.plan, true)?;
         let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
         crate::fill_write::notices(&document, &self.plan, &pages)
     }
     /// Writes the plan's annotations, then its marks. A plan with marks only leaves the annotation writer out: it
-    /// refuses forms and tagged files, which marks do not change.
-    fn write_overlays(&self, document: &mut Document, plan: &[PageSpec]) -> Result<(), String> {
+    /// refuses forms and tagged files, which marks do not change. `known` leaves out reading pages that took a mark
+    /// before; it is only for documents that are shown, never for one that is saved.
+    fn write_overlays(&self, document: &mut Document, plan: &[PageSpec], known: bool) -> Result<(), String> {
         if self.notes_changed(plan) || !crate::fill_write::has_items(plan) { crate::comments::write(document, plan)?; }
         let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
-        crate::fill_write::write(document, plan, &pages)
+        if known { locked(&self.fill_pages).write(document, plan, &pages) } else { crate::fill_write::write(document, plan, &pages) }
+    }
+    /// The bytes that show `plan`: every page of the source, with the plan's annotations and marks.
+    fn preview(&self, mut document: Document, numbers: &crate::object_numbers::ObjectNumbers, plan: &[PageSpec]) -> Result<Vec<u8>, String> {
+        self.write_overlays(&mut document, plan, true)?;
+        crate::pdf_load::prune_unreachable(&mut document);
+        crate::object_numbers::save(&mut document, numbers)
     }
     /// A new random annotation ID (`/NM`, UUID v4) used by none of the app's own notes in the source, the plan
     /// or the undo and redo history. Other apps' `/NM` values are not checked: a clash is astronomically
@@ -567,15 +695,16 @@ impl EditSession {
         let used = |id: &str| self.source_notes.iter().chain(plans().map(|spec| &spec.notes)).flatten().any(|note| note.id == id)
             || self.source_drawings.iter().flatten().chain(plans().flat_map(|spec| &spec.drawings)).any(|drawing| drawing.id == id)
             || plans().flat_map(|spec| &spec.shapes).any(|shape| shape.id == id)
+            || plans().flat_map(|spec| &spec.text_boxes).any(|text_box| text_box.id == id)
             || plans().flat_map(|spec| &spec.fills).any(|item| item.id == id);
         for _ in 0..8 { let id = crate::comments::new_id()?; if !used(&id) { return Ok(id); } }
         Err("No unused annotation ID could be made. Nothing was changed.".into())
     }
     /// Whether `plan` changes the app's annotations: notes or drawings (SM7 B7), each compared with what the
-    /// source holds on that page (its saved drawings since D6), or any app shape or shape patch (P2-10 8b, S9: the
+    /// source holds on that page (its saved drawings since D6), or any app shape, text box or patch (P2-10 8b, S9: the
     /// source contributes none).
     fn notes_changed(&self, plan: &[PageSpec]) -> bool {
-        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes) || self.source_drawings.get(spec.source) != Some(&spec.drawings) || !spec.shapes.is_empty() || !spec.shape_patches.is_empty())
+        plan.iter().any(|spec| self.source_notes.get(spec.source) != Some(&spec.notes) || self.source_drawings.get(spec.source) != Some(&spec.drawings) || !spec.shapes.is_empty() || !spec.shape_patches.is_empty() || !spec.text_boxes.is_empty() || !spec.text_patches.is_empty())
     }
     /// Whether the current plan deletes or replaces an annotation that is in the file on disk. SM2's
     /// save-in-place design (`_log/sm2-save-in-place-design-2026-11-06.md` §11.2) makes such a save a full
@@ -587,20 +716,20 @@ impl EditSession {
         let kept: Vec<&crate::comments::Note> = self.plan.iter().flat_map(|spec| &spec.notes).collect();
         // SM7 D6 O7: deleting, moving or restyling a saved drawing replaces a saved object too.
         let drawings: Vec<&crate::comments::AppDrawing> = self.plan.iter().flat_map(|spec| &spec.drawings).collect();
-        // SM7 C7, S18: any patch to another app's shape (a move too) replaces that saved dictionary, so the old one
-        // must not stay in an earlier revision. App shapes alone only add objects.
+        // SM7 C7, S18, W4: any patch to another app's shape or text box (a move too) replaces that saved dictionary, so
+        // the old one must not stay in an earlier revision. App shapes and text boxes alone only add objects.
         self.source_notes.iter().flatten().any(|note| !kept.contains(&note)) || self.source_drawings.iter().flatten().any(|drawing| !drawings.contains(&drawing))
-            || self.plan.iter().any(|spec| !spec.shape_patches.is_empty())
+            || self.plan.iter().any(|spec| !spec.shape_patches.is_empty() || !spec.text_patches.is_empty())
     }
     /// Writes `plan` onto a fresh copy of the source and discards it: every write-time check (SM7 S8) without a save.
     pub fn verify_plan(&self, plan: &[PageSpec]) -> Result<(), String> {
         let mut document = self.load_source()?;
-        self.write_overlays(&mut document, plan)
+        self.write_overlays(&mut document, plan, false)
     }
-    /// SM7 F1: with pages removed, a plan that holds shapes or shape patches is built in full before it is committed,
+    /// SM7 F1: with pages removed, a plan that holds shapes, text boxes or their patches is built in full before it is committed,
     /// so anything Save a Copy would refuse is refused at the edit.
     fn removes_pages_with_shapes(&self, plan: &[PageSpec]) -> bool {
-        plan.len() < self.source_page_count && plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty())
+        plan.len() < self.source_page_count && plan.iter().any(|page| !page.shapes.is_empty() || !page.shape_patches.is_empty() || !page.text_boxes.is_empty() || !page.text_patches.is_empty())
     }
     fn check_shape_removal(&self, plan: &[PageSpec]) -> Result<(), String> {
         if self.removes_pages_with_shapes(plan) { self.build(plan, plan, self.load_source()?)?; }
@@ -611,9 +740,10 @@ impl EditSession {
     /// numbering rule applies here too.
     pub fn note_source(&self, plan: &[PageSpec]) -> Result<Option<Vec<u8>>, String> {
         if !self.notes_changed(plan) && !crate::fill_write::has_items(plan) { return Ok(None); }
-        let (mut document, numbers) = self.load_numbered()?; self.write_overlays(&mut document, plan)?;
-        crate::pdf_load::prune_unreachable(&mut document);
-        crate::object_numbers::save(&mut document, &numbers).map(Some)
+        // The document of the placement that made this plan, used once.
+        if let Some(placed) = locked(&self.placed).take().filter(|placed| placed.revision == self.revision && placed.plan == plan) { return Ok(Some(placed.bytes)); }
+        let (document, numbers) = self.load_numbered()?;
+        self.preview(document, &numbers, plan).map(Some)
     }
     pub fn commit_comments(&mut self, next: Vec<PageSpec>) {
         if next == self.plan { return; }
@@ -621,6 +751,7 @@ impl EditSession {
         self.commit_plan(next);
     }
     fn commit_plan(&mut self, next: Vec<PageSpec>) {
+        locked(&self.placed).take();
         let previous = std::mem::replace(&mut self.plan, next);
         self.history_bytes += snapshot_bytes(&previous); self.undo.push_back(previous);
         self.history_bytes -= self.redo.drain(..).map(|snapshot| snapshot_bytes(&snapshot)).sum::<usize>();
@@ -635,6 +766,8 @@ impl EditSession {
     fn load_source(&self) -> Result<Document, String> { self.load_numbered().map(|(document, _)| document) }
     /// The source as loaded, for work that copies none of its objects. Anything that edits or saves uses `load_numbered`.
     fn load_checked(&self) -> Result<Document, String> {
+        #[cfg(test)]
+        LOADED.with(|count| count.set(count.get() + 1));
         let document = crate::pdf_load::load(&self.source).map_err(|e| e.to_string())?;
         if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be edited in this build.".into()); }
         let pages = document.get_pages();
@@ -795,15 +928,16 @@ impl EditSession {
     /// `annotated` is the whole plan whose annotations are written; `plan` is the pages the output keeps.
     fn build(&self, annotated: &[PageSpec], plan: &[PageSpec], mut document: Document) -> Result<Document, String> {
         let numbered = self.source_has_page_numbers(&document);
-        let others = if self.notes_changed(annotated) { crate::comments::write(&mut document, annotated)? } else { HashSet::new() };
+        let written = if self.notes_changed(annotated) { crate::comments::write(&mut document, annotated)? } else { Default::default() };
         let original: Vec<_> = document.get_pages().values().copied().collect();
         let content: Vec<_> = original.iter().map(|id| crate::faithful_load::page_content_bytes(&document, *id)).collect();
         if plan.iter().any(|p| p.source >= original.len()) { return Err("Source page mapping is invalid.".into()); }
         let structural = plan.len() != original.len() || plan.iter().enumerate().any(|(i, p)| p.source != i);
         let removal = plan.len() < original.len();
-        check_written(&document, structural, removal, &others)?;
+        check_written(&document, structural, removal, &written)?;
         // Only the marks of the pages that are kept, so no other page's text or picture reaches the copy.
-        crate::fill_write::write(&mut document, plan, &original)?;
+        // This reads every marked page, whatever is known about it. If that refuses a page, nothing known is trusted.
+        crate::fill_write::write(&mut document, plan, &original).inspect_err(|_| locked(&self.fill_pages).forget())?;
         // A structural copy rewrites the source outline and named destinations too: entries whose target page
         // is not kept are dropped (bookmark children promoted), and page-number destinations (`[3 /Fit]`) are
         // turned into references to the page they named. The outline is read before the names are rewritten.
@@ -967,11 +1101,11 @@ pub(crate) fn inherited(document: &Document, mut id: ObjectId, key: &[u8]) -> Re
 }
 
 fn check_supported(document: &Document, structural: bool, removal: bool) -> Result<(), String> {
-    check_written(document, structural, removal, &HashSet::new())
+    check_written(document, structural, removal, &Default::default())
 }
 
-/// `check_supported` on a document `comments::write` has changed; `others` are the patched objects it returned.
-fn check_written(document: &Document, structural: bool, removal: bool, others: &HashSet<ObjectId>) -> Result<(), String> {
+/// `check_supported` on a document `comments::write` has changed; `written` is what it returned.
+fn check_written(document: &Document, structural: bool, removal: bool, written: &crate::annotation_write::Written) -> Result<(), String> {
     if document.is_encrypted() { return Err("Encrypted PDFs cannot be edited in this build.".into()); }
     let catalog = document.catalog().map_err(|e| e.to_string())?;
     if crate::signed_guard::is_signed(document) {
@@ -992,10 +1126,11 @@ fn check_written(document: &Document, structural: bool, removal: bool, others: &
         // removing pages under them stays refused until that cleanup exists; the app's own are page-local.
         match crate::comments::read_owned(document) {
             Err(reason) => return Err(format!("Deleting/extracting pages is not supported yet for this document's annotations: {reason}")),
-            // The app's own shapes, untouched and unreferenced, are page-local too (P2-10 8c).
-            Ok(owned) if owned.foreign > 0 => {
+            // The text boxes this write added are the app's own. Its saved shapes, untouched and unreferenced, are
+            // page-local too (P2-10 8c).
+            Ok(owned) if owned.foreign > written.text_boxes.len() => {
                 let own = crate::annotation_shape_owned::exact_app_shapes(document)?;
-                if owned.foreign > own.shapes.keys().filter(|id| !others.contains(id)).count() {
+                if owned.foreign > written.text_boxes.len() + own.shapes.keys().filter(|id| !written.others.contains(id)).count() {
                     return Err(if own.capped { "Deleting/extracting pages is not supported yet for PDFs with more than 1,000 shapes." }
                         else { "Deleting/extracting pages is not supported yet for PDFs with links or annotations made by other apps." }.into());
                 }
@@ -1021,6 +1156,9 @@ pub fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 #[path = "editor_shape_tests.rs"]
 mod shape_tests;
+#[cfg(test)]
+#[path = "editor_text_box_tests.rs"]
+pub(crate) mod text_box_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1124,7 +1262,7 @@ mod tests {
         let plan = session.proposed_comment(Some((0, bounds)), None, Some(&"x".repeat(8192))).unwrap(); session.commit_comments(plan); session.mark_saved();
         let plan = session.proposed_highlight(Some((0, bounds)), None, Some(&"z".repeat(8192)), false).unwrap(); session.commit_comments(plan); session.mark_saved();
         let saved = session.saved.clone(); let source = session.source.clone(); let id = session.plan[0].notes[0].id.clone();
-        assert!(snapshot_bytes(&session.plan) >= 16384 + snapshot_bytes(&vec![PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() }]));
+        assert!(snapshot_bytes(&session.plan) >= 16384 + snapshot_bytes(&vec![PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() }]));
         session.history_budget = snapshot_bytes(&session.plan) * 2;
         for value in 0..6 { let plan = session.proposed_comment(None, Some(&id), Some(&format!("{value}{}", "y".repeat(8191)))).unwrap(); session.commit_comments(plan); assert_history_budget(&session); }
         assert_eq!(session.saved, saved); assert_eq!(session.source, source); assert_eq!(session.plan[0].notes[0].contents.len(), 8192);
@@ -1418,7 +1556,7 @@ mod tests {
     fn history_accounts_for_reserved_capacity_and_both_stacks() {
         let mut session = EditSession::new(sample(), 6);
         let mut roomy = Vec::with_capacity(100);
-        roomy.push(PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() });
+        roomy.push(PageSpec { source: 0, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() });
         let roomy_bytes = snapshot_bytes(&roomy);
         assert!(roomy_bytes > std::mem::size_of::<PageSpec>() * roomy.len());
         let small = session.plan.clone();

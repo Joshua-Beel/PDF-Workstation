@@ -217,7 +217,7 @@ mod tests {
     #[test]
     fn journal_budget_equals_the_editing_model() {
         use crate::{annotation_model as model, annotation_shapes as shapes, recovery_journal as journal};
-        // The journal's 1,000 counts notes, highlights, drawings and shapes together. The model's MAX_NOTES counts
+        // The journal's 1,000 counts notes, highlights, drawings, shapes and text boxes together. The model's MAX_NOTES counts
         // notes, highlights and drawings (P2-7b, SM7 B2); shapes join it when S3 puts them in the edit plan.
         assert_eq!(journal::MAX_APP_OBJECTS, model::MAX_NOTES);
         assert_eq!(journal::MAX_DRAWING_STROKES, model::MAX_INK_STROKES);
@@ -230,6 +230,12 @@ mod tests {
         assert_eq!(journal::MAX_DASH_VALUE, shapes::MAX_DASH_VALUE);
         assert_eq!(journal::MAX_COORDINATE, shapes::MAX_SHAPE_COORDINATE);
         assert_eq!(journal::MAX_WIDTH, shapes::MAX_SHAPE_WIDTH);
+        // Version 5 (SM7 W17): text boxes.
+        use crate::annotation_freetext as freetext;
+        assert_eq!(journal::MAX_BOX_CHARS, freetext::MAX_FREETEXT_CHARS);
+        assert_eq!((journal::MIN_TEXT_SIZE, journal::MAX_TEXT_SIZE), (freetext::MIN_FREETEXT_SIZE, freetext::MAX_FREETEXT_SIZE));
+        assert_eq!(journal::MAX_COORDINATE, freetext::MAX_FREETEXT_COORDINATE);
+        assert_eq!((journal::MAX_TEXT_BYTES, journal::MAX_TOTAL_TEXT_BYTES), (model::MAX_TEXT_BYTES, model::MAX_TOTAL_BYTES));
     }
 
     /// SM7 J1, the shared per-document point budget: the model's cap on drawing points plus shape vertices is the

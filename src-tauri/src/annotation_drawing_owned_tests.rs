@@ -142,7 +142,7 @@ fn every_deviation_from_the_app_format_keeps_the_drawing_foreign() {
         assert!(!owned.app.contains_key(&id), "{label}");
         // A foreign drawing is never deleted or rewritten, even when its page is written.
         let before = (format!("{:?}", document.get_object(id).unwrap()), document.get_object(appearance).map(|object| format!("{object:?}")).ok());
-        let mut plan: Vec<PageSpec> = (0..owned.notes.len()).map(|source| PageSpec { source, turns: 0, crop: None, notes: owned.notes[source].clone(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), fills: Vec::new() }).collect();
+        let mut plan: Vec<PageSpec> = (0..owned.notes.len()).map(|source| PageSpec { source, turns: 0, crop: None, notes: owned.notes[source].clone(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() }).collect();
         plan[0].drawings.push(drawing(1, 2));
         write(&mut document, &plan).unwrap();
         let listed = page_annots(&document, page).unwrap().unwrap().1.to_vec();
@@ -209,7 +209,7 @@ fn candidates_over_the_caps_refuse_commenting() {
 #[test]
 fn document_level_refusals_are_unchanged() {
     let mut document = Document::load_mem(&saved(vec![drawing(1, 2)])).unwrap();
-    document.catalog_mut().unwrap().set("AcroForm", dictionary! {});
+    document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => vec![Object::Null] });
     assert!(read_owned(&document).err().unwrap().contains("forms"));
 }
 
