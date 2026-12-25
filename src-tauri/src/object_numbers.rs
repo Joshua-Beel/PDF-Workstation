@@ -91,7 +91,7 @@ pub(crate) fn save(document: &mut Document, numbers: &ObjectNumbers) -> Result<V
     Ok(bytes)
 }
 
-pub(crate) fn settle(document: &mut Document, numbers: &ObjectNumbers) -> Result<(), String> {
+fn settle(document: &mut Document, numbers: &ObjectNumbers) -> Result<(), String> {
     let highest = document.objects.keys().next_back().map_or(0, |(number, _)| *number);
     if document.max_id > numbers.last { return Err(NO_ROOM.into()); }
     if highest > CEILING { return Err(TOO_HIGH.into()); }

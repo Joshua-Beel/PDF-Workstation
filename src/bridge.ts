@@ -7,7 +7,7 @@ import type { DocumentPageLabels } from './pageLabels';
 export const native = isTauri();
 export type RecoveryOffer = { revision: number; currentPage: number };
 export type PasswordChallenge = { status: 'password_required'; request_id: number; name: string; incorrect: boolean };
-export type RecoveryBlocked = { kind: 'newer' | 'damaged' | 'unrestorable' | 'unlisted'; notice: string };
+export type RecoveryBlocked = { kind: 'newer' | 'damaged' | 'unrestorable' | 'unlisted' | 'protected'; notice: string };
 export type OpenResult = { status: 'opened'; document: DocumentInfo; recovery?: RecoveryOffer | null; blocked?: RecoveryBlocked | null; notice?: string | null } | PasswordChallenge;
 export async function openDocument(example = false): Promise<OpenResult | null> {
   if (!native) throw new Error('Open the Windows desktop application to load a PDF. This browser view previews the workspace only.');
@@ -158,7 +158,16 @@ export type ShapeReason = { code: string; text: string };
 export type ShapeOffer = { allowed: boolean; reason: ShapeReason | null };
 export type AnnotationRef = { number: number; generation: number };
 export type ShapeAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen?: boolean; line?: [ShapePoint, ShapePoint]; arrow?: boolean };
-export type ViewOnlyAnnotation = { page: number; subtype: string; author: string | null; subject: string | null; contents: string | null; modified: string | null; reply: boolean; shape?: ShapeAccess };
+export type ViewOnlyAnnotation = { page: number; subtype: string; author: string | null; subject: string | null; contents: string | null; modified: string | null; reply: boolean; shape?: ShapeAccess; textBox?: TextBoxAccess };
+/** What may be changed in another app's text box: its place, its text and fill (`edit`), and its text colour. */
+export type TextBoxAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; edit: ShapeOffer; textColour: ShapeOffer; unseen?: boolean };
+/** A text box's values. `overflow` says this app's layout of the text is cut by the box. */
+export type TextBoxValues = { text: string; font: string; size: number; textColour: number[]; fill: number[]; opacity: number; align: 'left' | 'centre' | 'right'; rotation: number; overflow: boolean };
+/** One of the app's own text boxes, in displayed fractions of the shown page. */
+export type AppTextBox = { id: string; page: number; rect: CommentRect | null } & TextBoxValues;
+/** Values left out are the native defaults for a new box, and stay as they are on an existing one. */
+export type TextBoxInput = { rect: CommentRect; text: string; size?: number; textColour?: number[]; fill?: number[] };
+export type TextBoxEditInput = { text?: string; textColour?: number[]; fill?: number[] };
 export type DrawingStyle = { color: [number, number, number]; width: number; opacity: number };
 export type Drawing = { id: string; page: number; rect: CommentRect | null } & DrawingStyle;
 export type DrawingPoint = [number, number];
@@ -168,12 +177,18 @@ export type ShapePoint = [number, number];
 export type AppShape = { id: string; page: number; kind: ShapeKind; rect: CommentRect | null; points: ShapePoint[]; stroke: number[]; interior: number[]; width: number; opacity: number; dash: number[] | null; endings: [string, string] };
 export type ShapeInput = { kind: ShapeKind; rect?: CommentRect; points?: ShapePoint[]; stroke: number[]; interior: number[]; width: number; opacity: number; dash?: number[]; endings?: [string, string] };
 export type ShapeStyleInput = { stroke?: number[]; interior?: number[]; width?: number; endings?: [string, string] };
-export type DocumentAnnotations = { documentId: number; revision: number; status: 'supported' | 'unsupported'; reason: string | null; annotations: Annotation[]; drawings: Drawing[]; shapes?: AppShape[]; viewOnly: ViewOnlyAnnotation[]; viewOnlyTruncated: number };
+export type DocumentAnnotations = { documentId: number; revision: number; status: 'supported' | 'unsupported'; reason: string | null; annotations: Annotation[]; drawings: Drawing[]; shapes?: AppShape[]; textBoxes?: AppTextBox[]; viewOnly: ViewOnlyAnnotation[]; viewOnlyTruncated: number };
 export const createShape = (id: number, revision: number, page: number, shape: ShapeInput, currentPage: number) => invoke<DocumentInfo>('create_shape', { id, revision, page, shape, currentPage });
 export const updateShape = (id: number, revision: number, shapeId: string, shape: ShapeInput, currentPage: number) => invoke<DocumentInfo>('update_shape', { id, revision, shapeId, shape, currentPage });
 export const deleteShape = (id: number, revision: number, shapeId: string, currentPage: number) => invoke<DocumentInfo>('delete_shape', { id, revision, shapeId, currentPage });
 export const moveOtherShape = (id: number, revision: number, page: number, object: AnnotationRef, dx: number, dy: number, currentPage: number) => invoke<DocumentInfo>('move_other_shape', { id, revision, page, object, dx, dy, currentPage });
 export const restyleOtherShape = (id: number, revision: number, page: number, object: AnnotationRef, style: ShapeStyleInput, currentPage: number) => invoke<DocumentInfo>('restyle_other_shape', { id, revision, page, object, style, currentPage });
+export const createTextBox = (id: number, revision: number, page: number, textBox: TextBoxInput, currentPage: number) => invoke<DocumentInfo>('create_text_box', { id, revision, page, textBox, currentPage });
+export const updateTextBox = (id: number, revision: number, textBoxId: string, textBox: TextBoxInput, currentPage: number) => invoke<DocumentInfo>('update_text_box', { id, revision, textBoxId, textBox, currentPage });
+export const deleteTextBox = (id: number, revision: number, textBoxId: string, currentPage: number) => invoke<DocumentInfo>('delete_text_box', { id, revision, textBoxId, currentPage });
+export const moveOtherTextBox = (id: number, revision: number, page: number, object: AnnotationRef, dx: number, dy: number, currentPage: number) => invoke<DocumentInfo>('move_other_text_box', { id, revision, page, object, dx, dy, currentPage });
+export const editOtherTextBox = (id: number, revision: number, page: number, object: AnnotationRef, edit: TextBoxEditInput, currentPage: number) => invoke<DocumentInfo>('edit_other_text_box', { id, revision, page, object, edit, currentPage });
+export const otherTextBox = (id: number, revision: number, page: number, object: AnnotationRef) => invoke<TextBoxValues>('other_text_box', { id, revision, page, object });
 export const createDrawing = (id: number, revision: number, page: number, strokes: DrawingPoint[][], style: DrawingStyle, currentPage: number) => invoke<DocumentInfo>('create_drawing', { id, revision, page, strokes, style: { color: style.color, width: style.width, opacity: style.opacity }, currentPage });
 export const deleteDrawing = (id: number, revision: number, drawingId: string, currentPage: number) => invoke<DocumentInfo>('delete_drawing', { id, revision, drawingId, currentPage });
 export const moveDrawing = (id: number, revision: number, drawingId: string, dx: number, dy: number, currentPage: number) => invoke<DocumentInfo>('move_drawing', { id, revision, drawingId, dx, dy, currentPage });
