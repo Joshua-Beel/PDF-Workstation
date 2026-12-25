@@ -44,6 +44,14 @@ impl ShapePatch {
 fn valid_colour(colour: &[f32]) -> bool { matches!(colour.len(), 0 | 1 | 3 | 4) && colour.iter().all(|value| (0.0..=1.0).contains(value)) }
 fn in_range(value: f32) -> bool { value.is_finite() && value.abs() <= MAX_SHAPE_COORDINATE }
 
+/// SM7 N2 on 7e71faa: a restyle never leaves another app's closed shape drawing nothing.
+pub(crate) const CLOSED_SHAPE_NEEDS_PAINT: &str = "A rectangle, oval or polygon needs a visible line or a fill colour.";
+
+/// Whether `shape` is a rectangle, oval or polygon with neither a line nor a fill to draw it.
+pub(crate) fn closed_paint_missing(shape: &Shape) -> bool {
+    matches!(shape.kind, ShapeKind::Square | ShapeKind::Circle | ShapeKind::Polygon) && shape.interior.is_empty() && (shape.stroke.is_empty() || !(shape.width > 0.0))
+}
+
 /// The refusal for a line or polyline without a stroke: it needs a stroke colour and a width above 0, because a fill
 /// does not draw the line itself (code review P3 2 on `fd7a02c`). This also refuses one that would still draw
 /// something: with an interior colour and a closed ending (ClosedArrow, Square, Diamond, Circle...) only the ending
@@ -89,7 +97,8 @@ pub fn validate_shape_patch(patch: &ShapePatch) -> Result<(), String> {
 /// the shape where the page now draws it (P2-10 8c). The survey reads the unpatched source.
 pub(crate) fn moved_access(access: &ShapeAccess, patches: &[ShapePatch]) -> ShapeAccess {
     let mut access = access.clone();
-    let patch = access.object.and_then(|object| patches.iter().find(|patch| patch.object == object.object_id()));
+    // A validated page holds its patches strictly ascending by object id (SM7 N3 on 7e71faa).
+    let patch = access.object.and_then(|object| patches.binary_search_by_key(&object.object_id(), |patch| patch.object).ok().map(|position| &patches[position]));
     if let (Some(patch), Some(rect)) = (patch, access.rect.as_mut()) {
         rect.left += patch.dx; rect.right += patch.dx; rect.bottom += patch.dy; rect.top += patch.dy;
     }

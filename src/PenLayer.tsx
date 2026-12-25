@@ -12,6 +12,8 @@ export type PenView = {
   onStroke: (page: number, stroke: DrawingPoint[], pageWidth: number, pageHeight: number) => void;
   onSelect: (drawing: Drawing) => void;
   onMove: (drawing: Drawing, dx: number, dy: number) => void;
+  /** Whether a stroke or a move drag is under way on a page. */
+  onStroking?: (stroking: boolean) => void;
 };
 
 const positioned = (rect: { x: number; y: number; width: number; height: number }) => ({ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%` });
@@ -37,6 +39,12 @@ export default function PenLayer({ page, pageWidth, pageHeight, view, imageBound
   const redraw = () => setFrame(value => value + 1);
   const cancel = () => { live.current = null; drag.current = null; setOffset(null); redraw(); };
   useEffect(() => { cancel(); }, [view.active, layoutKey]);
+  const stroking = live.current !== null || offset !== null;
+  useEffect(() => {
+    if (!stroking) return;
+    view.onStroking?.(true);
+    return () => view.onStroking?.(false);
+  }, [stroking]);
   const at = (event: { clientX: number; clientY: number }, bounds: DOMRect) => pagePoint((event.clientX - bounds.left) / bounds.width, (event.clientY - bounds.top) / bounds.height);
   const down = (event: PointerEvent<HTMLDivElement>) => {
     if (!view.active || event.button !== 0 || live.current) return;

@@ -218,9 +218,9 @@ export default function App() {
   }, [annotationsNeeded, annotationsRequest, doc?.id, doc?.revision]);
   const annotations = annotationsLoad.request === annotationsRequest ? annotationsLoad.annotations : null;
   const pen = usePenTool({ doc, busy, annotations, active: penMode, setActive: setPenMode, otherToolActive: hand || commentMode || highlightMode || !!redactionDraft || organizing || view !== 'document', selecting: commentMode && !hand && !highlightMode && !redactionDraft, mutate: operation => mutateAnnotation(operation), report: setError });
-  const shapes = useShapeTool({ doc, busy, annotations, active: shapeMode, setActive: setShapeMode, otherToolActive: hand || commentMode || highlightMode || !!redactionDraft || organizing || view !== 'document', selecting: commentMode && !hand && !highlightMode && !redactionDraft, mutate: operation => mutateAnnotation(operation), report: setError });
-  if (pen.pending || pen.selected || shapes.drawing || shapes.selected) latest.current.dialogOpen = true;
-  latest.current.drawing = !!pen.pending || shapes.drawing;
+  const shapes = useShapeTool({ doc, busy, annotations, active: shapeMode, setActive: setShapeMode, otherToolActive: hand || commentMode || highlightMode || !!redactionDraft || organizing || view !== 'document', selecting: commentMode && !hand && !highlightMode && !redactionDraft, loadError: annotationsLoad.request === annotationsRequest ? annotationsLoad.error : '', mutate: operation => mutateAnnotation(operation), report: setError });
+  if (pen.pending || pen.stroking || pen.selected || shapes.drawing || shapes.selected) latest.current.dialogOpen = true;
+  latest.current.drawing = !!pen.pending || pen.stroking || shapes.drawing;
   const formsRequest = doc ? `${doc.id}:${doc.revision}` : '';
   useEffect(() => {
     if (!doc || !formsOpen) { setFormsLoad({ request: '', fields: null, error: '' }); return; }

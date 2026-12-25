@@ -260,7 +260,9 @@ it('leaves every file of the previous pdfium folder in place when a file inside 
       });
       const result = await runSetup();
       expect(result.code, result.output).not.toBe(0);
-      expect(result.output).toContain('existing pdfium folder was left unchanged');
+      // PowerShell wraps a long error over several lines behind "|" gutters, at a point that depends on the folder's path.
+      const message = result.output.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s*\|\s*/g, ' ').replace(/\s+/g, ' ');
+      expect(message, result.output).toContain('existing pdfium folder was left unchanged');
     } finally {
       locker.stdin.end('\n');
       await new Promise<void>(resolve => { if (locker.exitCode !== null) resolve(); else locker.on('close', () => resolve()); });

@@ -1327,7 +1327,9 @@ impl PdfService {
                                 CommentMutation::UpdateShape(shape_id, input) => {
                                     let page = session.shape_page(&shape_id)?;
                                     let frame = crate::pdf_engine::planned_frame(&**document, &session.plan[page])?;
-                                    session.proposed_shape_update(&shape_id, crate::shape_input::source_shape(&frame, &input)?)?
+                                    let current = session.plan[page].shapes.iter().find(|shape| shape.id == shape_id).map(|shape| &shape.shape);
+                                    let shape = match current.and_then(|current| crate::shape_input::restyled_in_place(&frame, current, &input)) { Some(restyled) => restyled?, None => crate::shape_input::source_shape(&frame, &input)? };
+                                    session.proposed_shape_update(&shape_id, shape)?
                                 }
                                 CommentMutation::DeleteShape(shape_id) => session.proposed_shape_delete(&shape_id)?,
                                 // Another app's shape (S2, S6, S11 to S13): the reference is untrusted and resolved
@@ -3278,6 +3280,26 @@ mod tests {
         let square = list["viewOnly"].as_array().unwrap().iter().find(|entry| entry["subtype"] == "Square").unwrap();
         assert!((square["shape"]["rect"]["x"].as_f64().unwrap() - (100.0 / 612.0 + 0.1)).abs() < 1e-5, "{square}");
         call(&service, |reply| Request::Close(info.id, reply)).unwrap();
+    }
+    /// SM7 N1 on 7e71faa: the commands refuse to move or restyle another app's locked or read-only shape, and the
+    /// list offers neither.
+    #[test]
+    fn the_shape_commands_refuse_a_locked_or_read_only_shape() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")); let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll")); let folder = tempfile::tempdir().unwrap();
+        for flags in [64, 128] {
+            let (mut pdf, object, _) = crate::annotation_shape_patch::tests::foreign_shape(crate::annotation_shapes::ShapeKind::Square, |shape| shape.set("F", flags));
+            let path = folder.path().join(format!("shape-locked-{flags}.pdf")); pdf.save(&path).unwrap();
+            let info = call(&service, |reply| Request::Open(path.clone(), reply)).unwrap();
+            let list = serde_json::to_value(call(&service, |reply| Request::Annotations(info.id, 0, reply)).unwrap()).unwrap();
+            let shape = &list["viewOnly"][0]["shape"];
+            assert_eq!((shape["move"]["allowed"].as_bool(), shape["style"]["allowed"].as_bool()), (Some(false), Some(false)), "{shape}");
+            let style = serde_json::from_value(serde_json::json!({ "width": 5 })).unwrap();
+            for mutation in [CommentMutation::MoveOtherShape(0, object.into(), 0.1, 0.0), CommentMutation::RestyleOtherShape(0, object.into(), style)] {
+                let Err(error) = call(&service, |reply| Request::Comment(info.id, 0, mutation, reply)) else { panic!("{flags}: accepted") };
+                assert!(error.contains(if flags == 64 { "read-only" } else { "locked" }), "{error}");
+            }
+            call(&service, |reply| Request::Close(info.id, reply)).unwrap();
+        }
     }
     #[test]
     fn comments_signed_forms_tagging_refuse_while_foreign_and_altered_annotations_are_kept() {

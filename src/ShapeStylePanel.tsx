@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { clampMove, colorToHex, hexToColor, PEN_OPACITIES, PEN_PALETTE, PEN_WIDTHS } from './drawingInput';
-import { ARROWHEADS, hasFill, isOpenKind, KIND_NAMES, moveBounds, updateInput } from './shapeInput';
+import { ARROWHEADS, hasFill, isOpenKind, KIND_NAMES, moveBounds, partlyOffPage, updateInput } from './shapeInput';
 import type { ShapeToolState } from './ShapeTool';
 import s from './PenTool.module.css';
 
@@ -102,6 +102,7 @@ export default function ShapeStylePanel({ shapes, pageSize }: { shapes: ShapeToo
     <h2 id="shape-title">{KIND_NAMES[shape.kind]} on page {shape.page + 1}</h2>
     {!shape.rect && <p>This shape is outside the visible page area.</p>}
     {reasons.map(reason => <p key={reason}>{reason}</p>)}
+    {mine && partlyOffPage(mine) && <p>Part of this shape is outside the visible page. Its style can be changed; a move works only if it brings the whole shape onto the page.</p>}
     {canStyle && <fieldset><legend>Style</legend>
       {other && <p>{REDRAW_NOTICE}</p>}
       <ColourSwatches legend="Line colour" custom="Custom line colour" value={changes.stroke ?? mine?.stroke} disabled={busy} change={stroke => set({ stroke })} />

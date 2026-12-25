@@ -2,6 +2,16 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- P2-10 8c review follow-up (SM3; branch `sm3/annot-p2-10-8c`): the code review and SM7 review of `7e71faa`. Source build and targeted tests only; the app was not run. The two layers' hit testing was checked once in a browser with a temporary page.
+  - **Clicks (P2-1):** a shape's target takes presses on its outline only, so a comment can be placed inside a page-sized shape. Shapes that cannot be edited, and hidden or no-view ones, get no target. Another app's line or polygon is hit on the edges of its box.
+  - **Drawing in progress (P3-1, P3-2):** a drag is dropped when shapes stop being selectable or pointer capture is lost; a move drag and a pen stroke still under the pointer now block closing.
+  - **Editing (P3-3 to P3-7):** the arrow preview matches the written head; a shape partly outside a later crop can be restyled; arrow-key moves keep focus; the Comments list no longer calls editable shapes view only and marks a cropped-away shape; the shape bar says when annotations are loading or failed to load.
+  - **Flags (SM7 N1):** `/F` ReadOnly and Locked refuse move and restyle, LockedContents refuses restyle, an unreadable `/F` refuses both, for shapes and drawings, in the survey and in the writers.
+  - **Empty paint (SM7 N2):** a restyle cannot leave another app's rectangle, oval or polygon with neither line nor fill. **Lookup (SM7 N3):** the list finds a shape's planned patch by binary search.
+  - **Test only:** the locked-folder case in `pdfium-provenance.test.ts` removes PowerShell's line wrapping before it compares. The script and that test were unchanged from `189a6fc`.
+  - **Choices kept from the first commit:** one toolbar button with shortcut S; an arrow defaults to an open head, with None, Open and Closed offered; the redraw notice shows whenever restyle is offered for another app's shape; editing needs Comment mode or the Comments list; controls for another app's shape start at "Keep current" and both arrowheads are chosen together; another app's Ink is not editable.
+  - Results: `cargo test --bins` filters `annotation` 159 passed, 6 ignored; `shape` 77 passed, 4 ignored; `comment` 49 passed, 4 ignored; `tsc --noEmit` clean; `vitest run src` 478/478; `vitest run scripts` 447 passed, 1 skipped.
+
 - P2-10 8c, shape-drawing UI (SM3; branch `sm3/annot-p2-10-8c`). Source build and targeted tests only; nothing was exercised in the running app.
   - **Tools:** a **Draw shapes (S)** quick-toolbar button with Rectangle, Oval, Line and Arrow. Defaults are red, 1 pt, no fill, 100% opacity, with the pen's preset colours and a custom picker. A drag shorter than 4 pt adds nothing. Escape or Ctrl+Z cancels a drag.
   - **Editing:** in Comment mode, or from the Comments list, a shape moves (drag, arrow keys, 5 pt buttons) and restyles through `update_shape`; the app's own shapes of the session also delete. Other apps' shapes use `move_other_shape` and `restyle_other_shape`, send only the changed values, show the offer's reason or the command's refusal, and show the redraw notice.

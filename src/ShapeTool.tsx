@@ -15,11 +15,12 @@ export type ShapeToolState = ReturnType<typeof useShapeTool>;
  * shapes of this session move, restyle and delete through `update_shape` and `delete_shape`; other apps' shapes move
  * and restyle only, as far as the list offers it.
  */
-export function useShapeTool({ doc, busy, annotations, active, setActive, otherToolActive, selecting, mutate, report }: { doc: DocumentInfo | undefined; busy: boolean; annotations: DocumentAnnotations | null; active: boolean; setActive: (active: boolean) => void; otherToolActive: boolean; selecting: boolean; mutate: Mutate; report: (message: string) => void }) {
+export function useShapeTool({ doc, busy, annotations, active, setActive, otherToolActive, selecting, loadError = '', mutate, report }: { doc: DocumentInfo | undefined; busy: boolean; annotations: DocumentAnnotations | null; active: boolean; setActive: (active: boolean) => void; otherToolActive: boolean; selecting: boolean; loadError?: string; mutate: Mutate; report: (message: string) => void }) {
   const [tool, setTool] = useState<ShapeTool>('rectangle');
   const [style, setStyle] = useState<ShapeStyle>(SHAPE_DEFAULT_STYLE);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [drawing, setDrawing] = useState(false);
+  const refocus = useRef<string | null>(null);
   const latest = useRef({ mutate, report, tool, style });
   latest.current = { mutate, report, tool, style };
   const supported = annotations?.status === 'supported';
@@ -54,11 +55,14 @@ export function useShapeTool({ doc, busy, annotations, active, setActive, otherT
   const select = useCallback((selection: ShapeSelection) => { selectedRef.current = selection; setSelectedKey(selection.key); }, []);
 
   useEffect(() => { if (otherToolActive) setActive(false); }, [otherToolActive]);
-  useEffect(() => { setActive(false); setSelectedKey(null); setDrawing(false); }, [doc?.id]);
+  useEffect(() => { setActive(false); setSelectedKey(null); setDrawing(false); refocus.current = null; }, [doc?.id]);
+  useEffect(() => { if (!selecting) refocus.current = null; }, [selecting]);
 
   const available = active && !!doc && supported;
-  const view = useMemo<ShapeView | undefined>(() => !doc || !supported ? undefined : { active: available && !busy, tool, style, shapes: own, others, selectable: selecting && !busy, onCreate: create, onSelect: select, onMove: move, onDrawing: setDrawing }, [doc, supported, available, busy, tool, style, own, others, selecting, create, select, move]);
+  const view = useMemo<ShapeView | undefined>(() => !doc || !supported ? undefined : { active: available && !busy, tool, style, shapes: own, others, selectable: selecting && !busy, onCreate: create, onSelect: select, onMove: move, onDrawing: setDrawing, refocus }, [doc, supported, available, busy, tool, style, own, others, selecting, create, select, move]);
   return {
+    // Why dragging does nothing yet, while the list of this page's annotations is not there.
+    waiting: !active || !doc || annotations ? null : loadError ? `Drawing is unavailable. ${loadError}` : 'Loading this page\u2019s annotations\u2026',
     active, available, busy: busy || !supported, tool, setTool, style, setStyle, view, drawing, selected,
     reason: !active || !doc || !annotations || supported ? null : `Drawing is unavailable. ${annotations.reason || 'This PDF has annotations or structure this build does not change.'}`,
     selectKey: (key: string) => { const found = find(key); if (found) select(found); },
@@ -86,7 +90,7 @@ export function ShapeOptions({ shapes }: { shapes: ShapeToolState }) {
       {hasFill(kind) && <ColourSwatches legend="Fill colour" custom="Custom fill colour" value={style.interior} disabled={busy} none="No fill" change={interior => setStyle({ ...style, interior })} />}
       <WidthSelect label="Shape width" value={style.width} disabled={busy} change={width => { if (width !== undefined) setStyle({ ...style, width }); }} />
       <OpacitySelect label="Shape opacity" value={style.opacity} disabled={busy} change={opacity => setStyle({ ...style, opacity })} />
-      <p role="status">Drag on a page to draw. Escape cancels a drag.</p>
+      <p role="status">{shapes.waiting ?? 'Drag on a page to draw. Escape cancels a drag.'}</p>
     </>}
   </div>;
 }

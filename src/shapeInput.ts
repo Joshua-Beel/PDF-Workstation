@@ -70,8 +70,22 @@ export function moveBounds(shape: AppShape): CommentRect | null {
   return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
 }
 
+/** The part of `rect` on the page, or null when none of it is. A thin line keeps its zero size. */
+export function onPage(rect: CommentRect | null): CommentRect | null {
+  if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) return null;
+  const x = Math.max(0, rect.x), y = Math.max(0, rect.y);
+  const width = Math.min(1, rect.x + rect.width) - x, height = Math.min(1, rect.y + rect.height) - y;
+  return width >= 0 && height >= 0 ? { x, y, width, height } : null;
+}
+
+/** Whether any part of the box a move keeps on the page is off it (a later crop). */
+export function partlyOffPage(shape: AppShape): boolean {
+  const bounds = moveBounds(shape);
+  return !!bounds && (bounds.x < -EDGE || bounds.y < -EDGE || bounds.x + bounds.width > 1 + EDGE || bounds.y + bounds.height > 1 + EDGE);
+}
+
 /** Another app's shape as the annotation list offers it. */
-export type OtherShape = { key: string; page: number; kind: ShapeKind; object: AnnotationRef; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer };
+export type OtherShape = { key: string; page: number; kind: ShapeKind; object: AnnotationRef; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen: boolean };
 
 export const appKey = (id: string) => `app:${id}`;
 export const otherKey = (object: AnnotationRef) => `other:${object.number}.${object.generation}`;
@@ -80,5 +94,5 @@ export function otherShape(item: ViewOnlyAnnotation): OtherShape | null {
   const kind = SUBTYPE_KINDS[item.subtype];
   const object = item.shape?.object;
   if (!kind || !item.shape || !object) return null;
-  return { key: otherKey(object), page: item.page, kind, object, rect: item.shape.rect, move: item.shape.move, style: item.shape.style };
+  return { key: otherKey(object), page: item.page, kind, object, rect: item.shape.rect, move: item.shape.move, style: item.shape.style, unseen: !!item.shape.unseen };
 }

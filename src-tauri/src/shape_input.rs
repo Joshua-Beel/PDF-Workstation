@@ -136,12 +136,55 @@ pub fn displayed_shape(frame: Option<&PageFrame>, page: usize, shape: &AppShape)
     ShapeInfo { id: shape.id.clone(), page, kind, rect, points, stroke: typed.stroke.clone(), interior: typed.interior.clone(), width: typed.width, opacity: typed.opacity, dash: typed.dash.clone(), endings: typed.endings.map(LineEnding::name) }
 }
 
+/// How close an input's displayed geometry must be to the listed one to count as unchanged: the frontend snaps a
+/// value this near a page edge onto it, and no move step is as small.
+const SAME_GEOMETRY: f64 = 2e-4;
+
+/// The app shape `current` restyled by `input`, when `input` carries `current`'s own listed geometry: its source
+/// geometry is kept, so a shape that a later crop left partly off the page can still be restyled (P2-10 8c). `None`
+/// when the geometry differs, and `source_shape` then maps it, refusing anything off the page.
+pub fn restyled_in_place(frame: &PageFrame, current: &Shape, input: &ShapeInput) -> Option<Result<Shape, String>> {
+    let near = |a: f64, b: f64| (a - b).abs() <= SAME_GEOMETRY;
+    if kind_of(input.kind) != current.kind { return None; }
+    let same = match (current.kind, input.rect, &input.points) {
+        (ShapeKind::Square | ShapeKind::Circle, Some(rect), None) => {
+            let (a, b) = (frame.source_point(current.rect.left, current.rect.bottom).ok()?, frame.source_point(current.rect.right, current.rect.top).ok()?);
+            near(rect.x, a.0.min(b.0)) && near(rect.y, a.1.min(b.1)) && near(rect.x + rect.width, a.0.max(b.0)) && near(rect.y + rect.height, a.1.max(b.1))
+        }
+        (ShapeKind::Line | ShapeKind::Polygon | ShapeKind::PolyLine, None, Some(points)) => points.0.len() == current.points.len()
+            && points.0.iter().zip(&current.points).all(|(&(x, y), &(px, py))| frame.source_point(px, py).is_ok_and(|(px, py)| near(x, px) && near(y, py))),
+        _ => false,
+    };
+    same.then(|| styled(Shape { rect: current.rect, inset: current.inset, points: current.points.clone(), ..bare(current.kind, input) }, input))
+}
+
+fn kind_of(kind: ShapeKindInput) -> ShapeKind {
+    match kind { ShapeKindInput::Square => ShapeKind::Square, ShapeKindInput::Circle => ShapeKind::Circle, ShapeKindInput::Line => ShapeKind::Line, ShapeKindInput::Polygon => ShapeKind::Polygon, ShapeKindInput::Polyline => ShapeKind::PolyLine }
+}
+
+/// `input`'s style on a shape with no geometry yet.
+fn bare(kind: ShapeKind, input: &ShapeInput) -> Shape {
+    Shape { kind, rect: CropBox { left: 0.0, bottom: 0.0, right: 1.0, top: 1.0 }, inset: [0.0; 4], points: Vec::new(), stroke: input.stroke.0.clone(), interior: input.interior.0.clone(), width: input.width, opacity: input.opacity,
+        dash: input.dash.as_ref().map(|dash| dash.0.clone()), endings: input.endings.map_or([LineEnding::None; 2], |endings| endings.map(|name| name.0)) }
+}
+
+/// The value checks shared by a new geometry and a restyle in place, then the drawn `/Rect` and `validate_shape`.
+fn styled(mut shape: Shape, input: &ShapeInput) -> Result<Shape, String> {
+    if let Some(dash) = &input.dash { validate_dash(&dash.0)?; }
+    if !valid_colour(&shape.stroke) || !valid_colour(&shape.interior) { return Err("The shape colour is out of range.".into()); }
+    if !(shape.width.is_finite() && (0.0..=MAX_SHAPE_WIDTH).contains(&shape.width)) { return Err("The shape width is out of range.".into()); }
+    if crate::annotation_shape_plan::open_stroke_missing(&shape) { return Err(crate::annotation_shape_plan::OPEN_SHAPE_NEEDS_STROKE.into()); }
+    shape.rect = fitted_rect(&shape)?;
+    validate_shape(&shape)?;
+    Ok(shape)
+}
+
 /// The source-space shape for `input` on a page shown under `frame` (S5): every point and both corners of the box map
 /// through `PageFrame::displayed_point`, which refuses anything off the page, so nothing is clipped. A line, polygon
 /// or polyline gets the smallest `/Rect` that holds it (`fitted_rect`). The result passes `validate_shape`.
 pub fn source_shape(frame: &PageFrame, input: &ShapeInput) -> Result<Shape, String> {
     let on_page = |x: f64, y: f64| frame.displayed_point(x, y).map_err(|_| "Every point of a shape must be on the page.".to_owned());
-    let kind = match input.kind { ShapeKindInput::Square => ShapeKind::Square, ShapeKindInput::Circle => ShapeKind::Circle, ShapeKindInput::Line => ShapeKind::Line, ShapeKindInput::Polygon => ShapeKind::Polygon, ShapeKindInput::Polyline => ShapeKind::PolyLine };
+    let kind = kind_of(input.kind);
     let (rect, points) = match (kind, input.rect, &input.points) {
         (ShapeKind::Square | ShapeKind::Circle, Some(rect), None) => {
             if ![rect.x, rect.y, rect.width, rect.height].iter().all(|value| value.is_finite()) || rect.width <= 0.0 || rect.height <= 0.0 { return Err("The shape has an invalid rectangle.".into()); }
@@ -156,15 +199,7 @@ pub fn source_shape(frame: &PageFrame, input: &ShapeInput) -> Result<Shape, Stri
         (ShapeKind::Square | ShapeKind::Circle, _, _) => return Err("A rectangle or oval needs a box and no points.".into()),
         _ => return Err("A line, polygon or polyline needs points and no box.".into()),
     };
-    if let Some(dash) = &input.dash { validate_dash(&dash.0)?; }
-    let mut shape = Shape { kind, rect, inset: [0.0; 4], points, stroke: input.stroke.0.clone(), interior: input.interior.0.clone(), width: input.width, opacity: input.opacity,
-        dash: input.dash.as_ref().map(|dash| dash.0.clone()), endings: input.endings.map_or([LineEnding::None; 2], |endings| endings.map(|name| name.0)) };
-    if !valid_colour(&shape.stroke) || !valid_colour(&shape.interior) { return Err("The shape colour is out of range.".into()); }
-    if !(shape.width.is_finite() && (0.0..=MAX_SHAPE_WIDTH).contains(&shape.width)) { return Err("The shape width is out of range.".into()); }
-    if crate::annotation_shape_plan::open_stroke_missing(&shape) { return Err(crate::annotation_shape_plan::OPEN_SHAPE_NEEDS_STROKE.into()); }
-    shape.rect = fitted_rect(&shape)?;
-    validate_shape(&shape)?;
-    Ok(shape)
+    styled(Shape { rect, points, ..bare(kind, input) }, input)
 }
 
 #[cfg(test)]

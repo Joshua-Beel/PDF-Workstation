@@ -448,6 +448,7 @@ impl EditSession {
         let original = target(&document, page_id, object, &targets)?;
         if let PatchChange::Style(_) = change {
             let Some(lopdf::Object::Dictionary(annotation)) = document.objects.get(&object) else { return Err("This shape is not a plain annotation object in the document.".into()) };
+            if let Some(reason) = crate::annotation_shape_patch::shape_lock_refusal(&document, annotation, true) { return Err(reason.into()); }
             if let Some(reason) = crate::annotation_shape_patch::style_refusal(&document, annotation, &original)? { return Err(format!("{reason} Its colours and width stay as they are.")); }
         }
         let position = spec.shape_patches.iter().position(|patch| patch.object == object);

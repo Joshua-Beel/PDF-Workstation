@@ -111,7 +111,7 @@ fn a_listed_app_shape_round_trips_through_the_input_at_every_quarter_turn() {
             let again = if shown.kind == "line" {
                 json!({ "kind": "line", "points": shown.points, "stroke": shown.stroke, "width": shown.width, "opacity": shown.opacity, "endings": shown.endings })
             } else {
-                let rect = shown.rect.unwrap();
+                let rect = shown.rect.as_ref().unwrap();
                 json!({ "kind": shown.kind, "rect": { "x": rect.x, "y": rect.y, "width": rect.width, "height": rect.height }, "stroke": shown.stroke, "width": shown.width, "opacity": shown.opacity })
             };
             let back = source_shape(&frame(turns), &input(again).unwrap()).unwrap();
@@ -124,4 +124,33 @@ fn a_listed_app_shape_round_trips_through_the_input_at_every_quarter_turn() {
     let app = AppShape { id: "00000000-0000-4000-8000-000000000002".into(), shape, created: "D:20261224120000Z".into(), modified: "D:20261224120000Z".into() };
     let unread = displayed_shape(None, 0, &app);
     assert!(unread.rect.is_none() && unread.points.is_empty());
+}
+
+/// P2-10 8c: an app shape that reaches past the shown page (a later crop) keeps its source geometry when only its
+/// style changes; any other geometry is still refused off the page.
+#[test]
+fn an_app_shape_partly_off_the_page_can_be_restyled_but_not_moved_off_it() {
+    let line = json!({ "kind": "line", "points": [[0.5, 0.5], [0.75, 0.25]], "stroke": [0, 0, 1], "width": 2, "opacity": 1 });
+    for turns in 0..4 {
+        for value in [square(), line.clone()] {
+            let mut current = source_shape(&frame(turns), &input(value).unwrap()).unwrap();
+            current.rect.left -= 700.0; current.rect.right -= 700.0;
+            for point in &mut current.points { point.0 -= 700.0; }
+            let app = AppShape { id: "00000000-0000-4000-8000-000000000003".into(), shape: current.clone(), created: "D:20261224120000Z".into(), modified: "D:20261224120000Z".into() };
+            let shown = displayed_shape(Some(&frame(turns)), 0, &app);
+            let listed = |width: u32, shift: f64| if shown.kind == "line" {
+                let points: Vec<[f64; 2]> = shown.points.iter().map(|&[x, y]| [x + shift, y]).collect();
+                json!({ "kind": "line", "points": points, "stroke": [1, 0, 0], "width": width, "opacity": 1 })
+            } else {
+                let rect = shown.rect.as_ref().unwrap();
+                json!({ "kind": shown.kind, "rect": { "x": rect.x + shift, "y": rect.y, "width": rect.width, "height": rect.height }, "stroke": [1, 0, 0], "width": width, "opacity": 1 })
+            };
+            let same = input(listed(4, 0.0)).unwrap();
+            assert!(source_shape(&frame(turns), &same).is_err(), "{turns}: the shape is off the page");
+            let restyled = restyled_in_place(&frame(turns), &current, &same).unwrap().unwrap();
+            assert_eq!((restyled.points.clone(), restyled.width, restyled.stroke.clone()), (current.points.clone(), 4.0, vec![1.0, 0.0, 0.0]), "{turns}");
+            if current.points.is_empty() { assert_eq!(restyled.rect, current.rect, "{turns}"); }
+            assert!(restyled_in_place(&frame(turns), &current, &input(listed(4, 0.01)).unwrap()).is_none(), "{turns}: moved geometry is mapped afresh");
+        }
+    }
 }

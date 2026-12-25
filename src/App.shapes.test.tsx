@@ -119,3 +119,24 @@ it('moves and restyles another app\u2019s shape with only the changed values, th
   expect(ui.root.findByProps({ role: 'alert' }).children.join('')).toContain('The new width does not fit inside this shape.');
   act(() => ui.unmount());
 });
+
+it('refuses to close while a pen stroke is still under the pointer, and says why nothing draws while the list loads or fails', async () => {
+  const ui = await open();
+  await act(async () => labelled(ui, 'Draw (D)').props.onClick());
+  await act(async () => ui.root.findByType(Viewer).props.pen.onStroking(true));
+  const preventDefault = vi.fn();
+  await act(async () => closing.handler!({ preventDefault }));
+  expect(preventDefault).toHaveBeenCalledOnce();
+  expect(JSON.stringify(ui.toJSON())).toContain('Finish or undo the drawing in progress before closing.');
+  act(() => ui.unmount());
+  vi.mocked(documentAnnotations).mockRejectedValue('The list could not be read.');
+  const failed = await open();
+  await key('s');
+  expect(JSON.stringify(failed.toJSON())).toContain('Drawing is unavailable. The list could not be read.');
+  act(() => failed.unmount());
+  vi.mocked(documentAnnotations).mockImplementation(() => new Promise(() => {}));
+  const loading = await open();
+  await key('s');
+  expect(JSON.stringify(loading.toJSON())).toContain('Loading this page\u2019s annotations');
+  act(() => loading.unmount());
+});

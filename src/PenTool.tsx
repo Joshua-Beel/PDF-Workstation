@@ -30,6 +30,7 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
   const [pending, setPending] = useState<Group | null>(null);
   const [committing, setCommitting] = useState<Group | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [stroking, setStroking] = useState(false);
   const pendingRef = useRef<Group | null>(null);
   const latest = useRef({ doc, mutate, report, style, setActive });
   latest.current = { doc, mutate, report, style, setActive };
@@ -101,9 +102,9 @@ export function usePenTool({ doc, busy, annotations, active, setActive, otherToo
   }, [pending, flush, undoStroke]);
 
   const available = active && !!doc && supported;
-  const view = useMemo<PenView | undefined>(() => !doc || !supported ? undefined : { active: available && !busy, style, pending: pending ?? committing, drawings, selectable: selecting && !busy, onStroke, onSelect: select, onMove: move }, [doc, supported, available, busy, style, pending, committing, drawings, selecting, onStroke, select, move]);
+  const view = useMemo<PenView | undefined>(() => !doc || !supported ? undefined : { active: available && !busy, style, pending: pending ?? committing, drawings, selectable: selecting && !busy, onStroke, onSelect: select, onMove: move, onStroking: setStroking }, [doc, supported, available, busy, style, pending, committing, drawings, selecting, onStroke, select, move]);
   return {
-    active, available, busy, style, setStyle, view, flush, undoStroke,
+    active, available, busy, style, setStyle, view, flush, undoStroke, stroking,
     pending: pending ? { page: pending.page, strokes: pending.strokes.length, points: pointCount(pending.strokes) } : null,
     reason: !active || !doc || !annotations || supported ? null :`Drawing is unavailable. ${annotations.reason || 'This PDF has annotations or structure this build does not change.'}`,
     selected, select, closeEditor: () => setSelectedId(null),

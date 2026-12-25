@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type MutableRefObject, type PointerEvent } from 'react';
 import type { AppShape, CommentRect, ShapePoint } from './bridge';
 import { clampMove, colorToHex, pagePoint } from './drawingInput';
-import { appKey, createInput, KIND_NAMES, moveBounds, type OtherShape, type ShapeStyle, type ShapeTool } from './shapeInput';
+import { appKey, createInput, KIND_NAMES, moveBounds, onPage, type OtherShape, type ShapeStyle, type ShapeTool } from './shapeInput';
 import type { ShapeSelection } from './ShapeTool';
 import s from './PenTool.module.css';
 
@@ -16,18 +16,13 @@ export type ShapeView = {
   onSelect: (selection: ShapeSelection) => void;
   onMove: (selection: ShapeSelection, dx: number, dy: number) => void;
   onDrawing: (drawing: boolean) => void;
+  /** The shape last moved with the keyboard: its target takes focus back when the moved page is shown. */
+  refocus?: MutableRefObject<string | null>;
 };
 
 const MAX_PAGE_SHAPE_TARGETS = 512;
 const DRAG_THRESHOLD = 3;
 
-/** The part of `rect` on the page, or null when none of it is. A thin line keeps its zero size. */
-function onPage(rect: CommentRect | null): CommentRect | null {
-  if (!rect || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) return null;
-  const x = Math.max(0, rect.x), y = Math.max(0, rect.y);
-  const width = Math.min(1, rect.x + rect.width) - x, height = Math.min(1, rect.y + rect.height) - y;
-  return width >= 0 && height >= 0 ? { x, y, width, height } : null;
-}
 const positioned = (rect: CommentRect) => ({ left: `${rect.x * 100}%`, top: `${rect.y * 100}%`, width: `${rect.width * 100}%`, height: `${rect.height * 100}%` });
 const paint = (colour: number[]) => colour.length === 3 ? colorToHex(colour) : 'none';
 
@@ -39,10 +34,12 @@ function Preview({ tool, style, start, end, pageWidth, pageHeight }: { tool: Sha
   if (input.points) {
     const [[x1, y1], [x2, y2]] = input.points.map(([x, y]) => [x * pageWidth, y * pageHeight]);
     const length = Math.hypot(x2 - x1, y2 - y1);
-    const ux = (x2 - x1) / length, uy = (y2 - y1) / length, head = Math.max(6, input.width * 4);
+    // The writer's head (`ending_figure`): each barb is 3 x max(1, width) long, 30 degrees off the line.
+    const ux = (x2 - x1) / length, uy = (y2 - y1) / length, size = 3 * Math.max(1, input.width);
+    const back = size * Math.cos(Math.PI / 6), side = size * Math.sin(Math.PI / 6);
     return <g {...stroke} fill="none">
       <line x1={x1} y1={y1} x2={x2} y2={y2} />
-      {tool === 'arrow' && <polyline points={`${x2 - ux * head - uy * head / 2},${y2 - uy * head + ux * head / 2} ${x2},${y2} ${x2 - ux * head + uy * head / 2},${y2 - uy * head - ux * head / 2}`} />}
+      {tool === 'arrow' && <polyline points={`${x2 - ux * back - uy * side},${y2 - uy * back + ux * side} ${x2},${y2} ${x2 - ux * back + uy * side},${y2 - uy * back - ux * side}`} />}
     </g>;
   }
   const rect = input.rect!;
@@ -63,11 +60,27 @@ function targetsOn(page: number, view: ShapeView): Target[] {
     const rect = onPage(shape.rect);
     return rect ? [{ selection: { type: 'app' as const, key: appKey(shape.id), shape }, rect, bounds: moveBounds(shape), movable: true }] : [];
   });
-  const others = view.others.filter(shape => shape.page === page).flatMap(shape => {
+  // Only a shape that can be edited and is shown gets a target; the rest are in the Comments list.
+  const others = view.others.filter(shape => shape.page === page && !shape.unseen && (shape.move.allowed || shape.style.allowed)).flatMap(shape => {
     const rect = onPage(shape.rect);
     return rect ? [{ selection: { type: 'other' as const, key: shape.key, shape }, rect, bounds: shape.rect, movable: shape.move.allowed }] : [];
   });
   return [...others, ...mine];
+}
+
+/** What a press can hit: a band along the outline only, so a click inside a shape reaches the page underneath. A
+ * line, polygon or polyline of the app's own follows its points; another app's points are not listed, so its box does. */
+function HitArea({ selection, rect }: { selection: ShapeSelection; rect: CommentRect }) {
+  const { shape } = selection;
+  const points = selection.type === 'app' ? selection.shape.points : [];
+  const within = (value: number, start: number, size: number) => size > 0 ? `${(value - start) / size * 100}%` : '50%';
+  const ends = points.map(([x, y]) => [within(x, rect.x, rect.width), within(y, rect.y, rect.height)]);
+  const segments = shape.kind === 'polygon' ? ends.length : ends.length - 1;
+  return <svg className={s.hitArea} aria-hidden="true">
+    {shape.kind === 'circle' ? <ellipse data-hit="" className={s.hit} cx="50%" cy="50%" rx="50%" ry="50%" />
+      : segments > 0 ? ends.slice(0, segments).map(([x, y], index) => <line data-hit="" key={index} className={s.hit} x1={x} y1={y} x2={ends[(index + 1) % ends.length][0]} y2={ends[(index + 1) % ends.length][1]} />)
+      : <rect data-hit="" className={s.hit} x="0" y="0" width="100%" height="100%" />}
+  </svg>;
 }
 
 export default function ShapeLayer({ page, pageWidth, pageHeight, view, imageBounds, layoutKey }: { page: number; pageWidth: number; pageHeight: number; view: ShapeView; imageBounds: () => DOMRect | null; layoutKey: string }) {
@@ -79,8 +92,8 @@ export default function ShapeLayer({ page, pageWidth, pageHeight, view, imageBou
   const [offset, setOffset] = useState<{ key: string; dx: number; dy: number } | null>(null);
   const redraw = () => setFrame(value => value + 1);
   const stop = () => { live.current = null; setDrawing(false); };
-  const cancel = () => { stop(); drag.current = null; setOffset(null); redraw(); };
-  useEffect(() => { cancel(); }, [view.active, view.tool, layoutKey]);
+  const cancel = () => { stop(); if (drag.current?.moved) dragged.current = true; drag.current = null; setOffset(null); redraw(); };
+  useEffect(() => { cancel(); }, [view.active, view.selectable, view.tool, layoutKey]);
   useEffect(() => {
     if (!drawing) return;
     view.onDrawing(true);
@@ -122,7 +135,8 @@ export default function ShapeLayer({ page, pageWidth, pageHeight, view, imageBou
     if (!target.movable || event.button !== 0 || drag.current) return;
     const bounds = usable();
     if (!bounds) return;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    // Capture on the outline element pressed: the button itself takes no pointer events.
+    ((event.target ?? event.currentTarget) as Element).setPointerCapture?.(event.pointerId);
     dragged.current = false;
     drag.current = { target, pointerId: event.pointerId, bounds, start: { x: event.clientX, y: event.clientY }, moved: false };
   };
@@ -132,13 +146,14 @@ export default function ShapeLayer({ page, pageWidth, pageHeight, view, imageBou
     if (!current || current.pointerId !== event.pointerId) return;
     if (!current.moved && Math.hypot(event.clientX - current.start.x, event.clientY - current.start.y) < DRAG_THRESHOLD) return;
     current.moved = true;
+    setDrawing(true);
     const [dx, dy] = delta(current, event);
     setOffset({ key: current.target.selection.key, dx, dy });
   };
   const dragUp = (event: PointerEvent<HTMLButtonElement>) => {
     const current = drag.current;
     if (!current || current.pointerId !== event.pointerId) return;
-    drag.current = null; setOffset(null);
+    drag.current = null; setOffset(null); setDrawing(false);
     if (!current.moved) return;
     dragged.current = true;
     event.preventDefault();
@@ -153,7 +168,14 @@ export default function ShapeLayer({ page, pageWidth, pageHeight, view, imageBou
     if (!direction || !target.movable) return;
     event.preventDefault(); event.stopPropagation();
     const [dx, dy] = clampMove(target.bounds, direction[0], direction[1]);
-    if (dx !== 0 || dy !== 0) view.onMove(target.selection, dx, dy);
+    if (dx === 0 && dy === 0) return;
+    view.onMove(target.selection, dx, dy);
+    if (view.refocus) view.refocus.current = target.selection.key;
+  };
+  const focusAgain = (key: string) => (node: HTMLButtonElement | null) => {
+    if (!node || view.refocus?.current !== key) return;
+    view.refocus.current = null;
+    node.focus({ preventScroll: true });
   };
   const stroke = live.current;
   const targets = view.selectable && !view.active ? targetsOn(page, view) : [];
@@ -166,7 +188,9 @@ export default function ShapeLayer({ page, pageWidth, pageHeight, view, imageBou
       const { selection, rect, movable } = target;
       const shift = offset?.key === selection.key ? offset : null;
       const name = KIND_NAMES[selection.shape.kind].toLowerCase();
-      return <button key={selection.key} type="button" className={`${s.target} ${s.shapeTarget} ${movable ? '' : s.fixed} ${shift ? s.dragging : ''}`} aria-label={`Edit ${name} on page ${page + 1}.${movable ? ' Arrow keys move it.' : ''}`} title={movable ? `Edit ${name} (drag to move)` : `Edit ${name}`} style={positioned(shift ? { ...rect, x: rect.x + shift.dx, y: rect.y + shift.dy } : rect)} onPointerDown={dragDown(target)} onPointerMove={dragMove} onPointerUp={dragUp} onPointerCancel={() => { drag.current = null; setOffset(null); }} onClick={click(target)} onKeyDown={nudge(target)} />;
+      return <button key={selection.key} type="button" className={`${s.target} ${s.shapeTarget} ${movable ? '' : s.fixed} ${shift ? s.dragging : ''}`} aria-label={`Edit ${name} on page ${page + 1}.${movable ? ' Arrow keys move it.' : ''}`} title={movable ? `Edit ${name} (drag to move)` : `Edit ${name}`} style={positioned(shift ? { ...rect, x: rect.x + shift.dx, y: rect.y + shift.dy } : rect)} onPointerDown={dragDown(target)} onPointerMove={dragMove} onPointerUp={dragUp} onPointerCancel={cancel} onLostPointerCapture={() => { if (drag.current) cancel(); }} onClick={click(target)} onKeyDown={nudge(target)} ref={focusAgain(selection.key)}>
+        <HitArea selection={selection} rect={rect} />
+      </button>;
     })}
   </div>;
 }
