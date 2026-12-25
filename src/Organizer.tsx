@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { ArrowDownToLine, ArrowLeft, ArrowRight, CheckSquare, Crop, Files, RotateCcw, RotateCw, Scissors, Trash2, Undo2, Redo2, X } from 'lucide-react';
 import type { SplitOutput } from './bridge';
 import type { DocumentInfo, PageEdit } from './model';
@@ -11,8 +11,21 @@ import SplitDialog from './SplitDialog';
 import CropDialog, { type CropPage } from './CropDialog';
 import type { CropInsets } from './bridge';
 import { restoreModalFocus } from './modalFocus';
+import { DRAG_THRESHOLD, autoScrollSpeed, dropPosition, planMove } from './pageDrag';
 
 const clampPage = (page: number, pageCount: number) => Math.min(Math.max(page, 0), Math.max(pageCount - 1, 0));
+const pageCountText = (count: number) => `${count} ${count === 1 ? 'page' : 'pages'}`;
+
+type PageDrag = { pointer: number; page: number; pages: number[]; id: number; revision: number; startX: number; startY: number; x: number; y: number; active: boolean; before: number | null; frame: number; frameTime: number; edgeSince: number; stop: () => void };
+type DropMark = { left: number; top: number; height: number };
+type PlaceMark = { current: (update: (mark: DropMark | null) => DropMark | null) => void };
+
+// It keeps its own position, and sits beside the grid rather than in it, so following the pointer never renders or lays out the page cards again.
+function DropMarker({ count, place }: { count: number; place: PlaceMark }) {
+  const [mark, setMark] = useState<DropMark | null>(null);
+  place.current = setMark;
+  return mark && count > 0 ? <div className={s.dropMark} data-testid="drop-mark" aria-hidden="true" style={mark}>{count > 1 && <span>{count} pages</span>}</div> : null;
+}
 
 function Thumbnail({ document, index }: { document: DocumentInfo; index: number }) {
   const element = useRef<HTMLDivElement>(null);
@@ -50,6 +63,13 @@ export default function Organizer({ document, currentPage = 0, pageLabels = null
   const modalWasOpen = useRef(false);
   const lastClicked = useRef(clampPage(currentPage, document.pages.length));
   const resetInFlight = useRef(false);
+  const grid = useRef<HTMLDivElement>(null);
+  const drag = useRef<PageDrag | null>(null);
+  const suppressClick = useRef(false);
+  const [dragged, setDragged] = useState<number[] | null>(null);
+  const placeMark: PlaceMark = useRef<PlaceMark['current']>(() => {});
+  const [announcement, setAnnouncement] = useState('');
+  const [focusAfterEdit, setFocusAfterEdit] = useState<{ page: number; control: HTMLElement | null } | null>(null);
   useEffect(() => {
     const fallback = clampPage(lastClicked.current, document.pages.length);
     const bounded = selected.filter(index => index >= 0 && index < document.pages.length);
@@ -67,6 +87,13 @@ export default function Organizer({ document, currentPage = 0, pageLabels = null
     }
     modalWasOpen.current = modalOpen;
   }, [modalOpen]);
+  const moveOne = async (from: number, to: number) => {
+    const control = globalThis.document?.activeElement as HTMLElement | null ?? null;
+    if (!await edit({ kind: 'move', from, to })) return false;
+    setSelected([to]); setRange(String(to + 1)); lastClicked.current = to;
+    setAnnouncement(from === to ? 'The page order did not change.' : `Moved page ${from + 1} to position ${to + 1}.`); setFocusAfterEdit({ page: to, control });
+    return true;
+  };
   const moveTo = async () => {
     if (busy || selected.length !== 1) return;
     const position = Number(destination);
@@ -74,9 +101,7 @@ export default function Organizer({ document, currentPage = 0, pageLabels = null
       setError(`Enter a destination between 1 and ${document.pages.length}.`); return;
     }
     setError('');
-    if (await edit({ kind: 'move', from: selected[0], to: position - 1 })) {
-      setSelected([position - 1]); setRange(String(position)); lastClicked.current = position - 1;
-    }
+    await moveOne(selected[0], position - 1);
   };
   const change = async (action: PageEdit) => {
     if (await edit(action)) { setSelected([]); setRange(''); }
@@ -101,6 +126,103 @@ export default function Organizer({ document, currentPage = 0, pageLabels = null
     resetInFlight.current = true; setError('');
     void resetCrop({ id: document.id, revision: document.revision, pages }).finally(() => { resetInFlight.current = false; });
   };
+  const endDrag = () => {
+    const current = drag.current;
+    drag.current = null;
+    if (!current?.active) return;
+    current.stop(); setDragged(null); placeMark.current(() => null);
+  };
+  const cancelDrag = (message: string) => { if (drag.current?.active) setAnnouncement(message); endDrag(); };
+  const trackDrag = () => {
+    const current = drag.current, element = grid.current;
+    if (!current?.active || !element) return;
+    const position = dropPosition(document.pages.length, index => element.children[index].getBoundingClientRect(), current.x, current.y);
+    if (!position) return;
+    current.before = position.before;
+    const card = element.children[position.card].getBoundingClientRect(), box = element.getBoundingClientRect();
+    const next = { left: (position.after ? card.right + 11 : card.left - 11) - box.left, top: card.top - box.top, height: card.height };
+    placeMark.current(value => value && value.left === next.left && value.top === next.top && value.height === next.height ? value : next);
+  };
+  const scrollDrag = (time: number) => {
+    const current = drag.current, element = grid.current;
+    if (!current?.active || !element) return;
+    current.frame = requestAnimationFrame(scrollDragRef.current);
+    const elapsed = Math.min(Math.max(time - current.frameTime, 0), 100) / 1000;
+    current.frameTime = time;
+    const box = element.getBoundingClientRect();
+    if (!autoScrollSpeed(current.y, box.top, box.bottom)) { current.edgeSince = time; return; }
+    const top = element.scrollTop;
+    element.scrollTop = top + autoScrollSpeed(current.y, box.top, box.bottom, (time - current.edgeSince) / 1000) * elapsed;
+    if (element.scrollTop !== top) trackDrag();
+  };
+  const scrollDragRef = useRef(scrollDrag);
+  scrollDragRef.current = scrollDrag;
+  const pressPage = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag.current?.active) return;
+    suppressClick.current = false;
+    if (busy || modalOpen || event.button !== 0 || event.pointerType === 'touch' || event.shiftKey || event.ctrlKey || event.metaKey) return;
+    const page = Number((event.target as Element).closest('[data-page-index]')?.getAttribute('data-page-index') ?? NaN);
+    if (!Number.isInteger(page) || page < 0 || page >= document.pages.length) return;
+    drag.current = { pointer: event.pointerId, page, pages: selected.includes(page) ? [...selected].sort((a, b) => a - b) : [page], id: document.id, revision: document.revision, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY, active: false, before: null, frame: 0, frameTime: 0, edgeSince: 0, stop: () => {} };
+  };
+  const dragPage = (event: PointerEvent<HTMLDivElement>) => {
+    const current = drag.current;
+    if (!current || event.pointerId !== current.pointer) return;
+    if (!(event.buttons & 1)) { cancelDrag('Move canceled.'); return; }
+    current.x = event.clientX; current.y = event.clientY;
+    if (!current.active) {
+      if (Math.hypot(current.x - current.startX, current.y - current.startY) < DRAG_THRESHOLD) return;
+      if (labelHold) { drag.current = null; suppressClick.current = true; setError(labelHold); return; }
+      const element = event.currentTarget, pointer = current.pointer;
+      const escape = (key: KeyboardEvent) => { if (key.key === 'Escape') { key.preventDefault(); key.stopImmediatePropagation(); cancelDrag('Move canceled.'); } };
+      window.addEventListener('keydown', escape, true);
+      element.setPointerCapture(pointer);
+      current.active = true; suppressClick.current = true;
+      current.frameTime = current.edgeSince = performance.now();
+      current.frame = requestAnimationFrame(scrollDragRef.current);
+      current.stop = () => { cancelAnimationFrame(current.frame); window.removeEventListener('keydown', escape, true); if (element.hasPointerCapture(pointer)) element.releasePointerCapture(pointer); };
+      setError(''); setDragged(current.pages);
+      setAnnouncement(`Moving ${pageCountText(current.pages.length)}. Press Escape to cancel.`);
+    }
+    trackDrag();
+  };
+  const dropPages = async (event: PointerEvent<HTMLDivElement>) => {
+    const current = drag.current;
+    if (!current || event.pointerId !== current.pointer) return;
+    current.x = event.clientX; current.y = event.clientY;
+    trackDrag(); endDrag();
+    if (!current.active || current.before === null) return;
+    if (busy || modalOpen || labelEditsPending || current.id !== document.id || current.revision !== document.revision) { setAnnouncement('Move canceled because the document changed.'); return; }
+    const { pages, page, before } = current;
+    const { start, changed } = planMove(pages, before);
+    if (!changed) { setAnnouncement('The page order did not change.'); return; }
+    const moved = await edit(pages.length === 1 ? { kind: 'move', from: pages[0], to: start } : { kind: 'move_pages', pages, before });
+    if (!moved) { setAnnouncement('The move reported a problem. Check the message in the window.'); setFocusAfterEdit({ page, control: null }); return; }
+    const last = start + pages.length, focus = start + pages.indexOf(page);
+    setSelected(pages.map((_, offset) => start + offset)); setRange(pages.length === 1 ? String(last) : `${start + 1}-${last}`); lastClicked.current = focus;
+    setAnnouncement(pages.length === 1 ? `Moved page ${page + 1} to position ${last}.` : `Moved ${pages.length} pages to positions ${start + 1} to ${last}.`);
+    setFocusAfterEdit({ page: focus, control: null });
+  };
+  useLayoutEffect(() => {
+    const current = drag.current;
+    if (current && (busy || modalOpen || labelEditsPending || current.id !== document.id || current.revision !== document.revision)) cancelDrag('Move canceled because the document changed.');
+  }, [busy, modalOpen, labelEditsPending, document.id, document.revision]);
+  useEffect(() => () => { const current = drag.current; drag.current = null; current?.stop(); }, []);
+  useEffect(() => {
+    if (busy || !focusAfterEdit) return;
+    setFocusAfterEdit(null);
+    const { control, page } = focusAfterEdit, active = globalThis.document?.activeElement;
+    if (!globalThis.document || modalOpen || (active && active !== globalThis.document.body && active !== control && !grid.current?.contains(active))) return;
+    if (control && control !== globalThis.document.body && !control.matches(':disabled')) control.focus();
+    else (grid.current?.children[page] as HTMLElement | undefined)?.focus();
+  }, [busy, focusAfterEdit, modalOpen]);
+  const cards = useMemo(() => {
+    const chosen = new Set(selected), moving = new Set(dragged);
+    return document.pages.map((_, index) => {
+      const label = pageLabelFor(pageLabels, index), on = chosen.has(index);
+      return <button key={index} data-page-index={index} disabled={busy} aria-label={`Select page ${index + 1}`} aria-pressed={on} className={`${s.card} ${on ? s.selected : ''} ${moving.has(index) ? s.moving : ''}`} onClick={e => select(index, e.shiftKey, e.ctrlKey || e.metaKey)}><Thumbnail document={document} index={index} /><span className={s.pageLabel}><span className={s.checkbox}>{on ? '✓' : ''}</span><span style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>Page {index + 1}{label !== null && <small style={{ color: 'var(--muted)', fontSize: 10, whiteSpace: 'pre-wrap' }}>Label: {pageLabelDescription(label)}</small>}</span></span></button>;
+    });
+  }, [document, pageLabels, busy, selected, dragged]);
   return <section className={s.organizer} aria-label="Organize pages workspace" onFocusCapture={event => { if (!event.target.closest('dialog')) lastWorkspaceFocus.current = event.target; }}>
     <div className={s.heading}><div><h1>Organize pages</h1><p>Rotate, reorder, or extract pages. Save your changes as a new PDF.</p></div><button ref={closeButton} onClick={close} disabled={busy}><X size={17} /> Close tool</button></div>
     <div className={s.toolbar}>
@@ -113,8 +235,8 @@ export default function Organizer({ document, currentPage = 0, pageLabels = null
       <button title={labelHold} disabled={busy || labelEditsPending || !count || count === document.pages.length} onClick={() => setConfirmDelete(true)}><Trash2 size={16} /> Delete</button>
       <button disabled={busy || !count} onClick={() => void save(selected)}><ArrowDownToLine size={16} /> Extract</button>
       <span className={s.separator} />
-      <button aria-label="Move selected page earlier" title={labelHold} disabled={busy || labelEditsPending || count !== 1 || selected[0] === 0} onClick={() => { const to = selected[0] - 1; void edit({ kind: 'move', from: selected[0], to }).then(ok => { if (ok) setSelected([to]); }); }}><ArrowLeft size={17} /></button>
-      <button aria-label="Move selected page later" title={labelHold} disabled={busy || labelEditsPending || count !== 1 || selected[0] === document.pages.length - 1} onClick={() => { const to = selected[0] + 1; void edit({ kind: 'move', from: selected[0], to }).then(ok => { if (ok) setSelected([to]); }); }}><ArrowRight size={17} /></button>
+      <button aria-label="Move selected page earlier" title={labelHold} disabled={busy || labelEditsPending || count !== 1 || selected[0] === 0} onClick={() => void moveOne(selected[0], selected[0] - 1)}><ArrowLeft size={17} /></button>
+      <button aria-label="Move selected page later" title={labelHold} disabled={busy || labelEditsPending || count !== 1 || selected[0] === document.pages.length - 1} onClick={() => void moveOne(selected[0], selected[0] + 1)}><ArrowRight size={17} /></button>
       <label>Move to page <input aria-label="Destination page position" inputMode="numeric" placeholder={`1-${document.pages.length}`} value={destination} title={labelHold} disabled={busy || labelEditsPending || count !== 1} onChange={event => setDestination(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void moveTo(); } }} /></label>
       <button title={labelHold} disabled={busy || labelEditsPending || count !== 1} onClick={() => void moveTo()}>Move</button>
       <button aria-label="Undo page edit" disabled={busy || !document.can_undo} onClick={() => void change({ kind: 'undo' })}><Undo2 size={17} /></button>
@@ -126,9 +248,10 @@ export default function Organizer({ document, currentPage = 0, pageLabels = null
       <button disabled={busy} onClick={() => setSplitOpen(true)}><Scissors size={16} /> Split</button>
       <button className={s.save} disabled={busy} onClick={() => void save()}>Save a copy</button>
     </div>
-    <div className={s.selectionInfo}><span>{count} selected · {document.pages.length} pages{document.dirty ? ' · Unsaved changes' : ''}</span><span>Ctrl+click to add · Shift+click for a range</span></div>
+    <div className={s.selectionInfo}><span>{count} selected · {document.pages.length} pages{document.dirty ? ' · Unsaved changes' : ''}</span><span>Drag to reorder · Ctrl+click to add · Shift+click for a range</span></div>
     {error && <p className={s.error} role="alert">{error}</p>}
-    <div className={s.grid}>{document.pages.map((_, index) => { const label = pageLabelFor(pageLabels, index); return <button key={index} disabled={busy} aria-label={`Select page ${index + 1}`} aria-pressed={selected.includes(index)} className={`${s.card} ${selected.includes(index) ? s.selected : ''}`} onClick={e => select(index, e.shiftKey, e.ctrlKey || e.metaKey)}><Thumbnail document={document} index={index} /><span className={s.pageLabel}><span className={s.checkbox}>{selected.includes(index) ? '✓' : ''}</span><span style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>Page {index + 1}{label !== null && <small style={{ color: 'var(--muted)', fontSize: 10, whiteSpace: 'pre-wrap' }}>Label: {pageLabelDescription(label)}</small>}</span></span></button>; })}</div>
+    <p className={s.srOnly} role="status" aria-live="polite">{announcement}</p>
+    <div className={s.gridArea}><div ref={grid} className={`${s.grid} ${dragged ? s.dragging : ''}`} onPointerDown={pressPage} onPointerMove={dragPage} onPointerUp={event => void dropPages(event)} onPointerCancel={() => cancelDrag('Move canceled.')} onLostPointerCapture={() => cancelDrag('Move canceled.')} onScroll={trackDrag} onClickCapture={(event: MouseEvent) => { if (suppressClick.current && event.detail !== 0) { event.preventDefault(); event.stopPropagation(); } suppressClick.current = false; }}>{cards}</div><DropMarker count={dragged?.length ?? 0} place={placeMark} /></div>
     {confirmDelete && <ConfirmDialog title={`Delete ${count} selected ${count === 1 ? 'page' : 'pages'}?`} message="This changes the working document. You can undo it. Your original file stays unchanged." confirmLabel="Delete pages" onCancel={() => setConfirmDelete(false)} onConfirm={() => { setConfirmDelete(false); void change({ kind: 'delete', pages: selected }); }} />}
     {splitOpen && <SplitDialog pageCount={document.pages.length} busy={busy} split={split} close={() => setSplitOpen(false)} />}
     {cropTarget && <CropDialog pages={cropTarget.pages} busy={busy} crop={insets => crop({ id: cropTarget.id, revision: cropTarget.revision, pages: cropTarget.pages.map(page => page.page) }, insets)} close={() => setCropTarget(null)} />}

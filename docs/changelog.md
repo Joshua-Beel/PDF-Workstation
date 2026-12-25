@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Drag to reorder in Organize pages (SM2; branch `sm2/drag-reorder`; source build). Drag one page, or any selected page to take the whole selection. A marker shows the drop place, holding near an edge scrolls, and Escape cancels.
+  - One selected page uses the existing `move` edit. Several use a new `move_pages` edit (`pages`, `before`), because `move` takes one page only. `editor.rs` refuses an empty, unsorted, repeated or out-of-range list and a boundary past the end, makes one history step, and leaves the revision alone when the order does not change. The checks on signed, form, tagged and page-label-pending documents are the same as for `move`.
+  - `src/Organizer.tsx` uses pointer events, not HTML drag and drop, so it shares nothing with dropping a PDF file on the window. A drag ends without an edit when the document, revision, busy state or page-label state changes; the native revision check is still behind it.
+  - `src/pageDrag.ts` finds the drop place by bisection. The marker sits outside the grid, and the cards are memoized, so moving it does not render the cards again. The grid still holds a card for every page; only thumbnails are lazy.
+  - Drops and button moves are announced in a status region, and focus returns to the moved page or the button used.
+  - Tests: `Organizer.drag.test.tsx`, `pageDrag.test.ts`, two in `editor.rs`, and `move_pages` in the stale-revision service test. `Organizer.drag.browser.test.html` (mocked native side) was run by hand in Chromium at 12 and 5,000 pages. Not run in the desktop app.
+
 - Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
   - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.
   - The text is the copyright line of each of the 14 AFM files, Adobe's paragraph unchanged, and a line saying only extracted advance widths are included. It was copied from Apache PDFBox's copy of the AFM set and `MustRead.html`; the paragraph matches PDFBox's `LICENSE.txt` and SPDX `APAFML`.

@@ -2582,8 +2582,8 @@ mod tests {
         info = call(&service, |reply| Request::DurableEditAt(info.id, stale, PageEdit::Rotate { pages: vec![0], clockwise: true }, 0, reply)).unwrap();
         assert_ne!(info.revision, stale);
         let (count, current) = (info.pages.len(), info.revision);
-        for kind in 0..3 {
-            let edit = match kind { 0 => PageEdit::Rotate { pages: vec![1], clockwise: true }, 1 => PageEdit::Delete { pages: vec![1] }, _ => PageEdit::Move { from: 1, to: 2 } };
+        for kind in 0..4 {
+            let edit = match kind { 0 => PageEdit::Rotate { pages: vec![1], clockwise: true }, 1 => PageEdit::Delete { pages: vec![1] }, 2 => PageEdit::MovePages { pages: vec![0, 2], before: 2 }, _ => PageEdit::Move { from: 1, to: 2 } };
             let error = call(&service, |reply| Request::DurableEditAt(info.id, stale, edit, 0, reply)).err().unwrap();
             assert_eq!(error, STALE_PAGE_PLAN);
         }
