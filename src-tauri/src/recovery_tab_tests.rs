@@ -18,13 +18,13 @@ fn rotate(service: &PdfService, id: u64) -> Result<DocumentInfo, String> {
     direct(service, |reply| Request::DurableEdit(id, PageEdit::Rotate { pages: vec![0], clockwise: true }, 0, reply))
 }
 struct Fixture { recovery: PathBuf, path: PathBuf, source: Vec<u8>, identity: crate::recovery_journal::SourceIdentity, service: PdfService, _folder: tempfile::TempDir }
-fn fixture() -> Fixture {
+fn fixture() -> Fixture { fixture_of(std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf")).unwrap()) }
+fn fixture_of(source: Vec<u8>) -> Fixture {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let temporary = tempfile::tempdir().unwrap();
     let folder = temporary.path().to_path_buf();
     let recovery = folder.join("recovery");
     std::fs::create_dir(&recovery).unwrap();
-    let source = std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();
     let path = folder.join("source.pdf");
     std::fs::write(&path, &source).unwrap();
     let service = PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"), 4096, Some(recovery.clone()));
@@ -267,4 +267,42 @@ fn a_tab_left_open_after_its_discard_keeps_its_pdf_and_can_always_be_discarded()
     discard(third.id, edited.revision).unwrap();
     direct(service, |reply| Request::Close(third.id, reply)).unwrap();
     assert_eq!(fixture.record_bytes(), b"damaged");
+}
+
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn refused_recovery_data_is_blocked_or_set_aside_only_when_nobody_else_owns_it() {
+    // A record that restore refuses, because it may drop a saved note, although it can be read.
+    let (source, frame, record) = super::recovery_absence_tests::blind_release();
+    let fixture = fixture_of(source);
+    let service = &fixture.service;
+    let set_aside = |id| direct(service, |reply| Request::SetAsideRecovery(id, reply));
+    let path = crate::recovery_store::write_recovery(&fixture.recovery, &record).unwrap();
+
+    // Owned by another app: explained as in use, not as unusable.
+    let mut other = RecoveryClaims::default();
+    assert!(other.claim(&fixture.recovery, fixture.identity).unwrap());
+    let (tab, offered, notice) = open_explained(service, &fixture.path);
+    assert!(!offered && notice.contains("another window or copy of the app"), "{notice}");
+    direct(service, |reply| Request::Close(tab, reply)).unwrap();
+    drop(other);
+    let (viewer, offered, blocked) = open(service, &fixture.path);
+    assert_eq!((offered, blocked), (false, true));
+
+    // The record went away, and another tab now has edits of its own. The first tab is still blocked.
+    std::fs::remove_file(&path).unwrap();
+    let (owner, offered, blocked) = open(service, &fixture.path);
+    assert_eq!((offered, blocked), (false, false));
+    rotate(service, owner.id).unwrap();
+    for bytes in [fixture.record_bytes(), frame] {
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(set_aside(viewer.id).err().unwrap(), crate::recovery_owner::OWNED_BY_TAB);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    // Data nobody can read does not protect the owner either, and only the blocked tab offers to move it.
+    std::fs::write(&path, b"unreadable").unwrap();
+    assert_eq!(set_aside(viewer.id).unwrap(), vec![viewer.id]);
+    assert!(!path.exists());
+    assert_eq!(std::fs::read(&fixture.path).unwrap(), fixture.source);
 }

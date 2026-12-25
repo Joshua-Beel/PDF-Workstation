@@ -343,23 +343,23 @@ fn quarantined_records_count_against_the_store_and_must_be_plain_files() {
 #[test]
 fn set_aside_moves_only_unreadable_records_and_never_deletes() {
     let root = fresh_root("set-aside");
-    assert!(set_aside_unreadable(&root, identity()).unwrap_err().contains("no recovery data"));
+    assert!(set_aside_unreadable(&root, identity(), |_| false).unwrap_err().contains("no recovery data"));
     let path = write_recovery(&root, &record(1, 1)).unwrap();
-    assert!(set_aside_unreadable(&root, identity()).unwrap_err().contains("can be read"));
+    assert!(set_aside_unreadable(&root, identity(), |_| false).unwrap_err().contains("can be read"));
     let newer = restamped(&fs::read(&path).unwrap(), NEWEST_VERSION + 1);
     fs::write(&path, &newer).unwrap();
-    let first = set_aside_unreadable(&root, identity()).unwrap();
+    let first = set_aside_unreadable(&root, identity(), |_| false).unwrap();
     assert_eq!(first, root.join(QUARANTINE_DIR).join(format!("{}.smacrec.1", "5a".repeat(32))));
     assert_eq!(fs::read(&first).unwrap(), newer);
     assert!(!path.exists());
     write_recovery(&root, &record(1, 1)).unwrap();
     fs::write(&path, b"damaged").unwrap();
-    let second = set_aside_unreadable(&root, identity()).unwrap();
+    let second = set_aside_unreadable(&root, identity(), |_| false).unwrap();
     assert!(second.ends_with(format!("{}.smacrec.2", "5a".repeat(32))));
     assert_eq!(fs::read(&first).unwrap(), newer);
     assert_eq!(fs::read(&second).unwrap(), b"damaged");
     oversized(&path, Some(NEWEST_VERSION + 1));
-    let third = set_aside_unreadable(&root, identity()).unwrap();
+    let third = set_aside_unreadable(&root, identity(), |_| false).unwrap();
     assert_eq!(fs::metadata(&third).unwrap().len(), MAX_RECORD_BYTES + 1);
     // SM7 P3-1 on 38ad467: a record this build decodes but cannot restore (a patch, drawing or shape) may be set
     // aside too, byte for byte. Since slice 8b only an Ink patch is still unrestorable here.
@@ -379,12 +379,21 @@ fn set_aside_moves_only_unreadable_records_and_never_deletes() {
     assert_eq!(write_recovery(&root, &tombstone).unwrap_err(), UNRESTORABLE_RECORD_NOTICE);
     assert_eq!(write_recovery(&root, &record(2, 2)).unwrap_err(), UNRESTORABLE_RECORD_NOTICE);
     assert_eq!(fs::read(&path).unwrap(), held);
-    let fourth = set_aside_unreadable(&root, identity()).unwrap();
+    let fourth = set_aside_unreadable(&root, identity(), |_| false).unwrap();
     assert!(fourth.ends_with(format!("{}.smacrec.4", "5a".repeat(32))));
     assert_eq!(fs::read(&fourth).unwrap(), held);
     assert!(!path.exists());
+    // SM7 N5: a readable record its source shows cannot be restored moves too, but only while it is active.
+    write_recovery(&root, &record(1, 1)).unwrap();
+    let held = fs::read(&path).unwrap();
+    let fifth = set_aside_unreadable(&root, identity(), |found| found == &record(1, 1)).unwrap();
+    assert_eq!(fs::read(&fifth).unwrap(), held);
+    assert!(!path.exists());
+    write_recovery(&root, &tombstone).unwrap();
+    assert!(set_aside_unreadable(&root, identity(), |_| true).unwrap_err().contains("can be read"));
+    fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    assert!(set_aside_unreadable(&root, identity()).unwrap_err().contains("unsafe"));
+    assert!(set_aside_unreadable(&root, identity(), |_| false).unwrap_err().contains("unsafe"));
     assert!(path.is_dir());
 }
 

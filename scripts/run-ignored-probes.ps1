@@ -13,6 +13,7 @@ $probes = @(
   'service::tests::keep_recovered_edits_never_serves_a_render_cached_during_the_offer',
   'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',
   'service::tests::unwired_version_4_content_refuses_restore_and_keeps_the_record',
+  'service::tests::a_released_record_without_the_saved_notes_is_kept_and_can_be_set_aside',
   'service::tests::drawing_only_record_restores_and_renders_as_the_saved_drawing',
   'service::tests::drawings_are_created_and_deleted_durably_and_roll_back_when_the_journal_fails',
   'service::tests::shapes_are_edited_durably_and_roll_back_when_the_journal_fails',
@@ -27,6 +28,7 @@ $probes = @(
   'service::recovery_tab_tests::a_moved_or_changed_source_can_be_copied_undone_discarded_and_closed',
   'service::recovery_tab_tests::recovery_data_that_cannot_be_offered_is_explained_and_the_pdf_still_opens',
   'service::recovery_tab_tests::a_tab_left_open_after_its_discard_keeps_its_pdf_and_can_always_be_discarded',
+  'service::recovery_tab_tests::refused_recovery_data_is_blocked_or_set_aside_only_when_nobody_else_owns_it',
   'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations'
 )
 

@@ -257,6 +257,8 @@ impl EditSession {
     pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
     pub fn can_redo(&self) -> bool { !self.redo.is_empty() }
     pub fn mark_saved(&mut self) { self.saved = self.plan.clone(); }
+    /// The notes and drawings this build owns in the source, by source page; empty when it cannot read them.
+    pub(crate) fn saved_annotations(&self) -> (&[Vec<crate::comments::Note>], &[Vec<crate::comments::AppDrawing>]) { (&self.source_notes, &self.source_drawings) }
     pub fn comments_reason(&self) -> Option<&str> { self.comments_reason.as_deref() }
     pub fn view_only_annotations(&self) -> Option<&crate::annotations::Survey> { self.view_only.as_ref() }
     pub fn text_extraction_permission(&self) -> Result<(), String> { self.text_extraction_permission.clone() }

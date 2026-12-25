@@ -64,6 +64,32 @@ fn round_trips_v2_inactive_tombstone_without_edit_state() {
     assert!(encode_recovery(&invalid).unwrap_err().contains("tombstone"));
 }
 
+/// SM5 R8: a page names the saved annotations the user deleted. That needs version 3, which 0.3.x refuses, and
+/// adds nothing to a record without deletions.
+#[test]
+fn deleted_ids_need_version_3_and_are_validated() {
+    const UUID: &str = "5c1f0a52-1b7e-4c33-8a2b-0123456789ab";
+    let version = |bytes: &[u8]| u16::from_le_bytes([bytes[8], bytes[9]]);
+    assert_eq!(version(&encode_recovery(&record()).unwrap()), 2);
+    assert!(!String::from_utf8_lossy(&encode_recovery(&record()).unwrap()).contains("deleted"));
+    let mut expected = record(); expected.edit_state.pages[0].annotations.clear();
+    expected.edit_state.pages[0].deleted = vec!["pdf-workstation-note-3".into(), UUID.into(), "pdf-workstation-highlight-4".into()];
+    assert!(!released_content(&expected.edit_state) && released_content(&record().edit_state));
+    let bytes = encode_recovery(&expected).unwrap(); assert_eq!(version(&bytes), 3);
+    assert_eq!(decode_recovery(&bytes, identity(), None, 0).unwrap(), expected);
+    let mut old = bytes.clone(); old[8..10].copy_from_slice(&2u16.to_le_bytes()); resign(&mut old);
+    assert!(decode_recovery(&old, identity(), None, 0).unwrap_err().contains("version"));
+    for (label, ids) in [
+        ("another app's name", vec!["foreign".to_owned()]), ("empty", vec![String::new()]), ("repeated", vec![UUID.into(), UUID.into()]),
+        ("still listed on another page", vec!["pdf-workstation-highlight-2".into()]), ("too many", (1..=MAX_APP_OBJECTS + 1).map(|n| format!("pdf-workstation-note-{n}")).collect()),
+    ] {
+        let mut bad = expected.clone(); bad.edit_state.pages[0].deleted = ids;
+        assert!(encode_recovery(&bad).is_err(), "{label}");
+        let mut frame = frame_with_state(&bad.edit_state); frame[8..10].copy_from_slice(&3u16.to_le_bytes()); resign(&mut frame);
+        assert!(decode_recovery(&frame, identity(), None, 0).is_err(), "{label}: decoded");
+    }
+}
+
 #[test]
 fn rejects_stale_source_generation_revision_and_noncanonical_payload() {
     let valid = encode_recovery(&record()).unwrap();

@@ -121,6 +121,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Set aside refuses crash-recovery data that another open tab is using, and data that restore would refuse is checked again once this copy owns it (SM5; source build).
 - A PDF without crash recovery says so for as long as that lasts: a notice over that PDF only, and a mark on its tab (SM5; source build).
 - A tab left open after Discard and close could not finish can always be discarded again, and its edits get crash recovery back (SM5; source build).
 - A PDF whose crash-recovery data cannot be offered right now opens anyway and says why; messages name another window or copy of the app when that is the owner (SM5; source build).
@@ -154,6 +155,8 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - PDFium setup and draft reconstruction now run Windows' own `tar.exe` by full path, so a Git `tar` first on PATH no longer breaks extraction (SM6).
 - Test only: the ignored-probe test keeps its local scratch off drive C: when the checkout is on another drive; CI is unchanged (SM6).
 - Test only: the ignored-probe contract test now reads the Rust module tree, checking full test paths and forms the old scan missed (SM6).
+- Recovery data now names the saved notes and drawings you deleted, so deleting the last one and changing pages can be recovered again (SM5; review follow-up; source build).
+- Keep recovered edits no longer deletes saved notes or drawings that an older version's recovery data never listed; that data is kept and can be set aside (SM5; source build).
 - The old project name is gone from script and test names, variables, paths and doc links; recovery files keep `.smacrec`, and nothing changed for installed copies (SM0).
 - Test only: the ignored-probe contract test no longer depends on terminal colour or wrapping, which failed CI on `b906c13` (SM0).
 - Shapes review follow-up: refuse patch object 0 and lines that draw nothing; AltGr dead keys stay in text fields; more restore tests; 18th ignored probe (SM3, P2-10 8b-p3; source build).
