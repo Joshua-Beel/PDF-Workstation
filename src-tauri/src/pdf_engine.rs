@@ -151,6 +151,8 @@ pub(crate) trait EngineDocument {
     fn render_bgra_into(&self, target: PageTarget<'_>, mode: RenderMode, width: u32, height: u32, out: &mut [u8]) -> Result<(), RenderError>;
     /// The user's "Try again" for a document the engine set aside after a failure. No-op in process.
     fn retry(&self) {}
+    /// Lets go of what reading for a comparison kept.
+    fn end_comparison(&self) {}
 }
 
 /// PDFium in this process.
@@ -169,7 +171,7 @@ impl InProcessEngine {
     fn document<'a>(&'a self, inner: PdfDocument<'a>) -> InProcessDocument<'a> {
         let handle = self.raw.get_handle_from_document(&inner);
         let bits = unsafe { self.raw.FPDF_GetDocPermissions(handle) } as u64;
-        InProcessDocument { inner, raw: &*self.raw, text_extraction_allowed: extraction_bits_allow(bits), _source: None }
+        InProcessDocument { inner, raw: &*self.raw, text_extraction_allowed: extraction_bits_allow(bits), _source: None, pdfium: &self.pdfium, reader: std::cell::RefCell::new(None), reader_pages: std::cell::Cell::new(READER_PAGES), no_reader: std::cell::Cell::new(false) }
     }
 }
 
@@ -230,11 +232,18 @@ fn comparable_text(raw: &dyn PdfiumLibraryBindings, page: &PdfPage<'_>, visible:
     }
 }
 
-/// A document loaded in this process. Its PDFium handle is private to this module: the worker can
-/// reach it only through [`EngineDocument`]. Field order matters: `inner` must drop before `_source`.
-pub(crate) struct InProcessDocument<'a> { inner: PdfDocument<'a>, raw: &'a dyn PdfiumLibraryBindings, text_extraction_allowed: bool, _source: Option<crate::editor::SourceBytes> }
+/// How many pages one [`Reader`] reads. PDFium keeps fonts and other data of every page it has loaded until the
+/// document closes. In one scanned file of 43 MiB that was 2.5 GiB after 344 pages, and under 0.2 GiB with 8.
+const READER_PAGES: usize = 8;
 
-impl InProcessDocument<'_> {
+/// A second PDFium document over the same bytes, for reading many pages without filling the one on screen.
+struct Reader<'a> { document: PdfDocument<'a>, pages: usize, opening: std::time::Duration, since: std::time::Instant }
+
+/// A document loaded in this process. Its PDFium handle is private to this module: the worker can
+/// reach it only through [`EngineDocument`]. Field order matters: `inner` and `reader` must drop before `_source`.
+pub(crate) struct InProcessDocument<'a> { inner: PdfDocument<'a>, reader: std::cell::RefCell<Option<Reader<'a>>>, reader_pages: std::cell::Cell<usize>, no_reader: std::cell::Cell<bool>, pdfium: &'a Pdfium, raw: &'a dyn PdfiumLibraryBindings, text_extraction_allowed: bool, _source: Option<crate::editor::SourceBytes> }
+
+impl<'a> InProcessDocument<'a> {
     /// Whether pdfium-render bound a form-fill environment (`FPDFDOC_InitFormFillEnvironment`) for this document.
     #[cfg(test)]
     pub(crate) fn has_form_handle(&self) -> bool { self.inner.form().is_some() }
@@ -244,10 +253,32 @@ impl InProcessDocument<'_> {
         let all = self.inner.pages();
         (0..all.len()).map(|index| all.get(index).map(|page| (page.width().value, page.height().value)).map_err(|error| error.to_string())).collect()
     }
-    fn with_target<T>(&self, target: PageTarget<'_>, action: impl FnOnce(&PdfPage<'_>) -> T) -> Result<T, String> {
+    fn with_target<T>(&self, target: PageTarget<'_>, action: impl FnOnce(&PdfPage<'_>) -> T) -> Result<T, String> { Self::on(&self.inner, target, action) }
+    /// As [`Self::with_target`], but through the [`Reader`], which is opened anew after every few pages. A document
+    /// without its own bytes, or one that does not open without its password (which is not kept), is read directly.
+    fn with_reader<T>(&self, target: PageTarget<'_>, action: impl FnOnce(&PdfPage<'_>) -> T) -> Result<T, String> {
+        let mut reader = self.reader.borrow_mut();
+        if let Some(full) = reader.take_if(|reader| reader.pages >= self.reader_pages.get()) {
+            // Opening a file with very many objects can take longer than reading a few pages.
+            if full.opening > full.since.elapsed() / 2 { self.reader_pages.set(self.reader_pages.get().saturating_mul(2)); }
+        }
+        if reader.is_none() && !self.no_reader.get() { *reader = self.open_reader(); self.no_reader.set(reader.is_none()); }
+        let Some(reader) = reader.as_mut() else { return self.with_target(target, action) };
+        reader.pages += 1;
+        Self::on(&reader.document, target, action)
+    }
+    fn open_reader(&self) -> Option<Reader<'a>> {
+        let source = self._source.as_ref()?;
+        let started = std::time::Instant::now();
+        // SAFETY: as in `load_shared`. `_source` is dropped after `reader`, and the reader never leaves this document.
+        let view: &'a [u8] = unsafe { std::slice::from_raw_parts(source.as_ptr(), source.len()) };
+        let document = self.pdfium.load_pdf_from_byte_slice(view, None).ok()?;
+        Some(Reader { document, pages: 0, opening: started.elapsed(), since: std::time::Instant::now() })
+    }
+    fn on<T>(document: &PdfDocument<'_>, target: PageTarget<'_>, action: impl FnOnce(&PdfPage<'_>) -> T) -> Result<T, String> {
         match target {
-            PageTarget::Planned(spec) => with_planned_page(&self.inner, spec, |page| Ok(action(page))),
-            PageTarget::Source(index) => { let page = self.inner.pages().get(index as i32).map_err(|error| format!("Unable to read page {}: {error}", index + 1))?; Ok(action(&page)) }
+            PageTarget::Planned(spec) => with_planned_page(document, spec, |page| Ok(action(page))),
+            PageTarget::Source(index) => { let page = document.pages().get(index as i32).map_err(|error| format!("Unable to read page {}: {error}", index + 1))?; Ok(action(&page)) }
         }
     }
 
@@ -303,11 +334,12 @@ impl EngineDocument for InProcessDocument<'_> {
         }).map_err(TextError::Page)?
     }
     fn comparable_text(&self, target: PageTarget<'_>) -> Result<ComparableText, TextError> {
-        self.with_target(target, |page| {
+        self.with_reader(target, |page| {
             let visible = page.boundaries().bounding().map_err(|e| TextError::Bounds(e.to_string()))?.bounds;
             comparable_text(self.raw, page, visible)
         }).map_err(TextError::Page)?
     }
+    fn end_comparison(&self) { *self.reader.borrow_mut() = None; self.reader_pages.set(READER_PAGES); self.no_reader.set(false); }
     fn text_geometry(&self, target: PageTarget<'_>, id: u64, index: u16, revision: u64) -> Result<crate::text_geometry::PageTextGeometry, String> {
         self.with_target(target, |page| crate::text_geometry::inspect(page, id, index, revision))?
     }
@@ -556,6 +588,81 @@ mod tests {
 
     const CHILD: &str = "SM5_ENGINE_EQUIVALENCE_CHILD";
     const NAME: &str = "pdf_engine::tests::render_bgra_into_matches_render_with_config";
+
+    /// Reading for a comparison never loads a page in the document on screen, holds a few pages at most, and gives the
+    /// same text as reading there does.
+    #[test]
+    fn comparing_reads_through_a_short_lived_document() {
+        const NAME: &str = "pdf_engine::tests::comparing_reads_through_a_short_lived_document";
+        if std::env::var_os(CHILD).is_none() {
+            let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture", "--test-threads=1"]).env(CHILD, "1")).unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("reader-ok"), "child failed:\n{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let engine = InProcessEngine::bind(root.join("resources/pdfium/bin/pdfium.dll")).unwrap();
+        let bytes = std::fs::read(root.join("../test-corpus/synthetic-text-1500.pdf")).unwrap();
+        let (shared, owned) = (engine.load_shared(&bytes.clone().into(), None).unwrap(), engine.load_from_vec(bytes, None).unwrap());
+        let (mut opened, mut last) = (0, 0);
+        for page in 0..60 {
+            let mut spec = PageSpec { source: page, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() };
+            if page % 3 == 1 { spec.turns = 1; }
+            if page % 3 == 2 { spec.crop = Some(CropBox { left: 50.0, bottom: 300.0, right: 400.0, top: 760.0 }); }
+            assert_eq!(shared.comparable_text(PageTarget::Planned(&spec)).unwrap(), owned.comparable_text(PageTarget::Planned(&spec)).unwrap());
+            let pages = shared.reader.borrow().as_ref().map(|reader| reader.pages).expect("a file with its own bytes has a reader");
+            assert!(pages <= shared.reader_pages.get());
+            if pages <= last { opened += 1; }
+            last = pages;
+        }
+        assert!(opened > 0, "the reader was never opened anew");
+        assert!(owned.reader.borrow().is_none());
+        shared.end_comparison();
+        assert!(shared.reader.borrow().is_none());
+
+        // An encrypted file that opens without a password has a reader too, whichever password it was opened with. One
+        // that needs its password is read directly, because the password is not kept, and is not tried again each page.
+        let mut plain = lopdf::Document::load_mem(&std::fs::read(root.join("resources/welcome.pdf")).unwrap()).unwrap();
+        plain.trailer.set("ID", vec![lopdf::Object::string_literal("reader"), lopdf::Object::string_literal("reader")]);
+        let mut bytes = Vec::new(); plain.save_to(&mut bytes).unwrap(); let unencrypted = crate::editor::SourceBytes::from(bytes);
+        let expected = engine.load_shared(&unencrypted, None).unwrap().comparable_text(PageTarget::Source(0)).unwrap();
+        assert!(!expected.text.is_empty());
+        for (user, password, reads) in [("", None, true), ("", Some("owner"), true), ("user", Some("user"), false), ("user", Some("owner"), false)] {
+            let mut protected = plain.clone();
+            let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 { document: &protected, owner_password: "owner", user_password: user, key_length: 128, permissions: lopdf::Permissions::all() }).unwrap();
+            protected.encrypt(&state).unwrap();
+            let mut bytes = Vec::new(); protected.save_to(&mut bytes).unwrap();
+            let protected = engine.load_shared(&bytes.into(), password).unwrap();
+            assert!(!protected.is_unprotected());
+            assert_eq!(protected.comparable_text(PageTarget::Source(0)).unwrap(), expected);
+            assert_eq!((protected.reader.borrow().is_some(), protected.no_reader.get()), (reads, !reads), "{user:?} {password:?}");
+            protected.end_comparison();
+            assert!(protected.reader.borrow().is_none() && !protected.no_reader.get());
+        }
+        // Forbids extraction, opened with the owner password: the open document allows it, a document opened without the
+        // password would not, and the text is the same. Opened without the password, the open document refuses, so the
+        // worker never gets as far as reading. With RC4 and with AES-256.
+        for aes in [false, true] {
+            let mut protected = plain.clone();
+            let permissions = lopdf::Permissions::PRINTABLE;
+            let filter: std::sync::Arc<dyn lopdf::encryption::crypt_filters::CryptFilter> = std::sync::Arc::new(lopdf::encryption::crypt_filters::Aes256CryptFilter);
+            let state = lopdf::EncryptionState::try_from(if aes {
+                lopdf::EncryptionVersion::V5 { encrypt_metadata: true, crypt_filters: std::collections::BTreeMap::from([(b"StdCF".to_vec(), filter)]), file_encryption_key: &[0x42; 32], stream_filter: b"StdCF".to_vec(), string_filter: b"StdCF".to_vec(), owner_password: "owner", user_password: "", permissions }
+            } else { lopdf::EncryptionVersion::V2 { document: &protected, owner_password: "owner", user_password: "", key_length: 128, permissions } }).unwrap();
+            protected.encrypt(&state).unwrap();
+            let mut bytes = Vec::new(); protected.save_to(&mut bytes).unwrap(); let bytes = crate::editor::SourceBytes::from(bytes);
+            assert!(!engine.load_shared(&bytes, None).unwrap().text_extraction_allowed(), "aes {aes}");
+            let owner = engine.load_shared(&bytes, Some("owner")).unwrap();
+            assert!(owner.text_extraction_allowed(), "aes {aes}");
+            for page in 0..owner.page_count() {
+                let text = engine.load_shared(&unencrypted, None).unwrap().comparable_text(PageTarget::Source(page)).unwrap();
+                assert_eq!(owner.comparable_text(PageTarget::Source(page)).unwrap(), text, "aes {aes} page {page}");
+                assert!(owner.reader.borrow().is_some() && owner.text_extraction_allowed());
+            }
+        }
+        println!("reader-ok");
+    }
 
     /// The caller-buffer render must be byte-identical to the render the worker used before the
     /// boundary (`render_with_config` into a PDFium-owned bitmap, then `as_raw_bytes`), for both

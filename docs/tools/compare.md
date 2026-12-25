@@ -1,6 +1,6 @@
 # Compare files
 
-The source build can compare the text of two open PDFs and list what was added, removed or changed. It only reads: nothing is saved, stored or changed.
+The source build can compare the text of the pages in two open PDFs and list what was added, removed or changed. It only reads: nothing is saved, stored or changed.
 
 ## Use it
 
@@ -9,7 +9,7 @@ The source build can compare the text of two open PDFs and list what was added, 
 3. Choose **Compare text**. You can keep reading while it runs, and you can cancel.
 4. Each difference shows the old and new text with a few words around it. Choose a page button to go to that page in that file.
 
-Unsaved edits are included, and the panel says so. If you edit or close either file, the result is discarded; compare again. Going to Home, All tools or Organize pages, or marking areas to redact, also ends the result.
+Unsaved page changes, such as deleted, moved or cropped pages, are included, and the panel says so. Comments, text boxes and other marks added on top of a page are not compared, saved or not. If you edit or close either file, the result is discarded; compare again. Going to Home, All tools or Organize pages, or marking areas to redact, also ends the result.
 
 ## What counts
 
@@ -20,15 +20,16 @@ Unsaved edits are included, and the panel says so. If you edit or close either f
 
 ## What the result does not cover
 
-- Pictures, drawings, comments and form entries are not compared. Text typed with **Fill & Sign** is compared by its words, not its place; ticks, crosses, dots and drawn or picture signatures are not.
+- Text typed with **Fill & Sign** is compared by its words, not its place. Comments, text boxes and other marks added on top of a page, such as ticks, crosses, dots and signatures, are not compared, in this app or another one. Words in a text box can differ without any sign of it.
+- Pictures, drawings and form entries are not compared.
 - A page can look different from the text stored in it, and only the stored text is compared. Check important pages yourself.
 - A scanned page has no text until OCR adds it. Pages without text are listed as not compared.
-- Pages with characters that the file does not explain are listed as not read reliably, never as compared. Some fonts store bullets this way.
+- Pages with characters that the file does not explain are listed as not read reliably, never as compared. Some fonts store bullets this way. As long as there is such a page, the result never says that there are no differences.
 - Text outside the visible part of a page, for example after a crop, is not compared.
 - Programs store text in different orders, so two pages that look the same can show differences.
 - Text without spaces between words, such as Chinese or Japanese, is compared line by line, so other line breaks show as differences.
 
-A difference that a page like this may have caused says so.
+A difference that a page without readable text, or a character that could not be read, may have caused says so. For a single character that means a difference within five words of it. When the file does not show which characters are affected, it means every difference on that page or within five words of it.
 
 ## Limits
 

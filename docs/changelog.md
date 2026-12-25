@@ -2,6 +2,32 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Comparing encrypted files that open without a password also needs less memory (SM1; branch `sm1/compare-memory-2`; source build). Every encrypted file was read through the open document, because opening it a second time can need the password and the password is not kept. A file that only restricts what is allowed opens without one, so it now uses the short-lived document too, also when it was opened with the owner password. Whether text may be extracted is still decided by the open document, before every page.
+  - A file that asks for a password on opening still keeps the data of every page that was read, until it is closed. It is tried once for each comparison, then read directly.
+  - What it would take for those: keep the password in memory while the file is open, and clear it on close. Today the app drops it after opening; only the unused helper process path keeps it. That is a security decision. A decrypted copy in memory would double the size of the file and hold its content unprotected.
+  - Tested with 128-bit RC4: no user password, with and without the owner password, and a user password, with both passwords. Also with extraction forbidden and the owner password, in RC4 and AES-256: every page gives the same text as the file without encryption.
+  - Measured in the code review on synthetic files of 300 pages and 120 MiB, each compared with a copy of itself, peak of the whole process: 501 MiB instead of 1,388 MiB for a restricted file (AES-128), 530 MiB instead of 1,347 MiB without encryption. Opening both files alone takes 501 and 529 MiB, so the comparison no longer raises the peak. The time is the same.
+  - Tests also cover an unread character after the first page, and a page with unread characters in unknown places next to a change on another page.
+
+- Arrow keys keep moving a text box (SM1; branch `sm1/compare-memory-2`; source build; interface only), as for shapes: the document no longer takes the focus while a moved text box is waiting for it. Tested with the simulated page view.
+
+- Compare says exactly what it covers (SM1; branch `sm1/compare-memory`; source build). The panel said that unsaved edits are included, but a text box is not page text, so its words were not compared.
+  - The panel, the result line, the guide, the feature list and the README now say: the text of the pages is compared, with unsaved page changes; comments, text boxes and other marks added on top are not. The wording is a proposal.
+  - A new test compares a page with the same page plus a text box, once saved in the file and once added and not saved. Both give no differences, which confirms that text boxes are left out.
+
+- Compare: only differences near an unread character are uncertain (SM1; branch `sm1/compare-memory`; source build). One character that the file does not explain, often a bullet, made every difference on its page uncertain.
+  - A difference is now uncertain when such a character is within five words of it, in either file, also over a page break. When PDFium only says that something on the page has no known meaning, the place is not known, and every difference on that page or within five words of it stays uncertain.
+  - The page is still listed as not read reliably. While there is such a page in either file, the result never says that there are no differences. It says that some characters could not be read, so there can be differences that are not shown. The wording is a proposal.
+
+- Comparing long files needs much less memory (SM1; branch `sm1/compare-memory`; source build). PDFium keeps fonts and other data of every page it has loaded until the document closes. The comparison loaded every page of both open documents, and all of it stayed in memory afterwards. Measured on one real 344-page file of 43 MiB: 4.8 GiB for the whole comparison. Opening the file, the text of the pages and the comparison itself were not the cause.
+  - The text is now read through a second, short-lived PDFium document over the same bytes. It is opened anew after every 8 pages and closed when the comparison ends. Nothing is copied, and the document on screen is not loaded page by page any more. With PDFium alone, reading that file this way took 189 MiB instead of 2.5 GiB for one copy, and opening it anew took 0.06 seconds in all.
+  - The whole comparison of that file, debug build: peak 349 MiB instead of 5,031 MiB, in 24 seconds instead of 22 on a busy computer. A second one (130 pages, 37 MiB): 454 MiB instead of 2,475 MiB. Eleven real files, each compared with a copy of itself: no differences, and the same pages not read reliably as before.
+  - When opening a file anew takes longer than reading its pages, each turn reads twice as many pages as before.
+  - A file with a password is still read through the open document, because its password is not kept.
+  - Tests: the text of 60 pages, also turned and cropped, is the same both ways. Find and scrolling through every page of such a file still keep its page data until it is closed.
+
+- Arrow keys keep moving a shape (SM1; branch `sm1/compare-memory`; source build; interface only). After a shape was moved with an arrow key, the document took the focus until the page was drawn again, so the next arrow key could scroll it. The document no longer takes the focus while a shape is waiting for it. A drawing moved with an arrow key does not get the focus back yet. Tested with the simulated page view, not in the running app.
+
 - Compare files: the result says that the place of text is not compared (SM3; branch `sm3/fill-sign-join`; source build).
   - **Why:** Fill & Sign text that moved on its page, such as an X now in another box, gives no difference, and the guide said that it would. The sentence comes right after the number of differences, whenever text was compared. Moves are not detected: that needs the position of every word.
   - **Refused text:** Compare now waits while refused text is still on the page, like Combine and Save. It used to say that unsaved edits were included, without that text.
