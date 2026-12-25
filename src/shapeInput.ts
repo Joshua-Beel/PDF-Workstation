@@ -30,7 +30,7 @@ const EDGE = 1e-4;
 
 const snap = (value: number) => value < 0 && value > -EDGE ? 0 : value > 1 && value < 1 + EDGE ? 1 : value;
 
-function snappedBox(rect: CommentRect): CommentRect {
+export function snappedBox(rect: CommentRect): CommentRect {
   const x = snap(rect.x), y = snap(rect.y);
   return { x, y, width: snap(x + rect.width) - x, height: snap(y + rect.height) - y };
 }

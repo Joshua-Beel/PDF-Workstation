@@ -25,6 +25,7 @@ export const features: Feature[] = [
   { name: 'Draw', docs: ['Draw'] },
   { name: 'Shapes', docs: ['Shapes'] },
   { name: 'Compare files (text only)', tool: 'Compare files', docs: ['Compare files'] },
+  { name: 'Text boxes', docs: ['Text boxes'] },
   { name: 'Fill forms (supported fields only)', tool: 'Fill forms', docs: ['Fill forms'] },
   { name: 'raster redaction', tool: 'Redact a PDF', docs: ['Raster redaction'] },
   { name: 'strict text and image replacement', docs: ['Replace strict text in a new copy', 'Replace a strict full-page image in a new copy'] },
@@ -36,6 +37,8 @@ const working = (ocrAvailable: boolean) => features.filter(feature => ocrAvailab
 const sentence = (names: string[]) => `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 
 export const toolWorks = (tool: string, ocrAvailable: boolean) => working(ocrAvailable).some(feature => feature.tool === tool);
+/** No build has it. OCR left out of a build is unavailable, not planned. */
+export const toolPlanned = (tool: string) => !toolWorks(tool, true);
 export const workingTools = (ocrAvailable: boolean) => sentence(working(ocrAvailable).flatMap(feature => feature.tool ? [feature.name] : []));
 export const workingSummary = (ocrAvailable: boolean) =>
   `Working now: ${working(ocrAvailable).map(feature => feature.name).join('; ')}.${ocrAvailable ? '' : ' OCR is not available in this build.'}`;

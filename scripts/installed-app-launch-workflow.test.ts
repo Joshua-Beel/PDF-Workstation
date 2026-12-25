@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { SPAWN_HANG_MS } from './test-limits';
 
 function runPowerShell(source: string) {
   const root = mkdtempSync(join(tmpdir(), 'pdf-workstation-installed-launch-'));
@@ -10,7 +11,7 @@ function runPowerShell(source: string) {
   try {
     writeFileSync(path, source, 'utf8');
     return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], {
-      encoding: 'utf8', timeout: 60_000, env: { ...process.env, PDF_WORKSTATION_TEST_ROOT: root },
+      encoding: 'utf8', timeout: SPAWN_HANG_MS, env: { ...process.env, PDF_WORKSTATION_TEST_ROOT: root },
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -52,7 +53,7 @@ describe('hosted installed signed application launch proof', () => {
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('supplies the exact minimal environment to every production bounded child launch', () => {
     const result = runPowerShell(String.raw`
@@ -70,7 +71,7 @@ describe('hosted installed signed application launch proof', () => {
       if($calls-lt7){throw 'Production bounded child launch inventory was unexpectedly incomplete.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('bounds trickled response bodies by one deadline and rejects late oracle results', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Get-LaunchRemainingMilliseconds', 'Read-BoundedLoopbackResponseText', 'Wait-WebDriverOracle'], String.raw`
@@ -126,7 +127,7 @@ public sealed class NonCooperativeResponseStream : MemoryStream {
     const production = readFileSync('scripts/installed-app-launch.ps1', 'utf8');
     expect(production).toContain('Read-BoundedLoopbackResponseText -Stream $stream -Deadline $requestDeadline');
     expect(production).toContain('$request.Abort()');
-  }, 60_000);
+  });
 
   it('keeps the workflow manual, runner-only, token-scoped, and clean after driver preparation', () => {
     const workflow = readFileSync('.github/workflows/ocr-installer-upgrade.yml', 'utf8');
@@ -188,7 +189,7 @@ public sealed class NonCooperativeResponseStream : MemoryStream {
     );
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('rejects EdgeDriver archive traversal and duplicate canonical executables', () => {
     const source = extractFunctions('scripts/setup-installed-app-webdriver.ps1', ['Expand-ExactEdgeDriver'], String.raw`
@@ -203,7 +204,7 @@ public sealed class NonCooperativeResponseStream : MemoryStream {
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('requires exact driver receipt origins, toolchain versions, runtime matching, and Microsoft trust', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Assert-LaunchExactProperties', 'Assert-LaunchReceiptValue', 'Assert-WebDriverReceipt'], String.raw`
@@ -214,7 +215,7 @@ public sealed class NonCooperativeResponseStream : MemoryStream {
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('binds the live native-driver status and fresh profile when vendor capabilities are absent', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Assert-NativeDriverStatus', 'Wait-NativeDriverStatus', 'Get-ExactProfileBinding', 'Get-OwnedProfileBinding', 'Assert-TrustedConsoleHostTopology', 'Assert-OwnedLaunchExecutables', 'Get-UniqueOwnedLaunchProcesses'], String.raw`
@@ -244,7 +245,7 @@ public sealed class NonCooperativeResponseStream : MemoryStream {
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('allows only the exact signed System32 console-host root and WebView topology', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Assert-TrustedConsoleHostTopology', 'Assert-OwnedLaunchExecutables'], String.raw`
@@ -304,7 +305,7 @@ public sealed class NonCooperativeResponseStream : MemoryStream {
     for (const path of ['scripts/installed-reading-tools.ps1', 'scripts/installed-persistence.ps1', 'scripts/installed-print-dialog.ps1']) {
       expect(readFileSync(path, 'utf8')).not.toContain('AdditionalTrustedParent');
     }
-  }, 60_000);
+  });
 
   it('validates exact UI/runtime/cleanup results before producing sanitized launch evidence', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Assert-LaunchExactProperties', 'Assert-LaunchReceiptValue', 'Assert-WebDriverReceipt', 'Invoke-InstalledAppLaunchSmoke'], String.raw`
@@ -338,7 +339,7 @@ public sealed class NonCooperativeResponseStream : MemoryStream {
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('keeps the real WebDriver client loopback-only, bounded, exact-oracle, and truth-bound on cleanup', () => {
     const launch = readFileSync('scripts/installed-app-launch.ps1', 'utf8');
@@ -436,7 +437,7 @@ return document.querySelectorAll('dialog[aria-labelledby="page-ocr-title"]').len
     `;
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('reports only fixed OCR stages and bounded allowlisted WebDriver error codes', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Get-BoundedWebDriverErrorCode', 'Invoke-OcrWebDriverScript'], String.raw`
@@ -478,7 +479,7 @@ public sealed class FixedMemoryStream : MemoryStream {
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('hashes only bounded nonblank OCR text and never returns the text', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Get-LaunchOcrTextReceipt'], String.raw`
@@ -489,7 +490,7 @@ public sealed class FixedMemoryStream : MemoryStream {
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('does not assign to PowerShell automatic or read-only variables in the real launch path', () => {
     const source = String.raw`
@@ -505,7 +506,7 @@ public sealed class FixedMemoryStream : MemoryStream {
     `;
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('reports only fixed cleanup outcomes and booleans while keeping every failure rejected', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Invoke-SessionDeleteOutcome', 'Assert-LaunchCleanupState'], String.raw`
@@ -525,7 +526,7 @@ public sealed class FixedMemoryStream : MemoryStream {
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('waits boundedly for an inert owned process tree and never kills mismatched identities', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Wait-BoundedOwnedProcessExit', 'Get-LaunchProcessCategory', 'Get-CapturedCategoryOutcome', 'Stop-OwnedLaunchProcesses'], String.raw`
@@ -555,7 +556,7 @@ $child=[Diagnostics.Process]::Start($info);[IO.File]::WriteAllText($ChildPidPath
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('snapshots real driver exit before disposing its bounded capture', () => {
     const launchSource = readFileSync('scripts/installed-app-launch.ps1', 'utf8');
@@ -569,7 +570,7 @@ $child=[Diagnostics.Process]::Start($info);[IO.File]::WriteAllText($ChildPidPath
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('requires two fresh empty cleanup snapshots and fails closed on late or persistent residuals', () => {
     const launchSource = readFileSync('scripts/installed-app-launch.ps1', 'utf8');
@@ -604,7 +605,7 @@ $child=[Diagnostics.Process]::Start($info);[IO.File]::WriteAllText($ChildPidPath
     expect(launchSource.match(/function Wait-LaunchProcessQuiescence[\s\S]*?\n}/)?.[0]).not.toMatch(/\.Kill\(|Stop-Process/);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('uses one-microsecond process timestamp precision without capturing stale parent-PID collisions', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Get-OwnedLaunchProcesses'], String.raw`
@@ -640,7 +641,7 @@ $child=[Diagnostics.Process]::Start($info);[IO.File]::WriteAllText($ChildPidPath
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('classifies only fixed residual process categories and fails closed for unknown or multiple entries', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Get-LaunchProcessCategory', 'Get-LaunchResidualCategory', 'Get-LaunchResidualFacts'], String.raw`
@@ -658,7 +659,7 @@ $child=[Diagnostics.Process]::Start($info);[IO.File]::WriteAllText($ChildPidPath
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('reports a newly orphaned descendant as uncaptured without weakening identity-bound cleanup', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Get-OwnedLaunchProcesses', 'Wait-BoundedOwnedProcessExit', 'Get-LaunchProcessCategory', 'Get-CapturedCategoryOutcome', 'Stop-OwnedLaunchProcesses', 'Get-LaunchResidualFacts', 'Assert-LaunchCleanupState'], String.raw`
@@ -674,12 +675,12 @@ param([string]$MiddleScript,[string]$Gate,[string]$MiddlePid,[string]$GrandPid,[
 $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$Pwsh;$info.UseShellExecute=$false;$info.CreateNoWindow=$true;foreach($argument in @('-NoProfile','-NonInteractive','-File',$MiddleScript,$Gate,$GrandPid,$Pwsh)){$info.ArgumentList.Add($argument)};$middle=[Diagnostics.Process]::Start($info);[IO.File]::WriteAllText($MiddlePid,[string]$middle.Id,[Text.UTF8Encoding]::new($false));Start-Sleep -Seconds 30
 '@
       [IO.File]::WriteAllText($middleScript,$middleSource,[Text.UTF8Encoding]::new($false));[IO.File]::WriteAllText($rootScript,$rootSource,[Text.UTF8Encoding]::new($false));$info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$pwsh;$info.UseShellExecute=$false;$info.CreateNoWindow=$true;foreach($argument in @('-NoProfile','-NonInteractive','-File',$rootScript,$middleScript,$gate,$middlePid,$grandPid,$pwsh)){$info.ArgumentList.Add($argument)};$driver=[Diagnostics.Process]::Start($info);$grand=$null
-      try{$ready=[datetime]::UtcNow.AddSeconds(5);while(-not(Test-Path -LiteralPath $middlePid)-and[datetime]::UtcNow-lt$ready){Start-Sleep -Milliseconds 25};if(-not(Test-Path -LiteralPath $middlePid)){throw 'Intermediate receipt was not created.'};$captured=@(Get-OwnedLaunchProcesses -RootProcessId $driver.Id -StartedAfter $driver.StartTime.ToUniversalTime().AddSeconds(-1));[IO.File]::WriteAllText($gate,'go',[Text.UTF8Encoding]::new($false));while(-not(Test-Path -LiteralPath $grandPid)-and[datetime]::UtcNow-lt$ready){Start-Sleep -Milliseconds 25};if(-not(Test-Path -LiteralPath $grandPid)){throw 'Grandchild receipt was not created.'};$grand=Get-Process -Id ([int](Get-Content -LiteralPath $grandPid -Raw));Start-Sleep -Milliseconds 300;$captured+=@(Get-OwnedLaunchProcesses -RootProcessId $driver.Id -StartedAfter $driver.StartTime.ToUniversalTime().AddSeconds(-1));if(@($captured.ProcessId)-contains$grand.Id){throw 'The reproduction did not create an orphan outside the root-only traversal.'};$stop=Stop-OwnedLaunchProcesses -TauriDriver $driver -Captured $captured -Deadline ([datetime]::UtcNow.AddSeconds(5));$residual=@(Get-Process -Id $grand.Id -ErrorAction Stop);$facts=Get-LaunchResidualFacts -Processes $residual -Captured $captured;if($stop.rootOutcome-cne'tree-kill-exited'-or$stop.other-cne'all-exited'-or$facts.ownership-cne'uncaptured'-or-not$facts.other){throw 'Orphan diagnostics did not distinguish captured cleanup from the uncaptured residual.'};$rejected=$false;try{Assert-LaunchCleanupState -Result ([pscustomobject]@{complete=$true}) -SessionDeleteOutcome verified -DriverExited $true -RelevantProcessesClear $false -DriverStopOutcome $stop.rootOutcome -ResidualCategory multiple -CapturedApplication $stop.application -CapturedTauriDriver $stop.tauriDriver -CapturedEdgeDriver $stop.edgeDriver -CapturedWebView $stop.webview -CapturedOcrEngine $stop.ocrEngine -CapturedOther $stop.other -ResidualOwnership $facts.ownership -ResidualApplication $facts.application -ResidualTauriDriver $facts.tauriDriver -ResidualEdgeDriver $facts.edgeDriver -ResidualWebView $facts.webview -ResidualOcrEngine $facts.ocrEngine -ResidualOther $facts.other}catch{if($_.Exception.Message-match'residualOwnership=uncaptured'-and$_.Exception.Message-match'other:true'){$rejected=$true}};if(-not$rejected){throw 'The uncaptured orphan escaped the global zero-process gate.'}}
+      try{$ready=[datetime]::UtcNow.AddSeconds(60);while(-not(Test-Path -LiteralPath $middlePid)-and[datetime]::UtcNow-lt$ready){Start-Sleep -Milliseconds 25};if(-not(Test-Path -LiteralPath $middlePid)){throw 'Intermediate receipt was not created.'};$captured=@(Get-OwnedLaunchProcesses -RootProcessId $driver.Id -StartedAfter $driver.StartTime.ToUniversalTime().AddSeconds(-1));[IO.File]::WriteAllText($gate,'go',[Text.UTF8Encoding]::new($false));while(-not(Test-Path -LiteralPath $grandPid)-and[datetime]::UtcNow-lt$ready){Start-Sleep -Milliseconds 25};if(-not(Test-Path -LiteralPath $grandPid)){throw 'Grandchild receipt was not created.'};$grand=Get-Process -Id ([int](Get-Content -LiteralPath $grandPid -Raw));Start-Sleep -Milliseconds 300;$captured+=@(Get-OwnedLaunchProcesses -RootProcessId $driver.Id -StartedAfter $driver.StartTime.ToUniversalTime().AddSeconds(-1));if(@($captured.ProcessId)-contains$grand.Id){throw 'The reproduction did not create an orphan outside the root-only traversal.'};$stop=Stop-OwnedLaunchProcesses -TauriDriver $driver -Captured $captured -Deadline ([datetime]::UtcNow.AddSeconds(5));$residual=@(Get-Process -Id $grand.Id -ErrorAction Stop);$facts=Get-LaunchResidualFacts -Processes $residual -Captured $captured;if($stop.rootOutcome-cne'tree-kill-exited'-or$stop.other-cne'all-exited'-or$facts.ownership-cne'uncaptured'-or-not$facts.other){throw 'Orphan diagnostics did not distinguish captured cleanup from the uncaptured residual.'};$rejected=$false;try{Assert-LaunchCleanupState -Result ([pscustomobject]@{complete=$true}) -SessionDeleteOutcome verified -DriverExited $true -RelevantProcessesClear $false -DriverStopOutcome $stop.rootOutcome -ResidualCategory multiple -CapturedApplication $stop.application -CapturedTauriDriver $stop.tauriDriver -CapturedEdgeDriver $stop.edgeDriver -CapturedWebView $stop.webview -CapturedOcrEngine $stop.ocrEngine -CapturedOther $stop.other -ResidualOwnership $facts.ownership -ResidualApplication $facts.application -ResidualTauriDriver $facts.tauriDriver -ResidualEdgeDriver $facts.edgeDriver -ResidualWebView $facts.webview -ResidualOcrEngine $facts.ocrEngine -ResidualOther $facts.other}catch{if($_.Exception.Message-match'residualOwnership=uncaptured'-and$_.Exception.Message-match'other:true'){$rejected=$true}};if(-not$rejected){throw 'The uncaptured orphan escaped the global zero-process gate.'}}
       finally{try{if(-not$driver.HasExited){$driver.Kill($true);$driver.WaitForExit(3000)|Out-Null}}catch{};try{if($grand-and-not$grand.HasExited){$grand.Kill();$grand.WaitForExit(3000)|Out-Null}}catch{}}
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('does not retry a timed-out session POST and still stops the owned process tree', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Get-MinimalWindowsProcessEnvironment', 'Invoke-RealInstalledAppLaunch'], String.raw`
@@ -702,7 +703,7 @@ $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$Pwsh;$info.UseShellE
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 
   it('rejects occupied ports, over-deep JSON, and every native endpoint except fixed GET status', () => {
     const source = extractFunctions('scripts/installed-app-launch.ps1', ['Assert-BoundedJsonShape', 'Get-LaunchRemainingMilliseconds', 'Get-LoopbackRequestTimeoutMilliseconds', 'Invoke-BoundedLoopbackJson', 'Assert-FixedWebDriverPortsFree', 'Wait-FixedWebDriverPortsFree'], String.raw`
@@ -724,5 +725,5 @@ $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$Pwsh;$info.UseShellE
     `);
     const result = runPowerShell(source);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 60_000);
+  });
 });

@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const source = readFileSync('scripts/installed-persistence.ps1', 'utf8');
 
 function runPowerShell(script: string, executable = 'powershell.exe') {
   return spawnSync(executable, ['-NoProfile', '-NonInteractive', '-Command', script], {
-    cwd: process.cwd(), encoding: 'utf8', timeout: 20_000,
+    cwd: process.cwd(), encoding: 'utf8', timeout: SPAWN_HANG_MS,
   });
 }
 
@@ -21,9 +22,15 @@ describe('installed persistence WebDriver proof', () => {
     const result = runPowerShell(check);
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(source).not.toMatch(/localStorage|sessionStorage|__TAURI__|invoke\s*\(/i);
-    for (const control of ['Explore a sample PDF', 'Zoom in', 'Fit page', 'Select text on page', 'Collapse all tools', 'Pages', 'Toggle theme', 'Star welcome.pdf', 'Clear file history']) {
+    for (const control of ['Explore a sample PDF', 'Zoom in', 'Fit page', 'Select text on page', 'Collapse all tools', 'Pages', 'Toggle theme', 'Star welcome.pdf', 'Unstar welcome.pdf', 'Clear file history', 'Clear history', 'Cancel']) {
       expect(source).toContain(control);
     }
+    const dialog = readFileSync('src/App.tsx', 'utf8');
+    for (const wording of ['title="Clear file history?"', 'confirmLabel="Clear history"']) expect(dialog).toContain(wording);
+    const flow = source.slice(source.indexOf('function Invoke-PersistenceUiFlow'), source.indexOf('function Invoke-RealPersistenceLaunch'));
+    expect(flow.indexOf("-Stage 'unstar-write'")).toBeGreaterThan(-1);
+    expect(flow.indexOf("-Stage 'unstar-write'")).toBeLessThan(flow.indexOf("foreach ($answer in @('Cancel','Clear history'))"));
+    expect(flow.indexOf("foreach ($answer in @('Cancel','Clear history'))")).toBeLessThan(flow.indexOf("-Stage 'clear-history-observe'"));
   });
 
   it('keeps every formerly split script as one exact runtime value with valid JavaScript syntax', () => {
@@ -88,7 +95,7 @@ describe('installed persistence WebDriver proof', () => {
       for (const value of Object.values(scripts)) expect(() => new Function(value)).not.toThrow();
     }
     expect(source.match(/-Script \(Get-PersistenceImageRenderScript\)/g)).toHaveLength(2);
-  }, 15_000);
+  });
 
   it('uses the unique Home sample marker only for empty-history phases', () => {
     const check = String.raw`

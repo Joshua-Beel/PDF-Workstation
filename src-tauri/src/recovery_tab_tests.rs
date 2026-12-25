@@ -328,7 +328,7 @@ fn contents(recovery: &std::path::Path) -> std::collections::BTreeMap<PathBuf, V
 fn without_the_lifetime_lock_pdfs_open_and_edits_wait_until_it_is_held() {
     use crate::recovery_journal::{RecoveryEditState, RecoveryPage, RecoveryRecord};
     let with_record = [welcome().as_slice(), b"\n"].concat();
-    let record = RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages: 1, source: recovery_source_identity(&with_record).unwrap(), edit_state: RecoveryEditState { pages: vec![RecoveryPage::default()] } };
+    let record = RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages: 1, source: recovery_source_identity(&with_record).unwrap(), edit_state: RecoveryEditState { pages: vec![RecoveryPage::default()], ..Default::default() } };
     let (fixture, pruning) = fixture_prepared(welcome(), |recovery| {
         crate::recovery_store::write_recovery(recovery, &record).unwrap();
         hold_lifetime_lock_alone(recovery).unwrap()
@@ -387,7 +387,7 @@ fn a_later_try_for_the_lifetime_lock_prunes_nothing_and_no_one_prunes_beside_it(
         for index in 0..400u64 {
             let mut sha256 = [0x33; 32];
             sha256[..8].copy_from_slice(&index.to_be_bytes());
-            let finished = RecoveryRecord { active: false, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: SourceIdentity { bytes: 4096, sha256 }, edit_state: RecoveryEditState { pages: Vec::new() } };
+            let finished = RecoveryRecord { active: false, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: SourceIdentity { bytes: 4096, sha256 }, edit_state: RecoveryEditState::default() };
             let path = recovery.join(format!("{}.smacrec", sha256.iter().map(|byte| format!("{byte:02x}")).collect::<String>()));
             std::fs::write(&path, encode_recovery(&finished).unwrap()).unwrap();
             std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 24 * 60 * 60)).unwrap();
@@ -423,7 +423,7 @@ fn a_view_only_pdf_keeps_its_stored_edits_and_can_be_viewed_and_closed() {
         let service = &fixture.service;
         let page = crate::recovery_journal::RecoveryPage { source: 1, turns: 1, ..Default::default() };
         let pages = vec![crate::recovery_journal::RecoveryPage { source: 0, ..Default::default() }, page];
-        let record = crate::recovery_journal::RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 2, source: fixture.identity, edit_state: crate::recovery_journal::RecoveryEditState { pages } };
+        let record = crate::recovery_journal::RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 2, source: fixture.identity, edit_state: crate::recovery_journal::RecoveryEditState { pages, marks: None } };
         crate::recovery_store::write_recovery(&fixture.recovery, &record).unwrap();
         let valid = fixture.record_bytes();
         let stored_at = fixture.record_path();

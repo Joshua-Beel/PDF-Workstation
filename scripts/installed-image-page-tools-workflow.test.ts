@@ -4,8 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { SPAWN_HANG_MS } from './test-limits';
 
-function runPowerShell(source: string, timeout = 60_000) {
+function runPowerShell(source: string, timeout = SPAWN_HANG_MS) {
   const root = join(tmpdir(), `pdf-workstation-image-page-tools-${randomUUID()}`);
   mkdirSync(root, { recursive: true });
   const path = join(root, 'run.ps1');
@@ -43,7 +44,7 @@ describe('installed image page-tools verifier', () => {
     const source = readFileSync('scripts/installed-image-page-tools.ps1', 'utf8');
     const parsed = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
       `$t=$null;$e=$null;[Management.Automation.Language.Parser]::ParseFile('${process.cwd().replaceAll("'", "''")}\\scripts\\installed-image-page-tools.ps1',[ref]$t,[ref]$e)|Out-Null;if($e.Count){$e|% ToString;exit 1}`,
-    ], { encoding: 'utf8', timeout: 15_000 });
+    ], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(parsed.status, parsed.stderr || parsed.stdout).toBe(0);
     expect(source).toContain(". (Join-Path $PSScriptRoot 'installed-reading-tools.ps1')");
     expect(source).toContain(". (Join-Path $PSScriptRoot 'installed-print-dialog.ps1')");
@@ -253,9 +254,9 @@ const d=document.querySelector('dialog[aria-labelledby="export-image-title"]');c
       $movedOffset=$iendOffset-$physicalTotal;$moved=[byte[]]::new($bytes.Length);[Array]::Copy($withoutPhysical,0,$moved,0,$movedOffset);[Array]::Copy($bytes,$physicalOffset,$moved,$movedOffset,$physicalTotal);[Array]::Copy($withoutPhysical,$movedOffset,$moved,$movedOffset+$physicalTotal,$withoutPhysical.Length-$movedOffset);[IO.File]::WriteAllBytes((Join-Path $root 'late-density.png'),$moved)
       $lateRejected=$false;try{Get-ImagePagePngProof -Path (Join-Path $root 'late-density.png')}catch{$lateRejected=$_.Exception.Message-ceq'Exported PNG pHYs chunk must precede the first IDAT chunk.'}
       if(-not$missingRejected-or-not$wrongRejected-or-not$duplicateRejected-or-not$crcRejected-or-not$lateRejected){throw "PNG regressions failed: missing=$missingRejected wrong=$wrongRejected duplicate=$duplicateRejected crc=$crcRejected late=$lateRejected"}
-    `, 12_000);
+    `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 
   it('requires the deterministic source-color regions in the independent signed-PDFium raster', () => {
     const result = runPowerShell(String.raw`

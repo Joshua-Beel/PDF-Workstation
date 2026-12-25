@@ -9,13 +9,22 @@ pub(crate) const MAGIC: &[u8; 8] = b"SMACREC\0";
 /// The newest record version this build reads. A record is written at the lowest version that can hold its
 /// content (`record_version`): 2 for plain page edits and numbered notes, 3 when an annotation carries dates or a
 /// UUID ID or a page names deleted annotations, 4 when a page holds an app drawing, an app shape or a patch to another app's object, 5 when a page
-/// holds an app text box or a patch to another app's text box (SM7 W14 to W16). Versions follow merge order with no gap.
-const VERSION: u16 = 5;
+/// holds an app text box or a patch to another app's text box (SM7 W14 to W16), `MARKS_VERSION` when the record holds marks placed on
+/// pages. A higher version may hold everything a lower one can. Versions follow merge order with no gap.
+const VERSION: u16 = MARKS_VERSION;
+/// The version for marks and signatures (SM7 A-17). The number is fixed when this reaches master.
+pub const MARKS_VERSION: u16 = 6;
 /// The newest record version this build reads; a record stamped higher was written by a newer build.
 pub const NEWEST_VERSION: u16 = VERSION;
 /// The fixed header every version shares: magic, version, generation, revision, page, page count, source, length.
 pub const HEADER_BYTES: usize = 78;
 const DIGEST_BYTES: usize = 32;
+#[path = "recovery_marks.rs"]
+#[allow(dead_code)]
+mod marks;
+#[allow(unused_imports)]
+pub use marks::*;
+
 const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PAGES: usize = 65_536;
 pub const MAX_TEXT_BYTES: usize = 8 * 1024;
@@ -373,17 +382,20 @@ pub struct RecoveryPage {
 }
 
 impl RecoveryPage {
-    /// True when the page holds content that only a version 5 record can carry.
+    /// True when the page holds content that needs at least version 5.
     pub fn has_v5_content(&self) -> bool { !self.text_boxes.is_empty() || !self.text_patches.is_empty() }
     /// True when the page holds content that needs at least a version 4 record.
     pub fn has_v4_content(&self) -> bool { !self.drawings.is_empty() || !self.shapes.is_empty() || !self.patches.is_empty() }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecoveryEditState {
     #[serde(deserialize_with = "pages_seq")]
     pub pages: Vec<RecoveryPage>,
+    /// The marks and signatures placed on these pages, encrypted; omitted when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<RecoveryMarks>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -411,12 +423,13 @@ pub fn valid_annotation_date(value: &str) -> bool {
     (1..=9999).contains(&year) && (1..=days).contains(&day) && field(8..10) <= 23 && field(10..12) <= 59 && field(12..14) <= 59
 }
 
-/// The lowest version that can hold `state`: 5 when any page holds a text box or a text box patch, whatever else it
-/// holds; 4 when any page holds a drawing, shape or patch; 3 when any
+/// The lowest version that can hold `state`: `MARKS_VERSION` when it holds marks, whatever else it holds; 5 when any page
+/// holds a text box or a text box patch; 4 when any page holds a drawing, shape or patch; 3 when any
 /// annotation carries dates or a UUID ID (0.3.x reads only numbered IDs, SM7 M-1 on 684b33e) or a page names
 /// deleted annotations, so 0.3.x refuses the record instead of losing that; 2 otherwise, which
 /// is byte-identical to what 0.3.x writes.
 fn record_version(state: &RecoveryEditState) -> u16 {
+    if state.marks.is_some() { return MARKS_VERSION; }
     if state.pages.iter().any(RecoveryPage::has_v5_content) { return 5; }
     if state.pages.iter().any(RecoveryPage::has_v4_content) { return 4; }
     if state.pages.iter().any(|page| !page.deleted.is_empty()) { return 3; }
@@ -567,7 +580,7 @@ fn validate(record: &RecoveryRecord) -> Result<(), String> {
     if record.generation == 0 || record.source.bytes == 0 { return Err("Recovery identity is invalid.".into()); }
     let source_pages = usize::try_from(record.source_pages).map_err(|_| "Recovery page count is invalid.")?;
     if !record.active {
-        if source_pages == 0 || !record.edit_state.pages.is_empty() || record.current_page != 0 { return Err("Recovery tombstone is invalid.".into()); }
+        if source_pages == 0 || !record.edit_state.pages.is_empty() || record.edit_state.marks.is_some() || record.current_page != 0 { return Err("Recovery tombstone is invalid.".into()); }
         return Ok(());
     }
     if record.revision == 0 { return Err("Recovery identity is invalid.".into()); }
@@ -634,6 +647,7 @@ fn validate(record: &RecoveryRecord) -> Result<(), String> {
             if redrawn > MAX_REDRAWN_TEXT_BYTES || text_bytes > MAX_TOTAL_TEXT_BYTES { return Err("Recovery annotation text is invalid.".into()); }
         }
     }
+    if let Some(marks) = &record.edit_state.marks { marks.validate_within(&record.edit_state.pages, &mut ids)?; }
     if deleted.iter().any(|id| ids.contains(id)) { return Err("Recovery deletion state is invalid.".into()); }
     Ok(())
 }
@@ -712,13 +726,14 @@ pub fn decode_recovery(bytes: &[u8], expected_source: SourceIdentity, prior_gene
     if prior_generation.is_some_and(|prior| generation <= prior) { return Err("Recovery generation is stale or duplicated.".into()); }
     if revision < minimum_revision { return Err("Recovery revision is stale.".into()); }
     let payload = &bytes[HEADER_BYTES..payload_end];
-    let edit_state: RecoveryEditState = serde_json::from_slice(payload).map_err(|_| "Recovery state is malformed.")?;
+    let mut edit_state: RecoveryEditState = serde_json::from_slice(payload).map_err(|_| "Recovery state is malformed.")?;
     // The canonical check, streamed: the re-encoding is compared with the payload as it is written, so it needs no
     // second copy of the payload in memory (SM7 J3, P2-1 on 38ad467).
     let mut canonical = CanonicalWriter { expected: payload, matched: 0 };
     if serde_json::to_writer(&mut canonical, &edit_state).is_err() || canonical.matched != payload.len() { return Err("Recovery state is not canonical.".into()); }
     // Each version holds exactly the content `record_version` gives it; version 1 is read as 2.
     if version.max(2) != record_version(&edit_state) { return Err("Recovery record version does not match its contents.".into()); }
+    if let Some(marks) = &mut edit_state.marks { marks.open(source)?; }
     let active = if version == 1 { true } else { !edit_state.pages.is_empty() };
     let record = RecoveryRecord { active, generation, revision, current_page, source_pages, source, edit_state };
     validate(&record)?;

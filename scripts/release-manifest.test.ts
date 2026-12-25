@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 // @ts-expect-error Node release tooling is intentionally plain JavaScript.
 import { bundleFolder, createManifest } from './release-manifest.mjs';
+import { SPAWN_HANG_MS } from './test-limits';
 describe('release manifest', () => {
   it('uses the canonical repository for updater checks', () => {
     const config = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'));
@@ -25,10 +26,10 @@ describe('release manifest', () => {
       (Get-DefaultTargetRoot -ProjectRoot (Get-Location).Path -CargoTargetDir $null).Replace((Get-Location).Path,'ROOT').Replace('\\','/')
       Get-DefaultTargetRoot -ProjectRoot 'D:\\repo' -CargoTargetDir 'E:\\cargo target'
       foreach($bad in 'target','\\rooted','E:relative'){try{$null=Get-DefaultTargetRoot -ProjectRoot 'D:\\repo' -CargoTargetDir $bad;"accepted $bad"}catch{'refused'}}`;
-    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: 30_000 });
+    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(check, 'utf16le').toString('base64')], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim().split(/\r?\n/)).toEqual(['ROOT/src-tauri/target', 'E:\\cargo target', 'refused', 'refused', 'refused']);
-  }, 40_000);
+  });
   it('refuses an unsigned package, wrong architecture, or prerelease', () => {
     expect(() => createManifest('0.2.0', 'app_x64-setup.exe', '', '')).toThrow();
     expect(() => createManifest('0.2.0', 'app_arm64-setup.exe', 'sig', '')).toThrow();
