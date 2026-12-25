@@ -24,6 +24,16 @@ describe('CommentsPanel', () => {
     expect(ui.root.findAllByType('button').some(button => button.children.join('').includes('Add comment'))).toBe(false);
   });
 
+  it('says once that new comments are not tagged, only for a tagged PDF that takes comments', () => {
+    const note = 'This PDF has accessibility tags. New comments are not tagged.';
+    for (const [tagged, status, shown] of [[true, 'supported', 1], [false, 'supported', 0], [undefined, 'supported', 0], [true, 'unsupported', 0]] as const) {
+      let ui!: ReactTestRenderer;
+      act(() => { ui = create(<CommentsPanel document={document} page={0} annotations={{ ...annotations, tagged, status }} error="" selectedId={null} onAddComment={vi.fn()} onAddHighlight={vi.fn()} onSelect={vi.fn()} close={vi.fn()} />); });
+      expect(ui.root.findAllByType('p').filter(node => node.children.join('') === note)).toHaveLength(shown);
+      expect(ui.root.findAllByType('button').some(button => button.children.join('').includes('Add comment'))).toBe(status === 'supported');
+    }
+  });
+
   it('lists annotations it cannot edit as plain text, with no edit actions', () => {
     const hostile = '<img src=x onerror="alert(1)"><script>alert(2)</script></style>javascript:alert(3)';
     const viewOnly = [

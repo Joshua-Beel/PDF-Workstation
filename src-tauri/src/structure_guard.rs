@@ -16,11 +16,12 @@
 //! A reference to a missing object must still find nothing in the copy, and no new object carries a tag number.
 //! The tags are never read for their meaning, so a malformed tree is compared like any other value.
 //!
-//! `TagLinks` answers the other question: whether tags depend on the look of another app's shape, which a restyle
-//! would replace. Both walks are iterative across objects, visit each once and stop at fixed limits. Past a limit the
-//! save or the restyle is refused. Every refusal is fixed text: nothing from the file reaches a message or a log.
+//! `TagLinks` answers the other question: whether tags depend on the look of another app's shape or text box, which a
+//! new style or text would replace. Both walks are iterative across objects, visit each once and stop at fixed limits.
+//! Past a limit the save or the restyle is refused. Every refusal is fixed text: nothing from the file reaches a message
+//! or a log.
 
-use crate::{editor::{inherited, PageSpec}, outline_edit::Entry};
+use crate::{annotation_freetext_patch::FreeTextStyle, annotation_freetext_plan::TextBoxPatch, annotation_shape_plan::ShapePatch, editor::{inherited, CropBox, PageSpec}, outline_edit::Entry};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
 use sha2::{Digest as _, Sha256};
 use std::{cell::{Cell, OnceCell, RefCell}, collections::{HashMap, HashSet}};
@@ -36,13 +37,16 @@ pub(crate) const TOO_LARGE: &str = "This PDF is too large for the app to check t
 pub(crate) const TAGGED_LOOK: &str = "This shape's look is linked to the PDF's accessibility tags, so the app does not restyle it.";
 pub(crate) const UNCHECKED_LOOK: &str = "The app could not finish checking this shape's look against the PDF's accessibility tags, so it does not restyle it.";
 
+pub(crate) const TAGGED_TEXT_BOX: &str = "This text box's look is linked to the PDF's accessibility tags, so the app does not change its text or colours.";
+pub(crate) const UNCHECKED_TEXT_BOX: &str = "The app could not finish checking this text box's look against the PDF's accessibility tags, so it does not change its text or colours.";
+
 pub(crate) fn is_tagged(document: &Document) -> bool { document.catalog().is_ok_and(|catalog| catalog.has(b"StructTreeRoot")) }
 
 /// What the plan may change in the copy. `plan` lists every source page in order: page operations are refused on
 /// tagged files.
 pub(crate) struct Planned<'a> {
     pub plan: &'a [PageSpec],
-    /// The plan changes the app's annotations or patches another app's shapes.
+    /// The plan changes the app's annotations or patches another app's shapes or text boxes.
     pub annotated: bool,
     /// Pending bookmark edits.
     pub outline: Option<&'a [Entry]>,
@@ -197,6 +201,19 @@ impl Kept {
     fn check(&self, copy: &Document) -> Checked<()> { if digest(object(copy, self.id), &self.free) == self.digest { Ok(()) } else { Err(Fault::Changed(self.place)) } }
 }
 
+/// What the plan does to one page. The page is taken apart field by field, so a new kind of edit does not compile
+/// until what it may change in a tagged file is decided here.
+struct PageEdits<'a> { source: usize, turns: i32, crop: Option<CropBox>, annotated: bool, marked: bool, shapes: &'a [ShapePatch], text_boxes: &'a [TextBoxPatch] }
+
+impl<'a> PageEdits<'a> {
+    /// `owned` are the app's saved annotations, or `None` when the plan changes no annotation.
+    fn of(spec: &'a PageSpec, owned: Option<&crate::comments::Owned>) -> Self {
+        let PageSpec { source, turns, crop, notes, drawings, shapes, shape_patches, text_boxes, text_patches, fills } = spec;
+        let annotated = owned.is_some_and(|owned| *notes != owned.notes[*source] || *drawings != owned.drawings[*source] || !shapes.is_empty() || !shape_patches.is_empty() || !text_boxes.is_empty() || !text_patches.is_empty());
+        Self { source: *source, turns: *turns, crop: *crop, annotated, marked: !fills.is_empty(), shapes: shape_patches, text_boxes: text_patches }
+    }
+}
+
 struct KeptPage { page: Kept, rotation: i64, crop: Digest, theirs: Option<Vec<Digest>>, marks: Option<KeptContent> }
 
 /// What a page with placed marks had: its content streams, its resources and its forms.
@@ -225,6 +242,19 @@ const CATALOG: Fault = Fault::Changed("catalog");
 const PAGE: Fault = Fault::Changed("page");
 const MARKED: Fault = Fault::Changed("marked page");
 
+/// The keys a change to another app's text box may write (`annotation_freetext_patch`). A box without a callout line or
+/// rich text never gets one.
+fn text_box_keys(patch: &TextBoxPatch, before: &Dictionary) -> Vec<&'static [u8]> {
+    let TextBoxPatch { object: _, before: _, source_text: _, dx: _, dy: _, style: FreeTextStyle { fill, text_colour }, text, modified: _ } = patch;
+    let mut keys: Vec<&'static [u8]> = vec![b"M"];
+    if patch.moves() { keys.push(b"Rect"); if before.has(b"CL") { keys.push(b"CL"); } }
+    if patch.redraws() { keys.extend([b"AP".as_slice(), b"AS"]); }
+    if fill.is_some() { keys.push(b"C"); }
+    if text_colour.is_some() { keys.push(b"DA"); }
+    if text.is_some() { keys.push(b"Contents"); if before.has(b"RC") { keys.push(b"RC"); } }
+    keys
+}
+
 fn border(document: &Document, shape: &Dictionary) -> Digest {
     let style = document.dereference(value(shape, b"BS")).ok().and_then(|(_, style)| style.as_dict().ok().cloned()).unwrap_or_else(|| dictionary! { "Type" => "Border", "S" => "S" });
     dictionary_digest(&style, &[b"W"])
@@ -242,19 +272,20 @@ impl Expected {
         // The annotations the plan may replace (the app's own, on pages whose list it changes) and patch.
         let owned = if planned.annotated { Some(crate::comments::read_owned(source).map_err(|_| Fault::Changed("annotations"))?) } else { None };
         let own: HashSet<ObjectId> = owned.iter().flat_map(|owned| owned.app.keys().chain(owned.popups.values())).copied().collect();
-        let touched = |spec: &PageSpec| owned.as_ref().is_some_and(|owned| spec.notes != owned.notes[spec.source] || spec.drawings != owned.drawings[spec.source] || !spec.shapes.is_empty() || !spec.shape_patches.is_empty());
-        let patches: HashMap<ObjectId, &crate::annotation_shape_plan::ShapePatch> = planned.plan.iter().flat_map(|spec| &spec.shape_patches).map(|patch| (patch.object, patch)).collect();
+        let edits: Vec<PageEdits> = planned.plan.iter().map(|spec| PageEdits::of(spec, owned.as_ref())).collect();
+        let patches: HashMap<ObjectId, &ShapePatch> = edits.iter().flat_map(|page| page.shapes).map(|patch| (patch.object, patch)).collect();
+        let text_patches: HashMap<ObjectId, &TextBoxPatch> = edits.iter().flat_map(|page| page.text_boxes).map(|patch| (patch.object, patch)).collect();
         let exact = if patches.is_empty() { HashMap::new() } else { crate::annotation_shape_owned::exact_app_shapes(source).map_err(|_| Fault::Changed("annotations"))?.shapes };
 
         let page_ids: HashSet<ObjectId> = pages.iter().copied().collect();
         let mut annotations: Vec<ObjectId> = Vec::new();
         let mut apart = page_ids.clone();
         apart.insert(root);
-        for (spec, page) in planned.plan.iter().zip(&pages) {
+        for (edit, page) in edits.iter().zip(&pages) {
             let Object::Dictionary(page) = object(source, *page) else { return Err(PAGE) };
             for entry in entries(source, page) {
                 let Object::Reference(id) = entry else { continue };
-                if apart.insert(*id) && !(touched(spec) && own.contains(id)) { annotations.push(*id); }
+                if apart.insert(*id) && !(edit.annotated && own.contains(id)) { annotations.push(*id); }
             }
         }
         let bookmarks: Vec<(ObjectId, &Entry)> = planned.outline.into_iter().flatten().filter_map(|entry| Some((entry.origin?, entry))).collect();
@@ -270,23 +301,23 @@ impl Expected {
         walk.value(information)?;
 
         let mut kept_pages = Vec::with_capacity(pages.len());
-        for (spec, id) in planned.plan.iter().zip(&pages) {
+        for (edit, id) in edits.iter().zip(&pages) {
             walk.visit()?;
             let Object::Dictionary(page) = object(source, *id) else { return Err(PAGE) };
             let mut free: Vec<&'static [u8]> = vec![b"Rotate", b"CropBox"];
-            if touched(spec) { free.push(b"Annots"); }
-            if !spec.fills.is_empty() { free.extend([b"Contents".as_slice(), b"Resources"]); }
+            if edit.annotated { free.push(b"Annots"); }
+            if edit.marked { free.extend([b"Contents".as_slice(), b"Resources"]); }
             walk.dictionary(page, &free)?;
             let turned = inherited(source, *id, b"Rotate").ok().flatten().map_or(Some(0), |value| value.as_i64().ok()).ok_or(Fault::Changed("page rotation"))?;
-            let crop = spec.crop.map(|crop| Object::Array([crop.left, crop.bottom, crop.right, crop.top].into_iter().map(Object::Real).collect()));
+            let crop = edit.crop.map(|crop| Object::Array([crop.left, crop.bottom, crop.right, crop.top].into_iter().map(Object::Real).collect()));
             let crop = crop.as_ref().unwrap_or(value(page, b"CropBox"));
             walk.value(crop)?;
-            let theirs = if touched(spec) {
+            let theirs = if edit.annotated {
                 let theirs = entries(source, page).iter().filter(|entry| !matches!(entry, Object::Reference(id) if own.contains(id)));
                 Some(theirs.map(|entry| { walk.value(entry)?; Ok(digest(entry, &[])) }).collect::<Checked<_>>()?)
             } else { None };
-            let marks = if spec.fills.is_empty() { None } else { Some(KeptContent::of(&mut walk, *id, page)?) };
-            kept_pages.push(KeptPage { crop: digest(crop, &[]), page: Kept::new(*id, page, free, "page"), rotation: (turned.rem_euclid(360) + i64::from(spec.turns) * 90).rem_euclid(360), theirs, marks });
+            let marks = if edit.marked { Some(KeptContent::of(&mut walk, *id, page)?) } else { None };
+            kept_pages.push(KeptPage { crop: digest(crop, &[]), page: Kept::new(*id, page, free, "page"), rotation: (turned.rem_euclid(360) + i64::from(edit.turns) * 90).rem_euclid(360), theirs, marks });
         }
 
         let (mut listed, mut borders) = (Vec::new(), Vec::new());
@@ -295,6 +326,13 @@ impl Expected {
             if page_ids.contains(&id) || id == root.id { continue; }
             walk.visit()?;
             let before = object(source, id);
+            if let Some(patch) = text_patches.get(&id) {
+                let Object::Dictionary(before) = before else { return Err(Fault::Changed("patched text box")) };
+                let free = text_box_keys(patch, before);
+                walk.dictionary(before, &free)?;
+                listed.push(Kept::new(id, before, free, "patched text box"));
+                continue;
+            }
             let Some(patch) = patches.get(&id) else { walk.value(before)?; whole.push((id, digest(before, &[]))); continue };
             let Object::Dictionary(before) = before else { return Err(Fault::Changed("patched shape")) };
             let own = exact.contains_key(&id);
@@ -427,32 +465,41 @@ fn dict_of(value: &Object) -> Option<&Dictionary> { match value { Object::Dictio
 #[derive(Clone, Copy, Debug)]
 enum Look { Clean(usize), Tagged, Unchecked }
 
-/// Whether tags depend on what a shape's `/AP` reaches. The tag tree's references are collected once, when the first
-/// shape needs them, and each appearance is checked once however many shapes share it.
+/// Why a look may not be replaced.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Linked { Tagged, Unchecked }
+
+/// Whether tags depend on what the `/AP` of a shape or text box reaches. The tag tree's references are collected once,
+/// when the first one needs them, and each appearance is checked once however many annotations share it.
 #[derive(Debug, Default)]
 pub(crate) struct TagLinks { tagged: bool, tree: OnceCell<Option<HashSet<ObjectId>>>, looks: RefCell<HashMap<ObjectId, Look>>, values: Cell<usize> }
 
 impl TagLinks {
     pub(crate) fn of(document: &Document) -> Self { Self { tagged: is_tagged(document), ..Self::default() } }
 
+    /// Why a shape may not be restyled (`linked`).
+    pub(crate) fn restyle_refusal(&self, document: &Document, shape: &Dictionary) -> Option<&'static str> { self.linked(document, shape).map(|linked| match linked { Linked::Tagged => TAGGED_LOOK, Linked::Unchecked => UNCHECKED_LOOK }) }
+    /// Why the text and colours of a text box may not be changed (`linked`).
+    pub(crate) fn redraw_refusal(&self, document: &Document, text_box: &Dictionary) -> Option<&'static str> { self.linked(document, text_box).map(|linked| match linked { Linked::Tagged => TAGGED_TEXT_BOX, Linked::Unchecked => UNCHECKED_TEXT_BOX }) }
+
     /// Why the appearance of `annotation` may not be replaced (condition 7): something `/AP` reaches has a tag number,
     /// or the tag tree refers to it, or that could not be checked within the limits. `document` is the one given to `of`.
-    pub(crate) fn restyle_refusal(&self, document: &Document, annotation: &Dictionary) -> Option<&'static str> {
+    fn linked(&self, document: &Document, annotation: &Dictionary) -> Option<Linked> {
         if !self.tagged { return None; }
         let Ok(appearance) = annotation.get(b"AP") else { return None };
-        let Some(tree) = self.tree.get_or_init(|| tree_references(document, MAX_OBJECTS, MAX_VALUES)) else { return Some(UNCHECKED_LOOK) };
+        let Some(tree) = self.tree.get_or_init(|| tree_references(document, MAX_OBJECTS, MAX_VALUES)) else { return Some(Linked::Unchecked) };
         let mut roots = Vec::new();
-        if self.scan(appearance, &mut roots) { return Some(TAGGED_LOOK); }
+        if self.scan(appearance, &mut roots) { return Some(Linked::Tagged); }
         roots.sort_unstable();
         roots.dedup();
         let mut objects = 0;
         for root in roots {
             let known = self.looks.borrow().get(&root).copied();
             let look = known.unwrap_or_else(|| { let look = self.look(document, tree, root); self.looks.borrow_mut().insert(root, look); look });
-            match look { Look::Clean(count) => objects += count, Look::Tagged => return Some(TAGGED_LOOK), Look::Unchecked => return Some(UNCHECKED_LOOK) }
-            if objects > MAX_APPEARANCE_OBJECTS { return Some(UNCHECKED_LOOK); }
+            match look { Look::Clean(count) => objects += count, Look::Tagged => return Some(Linked::Tagged), Look::Unchecked => return Some(Linked::Unchecked) }
+            if objects > MAX_APPEARANCE_OBJECTS { return Some(Linked::Unchecked); }
         }
-        (self.values.get() > MAX_VALUES).then_some(UNCHECKED_LOOK)
+        (self.values.get() > MAX_VALUES).then_some(Linked::Unchecked)
     }
 
     fn look(&self, document: &Document, tree: &HashSet<ObjectId>, root: ObjectId) -> Look {

@@ -2,6 +2,16 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Comments on tagged PDFs** (SM5; branch `sm5/tagged-comments`; source build). Covered by automated tests, not tried in the running app.
+  - **What changed:** a PDF with accessibility tags takes notes, highlights, drawings, shapes and text boxes. Other apps' shapes and text boxes in it can be changed too. New comments are not added to the tags. The Comments panel says this once, for every tagged PDF that takes comments: "This PDF has accessibility tags. New comments are not tagged."
+  - **Still refused:** signed, encrypted, page-label and article-thread files and real forms, tagged or not. The message no longer names tagged PDFs. Moving, deleting, extracting, splitting and combining the pages of a tagged file are refused before and after a comment, after undo, after a restore and after reopening.
+  - **The check on each copy** (`structure_guard.rs`) now covers text boxes. A change to another app's text box may write only its own keys. The planned edits of a page are taken apart field by field, so a new kind of edit does not compile until the check handles it.
+  - **Text boxes the tags depend on** can be moved, but not given new text or colours. The list, both commands and the writer refuse. Shapes already had this rule.
+  - **Tagged later:** a note or drawing of this app that another program tagged, or that a tag refers to, counts as another app's. It is kept and cannot be changed or deleted.
+  - **Recovery:** a record from 0.3.1, or from a build before this change, lists no notes for a tagged file. Restoring one where the file has saved notes is refused and the record is kept, so no note is lost.
+  - **Large scan (release build):** a tagged file of 1,020 MiB, just under the open limit, saved in 2.2 s. Memory peaked at 3,349 MiB; opening it alone reaches 2,068 MiB. This is the highest peak measured.
+  - **Tests:** the switch that let only tests comment on tagged files is gone. New ones cover each point above, an empty form in a tagged file (its form and tags stay as they were through add, edit, delete and reopen), and five parts of the check that had no test of their own. Native tests for comments, the check, recovery, forms, bookmarks, marks and split pass, and so do the panel and workflow tests.
+
 - Tagged PDFs: checking a copy is faster and needs less memory (SM5; branch `sm5/tagged-comments`; source build). It checks the same things.
   - **How:** what a copy must keep is taken from the source once, before the plan is written into it, as SHA-256 digests (`structure_guard.rs`, `Expected`). The source is then released, so it and the finished copy are no longer in memory together, and it is loaded once less. Digests are taken on up to eight threads.
   - **Limit:** 10,000,000 values per check, half of before. The largest of 431 real tagged files needed 354,475.
@@ -18,7 +28,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **Limits:** 1,000,000 objects and 20,000,000 values per check, and 1,024 objects per shape's appearance. Past a limit the save or the restyle is refused. All refusals are fixed text.
   - **Measured on 4,607 real PDFs (read only):** 431 are tagged, and all 431 kept everything in a copy with one page rotated, so the check refused none of them. The largest needed 354,475 values. The check about doubles the time of a save: median 11 ms more, longest 0.56 s. Four files over 512 MiB were left out. Of the 431, 133 also have a form; 298 have no other reason to refuse comments.
   - **At the limits (release build):** a file with 999,900 tag objects saved in 11.6 s and one with 10,000,000 values in 14.0 s; the test process peaked at 2.0 GB.
-  - **Not covered:** form filling, text replacement and image replacement write their copies another way and do not run this check.
+  - **Not covered:** form filling and removing an owner password write their copies another way and do not run this check. Text and image replacement refuse tagged files.
   - The new tests comment on tagged files through a switch that exists only in test builds. Native tests for the check, shapes, bookmarks, marks, split, recovery and object numbers pass.
 - **Review fixes for the text box tool (SM3; source build)**, on top of the merge of `sm3/text-and-marks`.
   - **Reload:** F5, Ctrl+R and Ctrl+Shift+R are stopped before the app starts and everywhere in it (`src/reloadKeys.ts`). They reloaded the page and dropped typed text and drawings without a question. The page's right-click menu has the same Refresh entry, so it now opens only on a text field or on selected text.

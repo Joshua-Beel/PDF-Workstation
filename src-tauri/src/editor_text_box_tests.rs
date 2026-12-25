@@ -95,10 +95,9 @@ fn text_boxes_are_allowed_on_an_empty_form_shell_which_is_saved_unchanged() {
 /// Required test 1: each refusal, through each command, leaves the plan as it was.
 #[test]
 fn every_text_box_edit_refuses_on_each_document_level_refusal() {
-    let changes: [(&str, fn(&mut lopdf::Document)); 6] = [
+    let changes: [(&str, fn(&mut lopdf::Document)); 5] = [
         ("signed", |document| document.catalog_mut().unwrap().set("Perms", dictionary! { "DocMDP" => Object::Reference((9999, 0)) })),
         ("form", |document| document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => vec![Object::Null] })),
-        ("tagged", |document| document.catalog_mut().unwrap().set("StructTreeRoot", dictionary! { "Type" => "StructTreeRoot" })),
         ("labels", |document| document.catalog_mut().unwrap().set("PageLabels", dictionary! { "Nums" => vec![Object::Integer(0), Object::Dictionary(dictionary! { "S" => "D" })] })),
         ("threads", |document| document.catalog_mut().unwrap().set("Threads", Vec::<Object>::new())),
         ("encrypted", |document| document.trailer.set("Encrypt", dictionary! { "Filter" => "Standard", "V" => 1, "R" => 2, "O" => Object::string_literal(vec![0u8; 32]), "U" => Object::string_literal(vec![0u8; 32]), "P" => -4 })),

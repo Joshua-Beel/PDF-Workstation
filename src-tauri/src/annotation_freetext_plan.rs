@@ -171,6 +171,7 @@ fn check_target(document: &Document, page_id: ObjectId, patch: &TextBoxPatch, ta
 pub(crate) fn replay(document: &mut Document, page_id: ObjectId, patch: &TextBoxPatch, targets: &PatchTargets) -> Result<(), String> {
     validate_text_box_patch(patch)?;
     check_target(document, page_id, patch, targets)?;
+    if patch.redraws() { if let Some(reason) = document.get_dictionary(patch.object).ok().and_then(|annotation| targets.counts.redraw_refusal(document, annotation)) { return Err(reason.into()); } }
     patch_foreign_freetext(document, patch.object, FreeTextChange { dx: patch.dx, dy: patch.dy, style: &patch.style, text: patch.text.as_deref() }, &patch.modified).map(drop)
 }
 

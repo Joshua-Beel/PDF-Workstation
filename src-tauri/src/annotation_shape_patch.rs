@@ -16,7 +16,7 @@
 //!   `/BS` (its `/W`), `/AP`, `/M` and removes `/AS`; `/BS` apart from `/W` stays identical. Every other key, `/IT`,
 //!   `/DA`, `/DS`, `AAPL:*` and unknown keys included, is checked unchanged after each patch.
 //!
-//! For the wiring (C6 to C8): the document-level refusals (signed, encrypted, forms, tagged, page labels,
+//! For the wiring (C6 to C8): the document-level refusals (signed, encrypted, forms, page labels,
 //! threads) go on the patch path before these functions; a style edit drops saved appearance bytes, so the next
 //! save is a full rewrite with prune, failing closed; and the UI says the shape is redrawn by the app from its
 //! saved values and that Undo restores it.

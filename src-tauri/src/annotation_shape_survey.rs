@@ -27,7 +27,7 @@ use crate::annotation_shape_patch::{annotation_flags, read_foreign_shape, shape_
 use crate::annotation_shapes::{LineEnding, ShapeKind};
 use crate::annotations::{MAX_ENTRIES_PER_PAGE, MAX_ENTRIES_TOTAL};
 use crate::editor::CropBox;
-use crate::structure_guard::{TagLinks, TAGGED_LOOK, UNCHECKED_LOOK};
+use crate::structure_guard::{TagLinks, TAGGED_LOOK, TAGGED_TEXT_BOX, UNCHECKED_LOOK, UNCHECKED_TEXT_BOX};
 use lopdf::{Document, Object, ObjectId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -70,11 +70,13 @@ pub const TEXT_BOX_MISSING: ShapeReason = reason("text_box_missing", "This text 
 pub const NOT_A_TEXT_BOX: ShapeReason = reason("not_a_text_box", "This annotation is not a text box.");
 pub const TEXT_BOX_NOT_ON_PAGE: ShapeReason = reason("text_box_not_on_page", "This text box is not on that page.");
 pub const TEXT_BOX_UNREADABLE: ShapeReason = reason("text_box_unreadable", "The app cannot read this text box's values.");
+const TEXT_BOX_TAGGED: ShapeReason = reason("text_box_tagged_look", TAGGED_TEXT_BOX);
+const TEXT_BOX_TAGS_UNCHECKED: ShapeReason = reason("text_box_tagged_look_unchecked", UNCHECKED_TEXT_BOX);
 pub const TEXT_BOX_DOCUMENT: ShapeReason = reason("text_box_document", "Text boxes in this PDF cannot be edited, because the app cannot comment on it.");
 
 /// The survey's own reasons, for the closed-set test.
 #[cfg(test)]
-pub const SURVEY_REASONS: &[ShapeReason] = &[INLINE, LISTED_MORE_THAN_ONCE, NOT_COUNTED, BUDGET, MISSING, NOT_A_SHAPE, APP_OWNED, NOT_ON_PAGE, UNREADABLE, DOCUMENT, NOT_A_DRAWING, TEXT_BOX_INLINE, TEXT_BOX_LISTED_MORE_THAN_ONCE, TEXT_BOX_NOT_COUNTED, TEXT_BOX_BUDGET, TEXT_BOX_MISSING, NOT_A_TEXT_BOX, TEXT_BOX_NOT_ON_PAGE, TEXT_BOX_UNREADABLE, TEXT_BOX_DOCUMENT];
+pub const SURVEY_REASONS: &[ShapeReason] = &[INLINE, LISTED_MORE_THAN_ONCE, NOT_COUNTED, BUDGET, MISSING, NOT_A_SHAPE, APP_OWNED, NOT_ON_PAGE, UNREADABLE, DOCUMENT, NOT_A_DRAWING, TEXT_BOX_INLINE, TEXT_BOX_LISTED_MORE_THAN_ONCE, TEXT_BOX_NOT_COUNTED, TEXT_BOX_BUDGET, TEXT_BOX_MISSING, NOT_A_TEXT_BOX, TEXT_BOX_NOT_ON_PAGE, TEXT_BOX_UNREADABLE, TEXT_BOX_TAGGED, TEXT_BOX_TAGS_UNCHECKED, TEXT_BOX_DOCUMENT];
 
 /// Every message `read_foreign_shape`, `style_refusal` and the move check can give, with a code. The formatted ones
 /// are listed once per key of the constant lists they take their key from. A test reads `annotation_shape_patch.rs`
@@ -364,6 +366,9 @@ impl ReferenceCounts {
     /// Why a restyle may not replace the look of `annotation` in this tagged document (SM7 tagged ruling, condition 7).
     pub(crate) fn look_refusal(&self, document: &Document, annotation: &lopdf::Dictionary) -> Option<&'static str> { self.tags.restyle_refusal(document, annotation) }
 
+    /// The same for new text or colours of a text box.
+    pub(crate) fn redraw_refusal(&self, document: &Document, text_box: &lopdf::Dictionary) -> Option<&'static str> { self.tags.redraw_refusal(document, text_box) }
+
     /// `Ok` when `id` is referenced exactly once from one page's `/Annots` in the whole document.
     pub fn once(&self, id: ObjectId) -> Result<(), ShapeReason> {
         if !self.complete { return Err(NOT_COUNTED); }
@@ -460,7 +465,8 @@ pub fn ink_access(document: &Document, entry: &Object, counts: &ReferenceCounts,
 }
 
 /// What may be offered for another app's text box: `base` holds its object, `/Rect` and move, with `styling` the
-/// fill and text edit; `text_colour` is separate, because a box with rich text keeps its text colour.
+/// fill and text edit, refused too when tags depend on the box's look; `text_colour` is separate, because a box with rich
+/// text keeps its text colour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextBoxAccess { pub base: ShapeAccess, pub text_colour: Access }
 impl TextBoxAccess {
@@ -495,7 +501,8 @@ pub fn text_box_access(document: &Document, entry: &Object, counts: &ReferenceCo
     let foreign = match read_foreign_freetext(document, annotation) { Ok(foreign) => foreign, Err(message) => return TextBoxAccess::refused(object, text_box_reason_for(&message)) };
     let access = |refusal: Option<&str>| refusal.map_or(Access::ALLOWED, |message| Access::refused(text_box_reason_for(message)));
     let moving = access(freetext_lock_refusal(document, annotation, false));
-    let styling = access(freetext_lock_refusal(document, annotation, true).or(foreign.edit.as_ref().err().map(String::as_str)));
+    let mut styling = access(freetext_lock_refusal(document, annotation, true).or(foreign.edit.as_ref().err().map(String::as_str)));
+    if styling.allowed { if let Some(message) = counts.redraw_refusal(document, annotation) { styling = Access::refused(if message == TAGGED_TEXT_BOX { TEXT_BOX_TAGGED } else { TEXT_BOX_TAGS_UNCHECKED }); } }
     let text_colour = if styling.allowed && foreign.rich_text { access(Some(RICH_TEXT_COLOUR)) } else { styling };
     TextBoxAccess { base: ShapeAccess { object, rect: Some(foreign.rect), moving, styling, unseen: unseen(document, annotation), line: None, arrow: false }, text_colour }
 }

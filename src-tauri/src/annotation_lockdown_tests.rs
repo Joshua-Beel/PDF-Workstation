@@ -450,7 +450,7 @@ fn annotation_census_real_files() {
                 add("view-only survey: annotations listed".into(), survey.pages.iter().map(Vec::len).sum());
                 add("view-only survey: not listed (over a limit)".into(), survey.truncated);
                 add(format!("view-only survey: page count matches: {}", survey.pages.len() == document.get_pages().len()), 1);
-                let verdict = match crate::comments::read(&document) { Ok(_) => "accepted", Err(reason) if reason.contains("forms, tagged") => "refused: form, tagged, labels or threads", Err(reason) if reason.contains("Signed") => "refused: signed", Err(reason) if reason.contains("Encrypted") => "refused: encrypted", Err(reason) if reason.contains("262,144") => "refused: over the entry cap", Err(reason) if reason.contains("malformed annotation array") => "refused: malformed /Annots", Err(_) => "refused: other" };
+                let verdict = match crate::comments::read(&document) { Ok(_) => "accepted", Err(reason) if reason.contains("Commenting on forms") => "refused: form, labels or threads", Err(reason) if reason.contains("Signed") => "refused: signed", Err(reason) if reason.contains("Encrypted") => "refused: encrypted", Err(reason) if reason.contains("262,144") => "refused: over the entry cap", Err(reason) if reason.contains("malformed annotation array") => "refused: malformed /Annots", Err(_) => "refused: other" };
                 add(format!("today's comments::read on annotated files: {verdict}"), 1);
                 // P2-0: split the structure refusal by catalog key. A file can have several; each combination is
                 // one bucket, and each key is also counted on its own (overlapping).

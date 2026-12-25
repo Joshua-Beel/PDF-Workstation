@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- PDFs with accessibility tags can now be commented on; new comments are not tagged, and the Comments panel says so (SM5; source build).
 - Checking the copy of a very large tagged PDF takes about a third less time and memory (SM5; source build).
 - A copy of a tagged PDF is checked to keep its accessibility tags before it is written; commenting on tagged PDFs is still off (SM5; source build).
 - Fixed: F5 and Ctrl+R no longer reload the app and lose unsaved work; with Comment on, only the edge of a text box takes clicks (SM3; source build).

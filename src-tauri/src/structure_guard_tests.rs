@@ -1,11 +1,10 @@
-//! SM7 tagged-comments ruling, conditions 3 to 8, 14 and 15. Tests that comment on a tagged file open
-//! `comments::tagged_gate`, because the app itself still refuses that.
+//! SM7 tagged-comments ruling, conditions 3 to 8, 14 and 15. The rest of it is in `tagged_comments_tests.rs`.
 use super::*;
+use crate::annotation_freetext_plan::TextBoxChange;
 use crate::annotation_shape_patch::{tests::foreign_shape, ShapeStyle};
 use crate::annotation_shape_plan::{PatchChange, ShapePatch};
 use crate::annotation_shapes::ShapeKind;
-use crate::comments::tagged_gate;
-use crate::editor::{CropBox, EditSession, PageEdit};
+use crate::editor::{EditSession, PageEdit};
 use crate::outline_edit::BookmarkOp;
 use lopdf::Stream;
 use std::time::Instant;
@@ -29,12 +28,12 @@ pub(crate) fn damage(document: &mut Document) {
     }
 }
 
-struct Parts { pages: [ObjectId; 2], shape: ObjectId, look: ObjectId, tree: ObjectId, figure: ObjectId, parents: ObjectId, bookmark: ObjectId }
+struct Parts { pages: [ObjectId; 2], shape: ObjectId, look: ObjectId, text_box: ObjectId, text_look: ObjectId, tree: ObjectId, figure: ObjectId, parents: ObjectId, bookmark: ObjectId }
 
 fn text(value: &str) -> Object { Object::string_literal(value) }
 
-/// Two tagged pages: page one has another app's shape, tagged through `/OBJR` and `/StructParent`; two bookmarks, the
-/// first with `/SE`; and tag text in every key that can hold it.
+/// Two tagged pages: page one has another app's shape and page two its text box, both tagged through `/OBJR` and
+/// `/StructParent`; two bookmarks, the first with `/SE`; and tag text in every key that can hold it.
 fn tagged_document(kind: ShapeKind) -> (Document, Parts) {
     let (mut document, shape, look) = foreign_shape(kind, |_| {});
     let first = document.get_pages()[&1];
@@ -46,13 +45,19 @@ fn tagged_document(kind: ShapeKind) -> (Document, Parts) {
     page.set("Contents", one); page.set("StructParents", 0); page.set("Tabs", "S"); page.set("Resources", dictionary! {});
     let pages = document.get_dictionary_mut(nodes).unwrap();
     pages.set("Kids", vec![first.into(), second.into()]); pages.set("Count", 2);
+    let (other, freetext, _) = crate::annotation_freetext_patch::tests::foreign_freetext(|_, _| {});
+    let mut freetext = other.get_dictionary(freetext).unwrap().clone();
+    let text_look = document.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 200.into(), 60.into()] }, b"BT (Hello world) Tj ET".to_vec()));
+    freetext.set("AP", dictionary! { "N" => text_look }); freetext.set("StructParent", 9);
+    let text_box = document.add_object(freetext);
+    document.get_dictionary_mut(second).unwrap().set("Annots", vec![text_box.into()]);
     let (tree, section, paragraph, figure, parents) = (document.new_object_id(), document.new_object_id(), document.new_object_id(), document.new_object_id(), document.new_object_id());
     let mut insert = |id: ObjectId, dict: Dictionary| { document.objects.insert(id, dict.into()); };
-    insert(tree, dictionary! { "Type" => "StructTreeRoot", "K" => vec![section.into()], "ParentTree" => parents, "ParentTreeNextKey" => 8, "RoleMap" => dictionary! { "Head" => "H1" } });
+    insert(tree, dictionary! { "Type" => "StructTreeRoot", "K" => vec![section.into()], "ParentTree" => parents, "ParentTreeNextKey" => 10, "RoleMap" => dictionary! { "Head" => "H1" } });
     insert(section, dictionary! { "Type" => "StructElem", "S" => "Sect", "P" => tree, "K" => vec![paragraph.into(), figure.into()], "T" => text(MARKER) });
     insert(paragraph, dictionary! { "Type" => "StructElem", "S" => "P", "P" => section, "Pg" => first, "K" => vec![0.into(), dictionary! { "Type" => "MCR", "Pg" => second, "MCID" => 0 }.into()], "ActualText" => text(MARKER), "E" => text(MARKER), "A" => dictionary! { "O" => "Layout", "SpaceBefore" => Object::Real(1.5) } });
-    insert(figure, dictionary! { "Type" => "StructElem", "S" => "Annot", "P" => section, "Pg" => first, "K" => dictionary! { "Type" => "OBJR", "Obj" => shape, "Pg" => first }, "Alt" => text(MARKER) });
-    insert(parents, dictionary! { "Nums" => vec![0.into(), vec![paragraph.into()].into(), 1.into(), vec![paragraph.into()].into(), 7.into(), figure.into()] });
+    insert(figure, dictionary! { "Type" => "StructElem", "S" => "Annot", "P" => section, "Pg" => first, "K" => vec![dictionary! { "Type" => "OBJR", "Obj" => shape, "Pg" => first }.into(), dictionary! { "Type" => "OBJR", "Obj" => text_box, "Pg" => second }.into()], "Alt" => text(MARKER) });
+    insert(parents, dictionary! { "Nums" => vec![0.into(), vec![paragraph.into()].into(), 1.into(), vec![paragraph.into()].into(), 7.into(), figure.into(), 9.into(), figure.into()] });
     let (outlines, bookmark, other) = (document.new_object_id(), document.new_object_id(), document.new_object_id());
     let dest = |page: ObjectId| vec![page.into(), "Fit".into()];
     document.objects.insert(bookmark, dictionary! { "Title" => text(MARKER), "Parent" => outlines, "Next" => other, "Dest" => dest(first), "SE" => paragraph }.into());
@@ -61,7 +66,7 @@ fn tagged_document(kind: ShapeKind) -> (Document, Parts) {
     let metadata = document.add_object(Stream::new(dictionary! { "Type" => "Metadata", "Subtype" => "XML" }, b"<x:xmpmeta xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"><pdfuaid:part>1</pdfuaid:part></x:xmpmeta>".to_vec()));
     let catalog = document.catalog_mut().unwrap();
     catalog.set("StructTreeRoot", tree); catalog.set("MarkInfo", dictionary! { "Marked" => true }); catalog.set("Lang", text("en-US")); catalog.set("Outlines", outlines); catalog.set("Metadata", metadata);
-    (document, Parts { pages: [first, second], shape, look, tree, figure, parents, bookmark })
+    (document, Parts { pages: [first, second], shape, look, text_box, text_look, tree, figure, parents, bookmark })
 }
 
 fn bytes(mut document: Document) -> Vec<u8> { let mut out = Vec::new(); document.save_to(&mut out).unwrap(); out }
@@ -94,21 +99,25 @@ fn shape(session: &mut EditSession, _: &Parts) { let plan = session.proposed_sha
 fn patch(session: &mut EditSession, parts: &Parts, change: PatchChange) { let plan = session.proposed_shape_patch(0, parts.shape, change).unwrap(); session.commit_comments(plan); }
 fn move_shape(session: &mut EditSession, parts: &Parts) { patch(session, parts, PatchChange::Move(5.0, -10.0)); }
 fn restyle(session: &mut EditSession, parts: &Parts) { patch(session, parts, red()); }
+fn text_box(session: &mut EditSession, _: &Parts) { for page in [0, 1] { let plan = session.proposed_text_box(page, crate::annotation_freetext_plan::tests::plain("Box")).unwrap(); session.commit_comments(plan); } }
+fn patch_text_box(session: &mut EditSession, parts: &Parts, change: TextBoxChange) { let plan = session.proposed_text_box_patch(1, parts.text_box, change).unwrap().0; session.commit_comments(plan); }
+fn move_text_box(session: &mut EditSession, parts: &Parts) { patch_text_box(session, parts, TextBoxChange::Move(5.0, -10.0)); }
+fn retype(session: &mut EditSession, parts: &Parts) { patch_text_box(session, parts, TextBoxChange::Edit { style: FreeTextStyle::default(), text: Some("Changed".into()) }); }
+fn recolour(session: &mut EditSession, parts: &Parts) { patch_text_box(session, parts, TextBoxChange::Edit { style: FreeTextStyle { fill: Some(vec![0.5]), text_colour: Some(vec![1.0, 0.0, 0.0]) }, text: None }); }
 fn mark(session: &mut EditSession, _: &Parts) {
     use crate::fill_items::{FillKind, Mark};
     let plan = session.proposed_fill(1, CropBox { left: 100.0, bottom: 100.0, right: 120.0, top: 120.0 }, 0, [0.0; 3], FillKind::Mark { mark: Mark::Tick, width: 1.0 }).unwrap(); session.commit_comments(plan);
 }
-const STEPS: [Step; 10] = [("rotate", rotate), ("crop", crop), ("bookmarks", bookmarks), ("labels", labels), ("note", note), ("drawing", drawing), ("app shape", shape), ("move", move_shape), ("restyle", restyle), ("mark", mark)];
+const STEPS: [Step; 14] = [("rotate", rotate), ("crop", crop), ("bookmarks", bookmarks), ("labels", labels), ("note", note), ("drawing", drawing), ("app shape", shape), ("move", move_shape), ("restyle", restyle), ("text box", text_box), ("move text box", move_text_box), ("retype", retype), ("recolour", recolour), ("mark", mark)];
 
 fn check_within(source: &Document, copy: &Document, planned: &Planned, limits: Visited) -> Checked<Visited> { let expected = Expected::within(source, planned, limits)?; expected.check(copy)?; Ok(expected.visited) }
 fn check(source: &Document, copy: &Document, planned: &Planned) -> Checked<Visited> { check_within(source, copy, planned, Visited { objects: MAX_OBJECTS, values: MAX_VALUES }) }
 fn check_copy(source: &Document, copy: &[u8], planned: &Planned) -> Result<(), String> { Expected::of(source, planned)?.check_copy(copy) }
-fn planned(session: &EditSession) -> Planned<'_> { Planned { plan: &session.plan, annotated: session.plan.iter().any(|spec| !spec.notes.is_empty() || !spec.drawings.is_empty() || !spec.shapes.is_empty() || !spec.shape_patches.is_empty()), outline: session.outline.pending(), labels: session.labels.changed() } }
+fn planned(session: &EditSession) -> Planned<'_> { Planned { plan: &session.plan, annotated: session.plan.iter().any(|spec| PageSpec { fills: Vec::new(), ..spec.clone() }.has_overlays()), outline: session.outline.pending(), labels: session.labels.changed() } }
 
 /// Condition 4 (and 8 for the move): every planned change saves on its own and all of them together, for each kind.
 #[test]
 fn every_planned_change_saves_on_a_tagged_file_and_keeps_the_tags() {
-    let _open = tagged_gate::open();
     for kind in KINDS {
         let (source, parts) = tagged(kind, |_, _| {});
         let before = load(&source);
@@ -120,6 +129,9 @@ fn every_planned_change_saves_on_a_tagged_file_and_keeps_the_tags() {
             for id in [parts.tree, parts.figure, parts.parents] { assert_eq!(format!("{:?}", object(&after, id)), format!("{:?}", object(&before, id)), "{kind:?}, {wanted}"); }
             let patched = get(&after, parts.shape);
             assert_eq!(patched.get(b"StructParent").unwrap().as_i64().unwrap(), 7, "{kind:?}, {wanted}");
+            let changed = get(&after, parts.text_box);
+            assert_eq!(changed.get(b"StructParent").unwrap().as_i64().unwrap(), 9, "{kind:?}, {wanted}");
+            for (key, edits) in [("Rect", ["move text box", "all"].as_slice()), ("Contents", &["retype", "all"]), ("DA", &["recolour", "all"]), ("AP", &["retype", "recolour", "all"])] { assert_eq!(format!("{:?}", changed.get(key.as_bytes())) != format!("{:?}", get(&before, parts.text_box).get(key.as_bytes())), edits.contains(&wanted), "{kind:?}, {wanted}: /{key}"); }
             if wanted == "move" { assert_eq!(format!("{:?}", patched.get(b"AP")), format!("{:?}", get(&before, parts.shape).get(b"AP")), "{kind:?}: a move keeps the look"); }
             assert_eq!(patched.get(b"Rect").unwrap() != get(&before, parts.shape).get(b"Rect").unwrap(), matches!(wanted, "move" | "all"), "{kind:?}, {wanted}");
         }
@@ -129,7 +141,6 @@ fn every_planned_change_saves_on_a_tagged_file_and_keeps_the_tags() {
 /// The app's own saved annotations on a tagged file can be changed again: they are written as new objects.
 #[test]
 fn saved_app_annotations_change_again_on_a_tagged_file() {
-    let _open = tagged_gate::open();
     let (source, parts) = tagged(ShapeKind::Square, |_, _| {});
     let mut session = EditSession::new(source, 2);
     note(&mut session, &parts); drawing(&mut session, &parts); shape(&mut session, &parts);
@@ -151,10 +162,9 @@ fn saved_app_annotations_change_again_on_a_tagged_file() {
 /// Conditions 3, 4 and 6: one change outside the plan, anywhere in the reloaded copy, is refused.
 #[test]
 fn any_other_change_to_the_copy_is_found() {
-    let _open = tagged_gate::open();
     type Change = (&'static str, fn(&mut Document, &Parts));
     fn set(document: &mut Document, id: ObjectId, key: &str, value: impl Into<Object>) { document.get_dictionary_mut(id).unwrap().set(key, value.into()); }
-    let changes: [Change; 25] = [
+    let changes: [Change; 27] = [
         ("tree role map", |document, parts| set(document, parts.tree, "RoleMap", dictionary! { "Head" => "H2" })),
         ("tree next key", |document, parts| set(document, parts.tree, "ParentTreeNextKey", 9)),
         ("tag text", |document, parts| set(document, parts.figure, "Alt", text("other"))),
@@ -175,6 +185,8 @@ fn any_other_change_to_the_copy_is_found() {
         ("page object replaced", |document, parts| { let new = document.add_object(dictionary! {}); set(document, parts.pages[1], "Contents", new); }),
         ("shape tag number", |document, parts| set(document, parts.shape, "StructParent", 8)),
         ("extra shape key", |document, parts| set(document, parts.shape, "Extra", 1)),
+        ("text box tag number", |document, parts| set(document, parts.text_box, "StructParent", 8)),
+        ("text box author", |document, parts| set(document, parts.text_box, "T", text("other"))),
         ("shape dropped from its page", |document, parts| { document.get_dictionary_mut(parts.pages[0]).unwrap().get_mut(b"Annots").unwrap().as_array_mut().unwrap().remove(0); }),
         ("bookmark link", |document, parts| { document.get_dictionary_mut(parts.bookmark).unwrap().remove(b"SE"); }),
         ("bookmark target", |document, parts| set(document, parts.bookmark, "Dest", vec![parts.pages[1].into(), "Fit".into()])),
@@ -198,10 +210,54 @@ fn any_other_change_to_the_copy_is_found() {
     assert!(!CHANGED.contains(MARKER) && !TOO_LARGE.contains(MARKER));
 }
 
+/// The document information, the border of a restyled shape, and on a page with a placed mark its own content streams,
+/// its other resources and its own forms: each has one part of the check to itself, which must find the change.
+#[test]
+fn the_parts_of_the_check_that_nothing_else_covers_each_find_a_change() {
+    type Change = (&'static str, fn(&mut Document, &Parts), &'static str);
+    fn contents<'a>(document: &'a mut Document, parts: &Parts) -> &'a mut Vec<Object> { document.get_dictionary_mut(parts.pages[1]).unwrap().get_mut(b"Contents").unwrap().as_array_mut().unwrap() }
+    fn resources<'a>(document: &'a mut Document, parts: &Parts) -> &'a mut Dictionary { document.get_dictionary_mut(parts.pages[1]).unwrap().get_mut(b"Resources").unwrap().as_dict_mut().unwrap() }
+    fn forms<'a>(document: &'a mut Document, parts: &Parts) -> &'a mut Dictionary { resources(document, parts).get_mut(b"XObject").unwrap().as_dict_mut().unwrap() }
+    fn border<'a>(document: &'a mut Document, parts: &Parts) -> &'a mut Dictionary { document.get_dictionary_mut(parts.shape).unwrap().get_mut(b"BS").unwrap().as_dict_mut().unwrap() }
+    let changes: [Change; 13] = [
+        ("information lost", |document, _| { document.trailer.remove(b"Info"); }, "document information"),
+        ("information replaced", |document, _| { let new = document.add_object(dictionary! { "Title" => text("Other") }); document.trailer.set("Info", new); }, "document information"),
+        ("border style", |document, parts| border(document, parts).set("S", "D"), "patched shape"),
+        ("border dashes", |document, parts| border(document, parts).set("D", vec![3.into()]), "patched shape"),
+        ("own content lost", |document, parts| { contents(document, parts).remove(1); }, "marked page"),
+        ("own content swapped", |document, parts| contents(document, parts).swap(1, 2), "marked page"),
+        ("own content replaced", |document, parts| { let other = get(document, parts.pages[0]).get(b"Contents").unwrap().clone(); contents(document, parts)[1] = other; }, "marked page"),
+        ("own content changed", |document, parts| { let id = contents(document, parts)[1].as_reference().unwrap(); document.get_object_mut(id).unwrap().as_stream_mut().unwrap().content[13] = b'1'; }, "object"),
+        ("resource changed", |document, parts| resources(document, parts).set("ProcSet", vec!["PDF".into()]), "marked page"),
+        ("resource added", |document, parts| resources(document, parts).set("Extra", 1), "marked page"),
+        ("own form lost", |document, parts| { forms(document, parts).remove(b"Own"); }, "marked page"),
+        ("own form replaced", |document, parts| { let look = parts.look; forms(document, parts).set("Own", look); }, "marked page"),
+        ("second new form", |document, parts| { let new = document.add_object(dictionary! {}); forms(document, parts).set("More", new); }, "marked page"),
+    ];
+    let (source, parts) = tagged(ShapeKind::Square, |document, parts| {
+        let information = document.add_object(dictionary! { "Title" => text(MARKER) });
+        document.trailer.set("Info", information);
+        let more = document.add_object(Stream::new(Dictionary::new(), b"0 0 m 9 9 l S".to_vec()));
+        let own = document.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()] }, Vec::new()));
+        let page = document.get_dictionary_mut(parts.pages[1]).unwrap();
+        let first = page.get(b"Contents").unwrap().clone();
+        page.set("Contents", vec![first, more.into()]);
+        page.set("Resources", dictionary! { "ProcSet" => vec!["PDF".into(), "Text".into()], "XObject" => dictionary! { "Own" => own } });
+    });
+    let mut session = EditSession::new(source.clone(), 2);
+    restyle(&mut session, &parts); mark(&mut session, &parts);
+    let (source, copy) = (load(&source), load(&session.export(None).unwrap()));
+    assert!(check(&source, &copy, &planned(&session)).is_ok());
+    for (name, change, place) in changes {
+        let mut changed = copy.clone();
+        change(&mut changed, &parts);
+        assert_eq!(check(&source, &load(&bytes(changed)), &planned(&session)).map(|_| ()), Err(Fault::Changed(place)), "{name}");
+    }
+}
+
 /// Condition 6: a new annotation, its popup or its look is reached from a page's `/Annots` only.
 #[test]
 fn a_new_annotation_is_reached_from_its_page_only() {
-    let _open = tagged_gate::open();
     let (source, parts) = tagged(ShapeKind::Square, |_, _| {});
     let mut session = EditSession::new(source.clone(), 2);
     note(&mut session, &parts); restyle(&mut session, &parts); bookmarks(&mut session, &parts);
@@ -249,7 +305,6 @@ fn damaged_tags_stop_a_save_a_split_and_a_restore() {
 /// writing, and never a move.
 #[test]
 fn a_look_the_tags_depend_on_is_never_replaced() {
-    let _open = tagged_gate::open();
     type Case = (&'static str, fn(&mut Document, &Parts), &'static str);
     fn set(document: &mut Document, id: ObjectId, key: &str, value: impl Into<Object>) { match document.get_object_mut(id).unwrap() { Object::Stream(stream) => stream.dict.set(key, value.into()), Object::Dictionary(dict) => dict.set(key, value.into()), _ => unreachable!() } }
     fn form(document: &mut Document, dict: Dictionary) -> ObjectId { let mut form = dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()] }; form.extend(&dict); document.add_object(Stream::new(form, Vec::new())) }
@@ -411,11 +466,69 @@ fn tag_check_limits_probe() {
         let list: Vec<Object> = (0..1_500).map(|_| document.add_object(shape.clone()).into()).collect();
         document.get_dictionary_mut(parts.pages[0]).unwrap().set("Annots", list);
     });
-    measure("300 MiB of page resources", &|document, parts| {
-        let images: Vec<Object> = (0..30u8).map(|index| document.add_object(Stream::new(dictionary! {}, vec![index; 10 << 20])).into()).collect();
+    fn images(document: &mut Document, parts: &Parts, count: u8) {
+        let images: Vec<Object> = (0..count).map(|index| document.add_object(Stream::new(dictionary! {}, vec![index; 10 << 20])).into()).collect();
         document.get_dictionary_mut(parts.pages[1]).unwrap().set("Resources", dictionary! { "Extra" => images });
-    });
+    }
+    measure("300 MiB of page resources", &|document, parts| images(document, parts, 30));
+    // A long scan just under the 1 GiB open limit.
+    measure("1,020 MiB of page resources", &|document, parts| images(document, parts, 102));
 }
+
+/// The census's edits on one real tagged file: each alone on a fresh session, then all of them together. Returns fixed
+/// labels only. Edits of annotations are left out where the file refuses comments for another reason.
+fn census_edits(bytes: &[u8], source: &Document, pages: &[ObjectId]) -> Vec<String> {
+    use crate::fill_items::{FillKind, Mark};
+    type Made = Option<Result<(), String>>;
+    type Edit<'a> = (&'static str, bool, Box<dyn Fn(&mut EditSession) -> Made + 'a>);
+    let Ok(area) = crate::editor::visible_box(source, pages[0]) else { return vec!["edits left out: the first page has no usable box".into()] };
+    let at = |left: f32, bottom: f32, right: f32, top: f32| { let (width, height) = (area.right - area.left, area.top - area.bottom); CropBox { left: area.left + width * left, bottom: area.bottom + height * bottom, right: area.left + width * right, top: area.bottom + height * top } };
+    fn commit(session: &mut EditSession, next: Result<Vec<PageSpec>, String>) -> Made { Some(next.map(|plan| session.commit_comments(plan))) }
+    let survey = crate::annotations::survey(source, &HashSet::new());
+    let found = |wanted: &dyn Fn(&crate::annotations::Surveyed) -> Option<ObjectId>| survey.pages.iter().enumerate().find_map(|(page, entries)| entries.iter().find_map(wanted).map(|object| (page, object)));
+    let (moved, styled) = (found(&|entry| entry.shape.as_ref().filter(|shape| shape.moving.allowed)?.object.map(|object| object.object_id())), found(&|entry| entry.shape.as_ref().filter(|shape| shape.styling.allowed)?.object.map(|object| object.object_id())));
+    let (text_moved, text_edited) = (found(&|entry| entry.text_box.as_ref().filter(|text_box| text_box.base.moving.allowed)?.base.object.map(|object| object.object_id())), found(&|entry| entry.text_box.as_ref().filter(|text_box| text_box.base.styling.allowed)?.base.object.map(|object| object.object_id())));
+    let edits: Vec<Edit> = vec![
+        ("note", true, Box::new(|session| { let next = session.proposed_comment(Some((0, at(0.1, 0.1, 0.14, 0.14))), None, Some("Census")); commit(session, next) })),
+        ("drawing", true, Box::new(|session| { let line = at(0.2, 0.2, 0.4, 0.3); let next = session.proposed_drawing(0, crate::comments::Ink { strokes: vec![vec![(line.left, line.bottom), (line.right, line.top)]], width: 2.0, color: [1.0, 0.0, 0.0], opacity: 1.0 }); commit(session, next) })),
+        ("app shape", true, Box::new(|session| { let next = session.proposed_shape(0, crate::annotation_shapes::Shape { rect: at(0.3, 0.3, 0.6, 0.5), ..crate::annotation_shapes::tests::square() }); commit(session, next) })),
+        ("app text box", true, Box::new(|session| { let next = session.proposed_text_box(0, crate::annotation_freetext::FreeText { rect: at(0.2, 0.5, 0.8, 0.7), ..crate::annotation_freetext_plan::tests::plain("Census") }); commit(session, next) })),
+        ("move a shape", true, Box::new(|session| { let (page, object) = moved?; let next = session.proposed_shape_patch(page, object, PatchChange::Move(1.0, 1.0)); commit(session, next) })),
+        ("restyle a shape", true, Box::new(|session| { let (page, object) = styled?; let next = session.proposed_shape_patch(page, object, PatchChange::Style(ShapeStyle { stroke: Some(vec![0.0, 0.5, 0.25]), width: Some(3.0), ..ShapeStyle::default() })); commit(session, next) })),
+        ("move a text box", true, Box::new(|session| { let (page, object) = text_moved?; let next = session.proposed_text_box_patch(page, object, TextBoxChange::Move(1.0, 1.0)).map(|(plan, _)| plan); commit(session, next) })),
+        ("edit a text box", true, Box::new(|session| { let (page, object) = text_edited?; let next = session.proposed_text_box_patch(page, object, TextBoxChange::Edit { style: FreeTextStyle { fill: Some(vec![0.25]), text_colour: None }, text: Some("Census".into()) }).map(|(plan, _)| plan); commit(session, next) })),
+        ("bookmarks", false, Box::new(|session| {
+            let view = session.bookmark_view();
+            let first = view.entries.first().filter(|_| view.editable)?.uid;
+            Some(session.bookmark_edit(view.version, BookmarkOp::Rename { uid: first, title: "Census".into() }).and_then(|view| session.bookmark_edit(view.version, BookmarkOp::Add { page: 0, title: "Census".into(), after: Some(first) })).map(|_| ()))
+        })),
+        ("mark", false, Box::new(|session| { let next = session.proposed_fill(0, at(0.7, 0.1, 0.8, 0.15), 0, [0.0; 3], FillKind::Mark { mark: Mark::Tick, width: 1.0 }); commit(session, next) })),
+        ("crop", false, Box::new(|session| Some(session.apply(PageEdit::Crop { page: 0, crop: at(0.05, 0.05, 0.95, 0.95) }).map(|_| ())))),
+    ];
+    let mut labels = Vec::new();
+    for wanted in edits.iter().map(|(name, ..)| *name).chain(["all together"]) {
+        let mut session = EditSession::new(bytes.to_vec(), pages.len());
+        let commentable = session.comments_reason().is_none();
+        let mut made = 0;
+        for (name, annotates, edit) in &edits {
+            if (wanted != "all together" && wanted != *name) || (*annotates && !commentable) { continue; }
+            match edit(&mut session) { None => {} Some(Ok(())) => made += 1, Some(Err(_)) => labels.push(format!("edit, {wanted}: {name} refused when made")) }
+        }
+        if made == 0 { continue; }
+        let result = match session.export_unchecked_for_test() {
+            Err(_) => "save refused before the check".into(),
+            Ok(copy) => match crate::pdf_load::load(&copy).map(|copy| check(source, &copy, &planned(&session))) {
+                Err(_) => "MISMATCH: the copy does not load".into(),
+                Ok(Ok(_)) => "keeps everything".into(),
+                Ok(Err(Fault::Changed(place))) => format!("MISMATCH: {place}"),
+                Ok(Err(Fault::TooLarge)) => "MISMATCH: past a limit".to_owned(),
+            },
+        };
+        labels.push(format!("edit, {wanted}: {result}"));
+    }
+    labels
+}
+
 /// T0 of the tagged-comments design: a read-only census over a folder of real PDFs. Prints fixed labels and counts
 /// only, never a file name, path or anything from a file.
 /// `SM5_TAGGED_CENSUS_DIR=<folder> cargo test --release --bins tagged_census -- --ignored --nocapture`
@@ -481,6 +594,7 @@ fn tagged_census_real_files() {
             },
         }
         found.check = started.elapsed();
+        found.labels.extend(census_edits(&session.source, &again, &pages));
         Some(found)
     }
     let Ok(folder) = std::env::var("SM5_TAGGED_CENSUS_DIR") else { return };
@@ -525,3 +639,6 @@ fn tagged_census_real_files() {
     spread("save without the check, ms", of(|found| found.plain.as_secs_f64() * 1e3));
     spread("the check with the load of the copy, ms", of(|found| found.check.as_secs_f64() * 1e3));
 }
+
+#[path = "tagged_comments_tests.rs"]
+mod comments;
