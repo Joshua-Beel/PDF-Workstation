@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Attachments in a protected PDF: stricter proof that one was decrypted (SM1; source build). The tests failed before the change.
+  - **Data:** the size a PDF gives no longer counts as proof when decryption left the attachment's bytes unchanged. The Attachments panel then marks it unavailable, and a copy after an owner unlock is refused with its name.
+  - **Details:** the same refusal applies when one of the attachment's own details, such as a date, could not be decrypted.
+  - Healthy attachments unlock and copy as before.
+
 - Merge of `sm0/integration-f` into `sm3/freetext-wiring` (SM3; source build). Both sides are kept.
   - Page plans hold text boxes, text box changes and page marks together. The shared "has overlays" test counts all three, so form filling, image replacement and text replacement refuse a plan with a text box through that one test.
   - Page removal passes the writer's list of added text boxes on, then writes the marks of the kept pages only. One new test covers text boxes and marks together.
