@@ -55,6 +55,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Comments and highlights: sticky notes and area highlights (in 0.3.1; installed check: add, save a copy, reopen); selected-text highlights (source build). [Guide](docs/tools/comments.md)
 - Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
 - Shapes (source build): rectangle, oval, line and arrow; not tried in the running app. [Guide](docs/tools/comments.md)
+- Text boxes (source build): click or drag, then type (**X**); Western European characters only. [Guide](docs/tools/comments.md)
 - Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
@@ -126,7 +127,9 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 Full history: [docs/changelog.md](docs/changelog.md)
 
 - Fill & Sign, back end only: commands to place, change and check text, ticks and signature pictures, with refusals and warnings; no controls yet (SM3; source build).
+- Fixed: F5 and Ctrl+R no longer reload the app and lose unsaved work; with Comment on, only the edge of a text box takes clicks (SM3; source build).
 - Text boxes and the unreachable page-marks groundwork are joined: one crash-recovery record holds and restores both (SM3; source build).
+- Text boxes: the tool itself (X): click or drag, type, edit, colour, size, move and delete; typed text counts as unsaved (SM3, P2-8; source build).
 - Merged the crash-recovery, Attachments, view-only, page-marks and arrow work with the text box back end (SM3; source build).
 - Text boxes, back end only: new ones and edits of other apps' are saved and crash-recoverable, and your own no longer block deleting or extracting pages; no controls yet (SM3; source build).
 - CI runs every native test file, not only the app's own tests and the recovery store; two stale searchable-PDF tests are fixed (SM4).
