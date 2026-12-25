@@ -18,6 +18,7 @@ pub struct CombineSource { pub id: u64, pub revision: u64 }
 enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String), MoveDrawing(String, f64, f64), RestyleDrawing(String, crate::drawing_input::DrawingStyleInput), CreateShape(u16, crate::shape_input::ShapeInput), UpdateShape(String, crate::shape_input::ShapeInput), DeleteShape(String), MoveOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, f64, f64), RestyleOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, crate::shape_input::ShapeStyleInput), CreateTextBox(u16, crate::freetext_input::TextBoxInput), UpdateTextBox(String, crate::freetext_input::TextBoxInput), DeleteTextBox(String), MoveOtherTextBox(u16, crate::annotation_shape_survey::AnnotationRef, f64, f64), EditOtherTextBox(u16, crate::annotation_shape_survey::AnnotationRef, crate::freetext_input::TextBoxEditInput) }
 
 #[derive(Clone, Serialize)]
+#[cfg_attr(test, derive(Debug))]
 pub struct DocumentInfo { pub(crate) id: u64, name: String, path: String, pub(crate) pages: Vec<PageSize>, pub(crate) revision: u64, dirty: bool, can_undo: bool, can_redo: bool,
     /// After a text or colour edit of a text box: whether its text is cut by the box (SM7 W20). Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -29,6 +30,7 @@ impl DocumentInfo {
     }
 }
 #[derive(Serialize)]
+#[cfg_attr(test, derive(Debug))]
 pub struct SavedCopy { pub path: String, pub document: DocumentInfo }
 #[allow(dead_code)]
 #[derive(Serialize)]
@@ -512,7 +514,15 @@ impl PdfService {
                             if pages.len() != finished.pages.len() || pages.iter().zip(&finished.pages).any(|(page, planned)| (page.width - planned.page_width).abs() > 0.01 || (page.height - planned.page_height).abs() > 0.01) { return Err(failed("page sizes".into())); }
                             for index in 0..pages.len() {
                                 if index % 64 == 0 { finished.control.check()?; }
-                                if !check.visible_text(PageTarget::Source(index)).is_ok_and(|text| text.is_empty()) { return Err(failed(format!("text on page {}", index + 1))); }
+                                let text = check.visible_text(PageTarget::Source(index)).map_err(|_| failed(format!("text on page {}", index + 1)))?;
+                                let planned = finished.words.get(index).map_or("", String::as_str);
+                                if planned.is_empty() {
+                                    if !text.is_empty() { return Err(failed(format!("text on page {}", index + 1))); }
+                                    continue;
+                                }
+                                if !crate::searchable_pdf::extraction_has_the_word_characters(&text, planned) { return Err(failed(format!("the words on page {}", index + 1))); }
+                                let boxes = check.character_boxes(index).map_err(|_| failed(format!("the words on page {}", index + 1)))?;
+                                if !crate::redaction_job::boxes_clear_of_marks(&finished.pages[index], &boxes) { return Err(failed(format!("a word in a marked area on page {}", index + 1))); }
                             }
                             let copy = EditSession::opened(bytes, parsed, pages.len(), None);
                             finished.publish()?;

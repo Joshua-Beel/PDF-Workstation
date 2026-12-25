@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Undo2, Redo2 } from 'lucide-react';
 import { ArrowDownToLine, ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleHelp, Combine, File, FileCheck2, FileImage, FileOutput, FilePenLine, FilePlus2, Files, FolderOpen, Hand, Highlighter, Home, LayoutGrid, List, Maximize, Menu, MessageSquare, Minimize2, Minus, MoreHorizontal, MousePointer2, PanelLeftClose, Pencil, Plus, Printer, RotateCw, Save, ScanLine, Search, Shapes, ShieldCheck, Signature, SlidersHorizontal, Star, Sun, Type, X, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
-import { closeDocument, cancelPasswordRequest, engineStarted, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
+import { closeDocument, cancelPasswordRequest, engineStarted, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, reviewRedaction, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RedactionReview, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
 import { discardRecovery, setAsideRecovery, showQuarantineFolder, type RecoveryBlocked } from './bridge';
 import { recoveryCommittedReopenRequired } from './recoveryErrors';
 import { clampPage, toolGroups, type DocumentInfo, type PageEdit } from './model';
@@ -48,7 +48,7 @@ import { afterUpdate, withoutUnprotected, type UnprotectedDocs } from './recover
 import { DISCARD_UNCONFIRMED_NOTICE, OWNER_UNLOCKED_NOTICE, showsQuarantineFolder, neverInRecovery, withoutCrashRecovery } from './recoveryNotices';
 import { withoutBlocked } from './recoveryBlocked';
 import type { TextHighlightSelection, TextHighlightSelectionSource } from './textHighlightSelection';
-import { addMark, markCount, newRedactionDraft, redactionRequest, type RedactionDraft } from './redaction';
+import { addMark, markCount, newRedactionDraft, outcomeNotice, redactionRequest, type RedactionDraft } from './redaction';
 import { readPreferences, savePreferences, type FitMode } from './preferences';
 
 import { readRecentFiles, saveRecentFiles, rememberFile } from './recentFiles';
@@ -164,6 +164,9 @@ export default function App() {
   const [penMode, setPenMode] = useState(false);
   const [shapeMode, setShapeMode] = useState(false);
   const [redactionDraft, setRedactionDraft] = useState<RedactionDraft | null>(null);
+  // Holds for the marks it was made from; any change to them makes it stale.
+  const [redactionReview, setRedactionReview] = useState<{ marks: RedactionDraft['pages']; result: RedactionReview; textFailure: string } | null>(null);
+  const currentReview = redactionDraft && redactionReview?.marks === redactionDraft.pages ? redactionReview : null;
   const markedAreas = redactionDraft ? markCount(redactionDraft) : 0;
   const [discardMarks, setDiscardMarks] = useState<LeaveRedaction | null>(null);
   const [annotationsLoad, setAnnotationsLoad] = useState<AnnotationsLoad>({ request: '', annotations: null, error: '' });
@@ -734,13 +737,24 @@ export default function App() {
   const addRedaction = (redactionPage: number, rect: RasterRedactionRect) => {
     if (!busy) setRedactionDraft(draft => addMark(draft, doc, redactionPage, rect));
   };
-  const applyRedaction = async () => {
+  const reviewMarks = async () => {
     const draft = redactionDraft;
     if (!draft || !doc || busy || closingDocument.current !== null || draft.id !== doc.id || draft.revision !== doc.revision) { setError('The document changed. Start redaction again.'); return; }
     setBusy(true); setError(''); setNotice('');
+    try { setRedactionReview({ marks: draft.pages, result: await reviewRedaction(redactionRequest(draft)), textFailure: '' }); }
+    catch (reason) { setError(String(reason)); }
+    finally { setBusy(false); }
+  };
+  const applyRedaction = async (searchable: number[] | null) => {
+    const draft = redactionDraft, review = currentReview;
+    if (!review) return;
+    if (!draft || !doc || busy || closingDocument.current !== null || draft.id !== doc.id || draft.revision !== doc.revision) { setError('The document changed. Start redaction again.'); return; }
+    setBusy(true); setError(''); setNotice('');
     try {
-      const result = await redactDocument(redactionRequest(draft));
-      if (result) { setRedactionDraft(null); opened(result.document, false); }
+      setRedactionReview({ ...review, textFailure: '' });
+      const result = await redactDocument({ ...redactionRequest(draft), reviewed: review.result.edges, searchable });
+      if (result?.kind === 'textFailed') setRedactionReview({ ...review, textFailure: result.reason });
+      else if (result) { setRedactionDraft(null); setRedactionReview(null); opened(result.saved.document, false); setNotice(outcomeNotice(result, searchable !== null)); }
     } catch (reason) { setError(String(reason)); }
     finally { setBusy(false); }
   };
@@ -1024,7 +1038,7 @@ export default function App() {
         {toolsOpen && <aside className={s.toolsPanel} aria-label="All tools"><div className={s.panelHeading}><h2>All tools</h2><IconButton icon={PanelLeftClose} label="Collapse all tools" disabled={newCopyModalOpen} onClick={() => {if(!newCopyModalOpen)setToolsOpen(false);}} /></div>{['Export a PDF', 'Edit a PDF', 'Create a PDF', 'Combine files', 'Organize pages', 'Comment', 'Fill forms', 'Redact a PDF', 'Scan & OCR', 'Protect a PDF', 'Compress a PDF'].map(toolRow)}<button className={s.textButton} disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setView('tools'); }}>View all tools <ChevronRight size={15} /></button><div className={s.panelNote}>Working now: {workingTools(ocr.available)}. More tools are in development.</div></aside>}
         {!organizing && <h1 className={s.srOnly}>{doc.name}</h1>}
         {organizing ? <Organizer key={doc.id} document={doc} currentPage={page} pageLabels={pageLabels} labelEditsPending={!!labelsPending[doc.id]} busy={busy} edit={edit} save={save} split={split} crop={crop} resetCrop={resetCrop} insert={launchInsert} replace={launchReplace} close={() => setOrganizing(false)} /> : <div className={s.documentArea}><Viewer key={`${doc.id}-${doc.revision}`} document={doc} zoom={zoom} fit={fit} target={target} onPage={trackPage} onView={applyDestinationView} hand={hand} search={activeSearch} annotations={annotations?.status === 'supported' ? annotations.annotations : []} commentMode={commentMode} highlightMode={highlightMode} redactions={redactionDraft?.pages ?? null} annotationAvailable={annotations?.status === 'supported'} annotationInteractive={commentMode && !hand && !highlightMode && !redactionDraft} onCommentCreate={beginComment} onHighlightCreate={beginHighlight} onRedactionCreate={addRedaction} onAnnotationSelect={selectAnnotation} onTextSelection={receiveTextHighlightSelection} pen={pen.view} shapes={shapes.view} /><PenOptions pen={pen} /><ShapeOptions shapes={shapes} /><div className={s.quickToolbar}><IconButton icon={MousePointer2} label="Select text on page" disabled={newCopyModalOpen || busy && !!redactionDraft} active={!hand && !commentMode && !highlightMode && !penMode && !shapeMode && !redactionDraft} onClick={() => { if (!newCopyModalOpen) leaveRedaction('select'); }} /><IconButton icon={Highlighter} label="Highlight selected text" disabled={busy || !!redactionDraft || newCopyModalOpen || !textHighlightSelection || annotations?.status !== 'supported'} onPointerDown={captureTextHighlightSelection} onClick={beginTextHighlight} /><IconButton icon={Hand} label="Pan document" disabled={newCopyModalOpen || busy && !!redactionDraft} active={hand} onClick={() => { if (!newCopyModalOpen) leaveRedaction('pan'); }} /><IconButton icon={Type} label="Read and copy page text" disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setPageTextOpen(true); }} /><span className={s.horizontalDivider} /><IconButton icon={MessageSquare} label="Add comment" active={commentMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchCommentMode} /><IconButton icon={Highlighter} label="Add area highlight" active={highlightMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchHighlightMode} /><IconButton icon={Pencil} label="Draw (D)" active={penMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchPen} /><IconButton icon={Shapes} label="Draw shapes (S)" active={shapeMode} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchShapes} /><IconButton icon={Type} label="Fill existing fields" disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchForms} /><IconButton icon={Signature} label="Add signature" disabled /><span className={s.horizontalDivider} /><IconButton icon={MoreHorizontal} label="Customize quick tools" disabled /></div></div>}
-        {!organizing && redactionDraft && doc && <RedactPanel document={doc} draft={redactionDraft} page={clampPage(page, doc.pages.length)} busy={busy} change={setRedactionDraft} go={go} apply={() => void applyRedaction()} close={() => leaveRedaction('close')} />}
+        {!organizing && redactionDraft && doc && <RedactPanel document={doc} draft={redactionDraft} page={clampPage(page, doc.pages.length)} busy={busy} change={setRedactionDraft} go={go} review={currentReview?.result ?? null} textFailure={currentReview?.textFailure ?? ''} startReview={() => void reviewMarks()} back={() => setRedactionReview(null)} apply={searchable => void applyRedaction(searchable)} close={() => leaveRedaction('close')} />}
         {!organizing && commentsOpen && doc && <CommentsPanel key={`${doc.id}-${doc.revision}`} document={doc} page={page} annotations={annotations} error={annotationsLoad.request === annotationsRequest ? annotationsLoad.error : ''} selectedId={commentEditor?.kind === 'edit' ? commentEditor.annotation.id : null} onAddComment={addCommentOnCurrentPage} onAddHighlight={addHighlightOnCurrentPage} onSelect={selectAnnotation} onSelectDrawing={drawing => { go(drawing.page); pen.select(drawing); }} onSelectShape={(key, shapePage) => { go(shapePage); shapes.selectKey(key); }} close={() => setCommentsOpen(false)} />}
         {!organizing && bookmarksOpen && <BookmarksPanel key={`${doc.id}-${doc.revision}`} document={doc} page={clampPage(page, doc.pages.length)} go={go} close={() => setBookmarksOpen(false)} onDocument={applyOverlayEdit} onSending={trackOverlayEdit(doc.id)} />}
         {!organizing && searchOpen && !bookmarksOpen && <SearchPanel key={`${doc.id}-${doc.revision}`} document={doc} go={go} close={closeSearch} onHighlights={receiveSearch} />}

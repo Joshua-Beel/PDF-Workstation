@@ -237,6 +237,9 @@ impl EngineDocument for SelectedDocument<'_> {
     fn visible_text(&self, target: PageTarget<'_>) -> Result<String, TextError> {
         dispatch!(self, document => document.visible_text(target))
     }
+    fn character_boxes(&self, index: usize) -> Result<Vec<[f32; 4]>, String> {
+        dispatch!(self, document => document.character_boxes(index))
+    }
     fn text_geometry(&self, target: PageTarget<'_>, id: u64, index: u16, revision: u64) -> Result<crate::text_geometry::PageTextGeometry, String> {
         dispatch!(self, document => document.text_geometry(target, id, index, revision))
     }

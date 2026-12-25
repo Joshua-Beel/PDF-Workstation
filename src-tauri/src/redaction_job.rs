@@ -6,6 +6,15 @@
 //! finished file is then checked from disk (`redaction_verify`), reopened in
 //! PDFium and only then moved to the name the user chose.
 //!
+//! With text on, each blacked page is also read by the OCR engine
+//! (`redaction_text`) and the words clear of its marks go into the copy as
+//! invisible text. When that fails the job stops and says so; it never saves a
+//! picture-only copy, or a mix, that the user did not choose.
+//!
+//! Before the job, `review` renders the marked pages once to find marks with
+//! something running on past their edge. The job looks again and stops when it
+//! finds one the user has not been shown.
+//!
 //! This is deliberately not built on the large OCR job: OCR renders pages as
 //! printed, keeps a journal so it can resume, and replaces a bad page with a
 //! white one. Here any problem at any point stops the whole job and nothing is
@@ -21,9 +30,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::ocr_process::{OcrCancellation, OcrProcessRunner};
 use crate::page_image::PageImageFormat;
 use crate::raster_redaction::{clamp_mark, RasterRedactionRect, RedactionPage};
-use crate::redaction_verify::{verify_file, ExpectedPage, Verified};
+use crate::redaction_text::{over_limit, page_text, Engine, KeptText, Recognizer, TextStop, UNAVAILABLE};
+use crate::redaction_verify::{verify_file, ExpectedPage, ExpectedWord, Verified};
 use crate::searchable_pdf_stream::{hex, ImageOnlyWriter, StreamError, PUBLISH_TEMP_MARKER};
 use crate::service::{PdfService, SavedCopy};
 
@@ -43,6 +54,33 @@ const PROJECTION_PAGES: usize = 16;
 pub(crate) struct PageMarks {
     pub(crate) page: u32,
     pub(crate) rectangles: Vec<RasterRedactionRect>,
+}
+
+/// One mark: its page's place in the current page order and its place in that page's list.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MarkRef { pub(crate) page: u32, pub(crate) mark: u32 }
+
+/// What the user has to see before a copy is made.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Review {
+    /// Marks with something running on past their edge. A yes or no per mark; nothing about what it is.
+    pub(crate) edges: Vec<MarkRef>,
+    /// Pages whose picture is too large for the OCR engine.
+    pub(crate) too_large: Vec<u32>,
+    pub(crate) text_available: bool,
+}
+
+/// How a job ended when nothing went wrong with the copy itself.
+#[derive(Serialize)]
+#[cfg_attr(test, derive(Debug))]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub(crate) enum Outcome {
+    /// `searchable`: the copy has a text layer. `image_only`: its pages without one because they were too large.
+    Saved { saved: SavedCopy, searchable: bool, left_out: u32, image_only: Vec<u32> },
+    /// Text was asked for and could not be made. Nothing was saved.
+    TextFailed { reason: String },
 }
 
 /// What the worker answers to a redaction request: every page of the copy, in order.
@@ -83,7 +121,7 @@ pub(crate) fn plan_pages(sizes: &[(f32, f32)], marks: &[PageMarks]) -> Result<Ve
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Phase { Pages, Checking, Saving }
+pub(crate) enum Phase { Reviewing, Pages, Checking, Saving }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,18 +136,19 @@ pub(crate) struct Progress {
 struct State { cancelled: bool, committed: bool, progress: Progress }
 
 /// Progress and cancel for one job. Cancel works until the moment before the finished file gets its name.
-pub(crate) struct Control { state: Mutex<State> }
+pub(crate) struct Control { state: Mutex<State>, recognition: OcrCancellation }
 
 impl Control {
     pub(crate) fn new() -> Self {
-        Self { state: Mutex::new(State { cancelled: false, committed: false, progress: Progress { phase: Phase::Pages, pages_done: 0, page_count: 0, bytes_written: 0, projected_bytes: None } }) }
+        Self { state: Mutex::new(State { cancelled: false, committed: false, progress: Progress { phase: Phase::Pages, pages_done: 0, page_count: 0, bytes_written: 0, projected_bytes: None } }), recognition: OcrCancellation::default() }
     }
     fn lock(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
     pub(crate) fn progress(&self) -> Progress { self.lock().progress.clone() }
+    pub(crate) fn recognition(&self) -> &OcrCancellation { &self.recognition }
     fn update(&self, change: impl FnOnce(&mut Progress)) { change(&mut self.lock().progress); }
     pub(crate) fn check(&self) -> Result<(), String> { if self.lock().cancelled { Err(CANCELLED.into()) } else { Ok(()) } }
     /// False when the copy already has its name.
-    pub(crate) fn cancel(&self) -> bool { let mut state = self.lock(); if !state.committed { state.cancelled = true; } state.cancelled }
+    pub(crate) fn cancel(&self) -> bool { let mut state = self.lock(); if !state.committed { state.cancelled = true; self.recognition.cancel(); } state.cancelled }
     /// Runs immediately before the rename; after it a cancel comes too late.
     pub(crate) fn commit(&self) -> Result<(), String> { let mut state = self.lock(); if state.cancelled { return Err(CANCELLED.into()); } state.committed = true; Ok(()) }
 }
@@ -123,6 +162,20 @@ pub(crate) struct JobRequest {
     pub(crate) revision: u64,
     pub(crate) marks: Vec<PageMarks>,
     pub(crate) destination: PathBuf,
+    /// None for a copy that is only pictures.
+    pub(crate) text: Option<TextRequest>,
+    pub(crate) reviewed: Reviewed,
+}
+
+/// Text in the copy: who recognises it, and the pages the user agreed to have without it. These must be exactly the
+/// pages that are too large for the engine.
+pub(crate) struct TextRequest { pub(crate) recognizer: Box<dyn Recognizer + Send>, pub(crate) image_only: Vec<u32> }
+
+/// The marks whose edge warning the user has been shown.
+pub(crate) enum Reviewed { Marks(Vec<MarkRef>), #[cfg(test)] Unchecked }
+
+impl Reviewed {
+    fn covers(&self, mark: MarkRef) -> bool { match self { Self::Marks(marks) => marks.contains(&mark), #[cfg(test)] Self::Unchecked => true } }
 }
 
 /// A checked copy on its way to its name. The worker reads it once more, compares it with what was checked, and
@@ -131,6 +184,8 @@ pub(crate) struct FinishedRedaction {
     pub(crate) id: u64,
     pub(crate) revision: u64,
     pub(crate) pages: Vec<RedactionPage>,
+    /// Per page, the characters of the words its text layer holds. Empty for a page that is only a picture.
+    pub(crate) words: Vec<String>,
     pub(crate) file: PathBuf,
     pub(crate) destination: PathBuf,
     pub(crate) control: Arc<Control>,
@@ -138,6 +193,10 @@ pub(crate) struct FinishedRedaction {
 }
 
 impl FinishedRedaction {
+    #[cfg(test)]
+    pub(crate) fn for_test(id: u64, revision: u64, pages: Vec<RedactionPage>, words: Vec<String>, file: PathBuf, destination: PathBuf, verified: Verified) -> Self {
+        Self { id, revision, pages, words, file, destination, control: Arc::new(Control::new()), verified }
+    }
     pub(crate) fn read_checked(&self) -> Result<Vec<u8>, String> {
         let bytes = crate::open_limits::read_bounded(&self.file, crate::open_limits::MAX_OPEN_SOURCE_BYTES)?;
         let same = bytes.len() as u64 == self.verified.bytes && <[u8; 32]>::from(Sha256::digest(&bytes)) == self.verified.sha256;
@@ -159,12 +218,46 @@ fn message(error: StreamError) -> String {
     }
 }
 
+/// Whether no character box PDFium reports (left, bottom, right, top in page space) reaches into a mark.
+pub(crate) fn boxes_clear_of_marks(page: &RedactionPage, boxes: &[[f32; 4]]) -> bool {
+    let marks = page.marks.iter().map(|mark| [f64::from(mark.x), f64::from(mark.y), f64::from(mark.x) + f64::from(mark.width), f64::from(mark.y) + f64::from(mark.height)]).collect::<Vec<_>>();
+    boxes.iter().all(|bounds| {
+        let [left, bottom, right, top] = bounds.map(f64::from);
+        let (from, to) = (f64::from(page.page_height) - top, f64::from(page.page_height) - bottom);
+        marks.iter().all(|&[x0, y0, x1, y1]| right <= x0 || left >= x1 || to <= y0 || from >= y1)
+    })
+}
+
+fn too_large(pages: &[RedactionPage]) -> Vec<u32> { pages.iter().enumerate().filter(|(_, page)| over_limit(page)).map(|(index, _)| index as u32).collect() }
+
+fn continued(page: u32, blacked: &crate::raster_redaction::BlackedPage) -> impl Iterator<Item = MarkRef> + '_ {
+    blacked.continues().iter().enumerate().filter(|(_, continues)| **continues).map(move |(mark, _)| MarkRef { page, mark: mark as u32 })
+}
+
+/// Looks at every marked page once and lists what the user has to see before the copy is made. Writes nothing.
+pub(crate) fn review(service: &PdfService, id: u64, revision: u64, marks: Vec<PageMarks>, text_available: bool, control: &Control) -> Result<Review, String> {
+    let plan = service.redaction_plan_blocking(id, revision, marks, None)?;
+    let marked = plan.pages.iter().enumerate().filter(|(_, page)| !page.marks.is_empty()).collect::<Vec<_>>();
+    control.update(|progress| { progress.phase = Phase::Reviewing; progress.page_count = marked.len() as u32; });
+    let mut edges = Vec::new();
+    for (done, (index, page)) in marked.into_iter().enumerate() {
+        control.check()?;
+        edges.extend(continued(index as u32, &service.redaction_page_blocking(id, revision, index as u32, page.clone())?));
+        control.update(|progress| progress.pages_done = done as u32 + 1);
+    }
+    control.check()?;
+    Ok(Review { edges, too_large: too_large(&plan.pages), text_available })
+}
+
 /// Runs one job to the end. On any error, cancel or panic the part file and its folder are gone when this returns.
-pub(crate) fn run(service: &PdfService, root: &Path, request: JobRequest, control: &Arc<Control>, at: &dyn Fn(Stage) -> Result<(), String>) -> Result<SavedCopy, String> {
-    let JobRequest { id, revision, marks, destination } = request;
+pub(crate) fn run_job(service: &PdfService, root: &Path, request: JobRequest, control: &Arc<Control>, at: &dyn Fn(Stage) -> Result<(), String>) -> Result<Outcome, String> {
+    let JobRequest { id, revision, marks, destination, text, reviewed } = request;
     validate_destination(&destination, root.parent().unwrap_or(root))?;
     let plan = service.redaction_plan_blocking(id, revision, marks, Some(destination.clone()))?;
     let page_count = plan.pages.len();
+    let image_only = if text.is_some() { too_large(&plan.pages) } else { Vec::new() };
+    if text.as_ref().is_some_and(|text| text.image_only != image_only) { return Err("The pages that are too large to be made searchable are not the ones in the review. Review the redaction again. Nothing was saved.".into()); }
+    let (mut left_out, mut searchable, mut words, mut characters) = (0, false, Vec::with_capacity(page_count), std::collections::HashSet::new());
     control.update(|progress| progress.page_count = page_count as u32);
     let folder = JobFolder::create(root)?;
     let mut writer = ImageOnlyWriter::create(&folder.path, page_count as u32, plan.size_cap).map_err(message)?;
@@ -175,13 +268,30 @@ pub(crate) fn run(service: &PdfService, root: &Path, request: JobRequest, contro
         at(Stage::Render(number))?;
         let blacked = service.redaction_page_blocking(id, revision, number, page.clone())?;
         control.check()?;
+        if continued(number, &blacked).any(|mark| !reviewed.covers(mark)) { return Err(format!("Something continues past the edge of a box on page {} that was not in the review. Review the redaction again. Nothing was saved.", index + 1)); }
+        let kept = match &text {
+            Some(text) if !image_only.contains(&number) => match page_text(&blacked, text.recognizer.as_ref()) {
+                Ok(kept) => Some(kept),
+                Err(TextStop::Cancelled) => return Err(CANCELLED.into()),
+                Err(TextStop::Failed(reason)) => { control.check()?; return Ok(Outcome::TextFailed { reason: format!("{reason} (Page {}.)", index + 1) }); }
+            },
+            _ => None,
+        };
+        let kept_words = kept.as_ref().map_or(&[][..], KeptText::words);
+        characters.extend(kept_words.iter().flat_map(|word| word.text.chars()));
+        if characters.len() > crate::searchable_pdf::MAX_SEARCHABLE_DISTINCT_CHARS { return Ok(Outcome::TextFailed { reason: format!("The recognised text has too many different characters. (Page {}.)", index + 1) }); }
+        left_out += kept.as_ref().map_or(0, KeptText::left_out);
+        searchable |= !kept_words.is_empty();
+        words.push(kept_words.iter().map(|word| word.text.as_str()).collect::<String>());
+        control.check()?;
         at(Stage::Encode(number))?;
-        writer.append(number, &blacked).map_err(message)?;
+        writer.append_with_text(number, &blacked, kept.as_ref()).map_err(message)?;
         at(Stage::Written(number))?;
         expected.push(ExpectedPage {
             page_width: page.page_width, page_height: page.page_height, image_width: page.image_width, image_height: page.image_height,
             marks: page.marks.iter().map(|mark| [mark.x, mark.y, mark.width, mark.height]).collect(),
             pixels_sha256: blacked.pixels_sha256(),
+            words: kept_words.iter().map(|word| ExpectedWord { left: word.x, top: word.y, width: word.width, height: word.height, text: word.text.clone() }).collect(),
         });
         drop(blacked);
         let done = index + 1;
@@ -191,6 +301,7 @@ pub(crate) fn run(service: &PdfService, root: &Path, request: JobRequest, contro
         // Pages differ, so a projection a little over the limit goes on; the writer itself stops at the limit.
         if projected.is_some_and(|bytes| bytes / 2 > plan.size_cap) { return Err(TOO_LARGE.into()); }
     }
+    drop(text);
     let file = writer.finish().map_err(message)?;
     control.update(|progress| { progress.phase = Phase::Checking; progress.pages_done = 0; });
     let verified = verify_file(&file, &expected, |page| {
@@ -202,7 +313,8 @@ pub(crate) fn run(service: &PdfService, root: &Path, request: JobRequest, contro
     control.update(|progress| { progress.phase = Phase::Saving; progress.pages_done = page_count as u32; });
     at(Stage::Publish)?;
     control.check()?;
-    service.publish_redaction_blocking(FinishedRedaction { id, revision, pages: plan.pages, file, destination, control: control.clone(), verified })
+    let saved = service.publish_redaction_blocking(FinishedRedaction { id, revision, pages: plan.pages, words, file, destination, control: control.clone(), verified })?;
+    Ok(Outcome::Saved { saved, searchable, left_out, image_only })
 }
 
 /// An absolute `.pdf` path in an existing folder outside app data, where no file exists yet.
@@ -290,7 +402,7 @@ pub(crate) fn sweep(root: &Path) {
 
 /// The app's one redaction job at a time.
 #[derive(Clone)]
-pub(crate) struct RedactionJobs { root: PathBuf, active: Arc<Mutex<Option<Arc<Control>>>> }
+pub(crate) struct RedactionJobs { root: PathBuf, resources: PathBuf, active: Arc<Mutex<Option<Arc<Control>>>> }
 
 struct Active { jobs: RedactionJobs, control: Arc<Control> }
 
@@ -299,7 +411,7 @@ impl Drop for Active {
 }
 
 impl RedactionJobs {
-    pub(crate) fn new(root: PathBuf) -> Self { sweep(&root); Self { root, active: Arc::new(Mutex::new(None)) } }
+    pub(crate) fn new(root: PathBuf, resources: PathBuf) -> Self { sweep(&root); Self { root, resources, active: Arc::new(Mutex::new(None)) } }
     fn lock(&self) -> MutexGuard<'_, Option<Arc<Control>>> { self.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
     fn begin(&self) -> Result<Active, String> {
         let mut active = self.lock();
@@ -310,21 +422,48 @@ impl RedactionJobs {
     }
     pub(crate) fn progress(&self) -> Option<Progress> { self.lock().as_ref().map(|control| control.progress()) }
     pub(crate) fn cancel(&self) -> bool { self.lock().as_ref().is_some_and(|control| control.cancel()) }
-    pub(crate) async fn redact(&self, service: PdfService, request: JobRequest) -> Result<SavedCopy, String> {
+    async fn review(&self, service: PdfService, id: u64, revision: u64, marks: Vec<PageMarks>) -> Result<Review, String> {
         let active = self.begin()?;
-        let root = self.root.clone();
-        tauri::async_runtime::spawn_blocking(move || { let active = active; run(&service, &root, request, &active.control, &|_| Ok(())) })
+        let resources = self.resources.clone();
+        tauri::async_runtime::spawn_blocking(move || { let active = active; review(&service, id, revision, marks, engine(&resources).is_some(), &active.control) })
             .await.map_err(|_| "Redaction stopped unexpectedly. Nothing was saved.".to_owned())?
+    }
+    /// `text`: the pages to leave without text when the copy is to be searchable. The engine is held for the whole job.
+    async fn redact(&self, service: PdfService, mut request: JobRequest, text: Option<Vec<u32>>) -> Result<Outcome, String> {
+        let active = self.begin()?;
+        let (root, resources) = (self.root.clone(), self.resources.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            let active = active;
+            if let Some(image_only) = text {
+                match engine(&resources).ok_or(TextStop::Failed(UNAVAILABLE)).and_then(|runner| Engine::begin(runner, active.control.recognition())) {
+                    Ok(engine) => request.text = Some(TextRequest { recognizer: Box::new(engine), image_only }),
+                    Err(TextStop::Cancelled) => return Err(CANCELLED.into()),
+                    Err(TextStop::Failed(reason)) => return Ok(Outcome::TextFailed { reason: reason.into() }),
+                }
+            }
+            run_job(&service, &root, request, &active.control, &|_| Ok(()))
+        }).await.map_err(|_| "Redaction stopped unexpectedly. Nothing was saved.".to_owned())?
     }
 }
 
+fn engine(resources: &Path) -> Option<OcrProcessRunner> { crate::ocr_commands::configured_runner(resources).ok().flatten() }
+
+/// What the panel's review shows: marks with something past their edge, pages too large for OCR, and whether OCR works.
 #[tauri::command]
-pub(crate) async fn redact_document(app: tauri::AppHandle, service: tauri::State<'_, PdfService>, jobs: tauri::State<'_, RedactionJobs>, id: u64, revision: u64, pages: Vec<PageMarks>) -> Result<Option<SavedCopy>, String> {
+pub(crate) async fn review_redaction(service: tauri::State<'_, PdfService>, jobs: tauri::State<'_, RedactionJobs>, id: u64, revision: u64, pages: Vec<PageMarks>) -> Result<Review, String> {
+    jobs.review(service.inner().clone(), id, revision, pages).await
+}
+
+/// `reviewed`: the marks the review listed. `searchable`: null for a copy of pictures only, otherwise the pages the
+/// user agreed to leave without text.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn redact_document(app: tauri::AppHandle, service: tauri::State<'_, PdfService>, jobs: tauri::State<'_, RedactionJobs>, id: u64, revision: u64, pages: Vec<PageMarks>, reviewed: Vec<MarkRef>, searchable: Option<Vec<u32>>) -> Result<Option<Outcome>, String> {
     use tauri::Manager;
     let plan = service.redaction_plan(id, revision, pages.clone(), None).await?;
     let window = app.get_webview_window("main").ok_or("Application window is unavailable")?;
     let path = tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().set_parent(&window).set_title("Save a redacted raster copy").add_filter("PDF documents", &["pdf"]).set_file_name(plan.suggested_name).save_file()).await.map_err(|error| error.to_string())?;
-    match path { Some(destination) => jobs.redact(service.inner().clone(), JobRequest { id, revision, marks: pages, destination }).await.map(Some), None => Ok(None) }
+    match path { Some(destination) => jobs.redact(service.inner().clone(), JobRequest { id, revision, marks: pages, destination, text: None, reviewed: Reviewed::Marks(reviewed) }, searchable).await.map(Some), None => Ok(None) }
 }
 
 #[tauri::command]

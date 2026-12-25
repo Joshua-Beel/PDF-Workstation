@@ -2,6 +2,18 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Redacted copies can be made searchable again (SM2 R2, SM7 conditions R2-1 to R2-9; branch `sm2/redact-searchable`; source build). The running app was not exercised: a source build has no OCR engine.
+  - **Source of the text:** only the finished page picture, with the marks already black, goes to the OCR engine, and the writer takes only words that came from it. Page text, forms, comments, bookmarks and properties of the source are never read.
+  - **Words left out:** a word is dropped when its box, or the line-high box that is written, is near a mark; when ink inside it is joined to a mark; or when it is on a mark's line with no space between. The last rule was added because the real engine read what was left of a half-covered word as two pieces and the farther one was kept.
+  - **Review:** looks at the marked pages first, lists each box that something continues past, and lists pages too large for the engine. A job is refused when it finds such a box that was not in the review.
+  - **Failures:** a missing or busy engine, a timeout, a refused answer or too many different characters saves nothing. A copy of pictures only is then a separate choice. A saved copy says how many words were left out and names the pages without text.
+  - **Checks:** the verifier has its own rules for the text: a fixed font, a character map with exactly the characters used, invisible text only, planned words at planned places, none close to a mark. PDFium then reads the copy, compares the words, and refuses any character box that touches a mark.
+  - **Unchanged:** a copy without text is written as before. The searchable-copy tools share the font and text code, and their output did not change.
+  - **Release gate:** pairs of synthetic files that differ only under a mark give byte-identical copies with the real engine: text, invisible text, `/ActualText`, `/ToUnicode`, a form field, comments, a picture, a bookmark with properties, a header on every page, and content only a printer shows. Where the page shows the secret, the same job without a covering mark gives different copies.
+  - **Partly covered words:** 11 covers at 6 angles (0 to 5 degrees), 66 copies with the real engine: no piece of the word was kept, and every one had an edge warning. This is one word in one font.
+  - **Not covered:** letters spaced as widely as words cannot be told from separate words. A piece of such a word can be kept; the edge warning is the guard only when ink crosses the edge.
+  - **Results:** 127 targeted native tests, `redaction_adversarial` 42, 49 front-end and script tests, and `npx tsc --noEmit` clean. The helper's hang test failed once under load (10.9 s) and passed alone. The engine tests used the installed app's signed engine, read only. The full suites were not run.
+
 - Merge of `sm0/integration-f` into `sm3/freetext-wiring` (SM3; source build). Both sides are kept.
   - Page plans hold text boxes, text box changes and page marks together. The shared "has overlays" test counts all three, so form filling, image replacement and text replacement refuse a plan with a text box through that one test.
   - Page removal passes the writer's list of added text boxes on, then writes the marks of the kept pages only. One new test covers text boxes and marks together.

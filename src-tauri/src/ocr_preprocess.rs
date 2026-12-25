@@ -70,6 +70,9 @@ impl Skew {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(degrees: f64, width: usize, height: usize) -> Self { Self::for_page(degrees, width, height).unwrap() }
+
     /// A rotation about the centre of an unpadded canvas, for drawing tilted
     /// test pages.
     #[cfg(test)]

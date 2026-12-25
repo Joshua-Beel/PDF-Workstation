@@ -444,6 +444,10 @@ impl EngineDocument for RemoteDocument<'_> {
         self.request(kind::VISIBLE_TEXT, 64, |writer| put_target(writer, target), MAX_DTO_REPLY, Deadline::Read, class::TEXT, get_text).map_err(text_error)
     }
 
+    fn character_boxes(&self, index: usize) -> Result<Vec<[f32; 4]>, String> {
+        self.read(kind::CHARACTER_BOXES, |writer| writer.u64(index as u64), get_boxes)
+    }
+
     fn text_geometry(&self, target: PageTarget<'_>, id: u64, index: u16, revision: u64) -> Result<crate::text_geometry::PageTextGeometry, String> {
         let expected = GeometryRequest { id, index, revision };
         self.read(

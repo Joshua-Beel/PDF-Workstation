@@ -90,6 +90,8 @@ mod blacked {
         image_width: u32,
         image_height: u32,
         rgb: Vec<u8>,
+        marks: Vec<PixelRect>,
+        continues: Vec<bool>,
     }
 
     impl BlackedPage {
@@ -97,6 +99,12 @@ mod blacked {
         pub fn image_size(&self) -> (u32, u32) { (self.image_width, self.image_height) }
         pub fn rgb(&self) -> &[u8] { &self.rgb }
         pub fn pixels_sha256(&self) -> [u8; 32] { Sha256::digest(&self.rgb).into() }
+        /// The blacked pixels of each mark: left, top, right, bottom (the last two exclusive).
+        #[allow(dead_code)] // the tests in `tests/` include this file and do not read it
+        pub fn marked_pixels(&self) -> Vec<[usize; 4]> { self.marks.iter().map(|mark| [mark.left, mark.top, mark.right, mark.bottom]).collect() }
+        /// For each mark, whether something crosses its edge. The only thing kept from the page before blacking.
+        #[allow(dead_code)]
+        pub fn continues(&self) -> &[bool] { &self.continues }
     }
 
     /// Renders one page through `render` (which returns its complete RGB pixels) and blacks its marks.
@@ -107,8 +115,47 @@ mod blacked {
         let marks = page.marks.iter().map(|mark| map_mark(page, *mark)).collect::<Result<Vec<_>, _>>()?;
         let mut rgb = render()?;
         if rgb.len() as u64 != pixels * 3 { return Err("the page's RGB byte count does not match its dimensions.".into()); }
+        let continues = marks.iter().map(|mark| crosses_edge(&rgb, page.image_width as usize, page.image_height as usize, mark, &marks)).collect();
         black(&mut rgb, page.image_width as usize, &marks);
-        Ok(BlackedPage { page_width: page.page_width, page_height: page.page_height, image_width: page.image_width, image_height: page.image_height, rgb })
+        Ok(BlackedPage { page_width: page.page_width, page_height: page.page_height, image_width: page.image_width, image_height: page.image_height, rgb, marks, continues })
+    }
+
+    /// A pixel this far from the paper around it, in any channel, counts as ink.
+    const INK: u8 = 24;
+
+    /// Whether ink just inside the mark touches ink just outside it (also diagonally). The paper is the median of the
+    /// pixels just outside. The page's own edge has no outside, and a pixel under another mark is not outside.
+    fn crosses_edge(rgb: &[u8], width: usize, height: usize, mark: &PixelRect, marks: &[PixelRect]) -> bool {
+        let pixel = |x: usize, y: usize| { let at = (y * width + x) * 3; [rgb[at], rgb[at + 1], rgb[at + 2]] };
+        // Pairs of a pixel outside and the nearest one inside; the inner neighbours lie one step along the edge.
+        let mut around = Vec::new();
+        for x in mark.left..mark.right {
+            if mark.top > 0 { around.push(((x, mark.top - 1), (x, mark.top), true)); }
+            if mark.bottom < height { around.push(((x, mark.bottom), (x, mark.bottom - 1), true)); }
+        }
+        for y in mark.top..mark.bottom {
+            if mark.left > 0 { around.push(((mark.left - 1, y), (mark.left, y), false)); }
+            if mark.right < width { around.push(((mark.right, y), (mark.right - 1, y), false)); }
+        }
+        // Outside the four corners, where only the corner pixel itself is a neighbour.
+        for (inside_y, outside_y) in [(mark.top, mark.top.checked_sub(1)), (mark.bottom - 1, Some(mark.bottom).filter(|y| *y < height))] {
+            for (inside_x, outside_x) in [(mark.left, mark.left.checked_sub(1)), (mark.right - 1, Some(mark.right).filter(|x| *x < width))] {
+                if let (Some(x), Some(y)) = (outside_x, outside_y) { around.push(((x, y), (inside_x, inside_y), true)); }
+            }
+        }
+        around.retain(|((x, y), _, _)| !marks.iter().any(|other| (other.left..other.right).contains(x) && (other.top..other.bottom).contains(y)));
+        if around.is_empty() { return false; }
+        let paper: [u8; 3] = std::array::from_fn(|channel| {
+            let mut values = around.iter().map(|((x, y), _, _)| pixel(*x, *y)[channel]).collect::<Vec<_>>();
+            let middle = values.len() / 2;
+            *values.select_nth_unstable(middle).1
+        });
+        let ink = |x: usize, y: usize| pixel(x, y).iter().zip(paper).any(|(value, paper)| value.abs_diff(paper) > INK);
+        around.iter().any(|&((x, y), (inside_x, inside_y), along)| {
+            if !ink(x, y) { return false; }
+            let (from, to, low, high) = if along { (inside_x.saturating_sub(1), inside_x + 1, mark.left, mark.right) } else { (inside_y.saturating_sub(1), inside_y + 1, mark.top, mark.bottom) };
+            (from.max(low)..=to.min(high - 1)).any(|at| if along { ink(at, inside_y) } else { ink(inside_x, at) })
+        })
     }
 
     fn black(rgb: &mut [u8], image_width: usize, marks: &[PixelRect]) {

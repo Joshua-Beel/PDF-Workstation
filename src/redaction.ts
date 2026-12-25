@@ -1,8 +1,18 @@
-import type { RasterRedactionRect } from './bridge';
+import type { RasterRedactionRect, RedactionOutcome } from './bridge';
 import type { DocumentInfo, PageSize } from './model';
 
 // Wording to be approved by Joshua.
 export const WIDTH_WARNING = 'The width of a box can help someone guess what was under it. For sensitive words, cover the whole line. Anything that sticks out past a box stays visible.';
+export const EDGE_WARNING = 'Something continues past the edge of this box.';
+export const SEARCHABLE_NOTE = 'Searchable by OCR. Some words may be wrong or missing.';
+
+/** What is said about the text of a copy that was just saved; empty for a copy of pictures only that nobody asked to be more. */
+export function outcomeNotice({ searchable, leftOut, imageOnly }: Extract<RedactionOutcome, { kind: 'saved' }>, asked: boolean): string {
+  if (!asked) return '';
+  const left = leftOut ? ` ${leftOut.toLocaleString('en-US')} ${leftOut === 1 ? 'word' : 'words'} near marked areas ${leftOut === 1 ? 'was' : 'were'} left out.` : '';
+  const pictures = imageOnly.length ? ` Pages without searchable text: ${pageList(imageOnly)}.` : '';
+  return `${searchable ? SEARCHABLE_NOTE : 'No searchable text was added to the redacted copy.'}${left}${pictures}`;
+}
 
 export const MAX_MARKS_PER_PAGE = 256;
 export const MAX_MARKS = 4096;
