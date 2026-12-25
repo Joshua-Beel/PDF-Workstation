@@ -834,11 +834,13 @@ impl PdfService {
                             let engine = pdfium.as_ref().map_err(Clone::clone)?;
                             let bytes = crate::open_limits::read_open_source(&path, sessions.values().map(|(session, _)| session.source.len() as u64), document_limit)?;
                             let source = recovery_source_identity(&bytes)?;
-                            let Some(record) = crate::recovery_store::read_recovery(&root, source, None, 1)? else { return Ok(None); };
-                            if !record.active { return Ok(None); }
-                            accept_recovery_record(&mut recovery_floors, &record)?;
+                            let read = || crate::recovery_store::read_recovery(&root, source, None, 1).map(|record| record.filter(|record| record.active));
+                            if read()?.is_none() { return Ok(None); }
                             if recovery_owned_by_other(&recovery_heads, &recovery_locked, &recovery_discarded, None, source) { return Err(crate::recovery_owner::OWNED_BY_TAB.into()); }
                             if !recovery_claims.claim(&root, source)? { return Err(crate::recovery_owner::OWNED_ELSEWHERE.into()); }
+                            // Only what is read once the PDF is owned counts, as when it is opened.
+                            let Some(record) = read()? else { return Ok(None); };
+                            accept_recovery_record(&mut recovery_floors, &record)?;
                             let bytes = crate::editor::SourceBytes::from(bytes);
                             let parsed = crate::pdf_load::load_for_open(&bytes)?;
                             let document = engine.load_shared(&bytes, None).map_err(|error| format!("Unable to open PDF: {error}"))?;
@@ -928,7 +930,8 @@ impl PdfService {
                             let root = recovery_root.as_deref().ok_or("Recovery is unavailable.")?;
                             let source = recovery_source_identity(&session.source)?;
                             // Only this tab's own active record is discarded. A missing, unusable or inactive record, or one that
-                            // is not this tab's, is left as it is, so nothing on disk can keep the tab from closing.
+                            // is not this tab's, is left as it is and does not keep the tab from closing. A record that cannot
+                            // be opened, such as one another program holds, does: it may still be active. Discard can be repeated.
                             let current = match recovery_heads.get(&id) {
                                 Some(head) => match crate::recovery_store::read_recovery_classified(root, source)? {
                                     crate::recovery_store::StoredRecovery::Readable(record) if record.active && *head == (source, record.generation) => Some(record),

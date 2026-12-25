@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Three small recovery fixes from the last review of `sm5/tab-recovery` (SM5; branch `sm5/tombstone-pruning-2`; source build).
+  - A tab with only bookmark or page-label edits that could not close after its discard is no longer marked "No crash recovery". Those edits never had it.
+  - Restore from the menu reads the recovery data again once this copy owns it, and uses that reading. Before, it could open an older state if another copy wrote in between.
+  - Wording: a crash-recovery record that cannot be opened at all, for example because another program holds it, still makes Discard fail. It can be tried again. The entry below on tabs that stay open said more than that.
+  - Tests: an App test for the mark. The change to Restore has no test for a write in between.
+
 - Recovery ownership and the check for unlisted notes and drawings now work together (SM5; merge of `sm5/restore-missing` into `sm5/tab-recovery`; source build).
   - Opening a PDF settles who owns its recovery data first, then reads the data again and decides from that read only. Data in use by another tab or copy is never reported as unusable, and data that changed in between gets every check.
   - Set aside refuses data that can be read when another open tab owns it. Data that cannot be read can still be set aside from a blocked tab, because it no longer protects the tab that wrote it.
@@ -18,7 +24,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - Tests: App tests for each case. The running app was not exercised.
 
 - After a Discard and close that could not finish, the open tabs stay usable and protected (SM5; branch `sm5/tab-recovery`; source build).
-  - Discard now succeeds whenever the tab has no active crash-recovery record of its own. A missing, unusable or already discarded record, or one that belongs to another tab, is left as it is and no longer keeps the tab or window open.
+  - Discard now succeeds whenever the tab has no active crash-recovery record of its own. A missing, unusable or already discarded record, or one that belongs to another tab, is left as it is and no longer keeps the tab or window open. A record that cannot be opened at all still does.
   - A tab that is still open with discarded edits keeps ownership of its PDF until it closes or the edits are undone, so another tab cannot take over in between.
   - When the window could not close, crash recovery is created again for the PDFs whose data was already discarded. The message names any PDF for which that failed, instead of saying the next edit will do it.
   - Tests: one service probe, run alone (added to `scripts/run-ignored-probes.ps1`), and the window-discard tests.
