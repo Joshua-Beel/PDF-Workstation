@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { documentProperties, ownerUnlockDocument, type DocumentPropertiesInfo } from './bridge';
 import type { DocumentInfo } from './model';
+import { OWNER_UNLOCKED_NOTICE } from './recoveryNotices';
 import s from './DocumentProperties.module.css';
 
 const metadataLabels: Record<string, string> = { title: 'Title', author: 'Author', subject: 'Subject', keywords: 'Keywords', creator: 'Created with', producer: 'PDF producer', creation_date_raw: 'Created (as stored)', modification_date_raw: 'Modified (as stored)' };
@@ -36,7 +37,7 @@ export default function DocumentProperties({ document, close, onUnlocked }: { do
       await ownerUnlockDocument(document.id, document.revision, entered);
       onUnlocked?.();
       if (!alive.current) return;
-      setUnlocking(false); setUnlockNotice('Security removed for this session. This PDF is no longer restricted, and Save a Copy writes it without a password or restrictions. The file on disk is unchanged. Recovery points and OCR are off for this unlocked document so its pages are not written to temporary storage: save a copy to keep edits, and OCR that copy.'); setReload(count => count + 1);
+      setUnlocking(false); setUnlockNotice(`Security removed for this session. This PDF is no longer restricted, and Save a Copy writes it without a password or restrictions. The file on disk is unchanged. ${OWNER_UNLOCKED_NOTICE}`); setReload(count => count + 1);
     } catch (reason) {
       if (alive.current) setUnlockError(String(reason));
     } finally {

@@ -163,12 +163,6 @@ impl LabelEdits {
         self.page_count = page_count;
         self.baseline = Some(result);
     }
-    /// Drops every pending label edit and returns to the source labels.
-    pub fn discard(&mut self) {
-        if !self.changed() && self.undo.is_empty() && self.redo.is_empty() { return; }
-        if let Some(Ok(baseline)) = &self.baseline { self.current = baseline.clone(); }
-        self.undo.clear(); self.redo.clear(); self.version += 1;
-    }
     pub fn changed(&self) -> bool { matches!(&self.baseline, Some(Ok(baseline)) if *baseline != self.current) }
     pub fn pending(&self) -> Option<&[Range]> { self.changed().then_some(self.current.as_slice()) }
     /// The labels the pending edits produce, for the page list. `None` when nothing is pending.

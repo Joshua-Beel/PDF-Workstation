@@ -54,9 +54,12 @@ mod image_pdf_commands;
 #[cfg(windows)]
 mod image_edit_commands;
 mod page_image;
+mod recovery_absence;
 mod recovery_journal;
 mod recovery_store;
 mod recovery_commands;
+mod recovery_owner;
+mod released_notes;
 #[cfg(test)]
 #[allow(dead_code)]
 mod sanitization;

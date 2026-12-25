@@ -178,8 +178,6 @@ fn undo_redo_and_stale_versions() {
     set(&mut edits, 1, None, "Z", 1).unwrap();
     let version = edits.version;
     assert!(edits.apply(version, LabelOp::Redo, &plan(6)).is_err(), "a new edit clears redo");
-    edits.discard();
-    assert!(!edits.changed() && !edits.view(&plan(6)).can_undo);
 }
 
 #[test]
