@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Readability and small-window fixes (SM1, front-end audit; branch `sm1/ux-fixes`). Checked in a browser with a mocked bridge at 900x600, not in the installed app.
+  - Disabled Menu items and a disabled "Clear file history" are now dimmed. The Menu scrolls when it is taller than the window, and the right rail tightens (and can scroll) below 700 px high, so "Zoom out" stays visible.
+  - Dark theme: error red is now a light red, dialogs without their own colours follow the theme (Fill existing fields no longer stays white), and white-on-light-blue confirm buttons use dark text. Light theme muted text is darker (5:1 on hover and selected backgrounds).
+  - 10 px labels and the status bar are now 12 px. `src/theme.test.ts` pins the contrast ratios and the 10 px / `#a33` removals.
+
 - Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
   - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.
   - The text is the copyright line of each of the 14 AFM files, Adobe's paragraph unchanged, and a line saying only extracted advance widths are included. It was copied from Apache PDFBox's copy of the AFM set and `MustRead.html`; the paragraph matches PDFBox's `LICENSE.txt` and SPDX `APAFML`.
