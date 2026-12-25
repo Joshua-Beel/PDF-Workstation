@@ -118,6 +118,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A tab left open after Discard and close could not finish can always be discarded again, and its edits get crash recovery back (SM5; source build).
 - A PDF whose crash-recovery data cannot be offered right now opens anyway and says why; messages name another window or copy of the app when that is the owner (SM5; source build).
 - A PDF that was moved or changed on disk after editing can now be undone, saved as a copy, discarded and closed (SM5; source build).
 - If Discard and close cannot finish, every open PDF now keeps its edits, bookmarks and page labels (SM5; source build).

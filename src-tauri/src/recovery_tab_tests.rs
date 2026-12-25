@@ -220,3 +220,51 @@ fn recovery_data_that_cannot_be_offered_is_explained_and_the_pdf_still_opens() {
     assert_eq!(fixture.record_bytes(), live, "nothing was changed");
     assert!(open(service, &fixture.path).1);
 }
+
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn a_tab_left_open_after_its_discard_keeps_its_pdf_and_can_always_be_discarded() {
+    let fixture = fixture();
+    let service = &fixture.service;
+    let discard = |id, revision| direct(service, |reply| Request::DiscardRecovery(id, revision, reply));
+    let (first, _, _) = open(service, &fixture.path);
+    let edited = rotate(service, first.id).unwrap();
+    let live = fixture.record_bytes();
+    discard(first.id, edited.revision).unwrap();
+    fixture.settle();
+
+    // The close failed, so the tab still has the edits and still owns the PDF.
+    assert!(!RecoveryClaims::default().claim(&fixture.recovery, fixture.identity).unwrap());
+    let (second, offered, _) = open(service, &fixture.path);
+    assert!(!offered);
+    assert!(rotate(service, second.id).err().unwrap().contains("Another open tab owns recovery"));
+    discard(first.id, edited.revision).unwrap();
+
+    // Whatever is on disk by now, a tab without a record of its own has nothing to discard and changes nothing.
+    let mut foreign = fixture.record();
+    foreign.generation += 1;
+    foreign.revision += 5;
+    crate::recovery_store::write_recovery(&fixture.recovery, &foreign).unwrap();
+    for bytes in [fixture.record_bytes(), live, b"damaged".to_vec()] {
+        std::fs::write(fixture.record_path(), &bytes).unwrap();
+        discard(first.id, edited.revision).unwrap();
+        assert_eq!(fixture.record_bytes(), bytes);
+    }
+    std::fs::remove_file(fixture.record_path()).unwrap();
+    discard(first.id, edited.revision).unwrap();
+    direct(service, |reply| Request::Close(first.id, reply)).unwrap();
+    fixture.settle();
+
+    // Closing lets go of the PDF. A discard that could not be confirmed can be repeated when the record is damaged.
+    assert!(RecoveryClaims::default().claim(&fixture.recovery, fixture.identity).unwrap());
+    direct(service, |reply| Request::Close(second.id, reply)).unwrap();
+    std::fs::write(&fixture.path, [fixture.source.as_slice(), b"\n"].concat()).unwrap();
+    let (third, _, _) = open(service, &fixture.path);
+    let edited = rotate(service, third.id).unwrap();
+    crate::recovery_store::fail_next_verification_after_publish();
+    assert!(discard(third.id, edited.revision).is_err());
+    std::fs::write(fixture.record_path(), b"damaged").unwrap();
+    discard(third.id, edited.revision).unwrap();
+    direct(service, |reply| Request::Close(third.id, reply)).unwrap();
+    assert_eq!(fixture.record_bytes(), b"damaged");
+}

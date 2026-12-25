@@ -40,7 +40,7 @@ import CommentEditor, { type AnnotationDraft } from './CommentEditor';
 import { DrawingEditor, PenOptions, usePenTool } from './PenTool';
 import RecoveryOfferDialog from './RecoveryOfferDialog';
 import RecoveryBlockedBanner from './RecoveryBlockedBanner';
-import { DISCARD_UNCONFIRMED_NOTICE, showsQuarantineFolder } from './recoveryNotices';
+import { DISCARD_UNCONFIRMED_NOTICE, showsQuarantineFolder, withoutCrashRecovery } from './recoveryNotices';
 import { withoutBlocked } from './recoveryBlocked';
 import type { TextHighlightSelection, TextHighlightSelectionSource } from './textHighlightSelection';
 import { appendRedaction, type RedactionDraft } from './redaction';
@@ -404,8 +404,8 @@ export default function App() {
   const discardAndCloseWindow = async () => {
     if (busy || closingDocument.current !== null || windowDiscarding.current) return;
     windowDiscarding.current = true;
-    const dirty = documents.filter(document => document.dirty).map(document => ({ id: document.id, revision: document.revision }));
-    let acknowledged = 0;
+    const dirty = documents.filter(document => document.dirty).map(document => ({ id: document.id, revision: document.revision, name: document.name }));
+    const discarded: typeof dirty = [];
     let currentId: number | null = null;
     setPendingClose(null); setBusy(true); setError(''); setNotice('');
     try {
@@ -413,14 +413,19 @@ export default function App() {
         currentId = document.id;
         const receipt = await discardRecovery(document.id, document.revision);
         if (receipt.documentId !== document.id || receipt.revision !== document.revision) throw new Error('Recovery discard acknowledgement did not match this document revision.');
-        acknowledged += 1;
+        discarded.push(document);
       }
       await getCurrentWindow().destroy();
     } catch (reason) {
       windowDiscarding.current = false;
-      const currentRevision = dirty.find(document => document.id === currentId)?.revision;
-      const message = currentId !== null && currentRevision !== undefined && recoveryCommittedReopenRequired(reason, currentId, currentRevision) ? DISCARD_UNCONFIRMED_NOTICE : String(reason);
-      if (mounted.current) setError(`${acknowledged ? `Recovery was already discarded for ${acknowledged} open document${acknowledged === 1 ? '' : 's'}; those edits remain open and the next edit will create recovery again. ` : ''}${message}`);
+      const current = dirty.find(document => document.id === currentId);
+      const unconfirmed = current !== undefined && recoveryCommittedReopenRequired(reason, current.id, current.revision);
+      const unprotected: string[] = [];
+      for (const document of unconfirmed ? [...discarded, current] : discarded) {
+        try { await checkpointRecovery(document.id, document.revision, readingPages.current.get(document.id) ?? 0); }
+        catch { unprotected.push(document.name); }
+      }
+      if (mounted.current) setError([unconfirmed ? DISCARD_UNCONFIRMED_NOTICE : String(reason), ...unprotected.length ? [withoutCrashRecovery(unprotected)] : []].join(' '));
       if (mounted.current) setBusy(false);
     }
   };

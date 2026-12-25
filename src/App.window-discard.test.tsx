@@ -1,9 +1,9 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
-import { closeDocument, discardRecovery, openDocument } from './bridge';
+import { checkpointRecovery, closeDocument, discardRecovery, openDocument } from './bridge';
 import type { DocumentInfo } from './model';
-import { DISCARD_UNCONFIRMED_NOTICE } from './recoveryNotices';
+import { DISCARD_UNCONFIRMED_NOTICE, withoutCrashRecovery } from './recoveryNotices';
 
 const nativeWindow = vi.hoisted(() => ({ close: null as null | ((event: { preventDefault: () => void }) => void), destroy: vi.fn() }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({
@@ -11,7 +11,7 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({
   destroy: nativeWindow.destroy,
 }) }));
 vi.mock('./bridge', () => ({
-  native: true, openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), discardRecovery: vi.fn(),
+  native: true, openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), discardRecovery: vi.fn(), checkpointRecovery: vi.fn(),
   editPages: vi.fn(), saveCopy: vi.fn(), createPdfFromImage: vi.fn(), documentPageLabels: vi.fn(), documentFormFields: vi.fn(),
   ocrCapability: vi.fn().mockResolvedValue({ available: false, reason: 'Unavailable.', language: null, searchablePdfAvailable: false, searchablePdfReason: 'Unavailable.', searchablePdfDpi: null, searchablePdfMaxPages: 32, searchablePdfMaxPixels: 33_554_432, searchablePdfMaxWords: 100_000, searchablePdfMaxTextBytes: 8_388_608, searchablePdfCharacters: null }),
 }));
@@ -26,6 +26,7 @@ beforeEach(() => {
   vi.stubGlobal('window', { localStorage: { getItem: () => null, setItem: vi.fn() }, addEventListener: vi.fn(), removeEventListener: vi.fn() });
   vi.mocked(openDocument).mockResolvedValueOnce({ status: 'opened', document: first }).mockResolvedValueOnce({ status: 'opened', document: second });
   vi.mocked(discardRecovery).mockImplementation(async (id, revision) => ({ documentId: id, revision }));
+  vi.mocked(checkpointRecovery).mockImplementation(async (id, revision, currentPage) => ({ documentId: id, revision, currentPage }));
 });
 afterEach(() => { if (ui) act(() => ui.unmount()); vi.unstubAllGlobals(); });
 
@@ -55,7 +56,8 @@ it('keeps every tab and the window open when a later discard fails', async () =>
   expect(nativeWindow.destroy).not.toHaveBeenCalled();
   expect(ui.root.findAllByProps({ 'aria-label': 'Close a.pdf' })).toHaveLength(1);
   expect(ui.root.findAllByProps({ 'aria-label': 'Close b.pdf' })).toHaveLength(1);
-  expect(JSON.stringify(ui.toJSON())).toContain('Recovery was already discarded for 1 open document');
+  expect(vi.mocked(checkpointRecovery).mock.calls).toEqual([[1, 3, 0]]);
+  expect(JSON.stringify(ui.toJSON())).not.toContain('crash recovery');
   expect(JSON.stringify(ui.toJSON())).toContain('journal unavailable');
 
   vi.mocked(discardRecovery).mockImplementation(async (id, revision) => ({ documentId: id, revision }));
@@ -63,6 +65,17 @@ it('keeps every tab and the window open when a later discard fails', async () =>
   await act(async () => confirm().props.onClick());
   expect(vi.mocked(discardRecovery).mock.calls).toEqual([[1, 3], [2, 5], [1, 3], [2, 5]]);
   expect(nativeWindow.destroy).toHaveBeenCalledOnce();
+});
+
+it('says which PDFs have no crash recovery when it cannot be created again', async () => {
+  await mount();
+  nativeWindow.destroy.mockRejectedValueOnce(new Error('window stayed open'));
+  vi.mocked(checkpointRecovery).mockRejectedValueOnce('The source PDF changed outside the app; recovery was not updated.');
+  act(() => nativeWindow.close!({ preventDefault: vi.fn() }));
+  await act(async () => confirm().props.onClick());
+  expect(vi.mocked(checkpointRecovery).mock.calls).toEqual([[1, 3, 0], [2, 5, 0]]);
+  expect(JSON.stringify(ui.toJSON())).toContain(withoutCrashRecovery(['a.pdf']));
+  expect(JSON.stringify(ui.toJSON())).toContain('window stayed open');
 });
 
 it('rejects a stale window-discard receipt before destroying the window', async () => {
@@ -93,7 +106,7 @@ it('reports completed tombstones when window destruction fails and permits an id
   nativeWindow.destroy.mockRejectedValueOnce(new Error('window stayed open')).mockResolvedValueOnce(undefined);
   act(() => nativeWindow.close!({ preventDefault: vi.fn() }));
   await act(async () => confirm().props.onClick());
-  expect(JSON.stringify(ui.toJSON())).toContain('Recovery was already discarded for 2 open documents');
+  expect(vi.mocked(checkpointRecovery).mock.calls).toEqual([[1, 3, 0], [2, 5, 0]]);
   expect(JSON.stringify(ui.toJSON())).toContain('window stayed open');
   expect(ui.root.findAllByProps({ 'aria-label': 'Close a.pdf' })).toHaveLength(1);
   expect(ui.root.findAllByProps({ 'aria-label': 'Close b.pdf' })).toHaveLength(1);
@@ -110,6 +123,7 @@ it('keeps every tab open when a window discard could not be confirmed, and can b
   act(() => nativeWindow.close!({ preventDefault: vi.fn() }));
   await act(async () => confirm().props.onClick());
   expect(closeDocument).not.toHaveBeenCalled();
+  expect(vi.mocked(checkpointRecovery).mock.calls).toEqual([[1, 3, 0], [2, 5, 0]]);
   expect(nativeWindow.destroy).not.toHaveBeenCalled();
   expect(ui.root.findAllByProps({ 'aria-label': 'Close a.pdf' })).toHaveLength(1);
   expect(ui.root.findAllByProps({ 'aria-label': 'Close b.pdf' })).toHaveLength(1);

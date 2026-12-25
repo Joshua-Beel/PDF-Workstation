@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- After a Discard and close that could not finish, the open tabs stay usable and protected (SM5; branch `sm5/tab-recovery`; source build).
+  - Discard now succeeds whenever the tab has no active crash-recovery record of its own. A missing, unusable or already discarded record, or one that belongs to another tab, is left as it is and no longer keeps the tab or window open.
+  - A tab that is still open with discarded edits keeps ownership of its PDF until it closes or the edits are undone, so another tab cannot take over in between.
+  - When the window could not close, crash recovery is created again for the PDFs whose data was already discarded. The message names any PDF for which that failed, instead of saying the next edit will do it.
+  - Tests: one service probe, run alone (added to `scripts/run-ignored-probes.ps1`), and the window-discard tests.
+
 - Crash-recovery data that cannot be offered is explained (SM5; branch `sm5/tab-recovery`; source build).
   - When another window or copy of the app holds the data, the app waits up to about half a second for it to let go, then opens the PDF without the offer and shows a notice. The data is read again once this copy owns it.
   - A recovery record or owner lock file that cannot be used no longer stops the PDF opening. A notice says the data could not be checked. Edits are still refused in that state.
@@ -18,7 +24,6 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
 - A Discard and close that cannot finish keeps everything open as it was (SM5; branch `sm5/tab-recovery`; source build).
   - Discarding used to drop a PDF's bookmark and page-label edits at once, before it was known that every PDF and the window could close. They now go only when the tab closes, and a discard can be repeated.
   - When the discard of one PDF could not be confirmed while the window was closing, its tab was closed. It now stays open with a message, and Discard and close can be chosen again.
-  - Crash-recovery data that was already discarded for another PDF is created again by that PDF's next edit, as the existing message says.
   - Tests: the bookmark and page-label service tests and the window-discard tests cover a discard that is not followed by a close.
 
 - Crash-recovery data has one owner at a time (SM5; branch `sm5/tab-recovery`; source build).

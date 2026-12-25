@@ -26,6 +26,7 @@ $probes = @(
   'service::recovery_tab_tests::a_record_another_app_owns_is_not_offered_replaced_or_set_aside',
   'service::recovery_tab_tests::a_moved_or_changed_source_can_be_copied_undone_discarded_and_closed',
   'service::recovery_tab_tests::recovery_data_that_cannot_be_offered_is_explained_and_the_pdf_still_opens',
+  'service::recovery_tab_tests::a_tab_left_open_after_its_discard_keeps_its_pdf_and_can_always_be_discarded',
   'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations'
 )
 
