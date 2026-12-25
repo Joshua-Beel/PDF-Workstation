@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- PDFium extraction uses Windows' own `tar.exe` (SM6; branch `sm6/followups-1224`). `scripts/setup-pdfium.ps1` ran bare `tar`; with Git's `tar` first on `PATH` it read the `E:` of the archive path as a network host and extraction failed.
+  - The script now runs `tar.exe` from the Windows system folder. If it is missing, the script says so and stops before it downloads anything. A current, verified `pdfium` folder with `-SkipIfCurrent` still needs no `tar`.
+  - `scripts/prepare-default-draft-pdfium.ps1` passes the same full path to its bounded runner. The other scripts that unpack archives already used the full path (`setup-installed-app-webdriver.ps1`) or CMake's `tar` (`setup-ocr.ps1`).
+  - Archive pins, hash checks and the archive inventory check are unchanged.
+  - Two new tests in `scripts/pdfium-provenance.test.ts` fail on the old scripts. That file, `default-draft-verification-workflow.test.ts` and `default-step2-oracles.test.ts`: 41/41, locally; no hosted run.
+
 - Test only: local scratch of the ignored-probe fake-cargo test stays off drive C: (SM6; branch `sm6/followups-1224`). The test in `scripts/ci-workflow.test.ts` used `os.tmpdir()`, which is on C: when `TEMP` is unset or points there.
   - Outside CI, when the temporary folder is on C: and the checkout is on another drive, the scratch now goes under the checkout's ignored `node_modules/.cache` and is removed afterwards. A checkout on C: and CI (`CI` set) use `os.tmpdir()` as before.
   - `ci-workflow.test.ts` 19/19; the fake-cargo test also passed with `TEMP` pointed at `C:\WINDOWS\temp` and `CI` unset.

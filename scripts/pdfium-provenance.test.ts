@@ -181,6 +181,45 @@ it('restores the previous pdfium folder intact when moving the staged folder int
   });
 }, 120_000);
 
+it('extracts with the Windows tar even when another tar comes first on PATH', async () => {
+  const archive = packArchive({ 'bin/pdfium.dll': 'verified binary', LICENSE: 'license text' });
+  const shadow = mkdtempSync(join(tmpdir(), 'pdf-workstation-pdfium-shadow-tar-'));
+  const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path')!;
+  const originalPath = process.env[pathKey];
+  try {
+    writeFileSync(join(shadow, 'tar.cmd'), '@echo off\r\necho shadow tar was run\r\nexit /b 9\r\n', 'utf8');
+    process.env[pathKey] = `${shadow};${originalPath}`;
+    await withPinnedArchiveFixture(archive, async ({ resources, runSetup }) => {
+      const result = await runSetup();
+      expect(result.output).not.toContain('shadow tar was run');
+      expect(result.code, result.output).toBe(0);
+      expect(readFileSync(join(resources, 'pdfium', 'bin', 'pdfium.dll'), 'utf8')).toBe('verified binary');
+    });
+  } finally {
+    process.env[pathKey] = originalPath;
+    rmSync(shadow, { recursive: true, force: true });
+  }
+}, 90_000);
+
+it('fails clearly when the Windows tar is missing, and no script runs tar by bare name', async () => {
+  const empty = mkdtempSync(join(tmpdir(), 'pdf-workstation-pdfium-no-tar-'));
+  try {
+    const load = (script: string, name: string) => `$ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./scripts/${script}),[ref]$null,[ref]$null);$node=$ast.Find({param($n)$n-is[Management.Automation.Language.FunctionDefinitionAst]-and$n.Name-ceq'${name}'},$true);if(-not$node){throw 'missing'};Invoke-Expression $node.Extent.Text;`;
+    const missing = await runPwsh(['-NoProfile', '-NonInteractive', '-Command', `${load('setup-pdfium.ps1', 'Get-WindowsTar')}try{Get-WindowsTar '${empty.replace(/'/g, "''")}';'found'}catch{$_.Exception.Message}`], 30_000);
+    expect(missing.output).toContain('Windows tar.exe was not found at');
+    expect(missing.output).toContain('another tar on PATH is not used');
+
+    const bounded = await runPwsh(['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference='Stop';${load('prepare-default-draft-pdfium.ps1', 'Invoke-BoundedTar')}Invoke-BoundedTar @('--version')`], 60_000);
+    expect(bounded.code, bounded.output).toBe(0);
+    expect(bounded.output).toContain('bsdtar');
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
+  for (const name of readdirSync('scripts').filter(file => file.endsWith('.ps1'))) {
+    expect(readFileSync(join('scripts', name), 'utf8'), name).not.toMatch(/(?:^|[;{(|&=])\s*tar(?:\.exe)?\s+-|FileName\s*=\s*["']tar(?:\.exe)?["']/m);
+  }
+}, 120_000);
+
 function seedOrphanBackup(resources: string, name: string) {
   mkdirSync(join(resources, name, 'bin'), { recursive: true });
   writeFileSync(join(resources, name, 'bin', 'pdfium.dll'), 'orphaned by an interrupted swap');
