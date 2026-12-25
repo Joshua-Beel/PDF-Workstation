@@ -53,6 +53,9 @@ const TRIP_STREAM: u8 = 2;
 const TRIP_TOTAL: u8 = 3;
 const TRIP_OVERLAP: u8 = 4;
 
+/// lopdf's own words ("failed parsing cross reference table") tell the user nothing.
+pub(crate) const UNREADABLE_STRUCTURE: &str = "This PDF's structure could not be read, so it cannot be edited or saved safely. Viewing is unaffected.";
+
 static GATE: Mutex<()> = Mutex::new(());
 static OBJECTS: AtomicUsize = AtomicUsize::new(0);
 static DECODED: AtomicUsize = AtomicUsize::new(0);
@@ -208,7 +211,7 @@ fn load_limited(bytes: &[u8], reconcile: bool, password: Option<&str>) -> Result
     let loaded = Document::load_mem_with_options(bytes, options);
     let reason = TRIP.swap(TRIP_NONE, Ordering::AcqRel);
     if reason != TRIP_NONE { return Err(LoadFailure::Limit(trip_message(reason))); }
-    let mut document = loaded.map_err(|error| LoadFailure::Parse(error.to_string()))?;
+    let mut document = loaded.map_err(|_| LoadFailure::Parse(UNREADABLE_STRUCTURE.into()))?;
     if document.objects.len() > MAX_LOAD_OBJECTS { return Err(LoadFailure::Limit(objects_message())); }
     if reconcile {
         let live = crate::xref_resolve::reconcile(&mut document, bytes).map_err(LoadFailure::Parse)?;

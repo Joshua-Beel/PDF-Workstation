@@ -67,6 +67,13 @@ pub(crate) async fn checkpoint_recovery(app: tauri::AppHandle, service: State<'_
     Ok(RecoveryCheckpointReceipt { document_id: id, revision, current_page })
 }
 
+const NO_STORED_EDITS: &str = "No unsaved edits are stored for this PDF. Edits are not restored to a file that changed after they were made.";
+
+/// A chosen PDF with nothing to restore is said, unlike a cancelled file dialog.
+fn restore_outcome<T>(found: Option<T>) -> Result<Option<T>, String> {
+    if found.is_some() { Ok(found) } else { Err(NO_STORED_EDITS.into()) }
+}
+
 #[tauri::command]
 pub(crate) async fn restore_recovery(app: tauri::AppHandle, service: State<'_, crate::service::PdfService>, commands: State<'_, RecoveryCommands>) -> Result<Option<RecoveryRestoreResult>, String> {
     let _attempt = commands.begin_restore()?;
@@ -75,7 +82,7 @@ pub(crate) async fn restore_recovery(app: tauri::AppHandle, service: State<'_, c
     let path = tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().set_parent(&window).set_title("Restore unsaved PDF edits").add_filter("PDF documents", &["pdf"]).pick_file()).await.map_err(|error| error.to_string())?;
     let Some(path) = path else { return Ok(None); };
     let path = crate::open_path::gate_open_path_from(path, crate::open_path::OpenOrigin::UserChosen).await?;
-    service.restore_recovery(root, path).await.map(|result| result.map(|recovered| RecoveryRestoreResult { document: recovered.document, current_page: recovered.current_page }))
+    restore_outcome(service.restore_recovery(root, path).await?).map(|result| result.map(|recovered| RecoveryRestoreResult { document: recovered.document, current_page: recovered.current_page }))
 }
 
 #[tauri::command]
@@ -188,6 +195,12 @@ mod tests {
     fn checkpoint_receipt_is_exact_and_contains_no_storage_identity() {
         let value = serde_json::to_value(RecoveryCheckpointReceipt { document_id: 4, revision: 7, current_page: 2 }).unwrap();
         assert_eq!(value, serde_json::json!({ "documentId": 4, "revision": 7, "currentPage": 2 }));
+    }
+
+    #[test]
+    fn a_restore_that_finds_nothing_says_so() {
+        assert_eq!(restore_outcome(Some(1)), Ok(Some(1)));
+        assert_eq!(restore_outcome(None::<u8>), Err("No unsaved edits are stored for this PDF. Edits are not restored to a file that changed after they were made.".into()));
     }
 
     #[test]

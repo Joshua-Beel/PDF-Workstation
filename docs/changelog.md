@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Fixes from a second trial of the running app (SM3; branch `sm3/trial-2-fixes`; source build).
+  - After an owner-password unlock, on-page text and search highlights are asked for again. They stayed "unavailable" until the page was drawn anew. The permission check itself is unchanged: the backend answers for the document the tab holds.
+  - "Restore manual recovery point" now says when the chosen PDF has nothing to restore. It did nothing.
+  - A file whose structure cannot be read is explained in plain words instead of the parser's message. Text selection stays off for it, because the copy permission cannot be checked.
+  - A view-only PDF now says so as it opens, unless the recovery notice already does.
+  - The "another open tab owns recovery" messages say that identical copies count as the same PDF.
+  - Tried in the running app (debug source build, synthetic files).
+  - Not changed: Undo after "Keep recovered edits" removes them all at once, and the crowded layout of a small window.
 - Compare files: fixes from the code and security reviews of `924a2e5` (SM2; branch `sm2/compare-text`; source build). Each case below first failed in a new test, except where noted.
   - Only the hyphen at the end of a line is ignored, at the place where it stood. A minus sign, a range or an inner hyphen in the same word always counts: `-5/bbl-` + `day` against `5/bblday` was reported as no difference.
   - PDFium leaves U+0002 where it takes out a line-end hyphen. The comparison now asks PDFium about each one (`FPDFText_IsHyphen`). If one on a page is something else, the page is "not read reliably". This replaces the note for SM7 in the entry on the back end below.

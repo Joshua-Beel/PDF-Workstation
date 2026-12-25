@@ -426,8 +426,14 @@ fn a_view_only_pdf_keeps_its_stored_edits_and_can_be_viewed_and_closed() {
         let record = crate::recovery_journal::RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 2, source: fixture.identity, edit_state: crate::recovery_journal::RecoveryEditState { pages } };
         crate::recovery_store::write_recovery(&fixture.recovery, &record).unwrap();
         let valid = fixture.record_bytes();
+        let stored_at = fixture.record_path();
+        std::fs::remove_file(&stored_at).unwrap();
+        let opened = serde_json::to_value(direct(service, |reply| Request::BeginOpen(fixture.path.clone(), reply)).unwrap().accept()).unwrap();
+        assert_eq!(opened["view_only"].as_str(), Some(reason.as_str()), "a view-only PDF says so as it opens");
+        let tab = opened["document"]["id"].as_u64().unwrap();
+        direct(service, |reply| Request::Close(tab, reply)).unwrap();
         for stored in [valid.clone(), valid[..valid.len() - 1].to_vec()] {
-            std::fs::write(fixture.record_path(), &stored).unwrap();
+            std::fs::write(&stored_at, &stored).unwrap();
             let kept = || assert_eq!(fixture.record_bytes(), stored, "{reason}: the stored edits are untouched");
             let (tab, offered, shown) = open_explained(service, &fixture.path);
             assert!(!offered, "{reason}: nothing to choose, so no dialog");
