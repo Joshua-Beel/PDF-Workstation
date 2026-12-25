@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const source = readFileSync('scripts/installed-persistence.ps1', 'utf8');
 
 function runPowerShell(script: string, executable = 'powershell.exe') {
   return spawnSync(executable, ['-NoProfile', '-NonInteractive', '-Command', script], {
-    cwd: process.cwd(), encoding: 'utf8', timeout: 20_000,
+    cwd: process.cwd(), encoding: 'utf8', timeout: SPAWN_HANG_MS,
   });
 }
 
@@ -94,7 +95,7 @@ describe('installed persistence WebDriver proof', () => {
       for (const value of Object.values(scripts)) expect(() => new Function(value)).not.toThrow();
     }
     expect(source.match(/-Script \(Get-PersistenceImageRenderScript\)/g)).toHaveLength(2);
-  }, 15_000);
+  });
 
   it('uses the unique Home sample marker only for empty-history phases', () => {
     const check = String.raw`

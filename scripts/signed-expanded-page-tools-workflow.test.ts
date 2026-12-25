@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { REV_NEW, REV_OLD, guarded, importFunctions, preamble, runBlocks, runPwsh, signedInputsSnippet } from './signed-check-test-support';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const workflow = readFileSync('.github/workflows/expanded-page-tools-verification.yml', 'utf8');
 const verifier = readFileSync('scripts/verify-signed-expanded-page-tools.ps1', 'utf8');
 
 function runPowerShell(script: string) {
-  return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { cwd: process.cwd(), encoding: 'utf8', timeout: 30_000 });
+  return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { cwd: process.cwd(), encoding: 'utf8', timeout: SPAWN_HANG_MS });
 }
 
 describe('signed installed expanded page-tools workflow', () => {
@@ -75,7 +76,7 @@ describe('signed installed expanded page-tools workflow', () => {
     expect(unknown.stderr).toContain('The exact signed source commit is unavailable.');
     expect(verifier).toContain('currentApplicationShellMatchesSigned');
     expect(verifier).not.toContain('exactSignedApplicationShellMatched=$true');
-  }, 15_000);
+  });
 
   it('imports and invokes all three independent installed-app verifiers with fresh profiles', () => {
     for (const script of ['installed-image-page-tools.ps1', 'installed-organizer-tools.ps1', 'installed-structural-page-tools.ps1']) expect(verifier).toContain(script);

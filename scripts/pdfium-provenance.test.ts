@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { scratchFolder } from './test-scratch';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const pinnedArchiveSha256 = '73CC0DE638AC2095E7445BF56A38200A5B7C7CA0E9F4BA144598F2457377AC08';
 
@@ -51,7 +52,7 @@ it('refuses and deletes a downloaded PDFium archive whose SHA-256 differs from t
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const { port } = server.address() as AddressInfo;
 
-    const result = await runPwsh(['-NoProfile', '-NonInteractive', '-File', join(root, 'scripts', 'setup-pdfium.ps1'), '-ArchiveUri', `http://127.0.0.1:${port}/pdfium-win-x64.tgz`], 60_000);
+    const result = await runPwsh(['-NoProfile', '-NonInteractive', '-File', join(root, 'scripts', 'setup-pdfium.ps1'), '-ArchiveUri', `http://127.0.0.1:${port}/pdfium-win-x64.tgz`], SPAWN_HANG_MS);
     expect(requests).toBe(1);
     expect(result.code, result.output).not.toBe(0);
     expect(result.output).toContain('PDFium archive SHA-256 mismatch');
@@ -65,7 +66,7 @@ it('refuses and deletes a downloaded PDFium archive whose SHA-256 differs from t
     await new Promise<void>(resolve => server.close(() => resolve()));
     rmSync(root, { recursive: true, force: true });
   }
-}, 90_000);
+});
 
 async function withPinnedArchiveFixture(archive: Buffer, body: (fixture: { resources: string; requests: () => number; runSetup: (extra?: string[], host?: string) => Promise<{ code: number | null; output: string }> }) => Promise<void>) {
   const root = scratchFolder('pdf-workstation-pdfium-swap-');
@@ -84,7 +85,7 @@ async function withPinnedArchiveFixture(archive: Buffer, body: (fixture: { resou
     await body({
       resources: join(root, 'src-tauri', 'resources'),
       requests: () => requests,
-      runSetup: (extra = [], host = 'pwsh.exe') => runPwsh(['-NoProfile', '-NonInteractive', '-File', join(root, 'scripts', 'setup-pdfium.ps1'), '-ArchiveUri', `http://127.0.0.1:${port}/pdfium-win-x64.tgz`, ...extra], 60_000, host),
+      runSetup: (extra = [], host = 'pwsh.exe') => runPwsh(['-NoProfile', '-NonInteractive', '-File', join(root, 'scripts', 'setup-pdfium.ps1'), '-ArchiveUri', `http://127.0.0.1:${port}/pdfium-win-x64.tgz`, ...extra], SPAWN_HANG_MS, host),
     });
   } finally {
     server.closeAllConnections();
@@ -139,7 +140,7 @@ it('replaces a stale, unmarked pdfium folder with the verified archive and re-ex
     expect(requests()).toBe(2);
     expect(readFileSync(join(resources, 'pdfium', 'bin', 'pdfium.dll'), 'utf8')).toBe('verified binary');
   });
-}, 120_000);
+});
 
 it('leaves no half-populated pdfium folder when a hash-matching archive fails to extract', async () => {
   const filler = Buffer.concat(Array.from({ length: 4096 }, (_, index) => createHash('sha512').update(String(index)).digest()));
@@ -164,7 +165,7 @@ it('leaves no half-populated pdfium folder when a hash-matching archive fails to
     expect(result.output).toContain('no bin/pdfium.dll');
     expect(readdirSync(resources)).toEqual(['pdfium-win-x64.tgz']);
   });
-}, 120_000);
+});
 
 it('restores the previous pdfium folder intact when moving the staged folder into place fails', async () => {
   const archive = packArchive({ 'bin/pdfium.dll': 'verified binary', LICENSE: 'license text' });
@@ -179,7 +180,7 @@ it('restores the previous pdfium folder intact when moving the staged folder int
     expect(readFileSync(join(resources, 'pdfium', 'bin', 'pdfium.dll'), 'utf8')).toBe('stale unverified binary');
     expect(readFileSync(join(resources, 'pdfium', 'leftover.txt'), 'utf8')).toBe('from an older archive');
   });
-}, 120_000);
+});
 
 it('extracts with the Windows tar even when another tar comes first on PATH', async () => {
   const archive = packArchive({ 'bin/pdfium.dll': 'verified binary', LICENSE: 'license text' });
@@ -199,23 +200,23 @@ it('extracts with the Windows tar even when another tar comes first on PATH', as
     process.env[pathKey] = originalPath;
     rmSync(shadow, { recursive: true, force: true });
   }
-}, 90_000);
+});
 
 it('fails clearly when the Windows tar is missing', async () => {
   const empty = scratchFolder('pdf-workstation-pdfium-no-tar-');
   try {
     const load = (script: string, name: string) => `$ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path ./scripts/${script}),[ref]$null,[ref]$null);$node=$ast.Find({param($n)$n-is[Management.Automation.Language.FunctionDefinitionAst]-and$n.Name-ceq'${name}'},$true);if(-not$node){throw 'missing'};Invoke-Expression $node.Extent.Text;`;
-    const missing = await runPwsh(['-NoProfile', '-NonInteractive', '-Command', `${load('setup-pdfium.ps1', 'Get-WindowsTar')}try{Get-WindowsTar '${empty.replace(/'/g, "''")}';'found'}catch{$_.Exception.Message}`], 30_000);
+    const missing = await runPwsh(['-NoProfile', '-NonInteractive', '-Command', `${load('setup-pdfium.ps1', 'Get-WindowsTar')}try{Get-WindowsTar '${empty.replace(/'/g, "''")}';'found'}catch{$_.Exception.Message}`], SPAWN_HANG_MS);
     expect(missing.output).toContain('Windows tar.exe was not found at');
     expect(missing.output).toContain('another tar on PATH is not used');
 
-    const bounded = await runPwsh(['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference='Stop';${load('prepare-default-draft-pdfium.ps1', 'Invoke-BoundedTar')}Invoke-BoundedTar @('--version')`], 60_000);
+    const bounded = await runPwsh(['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference='Stop';${load('prepare-default-draft-pdfium.ps1', 'Invoke-BoundedTar')}Invoke-BoundedTar @('--version')`], SPAWN_HANG_MS);
     expect(bounded.code, bounded.output).toBe(0);
     expect(bounded.output).toContain('bsdtar');
   } finally {
     rmSync(empty, { recursive: true, force: true });
   }
-}, 120_000);
+});
 
 const bareTarFinder = String.raw`param([string]$Root)
 $ErrorActionPreference = 'Stop'
@@ -247,7 +248,7 @@ it('no PowerShell script under scripts runs tar by bare name, in the listed call
     const finder = join(root, 'find.ps1');
     writeFileSync(finder, bareTarFinder, 'utf8');
     const scan = async (folder: string) => {
-      const result = await runPwsh(['-NoProfile', '-NonInteractive', '-File', finder, '-Root', folder], 60_000);
+      const result = await runPwsh(['-NoProfile', '-NonInteractive', '-File', finder, '-Root', folder], SPAWN_HANG_MS);
       expect(result.code, result.output).toBe(0);
       return result.output.split(/\r?\n/).filter(Boolean);
     };
@@ -264,7 +265,7 @@ it('no PowerShell script under scripts runs tar by bare name, in the listed call
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 180_000);
+});
 
 function seedOrphanBackup(resources: string, name: string) {
   mkdirSync(join(resources, name, 'bin'), { recursive: true });
@@ -283,7 +284,7 @@ it('does not claim a restore on a first run whose staged move fails, and keeps a
     expect(readdirSync(resources).sort()).toEqual(['.pdfium-backup-0123456789abcdef0123456789abcdef', 'pdfium-win-x64.tgz']);
     expect(readFileSync(join(resources, '.pdfium-backup-0123456789abcdef0123456789abcdef', 'bin', 'pdfium.dll'), 'utf8')).toBe('orphaned by an interrupted swap');
   });
-}, 120_000);
+});
 
 it('never reuses an orphaned backup, and removes stale backup and staging folders only after a verified folder is in place', async () => {
   const archive = packArchive({ 'bin/pdfium.dll': 'verified binary', LICENSE: 'license text' });
@@ -303,7 +304,7 @@ it('never reuses an orphaned backup, and removes stale backup and staging folder
     expect(requests()).toBe(1);
     expect(readdirSync(resources).sort()).toEqual(['pdfium', 'pdfium-win-x64.tgz']);
   });
-}, 120_000);
+});
 
 it.each(['pwsh.exe', 'powershell.exe'])('removes a junction named like a stale backup or staging folder without deleting its target (%s)', async host => {
   const archive = packArchive({ 'bin/pdfium.dll': 'verified binary', LICENSE: 'license text' });
@@ -328,7 +329,7 @@ it.each(['pwsh.exe', 'powershell.exe'])('removes a junction named like a stale b
       rmSync(targets, { recursive: true, force: true });
     }
   });
-}, 120_000);
+});
 
 it('leaves every file of the previous pdfium folder in place when a file inside it is locked', async () => {
   const archive = packArchive({ 'bin/pdfium.dll': 'verified binary', LICENSE: 'license text' });
@@ -357,7 +358,7 @@ it('leaves every file of the previous pdfium folder in place when a file inside 
     expect(readFileSync(join(resources, 'pdfium', 'bin', 'pdfium.dll'), 'utf8')).toBe('stale unverified binary');
     expect(readFileSync(locked, 'utf8')).toBe('from an older archive');
   });
-}, 120_000);
+});
 
 it('keeps PDFium staging and backup folders out of git', () => {
   const ignore = readFileSync('.gitignore', 'utf8').split(/\r?\n/);

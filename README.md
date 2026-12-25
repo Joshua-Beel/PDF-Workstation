@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Script tests no longer fail on short hang limits on a busy PC; limits that a test proves are unchanged (SM1; tests only).
 - The 50-file limit never drops a starred file, and a history clear that cannot be saved says so (SM1; source build).
 - Starts with Select, unbuilt tools listed under Planned, Clear file history asks and keeps starred files (SM1; source build).
 - PDF helper: a failure to end a discarded helper is now recorded, and its test watches a held handle, not a process id (SM3; source build).

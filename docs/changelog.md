@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Script tests no longer fail on short hang limits on a busy PC (SM1; branch `sm4/test-time-limits`; tests only).
+  - **Shared limits:** `scripts/test-limits.ts` gives each PowerShell start 3 minutes and each script test or hook 10 minutes. No product script and no assertion changed.
+  - **Outer waits loosened:** the structural proof that should succeed (5 to 60 s), the two process receipts in the orphan launch test (5 to 60 s), and the fake-provider print dialog waits in one test (2 to 30 s).
+  - **Left as they were, because the short time is what is tested or bounds it:** kill deadlines and stopwatch checks in the image page tools, structural proof, app launch, signed OCR upgrade, draft verification, default step 2 and print dialog tests.
+  - **PowerShell starts:** not reduced. Each start is its own test case or its own script run, so sharing one would join cases.
+  - **Measured, full run with 3 workers:** before 589 s with 22 failures, after 795 s with 2 failures (both outer waits above; those files then passed alone, 57/57). Times depend on what else the PC is doing.
+
 - Starred files survive the 50-file limit, and an unsaved history clear says so (SM1; branch `sm1/decided-ux`; source build; interface only).
   - **Limit:** older code kept the newest 50, starred or not. Now only files without a star make room. When stars fill the list, the newest other file is still listed, so the list can then exceed 50.
   - **Failed save:** if clearing cannot be saved, the message says the removed files will be listed again, not that the change lasts for this session.

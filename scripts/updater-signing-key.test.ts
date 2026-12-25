@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { displayKeyId, parsePublicKey, verifyTrustedComment, verifyUpdaterSignature } from './verify-updater-signature.mjs';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const pin = JSON.parse(readFileSync('scripts/updater-signing-key.json', 'utf8'));
 const published020Signature = readFileSync('src-tauri/src/update_commands.rs', 'utf8').match(/PUBLISHED_0_2_0_SIGNATURE: &str = "([^"]+)"/)?.[1] ?? '';
@@ -34,7 +35,7 @@ function runAssert(options: { signature?: string; pin: unknown; embedded: string
       writeFileSync(join(root, 'installer.exe.sig'), options.signature, 'utf8');
       args.push('-SignaturePath', join(root, 'installer.exe.sig'));
     }
-    return spawnSync('pwsh.exe', args, { encoding: 'utf8', timeout: 45_000 });
+    return spawnSync('pwsh.exe', args, { encoding: 'utf8', timeout: SPAWN_HANG_MS });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -82,7 +83,7 @@ describe('updater signing key pin', () => {
     expect(runAssert({ signature: 'not base64 !', pin, embedded: newKey }).status).not.toBe(0);
     expect(runAssert({ signature: published020Signature, pin: { releaseSigningPublicKey: OLD_UPDATER_KEY }, embedded: newKey }).status).not.toBe(0);
     expect(runAssert({ signature: published020Signature, pin: { ...pin, extra: 1 }, embedded: newKey }).status).not.toBe(0);
-  }, 180_000);
+  });
 
   it('verifies real Ed25519 minisign signatures and refuses tampering', () => {
     expect(() => verifyTrustedComment(withChangedKeyId(published020Signature), OLD_UPDATER_KEY)).toThrow(/not the expected key/);
@@ -96,9 +97,9 @@ describe('updater signing key pin', () => {
       const file = join(root, 'installer.exe');
       writeFileSync(file, Buffer.from('installer bytes for a throwaway signing test'));
       const tauri = join('node_modules', '.bin', process.platform === 'win32' ? 'tauri.cmd' : 'tauri');
-      const generated = spawnSync(tauri, ['signer', 'generate', '-w', keyPath, '-p', 'throwaway', '--ci'], { encoding: 'utf8', shell: true, timeout: 60_000 });
+      const generated = spawnSync(tauri, ['signer', 'generate', '-w', keyPath, '-p', 'throwaway', '--ci'], { encoding: 'utf8', shell: true, timeout: SPAWN_HANG_MS });
       expect(generated.status, generated.stderr || generated.stdout).toBe(0);
-      const signed = spawnSync(tauri, ['signer', 'sign', '-f', keyPath, '-p', 'throwaway', file], { encoding: 'utf8', shell: true, timeout: 60_000 });
+      const signed = spawnSync(tauri, ['signer', 'sign', '-f', keyPath, '-p', 'throwaway', file], { encoding: 'utf8', shell: true, timeout: SPAWN_HANG_MS });
       expect(signed.status, signed.stderr || signed.stdout).toBe(0);
       const publicKey = readFileSync(`${keyPath}.pub`, 'utf8');
       const signature = readFileSync(`${file}.sig`, 'utf8');
@@ -110,7 +111,7 @@ describe('updater signing key pin', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 180_000);
+  });
 
   it('runs the checks in the release workflow before building and before upload, and in the draft verifier', () => {
     const workflow = readFileSync('.github/workflows/release.yml', 'utf8').replace(/\r\n?/g, '\n');
