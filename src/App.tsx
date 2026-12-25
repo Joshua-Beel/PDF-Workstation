@@ -5,7 +5,7 @@ import { ArrowDownToLine, ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, Chev
 import { closeDocument, cancelPasswordRequest, engineStarted, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
 import { discardRecovery, setAsideRecovery, showQuarantineFolder, type RecoveryBlocked } from './bridge';
 import { recoveryCommittedReopenRequired } from './recoveryErrors';
-import { clampPage, toolGroups, type DocumentInfo, type PageEdit } from './model';
+import { clampPage, olderReply, toolGroups, type DocumentInfo, type PageEdit } from './model';
 import { pageLabelDescription, pageLabelFor, validatePageLabels, type DocumentPageLabels } from './pageLabels';
 import Viewer from './Viewer';
 import Organizer from './Organizer';
@@ -300,7 +300,8 @@ export default function App() {
     setViewerWasShown(viewerShown);
     if (viewerShown && target.page !== page) setTarget(value => ({ page, token: value.token + 1 }));
   }
-  const lacksRecovery = (id: number) => id in unprotectedDocs || id in recoveryBlockedDocs;
+  const lacksRecovery = (document: DocumentInfo) => document.id in unprotectedDocs || document.id in recoveryBlockedDocs || document.outside_recovery === 'only';
+  const partlyLacksRecovery = (document: DocumentInfo) => document.outside_recovery === 'also' && !lacksRecovery(document);
   const onScreen = view === 'document' ? doc?.id : undefined;
   const receiveSearch = useCallback((search: ActiveSearch | null) => setActiveSearch(search), []);
   const closeSearch = useCallback(() => { setSearchOpen(false); setActiveSearch(null); }, []);
@@ -621,14 +622,14 @@ export default function App() {
   const updateDocument = (info: DocumentInfo) => {
     const pageCount = latest.current.documents.find(document => document.id === info.id)?.pages.length;
     setUnprotectedDocs(current => afterUpdate(current, info));
-    setDocuments(list => list.map(document => document.id === info.id ? info : document));
+    setDocuments(list => list.map(document => document.id === info.id && !olderReply(info, document) ? info : document));
     // With the same number of pages the Viewer keeps its own place. Otherwise it goes to the page with the same number.
     if (pageCount === info.pages.length) return;
     const next = clampPage(readingPages.current.get(info.id) ?? 0, info.pages.length); readingPages.current.set(info.id, next);
     if (latest.current.active === info.id) { setPage(next); setTarget(value => ({ page: next, token: value.token + 1 })); }
   };
   // Bookmark and label replies can arrive after their panel closed, so one for an older revision is ignored.
-  const applyOverlayEdit = (info: DocumentInfo) => setDocuments(list => list.map(document => document.id === info.id && document.revision === info.revision ? info : document));
+  const applyOverlayEdit = (info: DocumentInfo) => setDocuments(list => list.map(document => document.id === info.id && document.revision === info.revision && !olderReply(info, document) ? info : document));
   const edit = async (action: PageEdit): Promise<boolean> => {
     if (!doc || busy || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return false;
     setBusy(true); setError(''); setNotice('');
@@ -1034,7 +1035,7 @@ export default function App() {
       <div className={s.appMark}><Files size={21} /></div>
       <button ref={menuButton} className={s.menuButton} onClick={() => setMenu(v => !v)} aria-expanded={menu} aria-controls="app-menu"><Menu size={17} /> Menu</button>
       <button className={`${s.homeTab} ${view === 'home' ? s.selectedTab : ''}`} aria-label="Home" aria-current={view === 'home' ? 'page' : undefined} disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setView('home'); }}><Home size={19} /></button>
-      <div className={s.documentTabs}>{documents.map(document => <div key={document.id} className={`${s.documentTab} ${view === 'document' && active === document.id ? s.selectedTab : ''}`}><button aria-current={view === 'document' && active === document.id ? 'page' : undefined} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={() => activate(document.id)}><File size={15} /><span>{document.name}{document.dirty || texts.unsavedIn === document.id ? ' *' : ''}</span>{lacksRecovery(document.id) && <NoCrashRecoveryMark className={s.tabMark} />}</button><IconButton icon={X} label={`Close ${document.name}`} disabled={busy || !!redactionDraft || newCopyModalOpen} penClose onClick={() => void close(document.id)} /></div>)}</div>
+      <div className={s.documentTabs}>{documents.map(document => <div key={document.id} className={`${s.documentTab} ${view === 'document' && active === document.id ? s.selectedTab : ''}`}><button aria-current={view === 'document' && active === document.id ? 'page' : undefined} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={() => activate(document.id)}><File size={15} /><span>{document.name}{document.dirty || texts.unsavedIn === document.id ? ' *' : ''}</span>{(lacksRecovery(document) || partlyLacksRecovery(document)) && <NoCrashRecoveryMark className={s.tabMark} partly={partlyLacksRecovery(document)} />}</button><IconButton icon={X} label={`Close ${document.name}`} disabled={busy || !!redactionDraft || newCopyModalOpen} penClose onClick={() => void close(document.id)} /></div>)}</div>
       <button className={s.createButton} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchCreate} title="Create a PDF from an image"><Plus size={17} /> Create</button>
       <span className={s.windowTitle}>PDF Workstation</span>
     </header>
@@ -1089,7 +1090,7 @@ export default function App() {
     </div>
     {(error || notice || lostDrawing) && <div className={`${s.banner} ${error || lostDrawing ? s.error : ''}`} data-pen-passthrough="" role={error || lostDrawing ? 'alert' : 'status'}><span>{[error || notice, lostDrawing].filter(Boolean).join(' ')}</span>{error && showsQuarantineFolder(error) && <button onClick={revealQuarantine}>Show quarantine folder</button>}<IconButton icon={X} label="Dismiss message" onClick={() => { setError(''); setNotice(''); setLostDrawing(''); }} /></div>}
     {startWait && <div className={s.banner} role="status">Getting crash recovery ready. This usually takes less than 15 seconds.</div>}
-    <NoCrashRecoveryStatus className={s.banner} hiddenClassName={s.visuallyHidden} notice={onScreen === undefined ? undefined : unprotectedDocs[onScreen]?.notice} others={documents.filter(document => document.id !== onScreen && lacksRecovery(document.id)).map(document => document.name)} />
+    <NoCrashRecoveryStatus className={s.banner} hiddenClassName={s.visuallyHidden} notice={onScreen === undefined ? undefined : unprotectedDocs[onScreen]?.notice} others={documents.filter(document => document.id !== onScreen && lacksRecovery(document)).map(document => document.name)} partly={documents.filter(document => document.id !== onScreen && partlyLacksRecovery(document)).map(document => document.name)} />
     {doc && recoveryBlockedDocs[doc.id] && <RecoveryBlockedBanner className={s.banner} notice={recoveryBlockedDocs[doc.id].notice} busy={busy} setAside={() => void setAside(doc.id)} showFolder={revealQuarantine} />}
     <main className={s.main}>
       {view === 'home' ? <>

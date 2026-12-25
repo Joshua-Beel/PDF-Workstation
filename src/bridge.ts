@@ -157,10 +157,10 @@ export type Annotation = { id: string; kind: 'note' | 'highlight'; page: number;
 export type ShapeReason = { code: string; text: string };
 export type ShapeOffer = { allowed: boolean; reason: ShapeReason | null };
 export type AnnotationRef = { number: number; generation: number };
-export type ShapeAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen?: boolean; line?: [ShapePoint, ShapePoint]; arrow?: boolean };
+export type ShapeAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; style: ShapeOffer; unseen?: boolean; line?: [ShapePoint, ShapePoint]; arrow?: boolean; held?: ShapeReason };
 export type ViewOnlyAnnotation = { page: number; subtype: string; author: string | null; subject: string | null; contents: string | null; modified: string | null; reply: boolean; shape?: ShapeAccess; textBox?: TextBoxAccess };
 /** What may be changed in another app's text box: its place, its text and fill (`edit`), and its text colour. */
-export type TextBoxAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; edit: ShapeOffer; textColour: ShapeOffer; unseen?: boolean };
+export type TextBoxAccess = { object: AnnotationRef | null; rect: CommentRect | null; move: ShapeOffer; edit: ShapeOffer; textColour: ShapeOffer; unseen?: boolean; held?: ShapeReason };
 /** A text box's values. `overflow` says this app's layout of the text is cut by the box. */
 export type TextBoxValues = { text: string; font: string; size: number; textColour: number[]; fill: number[]; opacity: number; align: 'left' | 'centre' | 'right'; rotation: number; overflow: boolean };
 /** One of the app's own text boxes, in displayed fractions of the shown page. */

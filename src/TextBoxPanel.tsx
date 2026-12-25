@@ -84,6 +84,7 @@ export default function TextBoxPanel({ texts, pageSize }: { texts: TextBoxToolSt
     <h2 id="text-box-title">Text box on page {box.page + 1}</h2>
     {!box.rect && <p>This text box is outside the visible page area.</p>}
     {reasons.map(reason => <p key={reason}>{reason}</p>)}
+    {other?.held && <p>{other.held.text}</p>}
     {other && (canEdit || canColour) && <p>{TEXT_REDRAW_NOTICE}</p>}
     {loadError ? <p role="alert">{loadError}</p> : (canEdit || canColour) && !saved && <p role="status">Loading the text…</p>}
     {canEdit && <textarea className={s.textField} aria-label="Text" aria-describedby={isCut ? 'text-box-cut' : undefined} spellCheck value={text} disabled={fields} onChange={event => set({ text: event.target.value })} />}

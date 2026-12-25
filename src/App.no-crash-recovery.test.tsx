@@ -2,9 +2,9 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import DocumentProperties from './DocumentProperties';
-import { checkpointRecovery, closeDocument, discardRecovery, editPages, ocrCapability, openDocument, ownerUnlockDocument, documentProperties, setAsideRecovery, type OpenResult } from './bridge';
+import { checkpointRecovery, closeDocument, discardRecovery, editPages, ocrCapability, openDocument, ownerUnlockDocument, documentProperties, saveCopy, setAsideRecovery, type OpenResult } from './bridge';
 import type { DocumentInfo } from './model';
-import { NO_CRASH_RECOVERY, OWNER_UNLOCKED_NOTICE, withoutCrashRecovery } from './recoveryNotices';
+import { NO_CRASH_RECOVERY, PARTLY_NO_CRASH_RECOVERY, OWNER_UNLOCKED_NOTICE, withoutCrashRecovery } from './recoveryNotices';
 
 const nativeWindow = vi.hoisted(() => ({ close: null as null | ((event: { preventDefault: () => void }) => void), destroy: vi.fn() }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({
@@ -17,6 +17,8 @@ vi.mock('./bridge', () => ({
   editPages: vi.fn(), saveCopy: vi.fn(), createPdfFromImage: vi.fn(), documentPageLabels: vi.fn(), documentFormFields: vi.fn(),
   ocrCapability: vi.fn().mockResolvedValue({ available: false, reason: 'Unavailable.', language: null, searchablePdfAvailable: false, searchablePdfReason: 'Unavailable.', searchablePdfDpi: null, searchablePdfMaxPages: 32, searchablePdfMaxPixels: 33_554_432, searchablePdfMaxWords: 100_000, searchablePdfMaxTextBytes: 8_388_608, searchablePdfCharacters: null }),
 }));
+const panel = vi.hoisted(() => ({ reply: null as null | ((document: object) => void) }));
+vi.mock('./BookmarksPanel', () => ({ default: ({ onDocument }: { onDocument: (document: object) => void }) => { panel.reply = onDocument; return null; } }));
 vi.mock('./Viewer', () => ({ default: ({ document, textAccess }: { document: DocumentInfo; textAccess: number }) => <div data-viewed-document={document.id} data-text-access={textAccess}>{document.name}</div> }));
 
 const first: DocumentInfo = { id: 1, name: 'a.pdf', path: 'C:/a.pdf', pages: [{ width: 612, height: 792 }], revision: 3, dirty: true, can_undo: true, can_redo: false };
@@ -40,6 +42,7 @@ const labelled = (label: string) => buttons().find(button => button.props['aria-
 const press = async (text: string) => { await act(async () => buttons().find(button => button.children.includes(text))!.props.onClick()); };
 const tab = (name: string) => buttons().find(button => button.findAllByType('span').some(span => span.children.includes(name) || span.children.includes(name + ' *')) || button.children.includes(name))!;
 const marked = (name: string) => tab(name).findAllByProps({ role: 'img', 'aria-label': NO_CRASH_RECOVERY }).length > 0;
+const partly = (name: string) => tab(name).findAllByProps({ role: 'img', 'aria-label': PARTLY_NO_CRASH_RECOVERY }).length > 0;
 const text = (node: ReactTestInstance | string): string => typeof node === 'string' ? node : node.children.map(text).join('');
 const banner = () => ui.root.findAllByProps({ 'data-no-crash-recovery': true }).map(text).join('');
 const spoken = () => ui.root.findAllByProps({ 'aria-live': 'polite', 'aria-atomic': 'true' }).map(text).join('|');
@@ -115,14 +118,55 @@ it('says so when a single tab was discarded, could not close and could not be pr
   expect(spoken()).not.toContain(NO_CRASH_RECOVERY);
 });
 
-it.each(['Bookmark', 'Page-label'])('does not mark a tab that has only %s edits when it could not close', async kind => {
-  await mount(opened(first));
+it('marks bookmark and page-label edits, says when page edits beside them are covered, and stops once they are saved', async () => {
+  const only: DocumentInfo = { ...first, revision: 0, outside_recovery: 'only' };
+  await mount(opened(only), opened(clean(second)));
+  expect(marked('a.pdf')).toBe(true); expect(partly('a.pdf')).toBe(false); expect(marked('b.pdf')).toBe(false); expect(banner()).toBe('');
+  expect(spoken()).toContain(`${NO_CRASH_RECOVERY}: a.pdf`);
+  await act(async () => tab('a.pdf').props.onClick());
+  vi.mocked(editPages).mockResolvedValueOnce({ ...first, revision: 1, outside_recovery: 'also' });
+  await act(async () => labelled('Undo').props.onClick());
+  expect(marked('a.pdf')).toBe(false); expect(partly('a.pdf')).toBe(true);
+  await act(async () => tab('b.pdf').props.onClick());
+  expect(spoken()).toContain(`${PARTLY_NO_CRASH_RECOVERY}: a.pdf`); expect(spoken()).not.toContain(`${NO_CRASH_RECOVERY}: a.pdf`);
+  await act(async () => tab('a.pdf').props.onClick());
+  vi.mocked(editPages).mockResolvedValueOnce({ ...first, revision: 2, outside_recovery: 'only' });
+  await act(async () => labelled('Undo').props.onClick());
+  expect(marked('a.pdf')).toBe(true); expect(partly('a.pdf')).toBe(false);
+  vi.mocked(saveCopy).mockResolvedValueOnce({ path: 'C:/copy.pdf', document: { ...first, revision: 2 } });
+  await act(async () => { buttons().find(button => text(button).includes('Save a copy') || button.props['aria-label'] === 'Save a copy')!.props.onClick(); });
+  expect(saveCopy).toHaveBeenCalledOnce(); expect(marked('a.pdf')).toBe(false); expect(partly('a.pdf')).toBe(false);
+});
+
+it('keeps the mark for a bookmark edit whose reply came before that of an earlier save', async () => {
+  const before: DocumentInfo = { ...first, outside_recovery: 'also', overlay_version: 1 };
+  await mount(opened(before));
+  await act(async () => labelled('Bookmarks').props.onClick());
+  let finish: (saved: { path: string; document: DocumentInfo }) => void = () => {};
+  vi.mocked(saveCopy).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(async () => { buttons().find(button => text(button).includes('Save a copy') || button.props['aria-label'] === 'Save a copy')!.props.onClick(); });
+  act(() => panel.reply!({ ...before, overlay_version: 2 }));
+  await act(async () => finish({ path: 'C:/copy.pdf', document: { ...first, overlay_version: 1 } }));
+  expect(partly('a.pdf')).toBe(true); expect(JSON.stringify(ui.toJSON())).toContain('Saved a copy to C:/copy.pdf');
+  act(() => panel.reply!({ ...first, overlay_version: 1 }));
+  expect(partly('a.pdf')).toBe(true);
+  act(() => panel.reply!({ ...first, overlay_version: 3 }));
+  expect(partly('a.pdf')).toBe(false);
+});
+
+it('shows the full mark when nothing in the tab has crash recovery', async () => {
+  await mount(opened({ ...clean(first), outside_recovery: 'also' }, { notice: HELD }));
+  expect(marked('a.pdf')).toBe(true); expect(partly('a.pdf')).toBe(false);
+});
+
+it.each(['Bookmark', 'Page-label'])('keeps the mark and adds no failure notice when a tab with only %s edits could not close', async kind => {
+  await mount(opened({ ...first, outside_recovery: 'only' }));
   vi.mocked(closeDocument).mockRejectedValueOnce('PDF worker unavailable');
   vi.mocked(checkpointRecovery).mockRejectedValueOnce(`${kind} edits are not included in recovery points. Save a copy to keep them.`);
   await act(async () => labelled('Close a.pdf').props.onClick());
   await press('Discard and close');
   expect(checkpointRecovery).toHaveBeenCalledOnce();
-  expect(marked('a.pdf')).toBe(false); expect(banner()).toBe('');
+  expect(marked('a.pdf')).toBe(true); expect(banner()).toBe('');
   expect(JSON.stringify(ui.toJSON())).toContain('PDF worker unavailable');
 });
 

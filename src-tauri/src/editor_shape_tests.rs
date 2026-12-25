@@ -233,8 +233,17 @@ fn counts(bytes: &[u8]) -> (usize, usize) {
     let forms = document.objects.values().filter(|object| object.as_stream().is_ok_and(|stream| stream.dict.get(b"Subtype").and_then(Object::as_name).is_ok_and(|name| name == b"Form"))).count();
     (shapes_on(bytes).1, forms)
 }
-type Change = fn() -> PatchChange;
-const CHANGES: [(&str, Change); 2] = [("move", || PatchChange::Move(5.0, -10.0)), ("restyle", || style([0.0, 1.0, 0.0], 1.0))];
+type Change = fn(&mut Shape);
+const CHANGES: [(&str, Change); 2] = [
+    ("move", |shape| { shape.rect = CropBox { left: shape.rect.left + 5.0, bottom: shape.rect.bottom - 10.0, right: shape.rect.right + 5.0, top: shape.rect.top - 10.0 }; for point in &mut shape.points { *point = (point.0 + 5.0, point.1 - 10.0); } }),
+    ("restyle", |shape| { shape.stroke = vec![0.0, 1.0, 0.0]; shape.width = 1.0; }),
+];
+/// The plan with the app shape at `index` of page 0 changed by `change`, as `update_shape` does.
+fn changed(session: &EditSession, index: usize, change: impl Fn(&mut Shape)) -> Result<Vec<PageSpec>, String> {
+    let current = &session.plan[0].shapes[index];
+    let mut shape = current.shape.clone(); change(&mut shape); shape.rect = fitted_rect(&shape).unwrap();
+    session.proposed_shape_update(&current.id, shape)
+}
 
 /// SM7 M1 to M4: one of the app's shapes moved or restyled after reopening still goes with its page, in either order.
 #[test]
@@ -245,7 +254,7 @@ fn a_reopened_shape_changed_and_a_page_deleted_saves_and_extracts_in_either_orde
             let (saved_copy, ids) = reopened();
             let mut session = EditSession::new(saved_copy.clone(), 3);
             if delete_first { session.apply(PageEdit::Delete { pages: vec![1] }).unwrap(); }
-            let next = session.proposed_shape_patch(0, ids[kind], change()).unwrap_or_else(|error| panic!("{label}: {error}"));
+            let next = changed(&session, kind, change).unwrap_or_else(|error| panic!("{label}: {error}"));
             session.commit_comments(next);
             if !delete_first { session.apply(PageEdit::Delete { pages: vec![1] }).unwrap_or_else(|error| panic!("{label}: {error}")); }
             let bytes = session.export(None).unwrap_or_else(|error| panic!("{label}: {error}"));
@@ -262,10 +271,10 @@ fn a_reopened_shape_changed_and_a_page_deleted_saves_and_extracts_in_either_orde
             for key in [b"Subtype".as_slice(), b"NM", b"CreationDate"] { assert_eq!(changed.get(key).unwrap(), old.get(key).unwrap(), "{label}: {}", String::from_utf8_lossy(key)); }
             assert_eq!(changed.get(b"P").unwrap().as_reference().unwrap(), *after.get_pages().values().next().unwrap(), "{label}");
             assert_ne!(changed.get(b"AP").unwrap(), &Object::Null);
-            assert_eq!(crate::annotation_shape_owned::exact_app_shapes(&after).unwrap().shapes.len(), 6, "{label}");
+            assert_eq!(crate::comments::read_owned(&after).unwrap().shapes[0], session.plan[0].shapes, "{label}");
             // Undo of both steps returns to the saved file's own state.
             for _ in 0..2 { session.apply(PageEdit::Undo).unwrap(); }
-            assert_eq!((session.plan.len(), session.plan[0].shape_patches.len()), (3, 0), "{label}");
+            assert!(session.plan.len() == 3 && !session.dirty(), "{label}");
             session.apply(PageEdit::Redo).unwrap(); session.apply(PageEdit::Redo).unwrap();
             session.export(None).unwrap();
         }
@@ -287,24 +296,36 @@ fn a_shape_another_program_changed_is_not_rewritten_as_the_apps() {
     assert!(session.apply(PageEdit::Delete { pages: vec![1] }).unwrap_err().contains("made by other apps"));
 }
 
-/// Anything still refused is refused at the edit: here the 1,000 shape cap, passed by a shape added after a page
-/// was deleted, or by deleting a page after it was added.
+/// SM7 D1, D2 on e943b8d: a shape in the app's own form that the catalog refers to is handled as another app's. No other
+/// app made it, so no message may say so.
+#[test]
+fn refusals_for_a_held_shape_do_not_blame_another_app() {
+    let (saved, ids) = reopened();
+    let mut document = lopdf::Document::load_mem(&saved).unwrap(); document.catalog_mut().unwrap().set("Custom", Object::Reference(ids[2]));
+    let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
+    let mut session = EditSession::new(bytes, 3); assert_eq!(session.plan[0].shapes.len(), 5);
+    let wide = PatchChange::Style(ShapeStyle { width: Some(30.0), ..ShapeStyle::default() });
+    assert_eq!(session.proposed_shape_patch(0, ids[2], wide).unwrap_err(), "This shape keeps its rectangle, and this line or arrowhead would not fit inside it. Nothing was changed.");
+    assert_eq!(session.apply(PageEdit::Delete { pages: vec![1] }).unwrap_err(), "Deleting/extracting pages is not supported yet for PDFs with links, annotations made by other apps, or annotations that something else in the PDF refers to or shares.");
+}
+
+/// Anything still refused is refused at the edit: here the 1,000 shape cap, which saved shapes count toward (R10).
 #[test]
 fn past_the_shape_cap_the_edit_is_refused_and_not_the_save() {
     let mut first = EditSession::new(three_pages(), 3);
     let mut shape = square(); shape.stroke = vec![0.0];
     first.plan[0].shapes = (0..1000).map(|index| crate::annotation_shape_plan::AppShape { id: format!("00000000-0000-4000-8000-{index:012}"), shape: shape.clone(), created: "D:20261225000000Z".into(), modified: "D:20261225000000Z".into() }).collect();
     let saved = first.export(None).unwrap();
-    let mut session = EditSession::new(saved.clone(), 3);
+    let mut session = EditSession::new(saved, 3);
     session.apply(PageEdit::Delete { pages: vec![1] }).unwrap();
     let error = session.proposed_shape(0, square()).unwrap_err();
-    assert!(error.contains("1,000 shapes"), "{error}");
+    assert!(error.contains("limited to 1,000"), "{error}");
     session.export(None).unwrap();
-    let mut session = EditSession::new(saved, 3);
+    // With one deleted there is room again; the saved shapes of the page that is gone do not count in the plan.
+    let id = session.plan[0].shapes[0].id.clone();
+    let next = session.proposed_shape_delete(&id).unwrap(); session.commit_comments(next);
     let next = session.proposed_shape(0, square()).unwrap(); session.commit_comments(next);
-    let error = session.apply(PageEdit::Delete { pages: vec![1] }).unwrap_err();
-    assert!(error.contains("1,000 shapes"), "{error}");
-    assert_eq!(session.plan.len(), 3);
+    assert_eq!(EditSession::new(session.export(None).unwrap(), 2).plan[0].shapes.len(), 1000);
 }
 
 /// Sharing and reference rules (SM7 I2), each refusing page removal; a link beside an exact shape refuses too.
@@ -342,18 +363,37 @@ fn a_reopened_arrow_grows_its_rectangle_with_the_line() {
         document.get_dictionary(id).unwrap().get(b"Rect").unwrap().as_array().unwrap().iter().map(|value| value.as_float().unwrap()).collect::<Vec<_>>()
     };
     let mut session = EditSession::new(saved_copy.clone(), 3);
-    let next = session.proposed_shape_patch(0, ids[2], style([0.0, 1.0, 0.0], 9.0)).unwrap(); session.commit_comments(next);
+    let widen = |width: f32| move |shape: &mut Shape| shape.width = width;
+    let next = changed(&session, 2, widen(9.0)).unwrap(); session.commit_comments(next);
     let wide = session.export(None).unwrap();
-    let (before, after) = (rect(&saved_copy, ids[2]), rect(&wide, ids[2]));
+    let (before, after) = (rect(&saved_copy, ids[2]), rect(&wide, first_page_entries(&wide)[2]));
     assert!(after[0] < before[0] && after[1] < before[1] && after[2] > before[2] && after[3] > before[3], "{before:?} {after:?}");
-    let document = lopdf::Document::load_mem(&wide).unwrap();
-    assert!(crate::annotation_shape_owned::exact_app_shapes(&document).unwrap().shapes.contains_key(&ids[2]));
     // Narrower again after the next reopen.
     let mut again = EditSession::new(wide, 3);
-    let next = again.proposed_shape_patch(0, ids[2], style([0.0, 1.0, 0.0], 2.0)).unwrap(); again.commit_comments(next);
-    assert_eq!(rect(&again.export(None).unwrap(), ids[2]), before);
+    let next = changed(&again, 2, widen(session.source_shapes[0][2].shape.width)).unwrap(); again.commit_comments(next);
+    let narrow = again.export(None).unwrap();
+    assert_eq!(rect(&narrow, first_page_entries(&narrow)[2]), before);
     // Another app's arrow keeps its rectangle, and the refusal says so.
     let (bytes, object) = source(ShapeKind::Line, |_| ());
     let refused = EditSession::new(bytes, 1).proposed_shape_patch(0, object, style([0.0, 1.0, 0.0], 30.0)).unwrap_err();
-    assert_eq!(refused, "A shape from another app keeps its rectangle, and this line or arrowhead would not fit inside it. Nothing was changed.");
+    assert_eq!(refused, "This shape keeps its rectangle, and this line or arrowhead would not fit inside it. Nothing was changed.");
+}
+
+/// M2 with R5: a saved shape is never a patch target, and a patched shape of another app that ends up in the app's own
+/// form still blocks removing pages in that session.
+#[test]
+fn a_saved_app_shape_is_not_a_patch_target_and_a_lookalike_stays_another_apps() {
+    let (saved, ids) = reopened();
+    let session = EditSession::new(saved.clone(), 3);
+    assert_eq!(session.proposed_shape_patch(0, ids[0], PatchChange::Move(1.0, 1.0)).unwrap_err(), crate::annotation_shape_survey::APP_OWNED.text);
+    // The app's square with its line half a point thinner in /BS than in its appearance: a restyle redraws it exactly.
+    let mut document = lopdf::Document::load_mem(&saved).unwrap();
+    document.get_dictionary_mut(ids[0]).unwrap().get_mut(b"BS").unwrap().as_dict_mut().unwrap().set("W", Object::Real(1.5));
+    let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
+    let mut session = EditSession::new(bytes, 3);
+    assert_eq!(session.plan[0].shapes.len(), 5);
+    let next = session.proposed_shape_patch(0, ids[0], PatchChange::Style(ShapeStyle { width: Some(2.0), ..ShapeStyle::default() })).unwrap(); session.commit_comments(next);
+    let reopened = EditSession::new(session.export(None).unwrap(), 3);
+    assert_eq!(reopened.plan[0].shapes.len(), 6, "the patch left it in the app's own form");
+    assert!(session.apply(PageEdit::Delete { pages: vec![1] }).unwrap_err().contains("made by other apps"));
 }

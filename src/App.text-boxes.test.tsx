@@ -371,6 +371,22 @@ it('shows why another app\u2019s box is move only, without reading its text', as
   act(() => ui.unmount());
 });
 
+it('says in the list and the window why a box that something else refers to cannot be deleted', async () => {
+  const held = { code: 'text_box_held', text: 'Another comment or part of this PDF refers to this text box, so it cannot be deleted here.' };
+  vi.mocked(otherTextBox).mockResolvedValue(values);
+  vi.mocked(documentAnnotations).mockImplementation(async (id, revision) => { const list = annotations(id, revision); return { ...list, viewOnly: [{ ...list.viewOnly[0], textBox: { ...list.viewOnly[0].textBox!, held } }] }; });
+  const ui = await open();
+  await act(async () => labelled(ui, 'Comments').props.onClick());
+  const list = JSON.stringify(ui.root.findByType(CommentsPanel).findAllByType('li').map(item => item.findAllByType('small').map(small => small.children.join(''))));
+  expect(list).toContain(held.text);
+  expect(shown(ui)).toContain('came with the file. A text box with an Edit button can be changed; anything else is kept as saved.');
+  expect(shown(ui)).not.toContain('earlier session');
+  await act(async () => ui.root.findByType(CommentsPanel).props.onSelectTextBox('other-text:7.0', 1));
+  expect(ui.root.findByType('dialog').findAllByType('p').map(item => item.children.join(''))).toContain(held.text);
+  expect(named(ui, 'Delete text box')).toBeUndefined();
+  act(() => ui.unmount());
+});
+
 it('says why text boxes are unavailable', async () => {
   vi.mocked(documentAnnotations).mockImplementation(async (id, revision) => ({ ...annotations(id, revision), status: 'unsupported', reason: 'This PDF is signed.' }));
   const ui = await open();

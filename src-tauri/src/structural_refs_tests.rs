@@ -401,6 +401,6 @@ fn removed_page_references_treat_an_indirect_goto_subtype_as_goto() {
     let page = document.get_pages()[&2];
     let goto_name = document.add_object(Object::Name(b"GoTo".to_vec()));
     let link = document.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()], "A" => dictionary! { "S" => Object::Reference(goto_name), "D" => fit(page) } });
-    crate::editor::remove_page_references(&mut document, HashSet::from([page]));
+    crate::editor::remove_page_references(&mut document, std::collections::HashSet::from([page]));
     assert!(!document.get_dictionary(link).unwrap().has(b"A"), "a GoTo whose /S is a reference to the name is dropped like a direct one (SM7 P3-1)");
 }

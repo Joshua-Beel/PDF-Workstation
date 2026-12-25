@@ -362,7 +362,7 @@ pub struct RecoveryPage {
     pub crop: Option<RecoveryRect>,
     #[serde(deserialize_with = "annotations_seq")]
     pub annotations: Vec<RecoveryAnnotation>,
-    /// The IDs of saved notes and drawings on this source page that the user deleted, in source order; omitted when
+    /// The IDs of saved notes, drawings and shapes on this source page that the user deleted, in source order; omitted when
     /// empty. Restore treats any other saved annotation missing from the page as unexplained and refuses, so the
     /// record says what its writer knew (SM7 R8). 0.3.x refuses the version it needs (3 and up).
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "deleted_seq")]

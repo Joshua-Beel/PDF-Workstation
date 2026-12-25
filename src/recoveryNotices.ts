@@ -10,12 +10,15 @@ export const RECOVERY_STORAGE_LIMIT_MESSAGE = 'Recovery storage limit was reache
 
 export const showsQuarantineFolder = (message: string) => message.includes(RECOVERY_STORAGE_BLOCKED_NOTICE) || message.includes(RECOVERY_STORAGE_LIMIT_MESSAGE);
 
-/** Bookmark and page-label edits never have crash recovery, so a recovery point refused for them is no loss of it. */
+/** Bookmark and page-label edits never have crash recovery, so a recovery point refused for them is no failure to report. Their tab has the mark already. */
 export const neverInRecovery = (reason: unknown) => String(reason).includes('edits are not included in recovery points');
 
 export const withoutCrashRecovery = (names: string[]) => `Edits still open without crash recovery: ${names.join(', ')}. Save a copy to keep them, or choose Discard and close again.`;
 
 export const NO_CRASH_RECOVERY = 'No crash recovery';
+
+/** For a tab whose page edits are covered. */
+export const PARTLY_NO_CRASH_RECOVERY = 'No crash recovery for bookmark and page-label edits';
 
 export const OWNER_UNLOCKED_NOTICE = 'Recovery points and OCR are off for this unlocked document so its pages are not written to temporary storage: save a copy to keep edits, and OCR that copy.';
 
