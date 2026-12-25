@@ -125,6 +125,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The document view keeps its scroll position, zoom and focus after a change, undo and redo (SM1; source build).
 - Merged the crash-recovery, Attachments, view-only, page-marks and arrow work with the text box back end (SM3; source build).
 - Text boxes, back end only: new ones and edits of other apps' are saved and crash-recoverable, and your own no longer block deleting or extracting pages; no controls yet (SM3; source build).
 - CI runs every native test file, not only the app's own tests and the recovery store; two stale searchable-PDF tests are fixed (SM4).

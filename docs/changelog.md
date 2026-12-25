@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The document view keeps its place after a change (SM1; branch `sm1/keep-scroll`; source build; interface only).
+  - **Cause:** every change built the view anew and scrolled it to the top of a page. This showed most on the last page.
+  - **Place and zoom:** adding a shape or note, undo, redo and saving a copy now leave the scroll position and zoom alone. If another page changes size, the place on the page is kept.
+  - **Shorter layouts:** near the end of a document, a smaller scale could jump back several pages, for example when the Comments panel opened. The scroll position is now read before the browser caps it.
+  - **Focus:** it returns to the control that started the change, or to the document when that control can no longer take it.
+  - **Page deletions, insertions and restores** still go to a page: the same page number, or the last page. Closing Organize pages returns to the page last read. A change to another tab leaves the shown one alone.
+  - **Checks:** 1,126 interface and script tests passed and 1 was skipped. In a debug build with the sample PDF: a shape and a note on the last page, a shape mid-document, undo and redo (also zoomed in), and deleting and moving a page with undo. Saving, crash-recovery restores, pages of mixed sizes and a late change to another tab were not tried in the running app; restores have no new test.
+
 - Merge of `sm0/integration-f` into `sm3/freetext-wiring` (SM3; source build). Both sides are kept.
   - Page plans hold text boxes, text box changes and page marks together. The shared "has overlays" test counts all three, so form filling, image replacement and text replacement refuse a plan with a text box through that one test.
   - Page removal passes the writer's list of added text boxes on, then writes the marks of the kept pages only. One new test covers text boxes and marks together.

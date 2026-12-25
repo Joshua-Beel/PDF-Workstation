@@ -84,14 +84,18 @@ export default function Viewer({ document, zoom, fit, target, onPage, onView, ha
   const scale = fit === 'width' ? Math.max(0.1, (bounds.width - 144) / maxWidth) : fit === 'page' ? fitPageScale(document.pages[targetPage], bounds.width, bounds.height) : zoom / 100 * 96 / 72;
   const layout = useMemo(() => pageLayout(document.pages, scale, maxWidth), [document, scale, maxWidth]);
   const previousLayout = useRef({ layout, scale });
+  // Read before the new layout is in place: when it is shorter, the browser caps the scroll position at once.
+  const scrolled = useRef(0);
+  if (viewport.current && previousLayout.current.layout !== layout) scrolled.current = viewport.current.scrollTop;
   const pendingView = useRef<DestinationPlan | null>(null);
   const range = visiblePageRange(layout, top, bounds.height);
   const visible = Array.from({ length: range.end - range.start }, (_, index) => range.start + index);
   useLayoutEffect(() => {
     const element = viewport.current!;
     const old = previousLayout.current;
-    if (old.scale !== scale) {
-      element.scrollTop = scaleAnchoredTop(old.layout, layout, old.scale, scale, element.scrollTop);
+    // Pages that came or went bring a new target instead.
+    if (old.layout.offsets.length === layout.offsets.length && (old.scale !== scale || old.layout.offsets.some((offset, index) => offset !== layout.offsets[index]))) {
+      element.scrollTop = scaleAnchoredTop(old.layout, layout, old.scale, scale, scrolled.current);
       setTop(element.scrollTop);
     }
     const pending = pendingView.current;
