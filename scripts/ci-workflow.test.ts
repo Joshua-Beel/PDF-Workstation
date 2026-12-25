@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { scratchParent } from './test-scratch';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8').replace(/\r\n?/g, '\n');
 
@@ -168,6 +169,33 @@ describe('pinned Rust toolchain', () => {
   });
 });
 
+const notProbes: string[] = [
+  ...under('service::recovery_restart_tests', 'restart_child_a_persists_without_close', 'restart_child_b_keeps_and_undoes', 'restart_child_c_observes_tombstone'),
+  ...under('service::structural_refs_tests', 'timing_move_and_delete_on_a_large_file'),
+  ...under('service::tests', 'worker_backlog_probe_measures_close_release_and_live_reply_retention', 'export_controlled_cross_viewer_outputs', 'engine_render_timing_probe'),
+  ...under('pdf_helper::tests', 't15_real_files_open_and_render_identically', 't16_helper_performance_budget'),
+  ...under('pdf_load::tests', 'sm5_load_probe'),
+  ...under('xref_resolve::tests', 'xref_probe_real_files'),
+  ...under('annotations::tests', 'write_interchange_fixtures', 'write_ink_fixture', 'write_shapes_fixture'),
+  ...under('annotations::qpdf_check::tests', 'qpdf_reads_the_interchange_fixtures_when_provided'),
+  ...under('comments::tests', 'write_dialog_annotation_fixture'),
+  ...under('comments::lockdown_tests', 'annotation_census_real_files', 'ink_points_per_file_census_real_files', 'ink_highlight_render_comparison_real_files'),
+  ...under('forms::hardening', 'forms_hardening_probe_measures_scale', 'forms_hardening_probe_writes_load_fixtures', 'forms_hardening_probe_parses_one_file'),
+  ...under('recovery_store::process_tests', 'store_process_child'),
+  ...under('searchable_ocr_job::tests', 'real_engine_creates_searchable_copies_that_pdfium_extracts', 'scan_pages_save_through_the_searchable_copy_path'),
+  ...under('large_ocr_job::tests', 'private_bytes_stay_flat_on_a_large_job'),
+  ...under('large_ocr_commands::tests', 'real_engine_large_job_publishes_a_searchable_copy'),
+  ...under('ocr_process::tests', 'verified_engine_recognizes_the_owned_known_text_fixture', 'verified_engine_accepts_a_deterministic_near_input_cap_page'),
+  ...under('ocr_preprocess::tests', 'real_engine_reads_a_skewed_low_contrast_page_better_after_preprocessing', 'accuracy_corpus_through_the_app_path'),
+  ...under('ocr::tests', 'retained_engine_recognizes_the_tagged_current_worker_snapshot', 'retained_engine_result_rechecks_stale_and_closed_documents', 'retained_engine_cancellation_and_aborted_coordinator_release_every_resource'),
+  ...under('ocr_commands::tests', 'retained_command_recognizes_exact_owned_page_and_preserves_source', 'retained_command_stale_and_closed_results_are_terminal_and_release_registry', 'retained_command_drop_and_window_cancel_hold_busy_until_child_cleanup', 'retained_runtime_missing_tampered_and_reparse_resources_are_unavailable_without_path_disclosure'),
+  ...under('viewer_perf', 'viewer_perf_service', 'viewer_perf_stages', 'viewer_perf_split', 'viewer_perf_open_memory', 'viewer_perf_fast_scroll'),
+];
+
+function under(module: string, ...names: string[]): string[] {
+  return names.map((name) => `${module}::${name}`);
+}
+
 describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
   const helper = readFileSync('scripts/run-ignored-probes.ps1', 'utf8').replace(/\r\n?/g, '\n');
   const listed = listedProbes();
@@ -214,6 +242,17 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
     expect(compareWithList([...found, { path: 'service::tests::a_future_probe_nobody_listed', reason: aloneReason }])).toEqual({ missing: ['service::tests::a_future_probe_nobody_listed'], extra: [] });
   });
 
+  it('classifies every ignored test in the source, so a bare or reworded one cannot slip past', () => {
+    const found = ignoredTests(readIfPresent);
+    const attributes = rustFiles('src-tauri/src').reduce((total, path) => total + ignoreAttributes(readFileSync(path, 'utf8')), 0);
+    expect(found.length, 'every ignore attribute must belong to a test that the module walk reaches').toBe(attributes);
+    expect(classify(found), 'add a new ignored test to run-ignored-probes.ps1, or to notProbes if CI must not run it').toEqual({ unclassified: [], stale: [] });
+    for (const reason of ['', '<not a string literal>', 'must run  alone because PDFium binding is process-global']) {
+      expect(classify([...found, { path: 'service::tests::a_new_one', reason }])).toEqual({ unclassified: ['service::tests::a_new_one'], stale: [] });
+    }
+    expect(classify(found.slice(1)).stale).toEqual(listed.includes(found[0].path) ? [] : [found[0].path]);
+  });
+
   it('reads edge forms of an ignored test and resolves its module path', () => {
     const ignore = `#[ignore = "x ${aloneReason}"]`;
     const files: Record<string, string> = {
@@ -236,6 +275,8 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
         '              binding is process-global"]',
         '  fn continued() {}',
         '  #[ignore] fn bare() {}',
+        '  #[ignore = concat!("must run alone ", "because")] fn assembled() {}',
+        '  #[cfg_attr(windows, cfg_attr(debug_assertions, ignore))] fn conditional() {}',
         '}',
         `${ignore} fn after_the_module() {}`,
       ].join('\n'),
@@ -254,7 +295,9 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
       'service::after_the_module',
       'folder::child::inner::nested',
     ]);
-    expect(found.filter((test) => test.reason === '').map((test) => test.path)).toEqual(['service::tests::bare']);
+    expect(found.filter((test) => test.reason === '').map((test) => test.path)).toEqual(['service::tests::bare', 'service::tests::conditional']);
+    expect(found.filter((test) => test.reason === '<not a string literal>').map((test) => test.path)).toEqual(['service::tests::assembled']);
+    expect(ignoreAttributes(files['src-tauri/src/service.rs'])).toBe(9);
   });
 
   it('keeps local scratch off drive C: when the checkout is on another drive', () => {
@@ -307,11 +350,6 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
 const aloneReason = 'must run alone because PDFium binding is process-global';
 const multiProcessParents = ['restart_recovery_survives_fresh_workers', 'cross_process_lock_serializes_admission_and_generations'];
 
-function scratchParent(env: Record<string, string | undefined>, temporary: string, checkout: string): string {
-  const onC = (path: string) => /^c:/i.test(path);
-  return env.CI || !onC(temporary) || onC(checkout) ? temporary : join(checkout, 'node_modules', '.cache');
-}
-
 type Token = { kind: 'word' | 'string' | 'punct'; text: string };
 type IgnoredTest = { path: string; reason: string };
 
@@ -337,6 +375,38 @@ function rustTokens(source: string): Token[] {
   return tokens;
 }
 
+function ignoreIndex(attribute: Token[]): number {
+  const index = attribute.findIndex((token) => token.kind === 'word' && token.text === 'ignore');
+  return index === 0 || (index > 0 && attribute[0].text === 'cfg_attr') ? index : -1;
+}
+
+function ignoreAttributes(source: string): number {
+  const tokens = rustTokens(source);
+  let count = 0;
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (tokens[index].kind !== 'punct' || tokens[index].text !== '#') continue;
+    let end = tokens[index + 1]?.text === '!' ? index + 2 : index + 1;
+    if (tokens[end]?.text !== '[') continue;
+    const start = end + 1;
+    for (let open = 0; end < tokens.length; end += 1) {
+      if (tokens[end].kind !== 'punct') continue;
+      if (tokens[end].text === '[') open += 1;
+      else if (tokens[end].text === ']' && --open === 0) break;
+    }
+    if (ignoreIndex(tokens.slice(start, end)) >= 0) count += 1;
+  }
+  return count;
+}
+
+function classify(found: IgnoredTest[], list = listedProbes()) {
+  const known = [...list, ...notProbes];
+  const paths = found.map((test) => test.path);
+  return {
+    unclassified: paths.filter((path) => !known.includes(path)).sort(),
+    stale: notProbes.filter((path) => !paths.includes(path) || list.includes(path)).sort(),
+  };
+}
+
 function ignoredTests(read: (path: string) => string | undefined, file = 'src-tauri/src/main.rs', modules: string[] = [], ownsFolder = true): IgnoredTest[] {
   const source = read(file);
   if (source === undefined) throw new Error(`Module file not found: ${file}`);
@@ -357,8 +427,11 @@ function ignoredTests(read: (path: string) => string | undefined, file = 'src-ta
         else if (is(end, ']') && --open === 0) break;
       }
       const attribute = tokens.slice(bracket + 1, end);
-      const ignore = attribute.findIndex((token) => token.kind === 'word' && token.text === 'ignore');
-      if (ignore === 0 || (ignore > 0 && attribute[0].text === 'cfg_attr')) reason = attribute[ignore + 1]?.text === '=' ? attribute[ignore + 2].text : '';
+      const ignore = ignoreIndex(attribute);
+      if (ignore >= 0) {
+        const value = attribute[ignore + 2];
+        reason = attribute[ignore + 1]?.text !== '=' ? '' : value?.kind === 'string' ? value.text : '<not a string literal>';
+      }
       if (attribute[0]?.text === 'path' && attribute[1]?.text === '=') pathAttribute = attribute[2].text;
       index = end;
       continue;

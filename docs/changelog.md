@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Test-only follow-ups from the `sm6/followups-1224` reviews (SM6; branch `sm6/followups-1225`). No app behaviour changes.
+  - `scripts/ci-workflow.test.ts`: every ignored test under `src-tauri/src` must now be in `run-ignored-probes.ps1` or in the test's `notProbes` list, so a new one with a bare, reworded or assembled reason fails until it is classified. The number of ignore attributes must equal the number of tests the module walk reaches.
+  - `scripts/pdfium-provenance.test.ts`: the bare-`tar` check parses every `.ps1`/`.psm1` under `scripts` (now including `scripts/ocr`) with the PowerShell parser, and is itself tested on eleven bad and six allowed forms.
+  - New `scripts/test-scratch.ts`: the two newer PDFium tests and the notice tests keep their scratch off drive C: when the checkout is on another drive. The notice tests now remove the folders they create.
+  - `src-tauri/src/text_edit.rs` names Adobe's `Helvetica.afm` as the source of its widths (comment only).
+  - Run locally: the three test files, 43/43, and `npx tsc --noEmit`. Not run on a hosted runner.
+
 - Adobe's Core 14 AFM notice is in the third-party notices (Joshua's approval; SM6; branch `sm6/followups-1224`). The Helvetica widths the app already ships are Adobe's AFM values, and no notice covered them.
   - `scripts/dependency-notices.mjs` has a new `vendored-data` record kind for data compiled in from outside any package. The one record, "Adobe Font Metrics (AFM) for PDF Core 14 Fonts" (`APAFML`), takes its text from `scripts/notice-supplements/adobe-core14-afm-NOTICE.txt` and refuses a text that differs from the pinned SHA-256.
   - The text is the copyright line of each of the 14 AFM files, Adobe's paragraph unchanged, and a line saying only extracted advance widths are included. It was copied from Apache PDFBox's copy of the AFM set and `MustRead.html`; the paragraph matches PDFBox's `LICENSE.txt` and SPDX `APAFML`.
