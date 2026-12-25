@@ -4,7 +4,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
 
 - Shape bugs from the first trial in the running app (SM3; branch `sm3/shape-trial-fixes`). Tests for the first two faults failed before the change.
   - **Picking a saved line:** after a reopen, only the edges of an arrow's box selected it, and a click on the arrow opened a new comment. The annotation list now carries a line's two ends, and the page hit-tests along them.
-  - **Wider saved arrow:** a restyle refused with "would not fit its rectangle". One of the app's own shapes, exactly as saved, is now written again with a `/Rect` fitted to the new line or head (within SM7 M4; a growth for SM7 to review). Another app's shape keeps its `/Rect`, and the refusal now says that.
+  - **Wider saved arrow:** a restyle refused with "would not fit its rectangle". One of the app's own shapes, exactly as saved, is now written again with a `/Rect` fitted to the new line or head. Another app's shape keeps its `/Rect`, and the refusal now says that.
   - **Smaller:** a line with a head is called an arrow, and the list of saved annotations no longer calls your own shapes another app's.
 
 - Fixes from trying the new tools in the running app (SM1; source build).
