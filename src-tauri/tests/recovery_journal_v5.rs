@@ -273,5 +273,5 @@ fn version_5_payload_is_unchanged_byte_for_byte() {
     let bytes = encode_recovery(&v5_record()).unwrap();
     assert_eq!(version(&bytes), 5);
     let digest = Sha256::digest(&bytes[78..bytes.len() - 32]).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    assert_eq!(digest, "GOLDEN5");
+    assert_eq!(digest, "b4719848061ef35e98de3efc087f1948c5927c396e02c04fec682a781b236a86");
 }

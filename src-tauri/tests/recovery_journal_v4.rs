@@ -384,5 +384,5 @@ fn version_4_payload_is_unchanged_byte_for_byte() {
     let bytes = encode_recovery(&v4_record()).unwrap();
     assert_eq!(version(&bytes), 4);
     let digest = Sha256::digest(&bytes[78..bytes.len() - 32]).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-    assert_eq!(digest, "GOLDEN4");
+    assert_eq!(digest, "9ab35632e757e34d4e41d8c9fbb527bfacdecd0d0acd50c119f41ee4ebfedea0");
 }

@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Tests hold the exact payload bytes of crash-recovery versions 4 and 5, as version 7 must not change them (SM3; tests only).
+  - **Where the bytes come from:** `8f5e2ab`, which has no version 7. Versions 2 and 3 already had such a test.
+  - **Version 6 has none:** its marks are encrypted with fresh random data each time, so its bytes differ on every write. A test checks that its version is still 6 and that it names no new field.
+  - **Results after the merge:** 234 targeted native tests, `--test recovery_store` 35 and the five `recovery_journal` test files pass; the full suites were not run.
+
 - Crash-recovery record version 7: a format for edited bookmarks and page labels (slice 1 of 3, SM7 ruling B1 to B7 and B15; SM3; source build). No edit writes it and the app does not read it yet, so nothing changes for users: such edits are still not covered, and their tabs stay marked.
   - **When it is used:** exactly when a record holds one of the two lists, whatever else it holds. All other records keep their version and bytes.
   - **Bookmarks:** the whole edited list, with the PDF's own bookmarks as object numbers, and the ones the user deleted. A title is stored only for an added or renamed bookmark.
