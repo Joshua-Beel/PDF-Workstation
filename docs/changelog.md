@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The check that keeps comments off forms stands apart from the one for tagged PDFs, page labels and article threads (SM3; branch `sm3/forms-f0`). Nothing changes for users: a file must still pass both, and the message is the same.
+
 - CI runs every native test file (SM4; branch `sm4/test-gap`; `ci.yml`, `ci-workflow.test.ts`, `tests/searchable_pdf.rs`).
   - `cargo test` in CI is now `--bins --tests` instead of `--bins --test recovery_store`. The other test files were only compiled, so two stale tests in `searchable_pdf.rs` went unnoticed.
   - The tests still expected the output from before words were separated: no separator code in the CMap or between words, and a glyph map sized by the document. The writer is right: one map per file (16,388 bytes before compression), and `searchable_pdfium` checks the extracted text.

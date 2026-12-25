@@ -125,6 +125,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The commenting check for forms stands apart from the one for tagged PDFs; no change for users (SM3).
 - CI runs every native test file, not only the app's own tests and the recovery store; two stale searchable-PDF tests are fixed (SM4).
 - Fixed: a saved arrow can be picked by clicking it and made thicker; lines with a head are called arrows (SM3; source build).
 - A held Enter or Space no longer runs on from a Menu item into the dialog it opens, and a PDF that waits for crash recovery at start says so (SM1; source build).
