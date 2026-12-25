@@ -10,6 +10,11 @@ on:
   workflow_dispatch:
   # release.yml runs it before it builds and signs anything.
   workflow_call:
+    outputs:
+      attempt:
+        value: ${{ jobs.audit.outputs.attempt }}
+      finished:
+        value: ${{ jobs.audit.outputs.finished }}
 
 permissions:
   contents: read
@@ -18,6 +23,9 @@ jobs:
   audit:
     runs-on: windows-latest
     timeout-minutes: 20
+    outputs:
+      attempt: ${{ steps.passed.outputs.attempt }}
+      finished: ${{ steps.passed.outputs.finished }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -31,3 +39,11 @@ jobs:
         run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Check the locked Rust packages against published security notices
         run: cargo audit --file src-tauri/Cargo.lock
+      - name: Record when the check passed
+        id: passed
+        shell: pwsh
+        env:
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          "attempt=$env:ATTEMPT" >> $env:GITHUB_OUTPUT
+          "finished=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" >> $env:GITHUB_OUTPUT

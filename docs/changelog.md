@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A release never reuses an old security notice check (SM5; branch `sm5/limits-join`; workflow files and their tests).
+  - **Before:** "Re-run failed jobs", or a long wait for the release approval, kept the result of an earlier check.
+  - **Now:** the `installer` and `publish` jobs of `release.yml` start by comparing the check's attempt and time with their own. They stop unless it passed in the same attempt and at most a day ago, and ask for "Re-run all jobs". `docs/releases.md` says so too.
+  - **Exceptions list:** the test of `.cargo/audit.toml` now reads every line, so a `]` in a reason hides nothing, and refuses any other setting in that file.
+  - **Results:** the workflow tests passed; one runs the new step with current, old, earlier-attempt and missing values. The workflows themselves have not run on GitHub yet.
+
 - Memory, time and depth limits when opening PDFs (SM5; branch `sm5/limits-join`). Source build and tests only; the installed app was not run.
   - **Limits:** a load stops at half of the computer's memory (at least 1.5 GiB, at most 4 GiB), after 20 seconds, at 32 objects that depend on each other, or when Windows has under 512 MiB left to give. The message says which limit it was, and for low memory asks to close other files and try again. The older limits on object count and decoded size now also cover encrypted files. A PDF over a limit is refused, not opened view-only.
   - **How:** `src-tauri/vendor/lopdf` is lopdf 0.45.0 plus `lopdf.patch`. Each load has its own limits, and a load that is stopped returns an error, never part of a document. Every load goes through `load_budget.rs`, in its own thread pool; a test fails on any other call into lopdf's loader. Memory that several threads take at once is counted once, so a file that fits opens every time.

@@ -85,7 +85,7 @@ describe('release workflow contract', () => {
     expect(ancestor).toBeLessThan(installer.indexOf('- run: npm ci'));
     expect(installer).toContain("if ($LASTEXITCODE -ne 0) { throw 'The release tag must point to a commit that is already on origin/master.' }");
     expect(installer).toContain('git rev-parse --verify --quiet refs/remotes/origin/master');
-    expect(publish).toContain('    needs: installer\n    runs-on: windows-latest\n    permissions:\n      contents: write\n');
+    expect(publish).toContain('    needs: [audit, installer]\n    runs-on: windows-latest\n    permissions:\n      contents: write\n');
     for (const forbidden of ['actions/checkout', 'npm ', 'cargo ', 'scripts/', 'secrets.', 'node ']) expect(publish).not.toContain(forbidden);
     expect(workflow.match(/GH_TOKEN: \$\{\{ github\.token \}\}/g)).toHaveLength(1);
     const createStep = publish.indexOf('- name: Create draft release');

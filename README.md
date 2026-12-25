@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A release no longer accepts a security notice check from an earlier attempt or from more than a day ago (SM5; workflow files, not yet run on GitHub).
 - Opening a PDF now has memory, time and depth limits, through a changed copy of lopdf kept in `src-tauri/vendor` (SM5; source build).
 - Five Rust packages updated to fix published security notices; a new weekly check reports such notices and holds a release until they are dealt with (SM5; source build).
 - Fixed: F5 and Ctrl+R no longer reload the app and lose unsaved work; with Comment on, only the edge of a text box takes clicks (SM3; source build).
