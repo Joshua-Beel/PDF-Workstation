@@ -85,7 +85,11 @@ impl PageLabelCache {
             self.entries.push_back(entry);
             return value;
         }
-        let value = read_source(source, source_pages);
+        // A limit, such as too little memory just now, is not remembered.
+        let value = match read_source(source, source_pages) {
+            Ok(value) => value,
+            Err(message) => return SourcePageLabels::unavailable(message),
+        };
         let weight = value.weight();
         while self.weight.saturating_add(weight) > CACHE_BUDGET {
             if let Some((_, _, removed)) = self.entries.pop_front() { self.weight -= removed; } else { break; }
@@ -125,26 +129,28 @@ pub fn project(source: &SourcePageLabels, document_id: u64, revision: u64, plan:
     candidate
 }
 
-fn read_source(source: &[u8], source_pages: usize) -> SourcePageLabels {
+/// `Err` when a limit stopped the read; the message says which.
+fn read_source(source: &[u8], source_pages: usize) -> Result<SourcePageLabels, String> {
     if source.len() > MAX_SOURCE_BYTES {
-        return SourcePageLabels::unavailable("Page labels are unavailable for PDF sources larger than 64 MiB.");
+        return Ok(SourcePageLabels::unavailable("Page labels are unavailable for PDF sources larger than 64 MiB."));
     }
     if source_pages == 0 || source_pages > MAX_PAGES {
-        return SourcePageLabels::unavailable("Page labels are unavailable for this source page count.");
+        return Ok(SourcePageLabels::unavailable("Page labels are unavailable for this source page count."));
     }
     let document = match crate::pdf_load::load_admitted(source) {
         Ok(document) => document,
-        Err(crate::pdf_load::LoadFailure::Parse(reason)) if crate::faithful_load::is_view_only(&reason) => return SourcePageLabels::unavailable(reason),
-        Err(_) => return SourcePageLabels::unavailable("The PDF page-label structure could not be read."),
+        Err(crate::pdf_load::LoadFailure::Parse(reason)) if crate::faithful_load::is_view_only(&reason) => return Ok(SourcePageLabels::unavailable(reason)),
+        Err(crate::pdf_load::LoadFailure::Parse(_)) => return Ok(SourcePageLabels::unavailable("The PDF page-label structure could not be read.")),
+        Err(crate::pdf_load::LoadFailure::Limit(message)) => return Err(message),
     };
     if document.is_encrypted() || document.encryption_state.is_some() {
-        return SourcePageLabels::unavailable("Page labels in encrypted PDFs are unavailable in this build.");
+        return Ok(SourcePageLabels::unavailable("Page labels in encrypted PDFs are unavailable in this build."));
     }
-    match parse_source(&document, source_pages) {
+    Ok(match parse_source(&document, source_pages) {
         Ok(Some(labels)) => SourcePageLabels { status: PageLabelStatus::Supported, reason: None, labels },
         Ok(None) => SourcePageLabels::none(),
         Err(reason) => SourcePageLabels::unavailable(reason),
-    }
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -407,7 +413,7 @@ mod tests {
     #[test]
     fn fixture_covers_every_style_prefix_only_and_iso_alphabetic_numbering() {
         let source = include_bytes!("../tests/fixtures/reportlab-page-labels.pdf");
-        let parsed = read_source(source, 14);
+        let parsed = read_source(source, 14).unwrap();
         assert_eq!(parsed.status, PageLabelStatus::Supported, "{:?}", parsed.reason);
         assert_eq!(parsed.labels, ["1", "2", "iv", "v", "I", "II", "AA", "BB", "bb", "cc", "Appendix", "Appendix", "N-5", "N-6"]);
         let projected = project(&parsed, 7, 3, &[spec(8), spec(0), spec(8), spec(13)]);
@@ -478,8 +484,8 @@ mod tests {
 
     #[test]
     fn source_page_range_node_and_serialized_output_caps_are_enforced() {
-        assert_eq!(read_source(&vec![0; MAX_SOURCE_BYTES + 1], 1).status, PageLabelStatus::Unavailable);
-        assert_eq!(read_source(include_bytes!("../tests/fixtures/reportlab-page-labels.pdf"), MAX_PAGES + 1).status, PageLabelStatus::Unavailable);
+        assert_eq!(read_source(&vec![0; MAX_SOURCE_BYTES + 1], 1).unwrap().status, PageLabelStatus::Unavailable);
+        assert_eq!(read_source(include_bytes!("../tests/fixtures/reportlab-page-labels.pdf"), MAX_PAGES + 1).unwrap().status, PageLabelStatus::Unavailable);
 
         let mut nums = Vec::new();
         for index in 0..=MAX_RANGES { nums.extend([Object::Integer(index as i64), Object::Dictionary(dictionary! { "S" => "D" })]); }
@@ -511,7 +517,7 @@ mod tests {
         let mut bytes = Vec::new();
         document.save_to(&mut bytes).unwrap();
         let original = bytes.clone();
-        let parsed = read_source(&bytes, 14);
+        let parsed = read_source(&bytes, 14).unwrap();
         assert_eq!(parsed.status, PageLabelStatus::Unavailable);
         assert!(parsed.reason.unwrap().contains("encrypted"));
         assert_eq!(bytes, original);
@@ -527,5 +533,17 @@ mod tests {
         cache.close(1);
         assert!(cache.entries.is_empty());
         assert_eq!(cache.weight, 0);
+    }
+
+    #[test]
+    fn too_little_memory_is_said_and_not_remembered() {
+        let source = [include_bytes!("../tests/fixtures/reportlab-page-labels.pdf").as_slice(), b"% low memory\n"].concat();
+        let mut cache = PageLabelCache::default();
+        let short = crate::load_budget::lowered::no_memory_left(&source);
+        let refused = cache.read(1, &source, 14);
+        assert_eq!(refused.status, PageLabelStatus::Unavailable);
+        assert!(refused.reason.unwrap().contains("Close other files or programs, then try again."));
+        drop(short);
+        assert_eq!(cache.read(1, &source, 14).status, PageLabelStatus::Supported);
     }
 }

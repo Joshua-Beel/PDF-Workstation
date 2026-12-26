@@ -9,6 +9,7 @@
 //! - `save` decodes it with a strict, size-capped decoder (lopdf's own returns partial output for damaged data) into
 //!   a temporary file beside the target, writes the Mark of the Web, and renames it into place.
 use flate2::{Decompress, FlushDecompress, Status};
+use crate::pdf_load::LoadFailure;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use serde::Serialize;
 use std::{
@@ -474,18 +475,25 @@ impl SessionAttachments {
     pub(crate) fn copy_guard(&self) -> Result<(), String> {
         self.unlocked.as_ref().and_then(|protection| protection.copy_refused.clone()).map_or(Ok(()), Err)
     }
-    fn parse(&self, source: &[u8]) -> Result<(Document, Protection), String> {
-        let document = crate::pdf_load::load_admitted(source).map_err(|error| error.to_string())?;
+    fn parse(&self, source: &[u8]) -> Result<(Document, Protection), LoadFailure> {
+        let document = crate::pdf_load::load_admitted(source)?;
         if let Some(protection) = &self.unlocked { return Ok((document, protection.clone())); }
-        let protection = crate::load_budget::limited(source, crate::load_budget::Purpose::Admitted, || Ok(protection(&document, source))).map_err(|error| error.to_string())?;
+        let protection = crate::load_budget::limited(source, crate::load_budget::Purpose::Admitted, || Ok(protection(&document, source)))?;
         Ok((document, protection))
     }
-    /// Parses the source once; page edits do not change it.
+    /// Parses the source once; page edits do not change it. A limit, such as too little memory just now, is not
+    /// remembered, so asking again reads the source again.
     pub(crate) fn list(&self, source: &[u8]) -> Result<AttachmentList, String> {
-        self.listed.get_or_init(|| self.parse(source).and_then(|(document, protection)| list(&document, &protection))).clone()
+        if let Some(listed) = self.listed.get() { return listed.clone(); }
+        let listed = match self.parse(source) {
+            Ok((document, protection)) => list(&document, &protection),
+            Err(LoadFailure::Limit(message)) => return Err(message),
+            Err(LoadFailure::Parse(message)) => Err(message),
+        };
+        self.listed.get_or_init(|| listed).clone()
     }
     pub(crate) fn take(&self, source: &[u8], id: &str) -> Result<Attachment, String> {
-        let (document, protection) = self.parse(source)?;
+        let (document, protection) = self.parse(source).map_err(|error| error.to_string())?;
         take(document, &protection, id)
     }
 }

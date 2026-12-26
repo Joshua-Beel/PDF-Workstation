@@ -255,6 +255,18 @@ fn forms_hardening_objects_the_lenient_loader_would_drop_refuse_the_whole_form()
 }
 
 #[test]
+fn forms_hardening_too_little_memory_for_the_second_read_is_said_as_such() {
+    let mut document = Document::load_mem(PLAIN).unwrap(); let mut bytes = Vec::new();
+    document.save_with_options(&mut bytes, SaveOptions::builder().use_object_streams(true).use_xref_streams(true).build()).unwrap();
+    bytes.extend_from_slice(b"% second read\n");
+    let loaded = load_as(&bytes, Purpose::Admitted, Parse::without_streams_over(MAX_TEXT)).unwrap_or_else(|_| panic!("the first read has memory"));
+    check_faithful_load(&loaded, &bytes).unwrap();
+    let _short = crate::load_budget::lowered::no_memory_left(&bytes);
+    let reason = check_faithful_load(&loaded, &bytes).unwrap_err();
+    assert!(reason.contains("Close other files or programs, then try again."), "{reason}");
+}
+
+#[test]
 fn forms_hardening_replaced_values_leave_no_stale_appearance_in_the_copy() {
     let mut doc = Document::load_mem(PLAIN).unwrap(); let ids = roots(&doc);
     let secret = "Prior secret 123";

@@ -601,11 +601,13 @@ impl PdfService {
                             ensure_active()?;
                             if reply.is_closed() { return Err("OCR was cancelled.".into()); }
                             ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit)?;
+                            // Read before the file is written: when there is too little memory, nothing is written, instead of a tab that stays view-only.
+                            let parsed = crate::pdf_load::load_for_admitted(&prepared.bytes)?;
                             publish_searchable_file(&path, &prepared.bytes, prepared.deadline, &prepared.cancellation, None, None)?;
                             let pages = check.page_sizes()?;
                             let new_id = next_id; next_id += 1;
                             let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
-                            sessions.insert(new_id, (EditSession::new(prepared.bytes, info.pages.len()), info.clone()));
+                            sessions.insert(new_id, (EditSession::opened(prepared.bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(check));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -1606,7 +1608,7 @@ impl PdfService {
                             let form = crate::forms::FormDocument::parse(session)?;
                             let expected = form.pages;
                             let (bytes, fields) = form.prepare(&values)?;
-                            let checked = crate::forms::FormDocument::query(&EditSession::new(bytes.clone(), expected), 0);
+                            let checked = crate::forms::FormDocument::query(&EditSession::opened(bytes.clone(), crate::pdf_load::load_for_admitted(&bytes)?, expected, None), 0);
                             if checked.status != "supported" || checked.fields.len() != fields.len() || checked.fields.iter().zip(&fields).any(|(actual, expected)| actual.name != expected.name || actual.value != expected.value || actual.checked != expected.checked || actual.page != expected.page) { return Err("Filled form field and appearance validation failed.".into()); }
                             let engine = pdfium.as_ref().map_err(Clone::clone)?;
                             let document = engine.load_from_vec(bytes.clone(), None).map_err(|error| format!("Filled PDF could not be opened: {error}"))?;
@@ -1622,10 +1624,11 @@ impl PdfService {
                             }
                             if reply.is_closed() { return Err("Fill form was canceled.".into()); }
                             ensure_copy_capacity(&sessions, bytes.len(), document_limit)?;
+                            let parsed = crate::pdf_load::load_for_admitted(&bytes)?;
                             write_new_file(&path, &bytes)?;
                             let id = next_id; next_id += 1;
                             let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
-                            sessions.insert(id, (EditSession::new(bytes, info.pages.len()), info.clone()));
+                            sessions.insert(id, (EditSession::opened(bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -1705,13 +1708,13 @@ impl PdfService {
                                 if !valid { return Err("Output page has an invalid bitmap.".into()); }
                                 if reply.is_closed() { return Err("Create PDF was canceled.".into()); }
                                 ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit)?;
-                                prepared_document = Some((document, pages));
+                                prepared_document = Some((document, pages, crate::pdf_load::load_for_admitted(&prepared.bytes)?));
                                 Ok(())
                             })?;
-                            let (document, pages) = prepared_document.ok_or("Created PDF output was not validated")?;
+                            let (document, pages, parsed) = prepared_document.ok_or("Created PDF output was not validated")?;
                             let id = next_id; next_id += 1;
                             let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
-                            sessions.insert(id, (EditSession::new(prepared.bytes, 1), info.clone()));
+                            sessions.insert(id, (EditSession::opened(prepared.bytes, parsed, 1, None), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -1732,10 +1735,11 @@ impl PdfService {
                             }
                             if reply.is_closed() { return Err("Create PDF was canceled.".into()); }
                             ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit)?;
+                            let parsed = crate::pdf_load::load_for_admitted(&prepared.bytes)?;
                             write_new_file(&path, &prepared.bytes)?;
                             let id = next_id; next_id += 1;
                             let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
-                            sessions.insert(id, (EditSession::new(prepared.bytes, info.pages.len()), info.clone()));
+                            sessions.insert(id, (EditSession::opened(prepared.bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -1776,11 +1780,12 @@ impl PdfService {
                             }
                             if reply.is_closed() { return Err("Image replacement was canceled.".into()); }
                             ensure_copy_capacity(&sessions, output_bytes.len(), document_limit)?;
+                            let parsed = crate::pdf_load::load_for_admitted(&output_bytes)?;
                             write_new_file(&path, &output_bytes)?;
                             let pages = output.page_sizes()?;
                             let new_id = next_id; next_id += 1;
                             let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
-                            sessions.insert(new_id, (EditSession::new(output_bytes, info.pages.len()), info.clone()));
+                            sessions.insert(new_id, (EditSession::opened(output_bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(output));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -1796,7 +1801,7 @@ impl PdfService {
                             session.attachments.copy_guard()?;let bytes=crate::text_edit::replace_text_run(&session.source,u32::from(page)+1,&replacement)?;let engine=pdfium.as_ref().map_err(Clone::clone)?;let output=engine.load_from_vec(bytes.clone(),None).map_err(|e|format!("Text replacement output could not be opened: {e}"))?;
                             let after_target=crate::text_edit::inspect_text_run(&bytes,u32::from(page)+1)?;let after=text_replacement_geometry(&output,id,revision,page,after_target)?;if after.target.text!=replacement{return Err("Text replacement extraction does not match the requested text.".into())}
                             verify_text_pixels(original,&output,page,&current.bounds,&after.bounds)?;
-                            if reply.is_closed(){return Err("Text replacement was canceled.".into())} ensure_copy_capacity(&sessions, bytes.len(), document_limit)?; write_new_file(&path,&bytes)?;let pages=output.page_sizes()?;let new_id=next_id;next_id+=1;let info=DocumentInfo{id:new_id,name:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),pages,revision:0,dirty:false,can_undo:false,can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };sessions.insert(new_id,(EditSession::new(bytes,info.pages.len()),info.clone()));documents.insert(new_id,std::rc::Rc::new(output));Ok(SavedCopy{path:path.to_string_lossy().into_owned(),document:info})
+                            if reply.is_closed(){return Err("Text replacement was canceled.".into())} ensure_copy_capacity(&sessions, bytes.len(), document_limit)?; let parsed=crate::pdf_load::load_for_admitted(&bytes)?;write_new_file(&path,&bytes)?;let pages=output.page_sizes()?;let new_id=next_id;next_id+=1;let info=DocumentInfo{id:new_id,name:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),pages,revision:0,dirty:false,can_undo:false,can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };sessions.insert(new_id,(EditSession::opened(bytes,parsed,info.pages.len(),None),info.clone()));documents.insert(new_id,std::rc::Rc::new(output));Ok(SavedCopy{path:path.to_string_lossy().into_owned(),document:info})
                         })();let result=result.map(|saved|{let saved_id=saved.document.id;ReplyLease::new(saved,UnclaimedReply::Document(saved_id),resource_cleanup.clone())});if let Err(Ok(saved))=reply.send(result){documents.remove(&saved.document.id);sessions.remove(&saved.document.id);}
                     }
                     Request::Save(id, pages, path, reply) => {

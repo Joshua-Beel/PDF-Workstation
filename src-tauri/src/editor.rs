@@ -237,6 +237,8 @@ impl EditSession {
         self.revision = snapshot.revision; self.next_note = snapshot.next_note;
         locked(&self.placed).take();
     }
+    /// For tests. The app parses first, so that a limit is an error there and not a view-only tab.
+    #[cfg(test)]
     pub fn new(source: impl Into<SourceBytes>, count: usize) -> Self {
         let source = source.into();
         let parsed = crate::pdf_load::load_admitted(&source).map_err(|error| error.to_string());

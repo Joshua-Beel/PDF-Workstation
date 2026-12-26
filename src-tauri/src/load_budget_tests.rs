@@ -418,12 +418,14 @@ fn the_outcome_does_not_depend_on_the_threads() {
     }
 }
 
-/// The app's source, without test-only files and items.
+/// The app's source, subfolders included, without test-only files and items.
 fn app_source() -> Vec<(String, String)> {
     let mut files = Vec::new();
-    for entry in std::fs::read_dir(root().join("src")).unwrap() {
+    let mut pending: Vec<_> = std::fs::read_dir(root().join("src")).unwrap().collect();
+    while let Some(entry) = pending.pop() {
         let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if path.is_dir() { pending.extend(std::fs::read_dir(&path).unwrap()); continue; }
+        let name = path.strip_prefix(root().join("src")).unwrap().to_string_lossy().replace('\\', "/");
         if !name.ends_with(".rs") || name.ends_with("tests.rs") { continue; }
         let text = std::fs::read_to_string(&path).unwrap();
         let (mut kept, mut lines) = (String::new(), text.lines());
@@ -442,7 +444,7 @@ fn app_source() -> Vec<(String, String)> {
 #[test]
 fn no_load_goes_around_the_limits() {
     let files = app_source();
-    assert!(files.len() > 40 && files.iter().any(|(name, _)| name == "service.rs"));
+    assert!(files.len() > 40 && ["service.rs", "pdf_helper/serve.rs"].iter().all(|wanted| files.iter().any(|(name, _)| name == wanted)));
     let mut found = Vec::new();
     for (name, text) in &files {
         for (number, line) in text.lines().enumerate() {

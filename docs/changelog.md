@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Low memory is named as the reason, and does not last (SM5; branch `sm5/limits-join`, review notes). Source build and tests only; the installed app was not run.
+  - **Forms:** when memory runs out during the second read of a form, the message says so. It said before that objects could not be loaded within the form-loading limits.
+  - **Page labels and Attachments:** a limit is named instead of a general error, and is not remembered: asking again reads the PDF again. Before, only closing and reopening the PDF helped.
+  - **New copies:** searchable copies, filled forms, PDFs made from images, and copies with a replaced image or text are read back before they are written. With too little memory nothing is written and the message says why. Before, the file was written and its tab stayed view-only until it was opened again.
+  - **Checks:** the test that finds loads outside the limits now also reads the subfolders of `src-tauri/src`. The test of `.cargo/audit.toml` fails when an exception is past its review date.
+  - **Results:** 950 native tests around loading, forms, unlocking, attachments, page labels, combining, editing, recovery, redaction and comparing passed in a debug build, and so did the 35 isolated probes, 102 integration tests, the type check and the workflow tests. That a new copy is not written when memory runs out was checked by reading only.
+
 - Master (`d6931b7`) merged into `sm5/limits-join` (SM5). Source build and tests only; the installed app was not run.
   - **Loading:** the changes that came in, such as deleting saved shapes and text boxes after reopening and the marks on tabs, add no load of their own outside owner unlocking. Every load in owner unlocking, and the check of the unlocked copy, runs within the limits, and the list of attachments that could not be decrypted still decides whether a copy may be made.
   - **Messages:** a PDF whose structure or security settings cannot be read gets the newer plain sentences; a limit keeps its own message, also while unlocking.

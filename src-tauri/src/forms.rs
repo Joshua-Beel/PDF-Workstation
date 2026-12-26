@@ -424,7 +424,7 @@ pub(crate) fn check_faithful_load(document: &Document, source: &[u8]) -> Result<
         let direct: Vec<ObjectId> = document.reference_table.entries.iter().filter_map(|(number, entry)| match entry { XrefEntry::Normal { offset, generation } if *offset != 0 => Some((*number, *generation)), _ => None }).filter(|id| !matches!(document.objects.get(id), Some(Object::Stream(stream)) if stream.dict.has_type(b"ObjStm"))).collect();
         if !direct.is_empty() {
             let parse = Parse { filter: Some(without_object_streams), ..Parse::without_streams_over(MAX_TEXT) };
-            let Ok(direct_only) = load_as(source, Purpose::Admitted, parse) else { return Err(DROPPED.into()) };
+            let direct_only = load_as(source, Purpose::Admitted, parse).map_err(|failure| match failure { LoadFailure::Limit(message) => message, LoadFailure::Parse(_) => DROPPED.into() })?;
             if direct.iter().any(|id| !direct_only.objects.contains_key(id)) { return Err("A PDF object's newest copy could not be read and an older copy was substituted; a filled copy would change it.".into()); }
         }
     }

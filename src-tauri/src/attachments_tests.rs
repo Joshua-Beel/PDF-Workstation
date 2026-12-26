@@ -361,6 +361,16 @@ fn a_file_over_the_limit_is_refused_by_the_check_before_the_dialog() {
 }
 
 #[test]
+fn a_listing_stopped_by_low_memory_can_be_asked_for_again() {
+    let bytes = [corpus("attachments.pdf"), b"% low memory\n".to_vec()].concat(); let session = SessionAttachments::default();
+    let short = crate::load_budget::lowered::no_memory_left(&bytes);
+    let refused = session.list(&bytes).unwrap_err();
+    assert!(refused.contains("Close other files or programs, then try again."), "{refused}");
+    drop(short);
+    assert!(!session.list(&bytes).unwrap().items.is_empty());
+}
+
+#[test]
 fn the_listing_is_kept_for_the_session() {
     let bytes = corpus("attachments.pdf"); let session = SessionAttachments::default();
     let first = session.list(&bytes).unwrap();

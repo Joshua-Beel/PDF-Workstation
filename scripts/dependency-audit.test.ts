@@ -46,10 +46,15 @@ describe('dependency audit', () => {
     }
   }, 60_000);
 
-  it('gives a reason and a review date for every notice it leaves out', () => {
+  it('gives a reason and a review date that has not passed for every notice it leaves out', () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const overdue = (lines: string[]) => lines.filter(line => (line.match(/; review by (\d{4}-\d{2}-\d{2})$/)?.[1] ?? '') < today);
+    const sample = (date: string) => `  "RUSTSEC-2026-0000", # not reachable in the app; review by ${date}`;
+    expect(overdue([sample('2999-01-01'), sample(today), sample('2020-01-01')])).toEqual([sample('2020-01-01')]);
     const settings = read('.cargo/audit.toml').split('\n').filter(line => line.trim() && !line.startsWith('#'));
     expect(settings.slice(0, 2)).toEqual(['[advisories]', 'ignore = [']);
     expect(settings.at(-1)).toBe(']');
     for (const line of settings.slice(2, -1)) expect(line).toMatch(/^\s*"RUSTSEC-\d{4}-\d{4}", # .{10,}; review by \d{4}-\d{2}-\d{2}$/);
+    expect(overdue(settings.slice(2, -1)), 'Exceptions past their review date').toEqual([]);
   });
 });

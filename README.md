@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Low memory is named as the reason in forms, page labels and attachments, and a new copy that cannot be read back for lack of memory is not written (SM5; source build).
 - Unlocked copies and the newest shape, text box and tab changes are read within the memory, time and depth limits too, with the newer messages for unreadable PDFs (SM5; source build).
 - A release no longer accepts a security notice check from an earlier attempt or from more than a day ago (SM5; workflow files, not yet run on GitHub).
 - Opening a PDF now has memory, time and depth limits, through a changed copy of lopdf kept in `src-tauri/vendor` (SM5; source build).
