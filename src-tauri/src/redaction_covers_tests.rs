@@ -89,9 +89,9 @@ fn cover(page: &Page, pictures: &mut [(u32, u32, Vec<u8>)], engine: &dyn Recogni
         for pixel in rgb.chunks_exact_mut(3) { let value = i64::from(pixel[0]) * 225 / 255 + 12 + random.below(19) as i64 - 9; pixel.fill(value.clamp(0, 255) as u8); }
         for _ in 0..120 { let at = random.below((width * height) as u64) as usize * 3; rgb[at..at + 3].fill(90); }
     }
-    // A grid of pale hairlines below the header leaves only pieces that are too small to measure, yet people and the engine
+    // Pale hairlines below the header leave only pieces that are too small to measure, yet people and the engine
     // can read them.
-    if page.broken { for (at, pixel) in rgb.chunks_exact_mut(3).enumerate().skip(width * ((HIGH - 460.0) / PIXEL) as usize) { if (at % width) % 6 == 0 || (at / width) % 6 == 0 { pixel.fill(pixel[0].max(190)); } } }
+    if page.broken { for (at, pixel) in rgb.chunks_exact_mut(3).enumerate().skip(width * ((HIGH - 460.0) / PIXEL) as usize) { if (at / width) % 5 == 0 { pixel.fill(pixel[0].max(170)); } } }
     let (sin, cos) = page.degrees.to_radians().sin_cos();
     // Sideways text is turned level for the cuts: left, top, right, bottom as its reader sees them, and back.
     let side = if page.degrees.abs() > 45.0 { page.degrees.signum() } else { 0.0 };
