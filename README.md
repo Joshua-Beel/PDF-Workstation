@@ -132,6 +132,7 @@ Full history: [docs/changelog.md](docs/changelog.md)
 2026-12-26: The list of unfinished searchable copies is read again when the window gets the focus, and a copy finished elsewhere is no longer called damaged (source build).
 2026-12-26: A large OCR job (picture copy) running in one window can no longer be resumed, discarded or cleaned up from another (source build).
 2026-12-26: A searchable-copy status query that fails at start no longer raises an alert when no copy is known (source build).
+- Two source checks know the new searchable-copy code: no process start is hidden, and redaction draws as before (SM0; tests only).
 - The test of cancelling a comparison no longer times its own preparation; Cancel itself was not slow (SM5; tests only).
 - Two checks of searchable copies that need real files or a lot of memory are listed as run by hand (SM0).
 - The folders that separate windows leave behind are removed at the next normal start (SM1; source build).

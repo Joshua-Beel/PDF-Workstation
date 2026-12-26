@@ -1591,7 +1591,10 @@ mod tests {
     }
 
     /// Calls that look like a process start but are not one: (file, receiver), all `status()`.
-    const NOT_A_PROCESS: [(&str, &str); 2] = [("large_ocr_commands.rs", "self"), ("main.rs", "jobs")];
+    const NOT_A_PROCESS: [(&str, &str); 7] = [
+        ("large_ocr_commands.rs", "self"), ("large_ocr_commands.rs", "jobs"), ("large_ocr_commands.rs", "second"), ("large_ocr_commands.rs", "third"),
+        ("main.rs", "jobs"), ("searchable_keep_job_tests.rs", "jobs"), ("searchable_keep_job_tests.rs", "broken"),
+    ];
 
     /// The lines of `source` that start a process without the lock: any `.spawn()`, `.output()` or `.status()`
     /// call (however the statement is laid out, and whatever holds the command), and the `Command::spawn(..)`

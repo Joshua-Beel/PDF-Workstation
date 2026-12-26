@@ -13,6 +13,8 @@ Tested in the unit tests; two running app windows were not tried.
 
 ## 2026-12-26 — Unfinished searchable copies stay up to date between windows
 
+- Two checks that read the source know the new code of searchable copies (SM0; `sm0/integration-n`; tests only). The list of `status()` calls that start no process names the job tests, and the pinned drawing settings of redaction show the two new modes beside `Plain`. The settings redaction uses (`Viewer`) did not change.
+
 - The list is read again when the window gets the focus and when it is opened after "Not now", so a copy freed by
   ending another window shows without a restart.
 - Continue on a copy that another window has finished or discarded says that it is no longer here, not that its
