@@ -16,6 +16,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -23,8 +24,10 @@ use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_NOT_SAME_DEVICE, GE
 use windows::Win32::Storage::FileSystem::{FileRenameInfo, SetFileInformationByHandle, DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_READ};
 
 use crate::editor::SourceBytes;
+use crate::large_ocr_commands::TesseractRecognizer;
 use crate::large_ocr_job::{displayed_words, JobControl, KeepAwake, PageError, PageRecognizer, PauseReason};
 use crate::load_budget::LOW_MEMORY;
+use crate::ocr_process::{OcrOperation, OcrProcessError, OcrProcessRunner};
 use crate::open_limits::MAX_OPEN_SOURCE_BYTES;
 use crate::pdf_engine::{EngineDocument, PageTarget, RenderMode};
 use crate::searchable_append::{append_new, read, sha256, verify, Sealed, NO_TEXT};
@@ -382,6 +385,12 @@ fn checkpoint(run: &Run<'_>) -> Result<(), Stop> {
         Some(false) => Err(Stop::Pause("Paused.".into())),
         None => Ok(()),
     }
+}
+
+/// The OCR engine for one job. Its processes answer to the job's own cancel signal, so that pause and cancel stop
+/// a page that is being read. `run` must be given the same `control`.
+pub(crate) fn engine_recognizer(runner: OcrProcessRunner, control: &JobControl) -> Result<TesseractRecognizer, OcrProcessError> {
+    Ok(TesseractRecognizer { runner, operation: Arc::new(OcrOperation::try_begin(control.cancellation())?) })
 }
 
 /// The words recognition finds on a page, in displayed points; `None` when it failed twice.

@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Searchable copy (not in the app yet): pause and cancel stop the OCR engine on the page it is reading; tried with the real engine (SM4; source build).
 - Searchable copy: tests that an owner-unlocked or scrambled-attachment document gets no job folder (SM4; source build; tests only).
 - Searchable copy (not in the app yet): the finished copy must open within the opening limits, and low memory pauses the job (SM4; source build).
 - Merged the opening limits, Fill & Sign and opening from Windows into the searchable-copy branch; its own reads use the limits for admitted files (SM4; source build).

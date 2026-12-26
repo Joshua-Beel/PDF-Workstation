@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: the OCR engine answers to the job's stop signal (SM4; source build).
+  - Tried once with the engine the app carries, on made-up picture pages: pause stopped it mid-page, and the resumed job added all 22 words of each page.
+
 - Searchable copy: two refusal tests (SM4; tests only).
   - An owner-unlocked document gets no job folder.
   - Neither does one with an attachment that could not be decrypted; it is refused by the protection or unlock rule, which comes before the attachment rule.

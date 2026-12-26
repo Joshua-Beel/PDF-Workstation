@@ -379,6 +379,85 @@ fn a_thousand_pages_go_through_one_job() {
     assert!(fixture.text(999).contains("Qopal"));
 }
 
+/// The folder of an OCR engine as the app carries it (`bin/tesseract.exe` and `tessdata`).
+const ENGINE_FOLDER: &str = "SM4_OCR_ENGINE";
+
+fn real_engine() -> Option<OcrProcessRunner> {
+    let Some(folder) = std::env::var_os(ENGINE_FOLDER).map(PathBuf::from) else {
+        eprintln!("SKIPPED: set {ENGINE_FOLDER} to an OCR engine folder");
+        return None;
+    };
+    let program = std::fs::read(folder.join("bin/tesseract.exe")).unwrap();
+    let identity = crate::ocr_process::OcrExecutableIdentity { bytes: program.len() as u64, sha256: sha256(&program) };
+    Some(OcrProcessRunner::new(folder.join("bin/tesseract.exe"), folder.join("tessdata"), identity).unwrap())
+}
+
+const LINES: [&str; 3] = ["The quick brown fox jumps over the lazy dog", "Meadow lanterns drift above quiet water", "Seven green bottles stand on the wall"];
+
+/// Made-up text as a scan has it: each page is one picture of typed lines, with no text of its own.
+fn typed_scan(service: &PdfService, pages: usize) -> Vec<u8> {
+    let mut content = String::new();
+    for (row, line) in LINES.iter().enumerate() { content += &format!("BT /F1 20 Tf 72 {} Td ({line}) Tj ET ", 700 - 40 * row); }
+    let mut typed = document_of(&[(&content, vec![])]);
+    let font = typed.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" });
+    let page = *typed.get_pages().get(&1).unwrap();
+    typed.get_object_mut(page).unwrap().as_dict_mut().unwrap().set("Resources", dictionary! { "Font" => dictionary! { "F1" => font } });
+    let typed = Loaded::open(service, bytes_of(typed).into()).unwrap();
+    let (width, height) = (1275_u32, 1650_u32);
+    let pixels = typed.picture(0, RenderMode::Viewer, width, height).ok().flatten().unwrap();
+    let grey: Vec<u8> = pixels.chunks_exact(4).map(|pixel| pixel[1]).collect();
+    let mut scan = document_of(&vec![("q 612 0 0 792 0 0 cm /Scan Do Q", vec![]); pages]);
+    let mut picture = lopdf::Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => i64::from(width), "Height" => i64::from(height), "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8 }, grey);
+    picture.compress().unwrap();
+    let picture = scan.add_object(picture);
+    for page in scan.get_pages().into_values().collect::<Vec<_>>() {
+        scan.get_object_mut(page).unwrap().as_dict_mut().unwrap().set("Resources", dictionary! { "XObject" => dictionary! { "Scan" => picture } });
+    }
+    bytes_of(scan)
+}
+
+#[test]
+fn the_ocr_engine_reads_made_up_pages_and_pause_stops_the_page_being_read() {
+    let Some(runner) = real_engine() else { return };
+    let _serial = crate::ocr_process::test_lock();
+    let source = typed_scan(&service(), 2);
+    let fixture = Fixture::new(&source);
+
+    /// The engine, paused shortly after it is given its first page.
+    struct PausedWhileReading<'a> { engine: &'a TesseractRecognizer, control: &'a JobControl, stopped: std::sync::Mutex<Vec<bool>> }
+    impl PageRecognizer for PausedWhileReading<'_> {
+        fn recognize_tsv(&self, p6: &[u8], cancellation: &OcrCancellation) -> Result<(String, Skew), PageError> {
+            std::thread::scope(|scope| {
+                scope.spawn(|| { std::thread::sleep(Duration::from_millis(150)); self.control.pause(); });
+                let result = self.engine.recognize_tsv(p6, cancellation);
+                self.stopped.lock().unwrap().push(matches!(result, Err(PageError::Cancelled)));
+                result
+            })
+        }
+    }
+
+    let control = JobControl::default();
+    let engine = engine_recognizer(runner, &control).unwrap();
+    let pausing = PausedWhileReading { engine: &engine, control: &control, stopped: Default::default() };
+    let ended = run(fixture.start(), &Run { service: &fixture.service, recognizer: &pausing, control: &control, workers: 1, progress: &|_| {}, at: &nothing });
+    assert!(matches!(ended, Ended::Paused(_)), "{ended:?}");
+    assert_eq!(*pausing.stopped.lock().unwrap(), [true], "the engine was stopped on the page it was reading");
+    assert!(!fixture.destination().exists());
+    drop(engine);
+
+    let control = JobControl::default();
+    let engine = engine_recognizer(real_engine().unwrap(), &control).unwrap();
+    let id = list(&fixture.root())[0].id.clone();
+    let job = resume(&fixture.root(), &id, ENGINE, None).unwrap();
+    let ended = run(job, &Run { service: &fixture.service, recognizer: &engine, control: &control, workers: 2, progress: &|_| {}, at: &nothing });
+    let Ended::Saved { pages } = ended else { panic!("{ended:?}") };
+    println!("words added by page: {:?}", pages.iter().map(|page| page.added).collect::<Vec<_>>());
+    for page in 0..2 {
+        let text = fixture.text(page);
+        for line in LINES { for word in line.split(' ') { assert!(text.contains(word), "page {page} lacks {word}: {text:?}"); } }
+    }
+}
+
 #[repr(C)]
 struct MemoryCounters { size: u32, faults: u32, peak_working_set: usize, working_set: usize, peak_paged: usize, paged: usize, peak_non_paged: usize, non_paged: usize, pagefile: usize, peak_pagefile: usize }
 
