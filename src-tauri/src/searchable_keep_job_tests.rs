@@ -438,6 +438,22 @@ fn a_broken_engine_pauses_the_job_and_its_failures_are_not_kept() {
 }
 
 #[test]
+fn a_copy_another_program_holds_pauses_the_job() {
+    let fixture = Fixture::new(&scan(1));
+    let job = fixture.start();
+    let (id, output) = (job.id.clone(), job.folder.join(OUTPUT));
+    let held = std::cell::RefCell::new(None);
+    // As a scanner or a backup does: it reads, and lets nobody rename the file meanwhile.
+    let hold = |stage, _: &mut Vec<u8>| if matches!(stage, Stage::Written) { *held.borrow_mut() = Some(OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(&output).unwrap()); };
+    let ended = fixture.run(job, &Reads::new(), &JobControl::default(), &hold);
+    assert!(matches!(&ended, Ended::Paused(reason) if reason.starts_with(crate::searchable_append::READ_FAILED)), "{ended:?}");
+    drop(held.borrow_mut().take());
+    let job = resume(&fixture.root(), &id, ENGINE, None).unwrap();
+    let ended = fixture.run(job, &Reads::new(), &JobControl::default(), &nothing);
+    assert!(matches!(ended, Ended::Saved { .. }), "{ended:?}");
+}
+
+#[test]
 fn a_job_too_large_stops_while_pages_are_read() {
     let record = |text: String| Record { page: 0, words: vec![([0; 4], text)], covered: 0, under_mark: 0, already_there: 0, alone: None };
     let many: String = (0..MAX_DISTINCT_CHARACTERS as u32 + 1).filter_map(|code| char::from_u32(0x4E00 + code)).collect();

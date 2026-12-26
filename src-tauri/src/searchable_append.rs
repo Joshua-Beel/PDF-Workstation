@@ -89,6 +89,8 @@ fn assemble(base: Vec<u8>, document: Document, objects: BTreeMap<ObjectId, Objec
 
 /// How every message for a failed write begins.
 pub(crate) const WRITE_FAILED: &str = "The searchable copy could not be written";
+/// The finished file could not be opened or read, which says nothing about what is in it.
+pub(crate) const READ_FAILED: &str = "The searchable copy could not be read back";
 fn failed_to_write(error: impl std::fmt::Display) -> String { format!("{WRITE_FAILED}: {error}") }
 
 /// Writes `base` and its update to a new file and flushes it, without holding the result in memory. The same base
@@ -126,9 +128,17 @@ pub(crate) fn seal(path: &Path) -> Result<Sealed, String> {
     const FILE_SHARE_READ: u32 = 1;
     const GENERIC_READ: u32 = 0x8000_0000;
     const DELETE: u32 = 0x0001_0000;
-    let failed = |error: std::io::Error| format!("The searchable copy could not be read back: {error}");
+    let failed = |error: std::io::Error| format!("{READ_FAILED}: {error}");
     // Refused while another program has it open for writing.
-    let mut file = OpenOptions::new().read(true).access_mode(GENERIC_READ | DELETE).share_mode(FILE_SHARE_READ).open(path).map_err(failed)?;
+    // A virus scanner or a backup may hold a new file for a moment, so it is tried for about a second.
+    let open = || OpenOptions::new().read(true).access_mode(GENERIC_READ | DELETE).share_mode(FILE_SHARE_READ).open(path);
+    let mut file = open();
+    for _ in 0..10 {
+        if file.is_ok() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        file = open();
+    }
+    let mut file = file.map_err(failed)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(failed)?;
     Ok(Sealed { file, bytes: bytes.into() })

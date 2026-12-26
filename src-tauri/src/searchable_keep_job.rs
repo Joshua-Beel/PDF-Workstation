@@ -573,7 +573,7 @@ fn read_pages(job: &Job, run: &Run<'_>, shown: &Loaded<'_>, facts: &[Result<Page
 
 /// A reason that may be gone on another try pauses the job; any other ends it.
 fn pause_or_refuse(reason: String) -> Stop {
-    if reason.starts_with(crate::searchable_append::WRITE_FAILED) || reason.starts_with(LOW_MEMORY) { Stop::Pause(reason) } else { Stop::Refuse(reason) }
+    if reason.starts_with(crate::searchable_append::WRITE_FAILED) || reason.starts_with(crate::searchable_append::READ_FAILED) || reason.starts_with(LOW_MEMORY) { Stop::Pause(reason) } else { Stop::Refuse(reason) }
 }
 
 /// The finished copy must open as any file does, within the limits of opening, before it gets its name.
@@ -663,7 +663,7 @@ fn copy_then_name(run: &Run<'_>, folder: &Path, sealed: &Sealed, destination: &P
     let temporary = parent.join(format!(".tmp{}", &hex(&sha256(unique.as_bytes()))[..6]));
     // One note at a time: an earlier temporary file is gone before its name is forgotten.
     if !remove_temporary(folder) { return Err(Stop::Pause("A temporary file from an earlier try is still beside the chosen file, or its folder cannot be reached. Nothing was saved.".into())); }
-    std::fs::write(folder.join(PUBLISH_TEMP_MARKER), temporary.as_os_str().as_encoded_bytes()).map_err(failed)?;
+    File::create(folder.join(PUBLISH_TEMP_MARKER)).and_then(|mut note| note.write_all(temporary.as_os_str().as_encoded_bytes()).and_then(|()| note.sync_all())).map_err(failed)?;
     let mut file = OpenOptions::new().read(true).write(true).create_new(true).access_mode(GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0).share_mode(FILE_SHARE_READ.0).open(&temporary).map_err(failed)?;
     let named = (|| {
         file.write_all(&sealed.bytes).and_then(|()| file.sync_all()).map_err(failed)?;

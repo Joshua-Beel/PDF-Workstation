@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: a file that cannot be read for a moment (SM4; source build).
+  - Reading the finished copy back is tried for about a second, then the job pauses and keeps its pages.
+  - The note of a temporary file is flushed to disk before the file is made.
+
 - Searchable copy: broken engine (SM4; source build).
   - Five pages in a row that cannot be recognised pause the job, as does a job where none could be.
   - A failed page is not written to the journal, so a resumed job reads it again.
