@@ -435,7 +435,7 @@ pub fn valid_annotation_date(value: &str) -> bool {
 }
 
 /// The lowest version that can hold `state`: `OVERLAY_VERSION` when it holds edited bookmarks or page labels, whatever
-/// else it holds; `MARKS_VERSION` when it holds marks; 5 when any page
+/// else it holds; `MARKS_VERSION` when it holds marks, whatever else it holds, deleted saved items too; 5 when any page
 /// holds a text box or a text box patch; 4 when any page holds a drawing, shape or patch; 3 when any
 /// annotation carries dates or a UUID ID (0.3.x reads only numbered IDs, SM7 M-1 on 684b33e) or a page names
 /// deleted annotations, so 0.3.x refuses the record instead of losing that; 2 otherwise, which

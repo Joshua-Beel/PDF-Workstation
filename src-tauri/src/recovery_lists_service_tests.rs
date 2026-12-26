@@ -140,6 +140,44 @@ fn a_restored_edit_undone_once_finishes_the_record() {
     assert!(!undone.dirty && !undone.label_edits && !fixture.record().active);
 }
 
+/// Fill & Sign marks, which are encrypted, and the two lists, which are not, are one record and come back together.
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn marks_bookmarks_and_labels_are_recovered_together() {
+    let fixture = fixture(); let service = &fixture.service;
+    let (mut info, _) = fixture.open();
+    bookmark(service, info.id, add("Typed title")).unwrap(); info = label(service, info.id, set("Typed-")).unwrap();
+    for (page, kind) in fill_service_tests::kinds() { info = fill_service_tests::place(service, &info, page, kind).unwrap(); }
+    info = bookmark(service, info.id, add("Typed later")).unwrap();
+    assert_eq!((info.outside_recovery, info.label_edits), (None, true));
+    let stored = fixture.record();
+    assert!(stored.active && stored.edit_state.marks.is_some() && stored.edit_state.outline.is_some() && stored.edit_state.labels.is_some());
+    let bytes = fixture.bytes().unwrap();
+    assert_eq!(u16::from_le_bytes(bytes[8..10].try_into().unwrap()), 7);
+    let holds = |text: &str| bytes.windows(text.len()).any(|window| window == text.as_bytes());
+    assert!(holds("Typed title") && holds("Typed-"));
+    assert!(fill_service_tests::search(&fixture.recovery, "marks beside lists") >= 1);
+    let marks = |info: &DocumentInfo| serde_json::to_value(direct(service, |reply| Request::Marks(info.id, info.revision, false, reply)).unwrap()).unwrap()["marks"].clone();
+    let lists = |info: &DocumentInfo| {
+        let titles = direct(service, |reply| Request::BookmarkEdit(info.id, info.revision, None, reply)).unwrap().view.entries.into_iter().map(|entry| (entry.title, entry.depth, entry.page)).collect::<Vec<_>>();
+        let ranges = direct(service, |reply| Request::PageLabelEdit(info.id, info.revision, None, reply)).unwrap().view.ranges.into_iter().map(|range| (range.start_page, range.prefix, range.last_label)).collect::<Vec<_>>();
+        (titles, ranges)
+    };
+    let saved = |info: &DocumentInfo, name: &str| { let path = fixture.folder.path().join(name); direct(service, |reply| Request::SaveAt(info.id, info.revision, None, path.clone(), reply)).unwrap(); std::fs::read(path).unwrap() };
+    let (before, copy) = ((info.revision, marks(&info), lists(&info)), saved(&info, "before.pdf"));
+    assert_eq!(before.1.as_array().unwrap().len(), fill_service_tests::kinds().len());
+    direct(service, |reply| Request::Close(info.id, reply)).unwrap();
+    let (info, offered) = fixture.open(); assert!(offered);
+    let mut info = direct(service, |reply| Request::KeepRecoveredEdits(info.id, 0, reply)).unwrap().document;
+    assert!((info.revision, marks(&info), lists(&info)) == before && info.outside_recovery.is_none());
+    assert!(saved(&info, "after.pdf") == copy, "the saved copy is the same");
+    // Taking one kind back leaves the other recorded.
+    while info.can_undo { info = page(service, info.id, PageEdit::Undo).unwrap(); }
+    let left = fixture.record(); assert!(left.active && left.edit_state.marks.is_none() && left.edit_state.outline.is_some() && left.edit_state.labels.is_some());
+    page(service, info.id, PageEdit::Redo).unwrap(); bookmark(service, info.id, BookmarkOp::Undo).unwrap(); label(service, info.id, LabelOp::Undo).unwrap();
+    let left = fixture.record(); assert!(left.active && left.edit_state.marks.is_some() && left.edit_state.outline.is_none() && left.edit_state.labels.is_none());
+}
+
 /// B11: when the record cannot be written, edit, Undo and Redo each leave everything as it was.
 #[test]
 #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]

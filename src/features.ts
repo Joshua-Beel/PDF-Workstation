@@ -24,9 +24,10 @@ export const features: Feature[] = [
   { name: 'Comment', tool: 'Comment', docs: ['Comments and highlights'] },
   { name: 'Draw', docs: ['Draw'] },
   { name: 'Shapes', docs: ['Shapes'] },
-  { name: 'Compare files (text only)', tool: 'Compare files', docs: ['Compare files'] },
+  { name: 'Compare files (page text only)', tool: 'Compare files', docs: ['Compare files'] },
   { name: 'Text boxes', docs: ['Text boxes'] },
   { name: 'Fill forms (supported fields only)', tool: 'Fill forms', docs: ['Fill forms'] },
+  { name: 'Fill & Sign', tool: 'Fill & Sign', docs: ['Fill & Sign'] },
   { name: 'raster redaction', tool: 'Redact a PDF', docs: ['Raster redaction'] },
   { name: 'strict text and image replacement', docs: ['Replace strict text in a new copy', 'Replace a strict full-page image in a new copy'] },
   { name: 'OCR', tool: 'Scan & OCR', ocr: true, docs: ['Current-page OCR', 'Searchable OCR copy', 'OCR changes since 0.3.1', 'Searchable OCR copy of a large document'] },
@@ -42,5 +43,7 @@ export const toolPlanned = (tool: string) => !toolWorks(tool, true);
 export const workingTools = (ocrAvailable: boolean) => sentence(working(ocrAvailable).flatMap(feature => feature.tool ? [feature.name] : []));
 export const workingSummary = (ocrAvailable: boolean) =>
   `Working now: ${working(ocrAvailable).map(feature => feature.name).join('; ')}.${ocrAvailable ? '' : ' OCR is not available in this build.'}`;
+/** Added to "About this build" when the desktop side could not switch WebView2's autofill off. */
+export const autofillWarning = 'Warning: autofill and password saving could not be switched off.';
 export const buildSummary = (ocrAvailable: boolean) =>
-  `${workingSummary(ocrAvailable)} Save a Copy writes a new file and preserves your original. General text editing and signatures are not implemented yet.`;
+  `${workingSummary(ocrAvailable)} Save a Copy writes a new file and preserves your original. General text editing and certificate signatures are not implemented yet.`;

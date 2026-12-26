@@ -5,6 +5,7 @@ mod pdf_engine;
 mod test_cpu;
 mod pdf_helper;
 mod open_path;
+mod no_autofill;
 mod open_limits;
 mod pdf_load;
 mod object_numbers;
@@ -16,14 +17,12 @@ mod owner_unlock;
 mod editor;
 mod signed_guard;
 mod form_shell;
-// Fill & Sign's model and writer. No command or toolbar button reaches them yet.
-#[allow(dead_code)]
 mod fill_items;
-#[allow(dead_code)]
 mod fill_content;
-#[allow(dead_code)]
 mod fill_write;
 mod fill_journal;
+mod fill_input;
+mod signature_picture;
 #[cfg(test)]
 mod fill_journal_tests;
 #[cfg(test)]
@@ -354,6 +353,27 @@ async fn edit_other_text_box(service: State<'_, PdfService>, id: u64, revision: 
 #[tauri::command]
 async fn other_text_box(service: State<'_, PdfService>, id: u64, revision: u64, page: u16, object: annotation_shape_survey::AnnotationRef) -> Result<freetext_input::TextBoxValues, String> { service.other_text_box(id, revision, page, object).await }
 #[tauri::command]
+async fn document_marks(service: State<'_, PdfService>, id: u64, revision: u64, check: bool) -> Result<fill_input::MarkList, String> { service.marks(id, revision, check).await }
+#[tauri::command]
+async fn check_marks(service: State<'_, PdfService>, id: u64, revision: u64) -> Result<fill_input::MarkCheck, String> { service.check_marks(id, revision).await }
+#[tauri::command]
+async fn place_mark(service: State<'_, PdfService>, pictures: State<'_, signature_picture::SignaturePictures>, id: u64, revision: u64, page: u16, mark: fill_input::MarkInput, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.place_mark(id, revision, page, mark.resolve(&pictures)?, current_page).await.map_err(Into::into) }
+#[tauri::command]
+async fn update_mark(service: State<'_, PdfService>, id: u64, revision: u64, mark_id: String, change: fill_input::MarkChange, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.update_mark(id, revision, mark_id, change, current_page).await.map_err(Into::into) }
+#[tauri::command]
+async fn delete_mark(service: State<'_, PdfService>, id: u64, revision: u64, mark_id: String, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.delete_mark(id, revision, mark_id, current_page).await.map_err(Into::into) }
+#[tauri::command]
+async fn choose_signature_picture(app: tauri::AppHandle) -> Result<Option<signature_picture::SignaturePicture>, String> {
+    let window = app.get_webview_window("main").ok_or("Application window is unavailable")?;
+    let path = tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().set_parent(&window).set_title("Choose a picture of a signature").add_filter("PNG and JPEG images", &["png", "jpg", "jpeg"]).pick_file()).await.map_err(|error| error.to_string())?;
+    let Some(path) = path else { return Ok(None) };
+    tauri::async_runtime::spawn_blocking(move || app.state::<signature_picture::SignaturePictures>().choose(&path)).await.map_err(|_| "The picture could not be read.")?.map(Some)
+}
+#[tauri::command]
+fn signature_picture_preview(pictures: State<'_, signature_picture::SignaturePictures>, picture: String) -> Result<tauri::ipc::Response, String> { pictures.preview(&picture).map(tauri::ipc::Response::new) }
+#[tauri::command]
+fn forget_signature_picture(pictures: State<'_, signature_picture::SignaturePictures>) { pictures.forget() }
+#[tauri::command]
 async fn create_comment(service: State<'_, PdfService>, id: u64, revision: u64, page: u16, rect: service::CropRect, contents: String, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.create_comment(id, revision, page, rect, contents, current_page).await.map_err(Into::into) }
 #[tauri::command]
 async fn update_comment(service: State<'_, PdfService>, id: u64, revision: u64, note_id: String, contents: String, current_page: u32) -> Result<DocumentInfo, recovery_commands::MutationCommandError> { service.update_comment(id, revision, note_id, contents, current_page).await.map_err(Into::into) }
@@ -540,7 +560,7 @@ fn main() {
     let test_dirs = data_dirs::test_override().unwrap_or_else(|error| { eprintln!("{error}"); std::process::exit(2) });
     #[cfg(debug_assertions)]
     if test_dirs.is_some() { data_dirs::defer_configured_windows(&mut context); }
-    tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).manage(update_commands::PendingUpdate::default()).setup(move |app| {
+    tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(no_autofill::plugin()).manage(update_commands::PendingUpdate::default()).setup(move |app| {
         #[cfg(debug_assertions)]
         if let Some(dirs) = &test_dirs { data_dirs::create_windows(app, dirs)?; }
         let library = app.path().resource_dir()?.join("resources/pdfium/bin/pdfium.dll");
@@ -581,11 +601,12 @@ fn main() {
         app.manage(print_commands::PrintJobs::default());
         #[cfg(windows)]
         app.manage(image_pdf_commands::ImagePdfSelections::default());
+        app.manage(signature_picture::SignaturePictures::default());
         #[cfg(windows)]
         app.manage(image_edit_commands::ImageReplacementSelections::default());
         app.manage(text_edit_commands::TextReplacementSelections::default());
         app.manage(recovery_commands::RecoveryCommands::default());
         Ok(())
-    }).invoke_handler(tauri::generate_handler![recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment, compare::compare_documents, compare::comparison_progress, compare::cancel_comparison])
+    }).invoke_handler(tauri::generate_handler![no_autofill::autofill_off_failed, recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment, compare::compare_documents, compare::comparison_progress, compare::cancel_comparison, document_marks, check_marks, place_mark, update_mark, delete_mark, choose_signature_picture, signature_picture_preview, forget_signature_picture])
       .run(context).expect("Desktop application failed");
 }

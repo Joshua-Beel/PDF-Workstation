@@ -32,7 +32,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Page text (source build): view and copy the current page's embedded text.
 - On-page text selection (in 0.3.1): select supported embedded text directly on the page.
 - Search (in 0.3.1): Ctrl+F across embedded text, with case matching, one excerpt per matching page (up to 500 pages) and on-page highlights where text geometry is supported.
-- Compare files (source build, tried once with synthetic files): list the text differences between two open PDFs. Pictures, drawings, comments and form entries are not compared. [Guide](docs/tools/compare.md)
+- Compare files (source build, tried once with synthetic files): list the differences in page text between two open PDFs, including text typed with Fill & Sign. Comments, text boxes, other marks added on top, pictures, drawings, form entries and the place of text on a page are not compared. [Guide](docs/tools/compare.md)
 
 **[OCR](docs/features.md#ocr)** (in the 0.3.1 installer; installed use checked only on the packaged sample, including on the published installer, run 40672496983)
 - Current-page OCR: recognize one page into a copyable dialog with a local English engine; accuracy and real-document use unverified.
@@ -57,6 +57,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
 - Shapes (source build): rectangle, oval, line and arrow; tried once in the running app. [Guide](docs/tools/comments.md)
 - Text boxes (source build): click or drag, then type (**X**); Western European characters only. [Guide](docs/tools/comments.md)
+- Fill & Sign (source build): one line of text, a date, ticks, crosses, dots, or a picture of a signature on a page. It is not a digital signature. [Guide](docs/tools/fill-and-sign.md)
 - Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
@@ -79,7 +80,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 
 ## What's still missing
 
-- Not ready yet: general image conversion, arbitrary text and image editing, OCR checked on real documents, signatures, form preparation, content-preserving redaction, replies, author identity, and foreign-annotation interchange.
+- Not ready yet: general image conversion, arbitrary text and image editing, OCR checked on real documents, certificate signatures, form preparation, content-preserving redaction, replies, author identity, and foreign-annotation interchange.
 - Saving always writes a new copy; some page operations are blocked on signed, form, tagged, bookmarked or annotated files ([Organize Pages guide](docs/tools/organize-pages.md)).
 - Printing is unverified on physical paper and non-Microsoft drivers; more real-document testing is needed.
 - Per-tool limits: [Known limits](docs/features.md#known-limits). Priorities: [Known gaps](docs/gaps.md) and the [development roadmap](docs/development-roadmap.md).
@@ -127,11 +128,27 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Merge: Fill & Sign with the crash recovery of bookmark and page-label edits; one record holds and restores all of them together (SM3; source build).
 - After a restore, Organize pages knows at once that page-label edits are pending; more tests for restored bookmarks and labels (SM3; source build).
 - Panel notes, the recovery-point notice and the guides now say that bookmark and page-label edits are kept for crash recovery, and that typed text is stored plain (SM3; source build).
 - Bookmark and page-label edits are kept for crash recovery like page edits; panel texts and guides still say otherwise until the next slice (SM3; source build).
 - Tests now hold the exact bytes of crash-recovery versions 4 and 5, taken from the code before version 7 (SM3; tests only).
 - The crash-recovery file has a format for edited bookmarks and page labels (version 7); the app does not write or read it yet (SM3; source build).
+- Comparing encrypted files that open without a password also needs less memory (SM1; source build).
+- Moving a text box with the arrow keys no longer scrolls the page between two moves (SM1; source build).
+- Compare says that comments, text boxes and other marks added on top of a page are not compared (SM1; source build).
+- Compare marks only differences near an unread character as uncertain, and never says "no differences" while there is one (SM1; source build).
+- Comparing long files needs much less memory, except for files that ask for a password, because pages are read through a short-lived second document (SM1; source build).
+- Moving a shape with the arrow keys no longer scrolls the page between two moves (SM1; source build).
+- Compare files says that the place of text on a page is not compared, and waits while refused text is unfinished (SM3; source build).
+- Fill & Sign: Combine, Insert and Replace ask about hidden additions; Compare reads typed text; tall signatures stay small; no spelling check on its fields (SM3; source build).
+- Merge: Fill & Sign with the warning in "About this build" when autofill stays on (SM3; source build).
+- "About this build" warns if autofill could not be switched off; Fill forms choice fields tried in a debug build (SM3; source build).
+- Merge: Fill & Sign with autofill and password saving switched off (SM3; source build).
+- Merge: Fill & Sign with Compare files, Select as the start tool, deleting saved shapes and text boxes, and the no-recovery tab mark (SM3; source build).
+- Fill & Sign tool: text, date, tick, cross, dot and a picture of a signature on a page; not a digital signature (SM3; source build).
+- Fill & Sign, back end only: commands to place, change and check text, ticks and signature pictures, with refusals and warnings; no controls yet (SM3; source build).
+- WebView2 autofill and password saving are now off, so typed text can't be kept that way (SM3; source build).
 - The mark for unsaved bookmark edits stays when a copy left such a bookmark out, or when replies arrive out of order (SM3; source build).
 - Three refusals about saved shapes and comments no longer blame other apps wrongly or leave comments out of a count (SM3; source build).
 - A tab with unsaved bookmark or page-label edits is marked as without crash recovery until a full copy is saved (SM3; source build).

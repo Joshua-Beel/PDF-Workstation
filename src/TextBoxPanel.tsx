@@ -87,7 +87,7 @@ export default function TextBoxPanel({ texts, pageSize }: { texts: TextBoxToolSt
     {other?.held && <p>{other.held.text}</p>}
     {other && (canEdit || canColour) && <p>{TEXT_REDRAW_NOTICE}</p>}
     {loadError ? <p role="alert">{loadError}</p> : (canEdit || canColour) && !saved && <p role="status">Loading the text…</p>}
-    {canEdit && <textarea className={s.textField} aria-label="Text" aria-describedby={isCut ? 'text-box-cut' : undefined} spellCheck value={text} disabled={fields} onChange={event => set({ text: event.target.value })} />}
+    {canEdit && <textarea autoComplete="off" className={s.textField} aria-label="Text" aria-describedby={isCut ? 'text-box-cut' : undefined} spellCheck value={text} disabled={fields} onChange={event => set({ text: event.target.value })} />}
     {isCut && <p id="text-box-cut" className={s.cut} role="alert">{mine ? TEXT_CUT : cut ? TEXT_CUT_OTHER : TEXT_WOULD_CUT}</p>}
     {mine && <fieldset><SizeSelect label="Text size" value={changes.size ?? mine.size} disabled={fields} change={value => set({ size: value })} /></fieldset>}
     {canColour && <fieldset><legend>Text colour</legend><ColourSwatches legend="Text colour" custom="Custom text colour" value={changes.textColour ?? saved?.textColour} disabled={fields} change={textColour => set({ textColour })} /></fieldset>}

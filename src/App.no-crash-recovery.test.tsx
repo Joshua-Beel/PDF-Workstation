@@ -12,7 +12,7 @@ vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({
   destroy: nativeWindow.destroy,
 }) }));
 vi.mock('./bridge', () => ({
-  native: true, openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), discardRecovery: vi.fn(), checkpointRecovery: vi.fn(),
+  native: true, documentMarks: async () => ({ marks: [] }), openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), discardRecovery: vi.fn(), checkpointRecovery: vi.fn(),
   ownerUnlockDocument: vi.fn(), documentProperties: vi.fn(), setAsideRecovery: vi.fn(), showQuarantineFolder: vi.fn(),
   editPages: vi.fn(), saveCopy: vi.fn(), createPdfFromImage: vi.fn(), documentPageLabels: vi.fn(), documentFormFields: vi.fn(),
   ocrCapability: vi.fn().mockResolvedValue({ available: false, reason: 'Unavailable.', language: null, searchablePdfAvailable: false, searchablePdfReason: 'Unavailable.', searchablePdfDpi: null, searchablePdfMaxPages: 32, searchablePdfMaxPixels: 33_554_432, searchablePdfMaxWords: 100_000, searchablePdfMaxTextBytes: 8_388_608, searchablePdfCharacters: null }),
