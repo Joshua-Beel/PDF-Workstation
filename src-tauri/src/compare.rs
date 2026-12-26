@@ -28,14 +28,13 @@ const CONTEXT_WORDS: usize = 5;
 /// words that are shown around it.
 const UNREAD_WORDS: usize = CONTEXT_WORDS;
 
-/// For the last check of the documents. It is on top of the total time, so a result that took all of it is still shown.
-const LAST_CHECK: Duration = Duration::from_secs(5);
-
 /// Every bound on one comparison. The time for reading ends first, so that what was read can still be compared.
+/// `last_check` is for asking the worker once more about both documents. It is on top of the total time, so a result that
+/// took all of it is still shown.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Limits { pub(crate) pages: usize, pub(crate) words: usize, pub(crate) characters: usize, pub(crate) reading: Duration, pub(crate) total: Duration }
+pub(crate) struct Limits { pub(crate) pages: usize, pub(crate) words: usize, pub(crate) characters: usize, pub(crate) reading: Duration, pub(crate) total: Duration, pub(crate) last_check: Duration }
 impl Default for Limits {
-    fn default() -> Self { Self { pages: 2_000, words: 1_000_000, characters: 8_000_000, reading: Duration::from_secs(90), total: Duration::from_secs(120) } }
+    fn default() -> Self { Self { pages: 2_000, words: 1_000_000, characters: 8_000_000, reading: Duration::from_secs(90), total: Duration::from_secs(120), last_check: Duration::from_secs(5) } }
 }
 
 /// What the worker says about a document before any page is read.
@@ -352,7 +351,7 @@ fn run_steps(service: &PdfService, old: CombineSource, new: CombineSource, limit
     let mut result = compare(old_stream, new_stream, &keys, control, until)?;
     result.limit = limit;
     done(Step::Compared);
-    let last = Instant::now() + LAST_CHECK;
+    let last = Instant::now() + limits.last_check;
     source(old, "Old", last)?;
     source(new, "New", last)?;
     Ok(result)
