@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A workflow checks install, update and uninstall of the "Open with" entries on a GitHub machine; not run yet (SM1).
 - A later start opens its PDFs itself when the first window never came up (SM1; source build).
 - The installer adds the app to "Open with" for PDFs without becoming the default; not yet proven on a real install (SM1; source build).
 - A PDF from Windows opens in one tab only, waits for every tool in use, and leaves errors on screen (SM1; source build).

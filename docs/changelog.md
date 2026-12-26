@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A workflow that proves the installer's "Open with" entries on a GitHub machine (SM1; branch `sm1/open-with`; SM7 O-30). **It has not run yet:** it needs GitHub, and the installer is never run on a developer's PC.
+  - **When:** `open-with-installer-check.yml` runs by hand, and when the installer hooks, the app's configuration or its own scripts change. It builds an unsigned installer with `build-installer.ps1`, with a read-only token and no secrets.
+  - **What:** `verify-open-with-installer.ps1` compares the registry, the default app and Windows' own "Open with" list after an install, the same version again, an update, a cancelled uninstall and an uninstall, once with another app as the default and once with ours. Install folders and file names have spaces and non-Latin letters. A second install folder and an uninstall during an update are covered too.
+  - **The installed app** is started through the entry, with a second PDF, with the old arguments and a missing file after an update, during an update, and as two real copies with recovery data (O-27).
+  - **Errors, not skips:** a step that cannot be checked fails. The script refuses to run outside a GitHub-hosted machine.
+  - **By hand:** the user's own choice of default app, which Windows protects; a double-click in Explorer; and the restart that the installer does itself, because that machine has no Explorer.
+  - **Tried locally, without the installer:** the registry comparison, the "Open with" list, the dialog buttons on a harmless test window, and two copies of a debug build.
+
 - A window whose page never came up gets no PDFs from a later start (SM1; branch `sm1/open-with`; source build; security review). If the page has not asked for its files within a minute of the start, the later start opens them itself. Before, only the window's thread was asked, which answers even when nothing can be shown.
 
 - The installer adds the app to "Open with" for PDF files (SM1; branch `sm1/open-with`; source build; third part of opening a PDF from Windows). **The installer has only been compiled so far, never run:** install, update and uninstall still have to be proven on a throw-away machine.
