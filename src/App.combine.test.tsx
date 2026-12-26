@@ -73,3 +73,20 @@ it('asks once about what would be left out, sends what was agreed to, and notes 
   expect(JSON.stringify(ui.toJSON())).toContain('file-2.pdf: Note about two.');
   act(() => ui.unmount());
 });
+
+it('says first and second in every line when both files have the same name', async () => {
+  vi.mocked(combineDocuments).mockResolvedValue(null);
+  marked({ 1: [{ page: 0, kind: 'hidden' }] });
+  vi.mocked(copyLosses).mockResolvedValue([{ question: [], note: [] }, { question: ['Question about two.'], note: [] }]);
+  let ui!: ReactTestRenderer; act(() => { ui = create(<App />); });
+  await open(ui, { ...document(1, 4), name: 'same.pdf' }); await open(ui, { ...document(2, 7), name: 'same.pdf' });
+  if (!ui.root.findAllByProps({ title: 'Combine files' }).length) act(() => ui.root.findAllByType('button').find(item => item.children.includes('All tools'))!.props.onClick());
+  act(() => ui.root.findByProps({ title: 'Combine files' }).props.onClick());
+  act(() => ui.root.findByProps({ 'aria-label': 'First PDF' }).props.onChange({ target: { value: '1' } }));
+  act(() => ui.root.findByProps({ 'aria-label': 'Second PDF' }).props.onChange({ target: { value: '2' } }));
+  await press(ui, 'Combine PDFs');
+  const asked = JSON.stringify(ui.toJSON());
+  for (const part of ['First file: On page 1', 'Second file: Question about two.']) expect(asked).toContain(part);
+  expect(asked).not.toContain('same.pdf: On page 1');
+  act(() => ui.unmount());
+});

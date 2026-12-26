@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Combine, Insert and Replace: files that only claim to have tags, and the warning names (SM3; source build).
+  - **Tags:** `/MarkInfo` with nothing but true or false settings, and a page's `/StructParents` number, are left out of a file whose catalog has no `/StructTreeRoot` key at all, and noted after saving. Any tag tree, even an empty or unreadable one, still refuses.
+  - **Names:** when both files have the same name, the hidden-mark lines say "First file" and "Second file" too.
+  - **Speed:** a check reads and exports each file once instead of twice.
+
 - Combine, Insert and Replace with ordinary PDFs, first part (SM3; branch `sm3/combine-real`; source build).
   - **Now accepted:** a page tab order (`/Tabs` with R, C, S, A or W, kept), an empty comment list, stored page previews (`/Thumb`), other programs' private data (`/PieceInfo` on pages, the catalog and form drawings; `/ADBE_FillSignInfo`) and `/ITXT`. All but the tab order are left out of the new file.
   - **Why left out:** such data need not match what the page shows now, so it could carry old or removed content into the new file.

@@ -705,7 +705,7 @@ export default function App() {
     const messages: string[] = [];
     for (const [index, document, within] of [[0, first, inNewFile], [1, second, () => true]] as const) {
       const { message } = await marksIn(document, within);
-      if (message) messages.push(`${document.name}: ${message}`);
+      if (message) messages.push(`${names[index]}: ${message}`);
       if (losses[index].question.length) messages.push(`${names[index]}: ${losses[index].question.join(' ')}`);
     }
     if (!await saveAnyway(messages.join(' '))) return null;

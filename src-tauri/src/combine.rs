@@ -13,6 +13,8 @@ const PAGE_KEYS: &[&[u8]] = &[b"Type", b"Parent", b"Resources", b"Contents", b"M
 const DROPPED_CATALOG_KEYS: &[&[u8]] = &[b"PieceInfo", b"ITXT", b"ADBE_FillSignInfo"];
 const DROPPED_PAGE_KEYS: &[&[u8]] = &[b"Thumb", b"PieceInfo", b"ITXT"];
 const TAB_ORDERS: &[&[u8]] = &[b"R", b"C", b"S", b"A", b"W"];
+// Claims about tags. Dropped only from a file whose catalog has no `/StructTreeRoot` key at all (SM7 M-1 to M-3).
+const MARK_INFO_KEYS: &[&[u8]] = &[b"Marked", b"UserProperties", b"Suspects"];
 
 fn page_count(first: &EditSession, second: &EditSession) -> Result<usize, String> {
     if first.plan.is_empty() || second.plan.is_empty() { return Err("Choose two PDFs that each contain at least one page.".into()); }
@@ -43,7 +45,7 @@ pub struct Losses { pub question: Vec<String>, pub note: Vec<String> }
 pub type CopyLosses = [Losses; 2];
 
 #[derive(Default)]
-struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool }
+struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool, tag_claim: bool }
 
 impl Found {
     fn losses(&self) -> Losses {
@@ -56,6 +58,7 @@ impl Found {
         if self.previews { losses.note.push("Stored page previews were left out.".into()); }
         if self.program_notes { losses.note.push("A note left by the program that made the file was left out.".into()); }
         if self.tab_order { losses.note.push("A tab order setting that could not be kept was left out.".into()); }
+        if self.tag_claim { losses.note.push("A setting that said the file has accessibility tags was left out. The file had none.".into()); }
         losses
     }
 }
@@ -113,7 +116,13 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
             if let Ok(Object::Stream(stream)) = document.get_object_mut(id) { stream.dict.remove(b"PieceInfo"); }
         }
     }
+    let catalog = document.get_dictionary(root).map_err(|error| error.to_string())?;
+    let untagged = !catalog.has(b"StructTreeRoot");
+    let value = |value: &Object| document.dereference(value).ok().map(|(_, value)| value.clone());
+    let empty_claim = untagged && catalog.get(b"MarkInfo").ok().and_then(value).is_some_and(|info| info.as_dict().is_ok_and(|info|
+        info.iter().all(|(key, entry)| MARK_INFO_KEYS.contains(&key.as_slice()) && matches!(value(entry), Some(Object::Boolean(_))))));
     let catalog = document.get_dictionary_mut(root).map_err(|error| error.to_string())?;
+    if empty_claim { catalog.remove(b"MarkInfo"); found.tag_claim = true; }
     for key in DROPPED_CATALOG_KEYS {
         if catalog.remove(key).is_some() {
             if *key == b"ITXT" { found.program_notes = true; } else { found.private_catalog = true; }
@@ -135,7 +144,9 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
         let number = pages.iter().position(|page| *page == id).and_then(|index| numbers.get(index).copied().flatten());
         let empty_annots = node.get(b"Annots").ok().and_then(|value| document.dereference(value).ok()).is_some_and(|(_, value)| value.as_array().is_ok_and(|entries| entries.is_empty()));
         let bad_tabs = node.get(b"Tabs").ok().is_some_and(|value| !document.dereference(value).ok().and_then(|(_, value)| value.as_name().ok()).is_some_and(|name| TAB_ORDERS.contains(&name)));
+        let no_tree_parents = untagged && node.get(b"StructParents").ok().and_then(|value| document.dereference(value).ok()).is_some_and(|(_, value)| value.as_i64().is_ok());
         let node = document.get_dictionary_mut(id).map_err(|error| error.to_string())?;
+        if no_tree_parents { node.remove(b"StructParents"); found.tag_claim |= number.is_some(); }
         if empty_annots { node.remove(b"Annots"); }
         if bad_tabs { node.remove(b"Tabs"); }
         let dropped = DROPPED_PAGE_KEYS.iter().filter(|key| node.remove(key).is_some()).collect::<Vec<_>>();
@@ -256,24 +267,30 @@ fn checked_document(session: &EditSession, label: &str, kept: &dyn Fn(usize) -> 
     Ok((document, found.losses()))
 }
 
-/// What the two files would lose. `replaced` is the target range that Replace leaves out.
-pub fn losses(first: &EditSession, second: &EditSession, replaced: Option<(usize, usize)>) -> Result<CopyLosses, String> {
-    let labels = if replaced.is_some() { ("Target", "Donor") } else { ("First", "Second") };
+/// Everything a command would check, reading each file once: the page count of the new file and what the two
+/// files would lose.
+pub(crate) fn inspect(first: &EditSession, second: &EditSession, operation: CopyOperation) -> Result<(usize, CopyLosses), String> {
+    let (pages, replaced) = match operation {
+        CopyOperation::Combine => (page_count(first, second)?, None),
+        CopyOperation::Insert { at } => {
+            if at > first.plan.len() { return Err("Choose an insertion position within the target PDF, including its beginning or end.".into()); }
+            (page_count(first, second)?, None)
+        }
+        CopyOperation::Replace { start, count } => (replacement_page_count(first, second, start, count)?, Some((start, count))),
+    };
+    let labels = if matches!(operation, CopyOperation::Combine) { ("First", "Second") } else { ("Target", "Donor") };
     let first = checked_document(first, labels.0, &|index| replaced.is_none_or(|(start, count)| index < start || index - start >= count))?.1;
-    Ok([first, checked_document(second, labels.1, &|_| true)?.1])
+    Ok((pages, [first, checked_document(second, labels.1, &|_| true)?.1]))
 }
 
+#[cfg(test)]
 pub fn validate_sources(first: &EditSession, second: &EditSession) -> Result<usize, String> {
-    let count = page_count(first, second)?;
-    checked_document(first, "First", &|_| true)?; checked_document(second, "Second", &|_| true)?;
-    Ok(count)
+    inspect(first, second, CopyOperation::Combine).map(|checked| checked.0)
 }
 
+#[cfg(test)]
 pub fn validate_insertion(target: &EditSession, donor: &EditSession, at: usize) -> Result<usize, String> {
-    if at > target.plan.len() { return Err("Choose an insertion position within the target PDF, including its beginning or end.".into()); }
-    let count = page_count(target, donor)?;
-    checked_document(target, "Target", &|_| true)?; checked_document(donor, "Donor", &|_| true)?;
-    Ok(count)
+    inspect(target, donor, CopyOperation::Insert { at }).map(|checked| checked.0)
 }
 
 fn replacement_end(pages: usize, start: usize, count: usize) -> Result<usize, String> {
@@ -287,10 +304,9 @@ fn replacement_page_count(target: &EditSession, donor: &EditSession, start: usiz
     Ok(page_count(target, donor)? - count)
 }
 
+#[cfg(test)]
 pub fn validate_replacement(target: &EditSession, donor: &EditSession, start: usize, count: usize) -> Result<usize, String> {
-    let output_count = replacement_page_count(target, donor, start, count)?;
-    checked_document(target, "Target", &|_| true)?; checked_document(donor, "Donor", &|_| true)?;
-    Ok(output_count)
+    inspect(target, donor, CopyOperation::Replace { start, count }).map(|checked| checked.0)
 }
 
 fn inherited(document: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option<Object>, String> {
@@ -726,19 +742,19 @@ mod tests {
                 assert!(is_form(&output, output.dereference(drawn.get(b"Thumb").unwrap()).unwrap().1));
             }
         }
-        let [kept, other] = losses(&private, &plain, None).unwrap();
+        let [kept, other] = inspect(&private, &plain, CopyOperation::Combine).unwrap().1;
         assert_eq!(other, Losses::default());
         assert_eq!(kept.question, [format!("{PRIVATE} (2 pages).")]);
         assert_eq!(kept.note, ["Stored page previews were left out.", "A note left by the program that made the file was left out."]);
         // Replace counts only the pages that go into the new file; the catalog's own data still counts.
-        let [kept, donor] = losses(&private, &private, Some((0, 2))).unwrap();
+        let [kept, donor] = inspect(&private, &private, CopyOperation::Replace { start: 0, count: 2 }).unwrap().1;
         assert_eq!(kept.question, [format!("{PRIVATE}.")]);
         assert_eq!(donor.question, [format!("{PRIVATE} (2 pages).")]);
         let mut signed = private_data();
         signed.add_object(dictionary! { "Type" => "Sig", "ByteRange" => vec![0.into(), 1.into(), 2.into(), 3.into()] });
         let signed = session(signed);
         assert!(assemble(&plain, &signed).unwrap_err().contains("Signed"));
-        assert!(losses(&signed, &plain, None).unwrap_err().contains("Signed"));
+        assert!(inspect(&signed, &plain, CopyOperation::Combine).unwrap_err().contains("Signed"));
     }
 
     #[test]
@@ -756,15 +772,54 @@ mod tests {
             for order in ["R", "C", "S", "A", "W"] {
                 let source = with("Tabs", order.into(), indirect);
                 assert!(first_page(&source).has(b"Tabs"), "{order}");
-                assert_eq!(losses(&source, &plain, None).unwrap()[0], Losses::default());
+                assert_eq!(inspect(&source, &plain, CopyOperation::Combine).unwrap().1[0], Losses::default());
             }
             let odd = with("Tabs", "Zz".into(), indirect);
             assert!(!first_page(&odd).has(b"Tabs"));
-            assert_eq!(losses(&odd, &plain, None).unwrap()[0].note, ["A tab order setting that could not be kept was left out."]);
+            assert_eq!(inspect(&odd, &plain, CopyOperation::Combine).unwrap().1[0].note, ["A tab order setting that could not be kept was left out."]);
             let empty = with("Annots", Object::Array(Vec::new()), indirect);
             assert!(!first_page(&empty).has(b"Annots"));
-            assert_eq!(losses(&empty, &plain, None).unwrap()[0], Losses::default());
+            assert_eq!(inspect(&empty, &plain, CopyOperation::Combine).unwrap().1[0], Losses::default());
             assert!(assemble(&with("Annots", Object::Array(vec![Object::Null]), indirect), &plain).unwrap_err().contains("Annots"));
+        }
+    }
+
+    #[test]
+    fn a_claim_of_tags_is_dropped_only_from_a_file_with_no_tag_tree() {
+        const CLAIM: &str = "A setting that said the file has accessibility tags was left out. The file had none.";
+        let plain = session(Document::load_mem(&sample()).unwrap());
+        let claim = |tree: Option<Object>, info: Dictionary, parents: Object| {
+            let mut document = Document::load_mem(&sample()).unwrap();
+            let page = document.get_pages()[&1];
+            document.get_dictionary_mut(page).unwrap().set("StructParents", parents);
+            let info = document.add_object(info);
+            let catalog = document.catalog_mut().unwrap();
+            catalog.set("MarkInfo", info);
+            if let Some(tree) = tree { catalog.set("StructTreeRoot", tree); }
+            session(document)
+        };
+        let marked = || dictionary! { "Marked" => true, "Suspects" => false, "UserProperties" => false };
+        let untagged = claim(None, marked(), 0.into());
+        for (first, second) in [(&untagged, &plain), (&plain, &untagged)] {
+            for output in [assemble(first, second).unwrap(), assemble_insertion(first, second, 3).unwrap(), assemble_replacement(first, second, 3, 2).unwrap()] {
+                let output = Document::load_mem(&output).unwrap();
+                assert!(!output.catalog().unwrap().has(b"MarkInfo"));
+                assert!(output.get_pages().into_values().all(|id| !output.get_dictionary(id).unwrap().has(b"StructParents")));
+            }
+        }
+        let lost = inspect(&untagged, &plain, CopyOperation::Combine).unwrap().1;
+        assert_eq!((lost[0].question.len(), lost[0].note.clone()), (0, vec![CLAIM.to_string()]));
+        for (label, source) in [
+            ("an empty tree", claim(Some(dictionary! {}.into()), marked(), 0.into())),
+            ("a null tree", claim(Some(Object::Null), marked(), 0.into())),
+            ("a broken tree", claim(Some(Object::Reference((999, 0))), marked(), 0.into())),
+            ("an extra key", claim(None, dictionary! { "Marked" => true, "Other" => true }, 0.into())),
+            ("not a truth value", claim(None, dictionary! { "Marked" => 1 }, 0.into())),
+            ("parents that are not a number", claim(None, marked(), dictionary! {}.into())),
+        ] {
+            for (first, second) in [(&source, &plain), (&plain, &source)] {
+                assert!(assemble(first, second).is_err() && assemble_insertion(first, second, 1).is_err() && assemble_replacement(first, second, 0, 1).is_err(), "{label}");
+            }
         }
     }
 

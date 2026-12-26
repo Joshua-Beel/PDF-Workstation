@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Combine, Insert and Replace drop a claim of accessibility tags from a file that has no tag tree, and name files alike in every warning (SM3; source build).
 - Combine, Insert and Replace accept files with a tab order, an empty comment list or other programs' private data, and say what they leave out (SM3; source build).
 - Compare says that text typed with Fill & Sign is compared, and a file with unsaved comments or marks needs less memory too (SM3; source build).
 - Comparing encrypted files that open without a password also needs less memory (SM1; source build).

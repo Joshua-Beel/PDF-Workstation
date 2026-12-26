@@ -1665,17 +1665,17 @@ impl PdfService {
                     }
                     Request::CheckCombine(first, second, reply) => {
                         if reply.is_closed() { continue; }
-                        let result = combine_sessions(&sessions, first, second).and_then(|(first, second)| crate::combine::validate_sources(first, second).and_then(|_| crate::combine::losses(first, second, None)));
+                        let result = combine_sessions(&sessions, first, second).and_then(|(first, second)| crate::combine::inspect(first, second, CopyOperation::Combine).map(|checked| checked.1));
                         let _ = reply.send(result);
                     }
                     Request::CheckInsertion(target, donor, at, reply) => {
                         if reply.is_closed() { continue; }
-                        let result = insertion_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::validate_insertion(target, donor, at).and_then(|_| crate::combine::losses(target, donor, None)));
+                        let result = insertion_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::inspect(target, donor, CopyOperation::Insert { at }).map(|checked| checked.1));
                         let _ = reply.send(result);
                     }
                     Request::CheckReplacement(target, donor, start, count, reply) => {
                         if reply.is_closed() { continue; }
-                        let result = replacement_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::validate_replacement(target, donor, start, count).and_then(|_| crate::combine::losses(target, donor, Some((start, count)))));
+                        let result = replacement_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::inspect(target, donor, CopyOperation::Replace { start, count }).map(|checked| checked.1));
                         let _ = reply.send(result);
                     }
                     Request::Combine(..) | Request::InsertPages(..) | Request::ReplacePages(..) => unreachable!(),
