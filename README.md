@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Redacted copies: tilt is measured without the boxes, pages over 5 degrees get no text, sideways lines count; OCR accepts pages without text (SM2 R2; source build).
 - Merged `sm0/integration-k` into the searchable redaction branch (SM2; source build).
 - Searchable redacted copies leave out every line that a box touches; this replaces the rule for widely spaced words (SM2 R2; source build).
 - Searchable redacted copies also leave out pieces of widely spaced words beside a box, and the app and guide state the limit that remains (SM2 R2 review fixes; source build).

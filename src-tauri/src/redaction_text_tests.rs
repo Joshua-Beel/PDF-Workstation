@@ -40,7 +40,7 @@ fn picture_size(picture: &[u8]) -> (u32, u32) {
 struct Fake<F> { seen: Arc<Mutex<Vec<Vec<u8>>>>, answer: F }
 
 impl<F: Fn(u32, u32, &[u8]) -> Result<String, TextStop>> Recognizer for Fake<F> {
-    fn table(&self, picture: &[u8]) -> Result<(String, Skew), TextStop> {
+    fn table(&self, picture: &[u8], _: Option<f64>) -> Result<(String, Skew), TextStop> {
         self.seen.lock().unwrap().push(picture.to_vec());
         let (width, height) = picture_size(picture);
         (self.answer)(width, height, picture).map(|table| (table, Skew::NONE))
@@ -288,6 +288,15 @@ fn every_word_on_a_line_that_a_mark_touches_is_dropped() {
 }
 
 #[test]
+fn text_that_runs_up_the_page_is_dropped_above_and_below_a_mark() {
+    // The engine gives such text as lines that are taller than wide. The mark is 100..120 x 400..460.
+    let page = blacked(600, 1_200, vec![rect(100.0, 400.0, 20.0, 60.0)], &[]);
+    assert_eq!(kept(&page, &[(100, 20, 20, 90, "far"), (104, 350, 12, 40, "above"), (100, 900, 20, 200, "below")]), (Vec::new(), 3));
+    // Text in the next column, and level text in the same one, are clear.
+    assert_eq!(kept(&page, &[(160, 20, 20, 90, "next"), (60, 900, 200, 20, "level")]), (vec!["next".into(), "level".into()], 0));
+}
+
+#[test]
 fn a_line_is_dropped_whole_also_when_only_another_word_of_it_reaches_the_mark() {
     // "Q" reaches down to the mark; the other words of the line stop above it. The line's own band is too short here.
     let page = blacked(1_200, 300, vec![rect(400.0, 100.0, 60.0, 20.0)], &[]);
@@ -313,7 +322,7 @@ fn a_line_of_a_straightened_page_is_followed_along_its_tilt() {
     const COLUMNS: [u32; 3] = [30, 470, 930];
     struct Tilted(Skew);
     impl Recognizer for Tilted {
-        fn table(&self, picture: &[u8]) -> Result<(String, Skew), TextStop> {
+        fn table(&self, picture: &[u8], _: Option<f64>) -> Result<(String, Skew), TextStop> {
             let (width, height) = picture_size(picture);
             let (width, height) = self.0.recognition_size(width, height);
             let texts = (0..30).flat_map(|row| COLUMNS.map(|left| (left, row, format!("w{row}x{left}")))).collect::<Vec<_>>();
@@ -367,7 +376,7 @@ fn a_mark_that_was_not_in_the_review_stops_the_job() {
     let document = job.open("source.pdf", &pdf("", &[line_of("plain"), line_of("SECRETWORD")], &[]));
     let marks = [on(0, &[rect(150.0, 20.0, 20.0, 20.0)]), on(1, &[rect(150.0, 20.0, 20.0, 20.0), rect(15.0, 85.0, 40.0, 20.0)])];
     let found = job.review(&document, &marks);
-    assert_eq!(found, Review { edges: vec![MarkRef { page: 1, mark: 1 }], too_large: Vec::new(), text_available: true });
+    assert_eq!(found, Review { edges: vec![MarkRef { page: 1, mark: 1 }], too_large: Vec::new(), unclear: Vec::new(), text_available: true });
     let attempt = |reviewed: &[MarkRef], name: &str| job.try_run(&document, &marks, name, reads(&[(10, 10, 40, 12, "word")]), Vec::new(), Reviewed::Marks(reviewed.to_vec()), NO_FAULT);
     let error = attempt(&[MarkRef { page: 1, mark: 0 }], "a.pdf").unwrap_err();
     assert!(error.contains("page 2") && error.ends_with("Nothing was saved."), "{error}");
@@ -695,6 +704,24 @@ fn pages_too_large_for_the_engine_are_listed_and_left_as_pictures_only_when_agre
     assert_eq!((searchable, image_only), (true, vec![1]));
     let text = (0..3).map(|page| tauri::async_runtime::block_on(job.service.text(saved.document.id, page, 0)).unwrap().trim().to_owned()).collect::<Vec<_>>();
     assert_eq!(text, ["word", "", "word"]);
+}
+
+#[test]
+fn a_marked_page_that_is_tilted_too_far_gets_no_text_and_is_named_in_the_review() {
+    let lines = |degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        (0..12).map(|row| format!("BT /F1 12 Tf {cos:.5} {sin:.5} {:.5} {cos:.5} {:.2} {:.2} Tm (The buyer and the seller of the land) Tj ET ", -sin, 60.0 + 20.0 * sin * f64::from(row), 60.0 + 20.0 * cos * f64::from(row))).collect::<String>()
+    };
+    let page = |degrees| ("/MediaBox [0 0 400 400]".to_owned(), lines(degrees));
+    let job = Job::new();
+    let document = job.open("source.pdf", &pdf("", &[page(0.0), page(5.6), page(12.0), page(3.0), page(-10.0)], &[]));
+    // The third page has no mark: nothing on it was covered, so its text may stay.
+    let marks = [0, 1, 3, 4].map(|at| on(at, &[rect(20.0, 20.0, 300.0, 20.0)]));
+    assert_eq!(job.review(&document, &marks).unclear, [1, 4]);
+    let Ok(Outcome::Saved { saved, searchable, image_only, .. }) = job.try_run(&document, &marks, "copy.pdf", reads(&[(10, 300, 40, 12, "word")]), Vec::new(), Reviewed::Unchecked, NO_FAULT) else { panic!("not saved") };
+    assert_eq!((searchable, image_only), (true, vec![1, 4]));
+    let text = (0..5).map(|page| tauri::async_runtime::block_on(job.service.text(saved.document.id, page, 0)).unwrap().trim().to_owned()).collect::<Vec<_>>();
+    assert_eq!(text, ["word", "", "word", "word", ""]);
 }
 
 #[path = "redaction_covers_tests.rs"]

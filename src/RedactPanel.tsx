@@ -52,6 +52,7 @@ export default function RedactPanel({ document, draft, page, busy, review, textF
   </>;
 
   const withText = !!review?.textAvailable && searchable;
+  const noText = !!review && (!!review.tooLarge.length || !!review.unclear.length);
   const ready = !!review && (!review.edges.length || edgesSeen);
   const edges = !!review?.edges.length && <div className={s.warning} role="group" aria-label="Boxes to check">
     {review.edges.map(({ page: at, mark }) => <div key={`${at}:${mark}`} className={s.edge}><span><strong>Page {at + 1}, area {mark + 1}:</strong> {EDGE_WARNING}</span><button aria-label={`Look at area ${mark + 1} of page ${at + 1}`} onClick={() => go(at)} disabled={busy || at === page}>{at === page ? 'Shown' : 'Show'}</button></div>)}
@@ -59,8 +60,8 @@ export default function RedactPanel({ document, draft, page, busy, review, textF
   </div>;
   const text = review && (review.textAvailable ? <>
     <label className={s.check}><input type="checkbox" checked={searchable} onChange={event => setSearchable(event.target.checked)} disabled={busy} />Make the copy searchable</label>
-    {searchable && <p role="note">{SEARCHABLE_NOTE} Lines touched by a box can&apos;t be searched in the copy. Part of a word can remain if it is on another line. Anything outside a box stays visible and may be searchable. Make sure each box covers the whole word.</p>}
-    {searchable && !!review.tooLarge.length && <div className={s.warning} role="group" aria-label="Pages too large for OCR"><p>Too large to be made searchable: page {pageList(review.tooLarge)}.</p><label className={s.check}><input type="checkbox" checked={leaveLarge} onChange={event => setLeaveLarge(event.target.checked)} disabled={busy} />Leave these pages as pictures without text</label></div>}
+    {searchable && <p role="note">{SEARCHABLE_NOTE} Lines touched by a box are left out of the searchable text. Part of a word can still remain, for example on another line or in tilted text. Anything outside a box stays visible and may be searchable. Make sure each box covers the whole word.</p>}
+    {searchable && noText && <div className={s.warning} role="group" aria-label="Pages without searchable text">{!!review.tooLarge.length && <p>Too large to be made searchable: page {pageList(review.tooLarge)}.</p>}{!!review.unclear.length && <p>Too tilted or too dark to be made searchable safely: page {pageList(review.unclear)}.</p>}<label className={s.check}><input type="checkbox" checked={leaveLarge} onChange={event => setLeaveLarge(event.target.checked)} disabled={busy} />Leave these pages as pictures without text</label></div>}
   </> : <p role="note">The copy will not be searchable: text recognition is not available in this build.</p>);
 
   return <aside className={s.panel} aria-label="Redact a PDF">
@@ -86,7 +87,7 @@ export default function RedactPanel({ document, draft, page, busy, review, textF
     {reviewing && textFailure && <div className={s.warning} role="alert"><p>The copy could not be made searchable. {textFailure} Nothing was saved.</p><button className={s.plain} onClick={() => apply(null)} disabled={busy || !total || !ready}>Create a copy without searchable text…</button></div>}
     {busy && progress && <div role="status" className={s.progress}><progress max={progress.pageCount || 1} value={progress.phase === 'saving' ? progress.pageCount || 1 : progress.pagesDone} aria-label="Redaction progress" /><p>{progressText(progress)}</p><button onClick={() => { setCancelling(true); void cancelRedaction().catch(() => setCancelling(false)); }} disabled={cancelling}>{cancelling ? 'Cancelling…' : 'Cancel'}</button></div>}
     <div className={s.actions}>{reviewing
-      ? <><button onClick={back} disabled={busy}>Back</button><button className={s.apply} onClick={() => apply(withText ? review.tooLarge : null)} disabled={busy || !total || !ready || withText && !!review.tooLarge.length && !leaveLarge}>{busy ? 'Creating copy…' : 'Create redacted copy…'}</button></>
+      ? <><button onClick={back} disabled={busy}>Back</button><button className={s.apply} onClick={() => apply(withText ? review.tooLarge : null)} disabled={busy || !total || !ready || withText && noText && !leaveLarge}>{busy ? 'Creating copy…' : 'Create redacted copy…'}</button></>
       : <><button onClick={() => change({ ...draft, pages: {}, skipped: [], notice: '' })} disabled={busy || !total}>Clear all</button><button className={s.apply} onClick={() => { change({ ...draft, notice: '' }); startReview(); }} disabled={busy || !total}>{busy ? 'Looking…' : 'Review…'}</button></>}</div>
   </aside>;
 }

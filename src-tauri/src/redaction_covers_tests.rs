@@ -12,7 +12,7 @@ const PIXEL: f64 = 0.48;
 /// Text at a place across the page, or straight on after the last, and whether it is the word to cover.
 type Item = (Option<f64>, String, bool);
 
-struct Page { name: String, font: &'static str, size: f64, spacing: f64, degrees: f64, noise: bool, rows: Vec<Vec<Item>>, pitch: f64, rules: String }
+struct Page { name: String, font: &'static str, size: f64, spacing: f64, degrees: f64, noise: bool, rows: Vec<Vec<Item>>, pitch: f64, rules: String, first_cut: usize, second_box: Option<[usize; 4]> }
 
 /// The baseline of the first row.
 fn first_baseline(page: &Page) -> f64 { (HIGH + page.pitch * (page.rows.len() as f64 - 1.0)) / 2.0 }
@@ -22,8 +22,8 @@ fn entries(font: &str) -> String { format!("/MediaBox [0 0 {WIDE} {HIGH}] /Resou
 fn content(page: &Page, only_secrets: bool) -> String {
     let (sin, cos) = page.degrees.to_radians().sin_cos();
     let (x, y) = (WIDE / 2.0, HIGH / 2.0);
-    let mut out = format!("q {cos:.6} {sin:.6} {:.6} {cos:.6} {:.4} {:.4} cm ", -sin, x - x * cos + y * sin, y - x * sin - y * cos);
-    if !only_secrets { out += &page.rules; }
+    let mut out = if only_secrets { String::new() } else { page.rules.clone() };
+    out += &format!("q {cos:.6} {sin:.6} {:.6} {cos:.6} {:.4} {:.4} cm ", -sin, x - x * cos + y * sin, y - x * sin - y * cos);
     for (row, items) in page.rows.iter().enumerate() {
         let baseline = first_baseline(page) - page.pitch * row as f64;
         let mut open = false;
@@ -48,10 +48,10 @@ impl Random {
     }
 }
 
-const CUTS: [&str; 10] = ["full", "left 35% to a gap", "left 50%", "left 80% to a gap", "right 50% to a gap", "right 25%", "middle 30% to 70%, gaps", "bottom half", "top half", "one letter"];
+const CUTS: [&str; 11] = ["full", "left 35% to a gap", "left 50%", "left 80% to a gap", "right 50% to a gap", "right 25%", "middle 30% to 70%, gaps", "bottom half", "top half", "one letter", "bottom edge"];
 
 #[derive(Default)]
-struct Count { covers: usize, refused: usize, pieces: Vec<String>, on_marked_lines: [usize; 2], on_other_lines: [usize; 2] }
+struct Count { covers: usize, words: usize, read: usize, refused: usize, pieces: Vec<String>, on_marked_lines: [usize; 2], on_other_lines: [usize; 2] }
 
 /// Covers one word on each row, one cut after another, then the same on every third row only.
 fn run(name: &str, pages: &[Page]) {
@@ -68,8 +68,9 @@ fn run(name: &str, pages: &[Page]) {
     let mut random = Random(77);
     let mut count = Count::default();
     for (page, pictures) in pages.iter().zip(pictures.chunks_exact_mut(2)) { cover(page, pictures, engine.as_ref(), &mut random, &mut count); }
-    println!("{name}: {} covers, {} pages refused, {} pieces; lost {} of {} words on marked lines and {} of {} on other lines", count.covers, count.refused, count.pieces.len(), count.on_marked_lines[0], count.on_marked_lines[1], count.on_other_lines[0], count.on_other_lines[1]);
-    assert!(count.covers > 0 && count.on_marked_lines[1] > 0 && count.on_other_lines[1] > 0);
+    println!("{name}: {} of {} places to cover had text before; {} covers, {} pages refused, {} pieces; lost {} of {} words on marked lines and {} of {} on other lines", count.read, count.words, count.covers, count.refused, count.pieces.len(), count.on_marked_lines[0], count.on_marked_lines[1], count.on_other_lines[0], count.on_other_lines[1]);
+    assert!(count.covers > 0 && count.read * 4 > count.words && count.on_marked_lines[1] > 0 && count.on_other_lines[1] > 0);
+    assert_eq!(count.refused, 0);
     assert!(count.pieces.is_empty(), "{:#?}", count.pieces);
 }
 
@@ -84,13 +85,18 @@ fn cover(page: &Page, pictures: &mut [(u32, u32, Vec<u8>)], engine: &dyn Recogni
         for _ in 0..120 { let at = random.below((width * height) as u64) as usize * 3; rgb[at..at + 3].fill(90); }
     }
     let (sin, cos) = page.degrees.to_radians().sin_cos();
+    // Sideways text is turned level for the cuts: left, top, right, bottom as its reader sees them, and back.
+    let side = if page.degrees.abs() > 45.0 { page.degrees.signum() } else { 0.0 };
+    let (w, h) = (width as f64, height as f64);
+    let turned = |[l, t, r, b]: [f64; 4]| if side > 0.0 { [h - b, l, h - t, r] } else if side < 0.0 { [t, w - r, b, w - l] } else { [l, t, r, b] };
+    let back = |[l, t, r, b]: [f64; 4]| if side > 0.0 { [t, h - r, b, h - l] } else if side < 0.0 { [w - b, l, w - t, r] } else { [l, t, r, b] };
     // The row a pixel belongs to.
     let row_of = |x: f64, y: f64| {
         let up = (HIGH / 2.0 - y * PIXEL) * cos - (x * PIXEL - WIDE / 2.0) * sin + HIGH / 2.0;
         ((first_baseline(page) + page.size * 0.3 - up) / page.pitch).round()
     };
     let mut ink = vec![Vec::new(); page.rows.len()];
-    for (at, pixel) in alone.chunks_exact(3).enumerate() { if pixel[0] < 225 { let (x, y) = (at % width, at / width); ink[row_of(x as f64, y as f64) as usize].push((x, y)); } }
+    for (at, pixel) in alone.chunks_exact(3).enumerate() { if pixel[0] < 225 { let (x, y) = ((at % width) as f64, (at / width) as f64); let [left, top, ..] = turned([x, y, x + 1.0, y + 1.0]); ink[row_of(x, y) as usize].push((left as usize, top as usize)); } }
     let bounds = ink.iter().map(|ink| {
         let (x, y) = (ink.iter().map(|at| at.0), ink.iter().map(|at| at.1));
         [x.clone().min().unwrap(), y.clone().min().unwrap(), x.max().unwrap() + 1, y.max().unwrap() + 1]
@@ -110,39 +116,50 @@ fn cover(page: &Page, pictures: &mut [(u32, u32, Vec<u8>)], engine: &dyn Recogni
             })
         };
         let (l, t, r, b) = (left.saturating_sub(4), top.saturating_sub(4), right + 4, bottom + 4);
-        match row % CUTS.len() {
+        let cut = match (row + page.first_cut) % CUTS.len() {
             0 => [left - 3, top - 3, right + 3, bottom + 3], 1 => [l, t, gap(35), b], 2 => [l, t, part(50), b], 3 => [l, t, gap(80), b], 4 => [gap(50), t, r, b],
-            5 => [part(75), t, r, b], 6 => [gap(30), t, gap(70), b], 7 => [l, half, r, b], 8 => [l, t, r, half], _ => [gap(45), t, gap(62).max(gap(45) + 3), b],
-        }
+            5 => [part(75), t, r, b], 6 => [gap(30), t, gap(70), b], 7 => [l, half, r, b], 8 => [l, t, r, half], 9 => [gap(45), t, gap(62).max(gap(45) + 3), b], _ => [l, bottom - (bottom - top) / 8, r, b],
+        };
+        back(cut.map(|at| at as f64)).map(|at| at as usize)
     }).collect::<Vec<_>>();
     let blacked = |rows: &[usize]| {
         let points = |pixels: usize| (pixels as f64 * PIXEL) as f32;
-        let marks = rows.iter().map(|row| { let [left, top, right, bottom] = boxes[*row]; rect(points(left) + 0.01, points(top) + 0.01, points(right - left) - 0.02, points(bottom - top) - 0.02) }).collect();
+        let all = rows.iter().map(|row| boxes[*row]).chain(page.second_box).collect::<Vec<_>>();
+        let marks = all.iter().map(|&[left, top, right, bottom]| rect(points(left) + 0.01, points(top) + 0.01, points(right - left) - 0.02, points(bottom - top) - 0.02)).collect();
         let blacked = render_blacked(&RedactionPage { page_width: WIDE as f32, page_height: HIGH as f32, image_width: width as u32, image_height: height as u32, marks }, || Ok(rgb.clone())).unwrap();
-        assert_eq!(blacked.marked_pixels(), rows.iter().map(|row| boxes[*row]).collect::<Vec<_>>());
+        assert_eq!(blacked.marked_pixels(), all);
+        // The rule about lines needs the page's own tilt, whatever is covered.
+        let mut picture = format!("P6\n{width} {height}\n255\n").into_bytes();
+        picture.extend_from_slice(blacked.rgb());
+        let tilt = crate::ocr_preprocess::tilt_beside(&picture, &all).unwrap();
+        // Counted clockwise there. Level columns outweigh a sideways note.
+        let expected = if side != 0.0 && !page.rules.is_empty() { 0.0 } else { 90.0 * (page.degrees / 90.0).round() - page.degrees };
+        assert!(matches!(tilt, crate::ocr_preprocess::Tilt::Degrees(found) if (found - expected).abs() <= 0.5), "{}: {tilt:?} with rows {rows:?} covered", page.name);
         blacked
     };
-    let read = |rows: &[usize]| page_text(&blacked(rows), engine).map(|text| text.words().iter().map(|word| ([word.x, word.y, word.x + word.width, word.y + word.height].map(|at| at / PIXEL), word.text.clone())).collect::<Vec<_>>());
+    let read = |rows: &[usize]| page_text(&blacked(rows), engine).map(|text| { assert!(!text.unclear(), "{}: not read because of its tilt", page.name); text.words().iter().map(|word| ([word.x, word.y, word.x + word.width, word.y + word.height].map(|at| at / PIXEL), word.text.clone())).collect::<Vec<_>>() });
     let shared = |a: [f64; 4], b: [f64; 4]| (a[2].min(b[2]) - a[0].max(b[0]), a[3].min(b[3]) - a[1].max(b[1]));
     let row = |at: [f64; 4]| row_of((at[0] + at[2]) / 2.0, (at[1] + at[3]) / 2.0);
     let secret = |at: [f64; 4]| bounds.iter().position(|bounds| {
         let bounds = bounds.map(|at| at as f64);
-        let (x, y) = shared(at, bounds);
-        x > 2.0 && y > 0.3 * (bounds[3] - bounds[1]) && row(at) == row(bounds)
+        let (x, y) = shared(turned(at), bounds);
+        x > 2.0 && y > 0.3 * (bounds[3] - bounds[1]) && row(at) == row(back(bounds))
     });
-    let refused = |count: &mut Count| { println!("{}: refused", page.name); count.refused += 1; };
-    let Ok(before) = read(&[]) else { return refused(count) };
+    let refused = |count: &mut Count, reason: TextStop| { println!("{}: refused, {reason:?}", page.name); count.refused += 1; };
+    let before = match read(&[]) { Ok(before) => before, Err(reason) => return refused(count, reason) };
+    count.words += page.rows.len();
+    count.read += (0..page.rows.len()).filter(|row| before.iter().any(|(at, _)| secret(*at) == Some(*row))).count();
     let before = before.into_iter().filter(|(at, text)| secret(*at).is_none() && text.chars().filter(|character| character.is_alphanumeric()).count() > 1).collect::<Vec<_>>();
     for step in [1, 3] {
         let rows = (0..page.rows.len()).step_by(step).collect::<Vec<_>>();
-        let Ok(after) = read(&rows) else { refused(count); continue };
+        let after = match read(&rows) { Ok(after) => after, Err(reason) => { refused(count, reason); continue } };
         count.covers += rows.len();
         for (at, text) in &after {
-            if let Some(row) = secret(*at).filter(|row| rows.contains(row)) { count.pieces.push(format!("{}, {}: {text:?} of {:?}", page.name, CUTS[row % CUTS.len()], page.rows[row].iter().find(|item| item.2).unwrap().1)); }
+            if let Some(row) = secret(*at).filter(|row| rows.contains(row)) { count.pieces.push(format!("{}, {}: {text:?} of {:?}", page.name, CUTS[(row + page.first_cut) % CUTS.len()], page.rows[row].iter().find(|item| item.2).unwrap().1)); }
         }
         for (at, _) in &before {
             let lost = !after.iter().any(|(other, _)| { let (x, y) = shared(*at, *other); x > 0.5 * (at[2] - at[0]) && y > 0.4 * (at[3] - at[1]) });
-            let line = if rows.contains(&(row(*at) as usize)) { &mut count.on_marked_lines } else { &mut count.on_other_lines };
+            let line = if rows.iter().any(|marked| *marked as f64 == row(*at)) { &mut count.on_marked_lines } else { &mut count.on_other_lines };
             line[0] += usize::from(lost);
             line[1] += 1;
         }
@@ -156,7 +173,7 @@ const AFTER: [&str; 5] = [" to the State of Texas and Oklahoma", " and wife, of 
 fn prose(name: String, font: &'static str, size: f64, spacing: f64, degrees: f64, noise: bool) -> Page {
     let shift = (size as usize + spacing as usize) % 5;
     let rows = (0..10).map(|row| vec![(Some(60.0), BEFORE[row % 5].to_owned(), false), (None, COVERED[(row * 3 + row / 5 + shift) % 5].to_owned(), true), (None, AFTER[(row * 2 + row / 5) % 5].to_owned(), false)]).collect();
-    Page { name, font, size, spacing, degrees, noise, rows, pitch: (size * 2.6).max(20.0), rules: String::new() }
+    Page { name, font, size, spacing, degrees, noise, rows, pitch: (size * 2.6).max(20.0), rules: String::new(), first_cut: 0, second_box: None }
 }
 
 const FONTS: [&str; 3] = ["Helvetica", "Times-Roman", "Courier"];
@@ -186,6 +203,35 @@ fn no_piece_is_kept_on_tilted_scans() {
     run("tilted scans", &[-5.0, -3.0, -1.0, 1.0, 3.0, 5.0].into_iter().flat_map(|degrees| [(8.0, 0.0), (12.0, 0.0), (10.0, 3.0), (12.0, 5.0)].map(|(size, spacing)| prose(format!("tilt {degrees}, {size} pt, {spacing} pt between letters, noise"), "Times-Roman", size, spacing, degrees, true))).collect::<Vec<_>>());
 }
 
+/// The page's tilt must be found beside a level black box that outweighs the text.
+#[test]
+#[ignore = "needs the OCR engine (see the top of this file)"]
+fn no_piece_is_kept_on_a_tilted_page_with_a_second_large_box() {
+    let boxes = [[100, 40, 1200, 140], [60, 40, 1240, 240]];
+    run("second box", &[2.5, -4.0, 4.5].into_iter().flat_map(|degrees| [(12.0, 0.0), (16.0, 14.0)].into_iter().flat_map(move |(size, spacing)| boxes.into_iter().enumerate().flat_map(move |(at, second_box)| [1, 6].map(|rows| (degrees, size, spacing, at, second_box, rows))))).map(|(degrees, size, spacing, at, second_box, rows)| {
+        let mut page = prose(format!("tilt {degrees}, {size} pt, {spacing} pt between letters, box {at}, {rows} lines"), "Helvetica", size, spacing, degrees, false);
+        page.rows.truncate(rows);
+        (page.pitch, page.first_cut, page.second_box) = (26.0, if rows == 1 { 10 } else { 5 }, Some(second_box));
+        page
+    }).collect::<Vec<_>>());
+}
+
+/// Whole pages on their side, and a sideways note between two columns of level text.
+#[test]
+#[ignore = "needs the OCR engine (see the top of this file)"]
+fn no_piece_is_kept_of_sideways_text() {
+    let level = (0..16).map(|row| [40.0, 400.0].map(|x| format!("BT /F1 10 Tf {x} {} Td ({}{}) Tj ET ", 440 - row * 24, BEFORE[row % 5], ["the county of Logan", "either of them", "the north half", "both parties"][row % 4])).concat()).collect::<String>();
+    run("sideways", &[90.0, -90.0, 92.0, -88.0].into_iter().flat_map(|degrees| [(8.0, 0.0), (10.0, 0.0), (12.0, 0.0), (14.0, 0.0), (10.0, 3.0), (12.0, 5.0)].into_iter().flat_map(move |(size, spacing)| [false, true].map(|note| (degrees, size, spacing, note)))).map(|(degrees, size, spacing, note)| {
+        let mut page = prose(format!("sideways {degrees}, {size} pt, {spacing} pt between letters, {}", if note { "a note" } else { "the whole page" }), "Helvetica", size, spacing, degrees, false);
+        if note {
+            page.first_cut = (size + spacing) as usize * 3;
+            page.rows.truncate(3);
+            page.rules = level.clone();
+        }
+        page
+    }).collect::<Vec<_>>());
+}
+
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_in_tables() {
@@ -200,15 +246,14 @@ fn no_piece_is_kept_in_tables() {
             let texts = [format!("{}", 1042 + row * 7), NAMES[row % 5].into(), "1/8".into(), AMOUNTS[(row * 2) % 5].into(), "Paid".into(), "Logan".into()];
             texts.into_iter().enumerate().map(|(column, text)| (Some(if column == 0 { 40.0 } else { edges[column - 1] }), text, column == if row < 10 { 1 } else { 3 })).collect::<Vec<Item>>()
         }).collect();
-        let mut page = Page { name: format!("table {size} pt, {}, columns {gap} apart", if ruled { "ruled" } else { "plain" }), font: "Helvetica", size, spacing: 0.0, degrees: 0.0, noise: false, rows, pitch: size * 1.9, rules: String::new() };
+        let mut page = Page { name: format!("table {size} pt, {}, columns {gap} apart", if ruled { "ruled" } else { "plain" }), font: "Helvetica", size, spacing: 0.0, degrees: 0.0, noise: false, rows, pitch: size * 1.9, rules: String::new(), first_cut: 0, second_box: None };
         if ruled {
             let (top, back) = (first_baseline(&page) + page.pitch * 0.68, gap * size / 2.0);
             page.rules = "0.6 w ".into();
             for row in 0..=20 { let y = top - page.pitch * f64::from(row); page.rules += &format!("{:.2} {y:.2} m {:.2} {y:.2} l S ", 40.0 - back, edges[5] - back); }
             for x in std::iter::once(&40.0).chain(&edges) { page.rules += &format!("{:.2} {top:.2} m {0:.2} {:.2} l S ", x - back, top - page.pitch * 20.0); }
         }
-        pages.push(page);
-    } } }
+        pages.push(page); } } }
     run("tables", &pages);
 }
 

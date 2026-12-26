@@ -389,6 +389,33 @@ fn trims_an_engine_space_at_the_edge_of_a_word_and_skips_space_only_words() {
     assert!(parse_tesseract_tsv(outside.as_bytes(), 1000, 500).is_err());
 }
 
+/// The engine's own rows for a made-up tilted page on which it read nothing.
+#[test]
+fn an_empty_block_without_an_area_is_a_part_of_the_page_without_words() {
+    let page = |rows: &[&str]| document(&[&["1\t1\t0\t0\t0\t0\t0\t0\t1348\t1109\t-1\t"], rows].concat());
+    let empty = [
+        "2\t1\t1\t0\t0\t0\t0\t787\t0\t173\t-1\t",
+        "3\t1\t1\t1\t0\t0\t0\t787\t0\t173\t-1\t",
+        "4\t1\t1\t1\t1\t0\t0\t787\t0\t173\t-1\t",
+        "5\t1\t1\t1\t1\t1\t0\t787\t0\t173\t95.000000\t ",
+    ];
+    let parsed = parse_tesseract_tsv(page(&empty).as_bytes(), 1348, 1109).unwrap();
+    assert!(parsed.words.is_empty() && parsed.extracted_text.is_empty());
+    // Seen beside sideways text: two empty lines in it, one shorter than the block.
+    let two = [empty[0], empty[1], "4\t1\t1\t1\t1\t0\t0\t810\t0\t14\t-1\t", "5\t1\t1\t1\t1\t1\t0\t810\t0\t14\t95.000000\t ", "4\t1\t1\t1\t2\t0\t0\t787\t0\t173\t-1\t", "5\t1\t1\t1\t2\t1\t0\t787\t0\t173\t95.000000\t "];
+    assert!(parse_tesseract_tsv(page(&two).as_bytes(), 1348, 1109).unwrap().words.is_empty());
+    // Any text without an area, or an empty part that is somewhere else, still fails the page.
+    for (at, row) in [
+        (3, "5\t1\t1\t1\t1\t1\t0\t787\t0\t173\t95.000000\ta"),
+        (1, "3\t1\t1\t1\t0\t0\t0\t786\t0\t173\t-1\t"),
+        (2, "4\t1\t1\t1\t1\t0\t1\t787\t0\t173\t-1\t"),
+    ] {
+        let mut rows = empty;
+        rows[at] = row;
+        assert!(parse_tesseract_tsv(page(&rows).as_bytes(), 1348, 1109).is_err(), "{row}");
+    }
+}
+
 /// Real engine output: Tesseract 5.5.3 with the app's arguments and `--psm 3`
 /// on the repository's own synthetic skewed, noisy fixture (text from
 /// `scripts/ocr/accuracy-synthetic.json`, nothing from a real document).

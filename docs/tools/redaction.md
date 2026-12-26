@@ -9,7 +9,7 @@ The source build can create a new PDF copy with black rectangles over the areas 
 3. To mark the same place on other pages, choose **Repeat** beside an area. It uses the pages you type (such as `1-3, 5`), or all pages. Only the position is repeated: the content there can differ, so check each page. Pages of another displayed size (more than 0.01 pt different), and pages that are already full, are skipped and listed.
 4. Choose **Review**. The review lists every marked page with its number of areas, the pages without marks (they keep everything visible), any skipped pages, and the suggested filename. If the name itself gives something away, change it in the next step.
    - The review first looks at the marked pages. It lists each box where something continues past the edge: part of a word may still show. Table lines cause this too. Look at each one, then tick **I looked at these boxes**, or go back and make the box larger.
-   - **Make the copy searchable** is on when the OCR engine is available. Turn it off for pictures only. Pages too large for the engine are listed; tick the box to leave those as pictures, or turn it off.
+   - **Make the copy searchable** is on when the OCR engine is available. Turn it off for pictures only. Pages too large for the engine, and marked pages that are too tilted or too dark, are listed; tick the box to leave those as pictures, or turn it off.
 5. Choose **Create redacted copy** and pick a name. The panel shows progress and the expected size, and you can cancel until the file gets its name.
 
 The copy opens in a new tab. The source file and its tab stay as they were. Escape, H, Select, Pan or × leaves the tool while no copy is being made, and asks first when areas are marked. A finished large OCR copy cannot be opened while areas are marked. Canceling the save picker or an error keeps the marks.
@@ -26,9 +26,11 @@ Marks show, and can be drawn, on every page on screen. To repeat or remove areas
 
 The text comes only from recognising the finished pictures, with the marks already black. The text, forms, comments, bookmarks and properties of the source are never used. It is invisible, and some words may be wrong or missing.
 
-Lines with a mark can't be searched in the copy. Every word at the height of a mark is left out, on both sides and across table columns and text columns, because it can be the remains of a covered word. Words just above or below a mark, or joined to it by ink, are left out too. On a tilted or crowded page this can take a neighbouring line as well, and a word far along a tilted line can stay. The notice after saving says how many words were left out, never which.
+Lines with a mark are left out of the searchable text. Every word at the height of a mark is left out, on both sides and across table columns and text columns, because it can be the remains of a covered word. For text that runs up or down the page, the same goes for every word above and below the mark. Words just above or below a mark, or joined to it by ink, are left out too. On a tilted or crowded page this can take a neighbouring line as well, and a word far along a tilted line can stay. The notice after saving says how many words were left out, never which.
 
-Part of a word can remain if it is on another line, for example when a word is split at the end of a line. Anything outside a box stays visible and may be searchable. When a box ends in a gap between two letters, nothing crosses its edge, so the review does not list it. Make sure each box covers the whole word.
+A marked page whose text is tilted by more than 5 degrees, or that is too dark to measure, gets no searchable text at all, because its lines cannot be followed. The review names these pages and asks before you go on. The boxes do not count when the tilt is measured.
+
+Part of a word can still remain, for example when a word is split at the end of a line, in a stamp that is tilted differently from the rest of the page, or in letters set one above the other or in steps. Cover such text completely. Anything outside a box stays visible and may be searchable. When a box ends in a gap between two letters, nothing crosses its edge, so the review does not list it. Make sure each box covers the whole word.
 
 Very faint text that sticks out past a box may not be listed. Zoom in and check the edges yourself.
 
@@ -60,7 +62,7 @@ While text is being recognised, two more things are kept in the Windows temporar
 
 Before the file gets its name, separate code, which has only the compression library in common with the writer, reads it back from disk. It checks that every byte belongs to an expected object, that nothing but the page pictures and the planned invisible words is in the file, that no word is close to a mark, that the pages match the plan in order and size, and that every pixel under every mark is black. PDFium then reopens it. It must find exactly the planned words, or no text at all in a copy of pictures only, and no character may touch a mark. A copy never replaces an existing file.
 
-Before a release that offers searchable copies, run the two tests that need the real engine; CI has no engine and does not run them. One makes pairs of files that differ only under the marks and requires identical copies. The other covers parts of a word at six angles and requires that no piece of it is kept:
+Before a release that offers searchable copies, run the tests that need the real engine; CI has no engine and does not run them. One makes pairs of files that differ only under the marks and requires identical copies. The others cover parts of words, on tilted, sideways and crowded pages and beside a second large box too, and require that no piece is kept:
 
 ```powershell
 $env:PDF_WORKSTATION_OCR_ENGINE_DIR = '<folder with bin/tesseract.exe and tessdata>'

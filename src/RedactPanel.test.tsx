@@ -12,7 +12,7 @@ const source: DocumentInfo = { id: 1, revision: 2, name: 'Smith-divorce.pdf', pa
 const mark = { x: 10, y: 20, width: 30, height: 40 };
 const draft = (pages: RedactionDraft['pages'] = {}): RedactionDraft => ({ id: 1, revision: 2, pages, skipped: [], notice: '' });
 const handlers = () => ({ review: null as RedactionReview | null, textFailure: '', startReview: vi.fn(), back: vi.fn(), change: vi.fn(), go: vi.fn(), apply: vi.fn(), close: vi.fn() });
-const reviewed = (changes: Partial<RedactionReview> = {}): RedactionReview => ({ edges: [], tooLarge: [], textAvailable: false, ...changes });
+const reviewed = (changes: Partial<RedactionReview> = {}): RedactionReview => ({ edges: [], tooLarge: [], unclear: [], textAvailable: false, ...changes });
 const read = (node: unknown): string => typeof node === 'string' ? node : Array.isArray(node) ? node.map(read).join('') : node && typeof node === 'object' ? read((node as { children: unknown }).children ?? '') : '';
 const text = (ui: ReactTestRenderer) => read(ui.toJSON());
 const button = (ui: ReactTestRenderer, name: string) => ui.root.findAllByType('button').find(item => item.children.join('') === name || item.props['aria-label'] === name)!;
@@ -112,7 +112,7 @@ it('lists each box that something continues past, and waits until they were look
   expect(button(ui, 'Create redacted copy…').props.disabled).toBe(true);
 });
 
-const LIMIT = "Lines touched by a box can't be searched in the copy. Part of a word can remain if it is on another line. Anything outside a box stays visible and may be searchable. Make sure each box covers the whole word.";
+const LIMIT = "Lines touched by a box are left out of the searchable text. Part of a word can still remain, for example on another line or in tilted text. Anything outside a box stays visible and may be searchable. Make sure each box covers the whole word.";
 
 it('states what can remain in the text whenever the copy is to be searchable, with or without boxes to check', () => {
   for (const edges of [[], [{ page: 0, mark: 0 }]]) {
@@ -124,11 +124,12 @@ it('states what can remain in the text whenever the copy is to be searchable, wi
 });
 
 it('makes the copy searchable unless that is switched off, and asks about pages too large for it', () => {
-  const calls = { ...handlers(), review: reviewed({ textAvailable: true, tooLarge: [2, 3] }) }; let ui!: ReactTestRenderer;
+  const calls = { ...handlers(), review: reviewed({ textAvailable: true, tooLarge: [2, 3], unclear: [4] }) }; let ui!: ReactTestRenderer;
   act(() => { ui = create(<RedactPanel document={source} draft={draft({ 0: [mark] })} page={0} busy={false} {...calls} />); });
   expect(box(ui, 'Make the copy searchable')!.props.checked).toBe(true);
   expect(text(ui)).toContain(SEARCHABLE_NOTE);
   expect(text(ui)).toContain('Too large to be made searchable: page 3–4.');
+  expect(text(ui)).toContain('Too tilted or too dark to be made searchable safely: page 5.');
   const create_ = () => button(ui, 'Create redacted copy…');
   expect(create_().props.disabled).toBe(true);
   tick(ui, 'Leave these pages as pictures without text');
@@ -140,6 +141,16 @@ it('makes the copy searchable unless that is switched off, and asks about pages 
   expect(text(ui)).not.toContain(LIMIT);
   act(() => create_().props.onClick());
   expect(calls.apply).toHaveBeenLastCalledWith(null);
+});
+
+it('asks about pages that are too tilted, also when none is too large', () => {
+  const calls = { ...handlers(), review: reviewed({ textAvailable: true, unclear: [0] }) }; let ui!: ReactTestRenderer;
+  act(() => { ui = create(<RedactPanel document={source} draft={draft({ 0: [mark] })} page={0} busy={false} {...calls} />); });
+  expect(text(ui)).not.toContain('Too large to be made searchable');
+  expect(button(ui, 'Create redacted copy…').props.disabled).toBe(true);
+  tick(ui, 'Leave these pages as pictures without text');
+  act(() => button(ui, 'Create redacted copy…').props.onClick());
+  expect(calls.apply).toHaveBeenLastCalledWith([]);
 });
 
 it('offers the copy without text as a choice of its own when recognition failed', () => {

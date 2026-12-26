@@ -3,16 +3,18 @@
 //! The only input is a `BlackedPage`: there is no document, page number or revision here, so nothing in this file can
 //! ask the source PDF for its text, forms, comments or another render. The engine reads the very pixels the copy
 //! stores. What it reads is then thinned: every word on a line that a mark touches is dropped, however far from the
-//! mark, and so is a word just above or below a mark or joined to one by ink. A dropped word never reaches the writer,
+//! mark, and so is a word just above or below a mark or joined to one by ink. Text that runs up or down the page is
+//! treated the same way, turned. A dropped word never reaches the writer,
 //! so its characters are not in the font's character map either. Losing a whole line is acceptable; keeping a piece of
-//! a covered word is not, and no distance along the line tells the two apart.
+//! a covered word is not, and no distance along the line tells the two apart. A marked page that is tilted too far to
+//! be straightened is not read at all.
 //!
 //! `KeptText` has private fields and `page_text` is the only thing that makes one, so the writer cannot be given text
 //! from anywhere else.
 
 use std::collections::HashMap;
 
-use crate::ocr_preprocess::{map_words_to_page, Skew, MIN_DESKEW_DEGREES};
+use crate::ocr_preprocess::{map_words_to_page, tilt_beside, Skew, Tilt, MIN_DESKEW_DEGREES};
 use crate::ocr_process::{OcrCancellation, OcrOperation, OcrProcessError, OcrProcessRunner, OCR_INPUT_LIMIT, OCR_MAX_EDGE};
 use crate::raster_redaction::{BlackedPage, RedactionPage};
 use crate::searchable_ocr::{map_words_to_display, parse_tesseract_tsv, OcrWord};
@@ -38,8 +40,9 @@ const STOPPED: &str = "Text recognition stopped.";
 const REFUSED: &str = "The recognised text could not be used.";
 
 pub(crate) trait Recognizer {
-    /// Recognises one binary PPM picture and returns the engine's table and the rotation it was read under.
-    fn table(&self, picture: &[u8]) -> Result<(String, Skew), TextStop>;
+    /// Recognises one binary PPM picture and returns the engine's table and the rotation it was read under. `tilt`: the
+    /// page's tilt where it was measured.
+    fn table(&self, picture: &[u8], tilt: Option<f64>) -> Result<(String, Skew), TextStop>;
 }
 
 /// The app's OCR engine, held for one whole job.
@@ -62,8 +65,8 @@ fn stop(error: OcrProcessError) -> TextStop {
 }
 
 impl Recognizer for Engine {
-    fn table(&self, picture: &[u8]) -> Result<(String, Skew), TextStop> {
-        self.runner.recognize_p6_tsv_background(picture, &self.operation).map(|output| (output.text, output.skew)).map_err(stop)
+    fn table(&self, picture: &[u8], tilt: Option<f64>) -> Result<(String, Skew), TextStop> {
+        self.runner.recognize_p6_tsv_tilted(picture, tilt, &self.operation).map(|output| (output.text, output.skew)).map_err(stop)
     }
 }
 
@@ -76,26 +79,53 @@ pub(crate) fn over_limit(page: &RedactionPage) -> bool {
 }
 
 /// The words of one page that stay clear of its marks. Only `page_text` makes one.
-pub(crate) struct KeptText { words: Vec<SearchableWord>, left_out: u32, blocked: Vec<[f64; 4]> }
+pub(crate) struct KeptText { words: Vec<SearchableWord>, left_out: u32, blocked: Vec<[f64; 4]>, unclear: bool }
 
 impl KeptText {
     pub(crate) fn words(&self) -> &[SearchableWord] { &self.words }
     /// How many recognised words were dropped because of the marks. The words themselves are gone.
     pub(crate) fn left_out(&self) -> u32 { self.left_out }
+    /// Whether the page was not read because of its tilt (see `tilt`).
+    pub(crate) fn unclear(&self) -> bool { self.unclear }
     /// Whether a box (left, top, width, height in points) stays off every mark.
     pub(crate) fn clear(&self, left: f64, top: f64, width: f64, height: f64) -> bool {
         self.blocked.iter().all(|&[x0, y0, x1, y1]| left + width <= x0 || left >= x1 || top + height <= y0 || top >= y1)
     }
 }
 
+fn picture(page: &BlackedPage) -> Vec<u8> {
+    let (width, height) = page.image_size();
+    let mut picture = header(width, height).into_bytes();
+    picture.extend_from_slice(page.rgb());
+    picture
+}
+
+/// The tilt of a page beside its marks, or none for a page without marks: the engine's own estimate will do there.
+/// `Unclear` means that lines cannot be followed on this page, so none of its text may be kept.
+fn tilt(page: &BlackedPage, picture: &[u8]) -> Result<Option<Tilt>, TextStop> {
+    let marks = page.marked_pixels();
+    if marks.is_empty() { return Ok(None); }
+    tilt_beside(picture, &marks).map(Some).map_err(|_| TextStop::Failed(STOPPED))
+}
+
+/// Whether a marked page would get no text because of its tilt. For the review, before anything is recognised.
+pub(crate) fn unclear(page: &BlackedPage) -> Result<bool, TextStop> { Ok(tilt(page, &picture(page))? == Some(Tilt::Unclear)) }
+
 /// Recognises one blacked page and keeps the words that are clear of its marks.
 pub(crate) fn page_text(page: &BlackedPage, recognizer: &dyn Recognizer) -> Result<KeptText, TextStop> {
     let refused = |_: String| TextStop::Failed(REFUSED);
     let (width, height) = page.image_size();
     let (page_width, page_height) = page.page_size();
-    let mut picture = header(width, height).into_bytes();
-    picture.extend_from_slice(page.rgb());
-    let (table, skew) = recognizer.table(&picture)?;
+    let picture = picture(page);
+    let marks = page.marked_pixels();
+    let (across, down) = (f64::from(page_width) / f64::from(width), f64::from(page_height) / f64::from(height));
+    let blocked = marks.iter().map(|[left, top, right, bottom]| [*left as f64 * across, *top as f64 * down, *right as f64 * across, *bottom as f64 * down]).collect();
+    let tilt = match tilt(page, &picture)? {
+        Some(Tilt::Unclear) => return Ok(KeptText { words: Vec::new(), left_out: 0, blocked, unclear: true }),
+        Some(Tilt::Degrees(degrees)) => Some(degrees),
+        None => None,
+    };
+    let (table, skew) = recognizer.table(&picture, tilt)?;
     drop(picture);
     let (read_width, read_height) = skew.recognition_size(width, height);
     let mut parsed = parse_tesseract_tsv(table.as_bytes(), read_width, read_height).map_err(refused)?;
@@ -103,7 +133,6 @@ pub(crate) fn page_text(page: &BlackedPage, recognizer: &dyn Recognizer) -> Resu
     let lines = lines(&parsed.words);
     map_words_to_page(&mut parsed, skew, width, height);
 
-    let marks = page.marked_pixels();
     let reached = ink_reached(page.rgb(), width as usize, height as usize, &marks);
     let straight = marks.iter().map(|mark| straightened(*mark, skew)).collect::<Vec<_>>();
     let found = parsed.words.len();
@@ -121,9 +150,7 @@ pub(crate) fn page_text(page: &BlackedPage, recognizer: &dyn Recognizer) -> Resu
             SearchableWord { x, y, width: word.width.min(f64::from(page_width) - x), height: word.height.min(f64::from(page_height) - y), text: word.text }
         }).collect::<Vec<_>>();
     if words.iter().any(|word| word.width <= 0.0 || word.height <= 0.0) { return Err(TextStop::Failed(REFUSED)); }
-    let (across, down) = (f64::from(page_width) / f64::from(width), f64::from(page_height) / f64::from(height));
-    let blocked = marks.iter().map(|[left, top, right, bottom]| [*left as f64 * across, *top as f64 * down, *right as f64 * across, *bottom as f64 * down]).collect();
-    Ok(KeptText { words, left_out, blocked })
+    Ok(KeptText { words, left_out, blocked, unclear: false })
 }
 
 /// The line of each word, as the engine read it, before a tilted page is put back: left, top, right, bottom. It holds all
@@ -145,8 +172,15 @@ fn straightened([left, top, right, bottom]: [usize; 4], skew: Skew) -> [f64; 4] 
 }
 
 /// Whether a mark lies at the height of a line, anywhere along it or beyond its ends: the engine can split one line of
-/// the page into several. A page that is tilted too little to be straightened moves the far parts up or down.
-fn touches([left, top, right, bottom]: [f64; 4], mark: [f64; 4]) -> bool {
+/// the page into several. The engine also reads text that runs up or down the page, as lines that are taller than wide;
+/// for those a mark anywhere above or below counts too.
+fn touches(line: [f64; 4], mark: [f64; 4]) -> bool {
+    let turned = |[left, top, right, bottom]: [f64; 4]| [top, left, bottom, right];
+    level_with(line, mark) || (line[3] - line[1] > line[2] - line[0] && level_with(turned(line), turned(mark)))
+}
+
+/// A page that is tilted too little to be straightened moves the far parts of a line up or down.
+fn level_with([left, top, right, bottom]: [f64; 4], mark: [f64; 4]) -> bool {
     let apart = (left - mark[2]).max(mark[0] - right).max(0.0);
     let drift = apart * MIN_DESKEW_DEGREES.to_radians().tan();
     top <= mark[3] + drift && bottom >= mark[1] - drift

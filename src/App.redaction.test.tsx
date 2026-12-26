@@ -16,7 +16,7 @@ const source:DocumentInfo={id:7,name:'source.pdf',path:'C:/source.pdf',pages:[{w
 const output:DocumentInfo={id:8,name:'redacted.pdf',path:'C:/redacted.pdf',pages:source.pages,revision:0,dirty:false,can_undo:false,can_redo:false};
 let keydown:((event:KeyboardEvent)=>void)|undefined;
 const saved={kind:'saved' as const,saved:{path:output.path,document:output},searchable:false,leftOut:0,imageOnly:[]};
-beforeEach(() => { vi.clearAllMocks(); vi.mocked(reviewRedaction).mockResolvedValue({edges:[],tooLarge:[],textAvailable:false}); vi.mocked(documentAnnotations).mockResolvedValue({documentId:7,revision:4,status:'supported',reason:null,annotations:[],drawings:[],viewOnly:[],viewOnlyTruncated:0}); const storage=new Map(); keydown=undefined; vi.stubGlobal('window',{localStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value)},addEventListener:(type:string,listener:(event:KeyboardEvent)=>void)=>{if(type==='keydown')keydown=listener;},removeEventListener:vi.fn()}); });
+beforeEach(() => { vi.clearAllMocks(); vi.mocked(reviewRedaction).mockResolvedValue({edges:[],tooLarge:[],unclear:[],textAvailable:false}); vi.mocked(documentAnnotations).mockResolvedValue({documentId:7,revision:4,status:'supported',reason:null,annotations:[],drawings:[],viewOnly:[],viewOnlyTruncated:0}); const storage=new Map(); keydown=undefined; vi.stubGlobal('window',{localStorage:{getItem:(key:string)=>storage.get(key)??null,setItem:(key:string,value:string)=>storage.set(key,value)},addEventListener:(type:string,listener:(event:KeyboardEvent)=>void)=>{if(type==='keydown')keydown=listener;},removeEventListener:vi.fn()}); });
 afterEach(() => vi.unstubAllGlobals());
 const marksOn=(ui:ReactTestRenderer,page:number)=>(ui.root.findByType(Viewer).props.redactions as Record<number,unknown[]>)[page]?.length??0;
 const namedButton=(ui:ReactTestRenderer,name:string)=>ui.root.findAllByType('button').find(button=>button.children.join('')===name)!;
@@ -82,7 +82,7 @@ it('keeps comment editing, which would drop the marks, out of reach while areas 
 });
 
 it('sends what the review found, shows why a copy could not be made searchable, and reports the text of the saved copy',async()=>{
-  vi.mocked(reviewRedaction).mockResolvedValue({edges:[{page:0,mark:0}],tooLarge:[1],textAvailable:true});
+  vi.mocked(reviewRedaction).mockResolvedValue({edges:[{page:0,mark:0}],tooLarge:[1],unclear:[],textAvailable:true});
   vi.mocked(redactDocument).mockResolvedValueOnce({kind:'textFailed',reason:'It took too long. (Page 1.)'}).mockResolvedValueOnce({...saved,searchable:true,leftOut:3,imageOnly:[1]});
   let ui!:ReactTestRenderer;act(()=>{ui=create(<App/>);});await open(ui);await launch(ui);act(()=>namedButton(ui,'Draw valid redaction').props.onClick());
   await act(async()=>namedButton(ui,'Review…').props.onClick());

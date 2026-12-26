@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 use crate::ocr_process::{OcrCancellation, OcrProcessRunner};
 use crate::page_image::PageImageFormat;
 use crate::raster_redaction::{clamp_mark, RasterRedactionRect, RedactionPage};
-use crate::redaction_text::{over_limit, page_text, Engine, KeptText, Recognizer, TextStop, UNAVAILABLE};
+use crate::redaction_text::{over_limit, page_text, unclear, Engine, KeptText, Recognizer, TextStop, UNAVAILABLE};
 use crate::redaction_verify::{verify_file, ExpectedPage, ExpectedWord, Verified};
 use crate::searchable_pdf_stream::{hex, ImageOnlyWriter, StreamError, PUBLISH_TEMP_MARKER};
 use crate::service::{PdfService, SavedCopy};
@@ -69,6 +69,8 @@ pub(crate) struct Review {
     pub(crate) edges: Vec<MarkRef>,
     /// Pages whose picture is too large for the OCR engine.
     pub(crate) too_large: Vec<u32>,
+    /// Marked pages that get no text because they are tilted too far, or too dark to tell.
+    pub(crate) unclear: Vec<u32>,
     pub(crate) text_available: bool,
 }
 
@@ -77,7 +79,7 @@ pub(crate) struct Review {
 #[cfg_attr(test, derive(Debug))]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub(crate) enum Outcome {
-    /// `searchable`: the copy has a text layer. `image_only`: its pages without one because they were too large.
+    /// `searchable`: the copy has a text layer. `image_only`: its pages without one because of their size or tilt.
     Saved { saved: SavedCopy, searchable: bool, left_out: u32, image_only: Vec<u32> },
     /// Text was asked for and could not be made. Nothing was saved.
     TextFailed { reason: String },
@@ -239,14 +241,16 @@ pub(crate) fn review(service: &PdfService, id: u64, revision: u64, marks: Vec<Pa
     let plan = service.redaction_plan_blocking(id, revision, marks, None)?;
     let marked = plan.pages.iter().enumerate().filter(|(_, page)| !page.marks.is_empty()).collect::<Vec<_>>();
     control.update(|progress| { progress.phase = Phase::Reviewing; progress.page_count = marked.len() as u32; });
-    let mut edges = Vec::new();
+    let (mut edges, mut tilted) = (Vec::new(), Vec::new());
     for (done, (index, page)) in marked.into_iter().enumerate() {
         control.check()?;
-        edges.extend(continued(index as u32, &service.redaction_page_blocking(id, revision, index as u32, page.clone())?));
+        let blacked = service.redaction_page_blocking(id, revision, index as u32, page.clone())?;
+        edges.extend(continued(index as u32, &blacked));
+        if text_available && !over_limit(page) && unclear(&blacked).map_err(|_| "This page could not be looked at. Nothing was saved.")? { tilted.push(index as u32); }
         control.update(|progress| progress.pages_done = done as u32 + 1);
     }
     control.check()?;
-    Ok(Review { edges, too_large: too_large(&plan.pages), text_available })
+    Ok(Review { edges, too_large: too_large(&plan.pages), unclear: tilted, text_available })
 }
 
 /// Runs one job to the end. On any error, cancel or panic the part file and its folder are gone when this returns.
@@ -255,7 +259,7 @@ pub(crate) fn run_job(service: &PdfService, root: &Path, request: JobRequest, co
     validate_destination(&destination, root.parent().unwrap_or(root))?;
     let plan = service.redaction_plan_blocking(id, revision, marks, Some(destination.clone()))?;
     let page_count = plan.pages.len();
-    let image_only = if text.is_some() { too_large(&plan.pages) } else { Vec::new() };
+    let mut image_only = if text.is_some() { too_large(&plan.pages) } else { Vec::new() };
     if text.as_ref().is_some_and(|text| text.image_only != image_only) { return Err("The pages that are too large to be made searchable are not the ones in the review. Review the redaction again. Nothing was saved.".into()); }
     let (mut left_out, mut searchable, mut words, mut characters) = (0, false, Vec::with_capacity(page_count), std::collections::HashSet::new());
     control.update(|progress| progress.page_count = page_count as u32);
@@ -277,6 +281,7 @@ pub(crate) fn run_job(service: &PdfService, root: &Path, request: JobRequest, co
             },
             _ => None,
         };
+        if kept.as_ref().is_some_and(KeptText::unclear) { image_only.push(number); }
         let kept_words = kept.as_ref().map_or(&[][..], KeptText::words);
         characters.extend(kept_words.iter().flat_map(|word| word.text.chars()));
         if characters.len() > crate::searchable_pdf::MAX_SEARCHABLE_DISTINCT_CHARS { return Ok(Outcome::TextFailed { reason: format!("The recognised text has too many different characters. (Page {}.)", index + 1) }); }
@@ -314,6 +319,7 @@ pub(crate) fn run_job(service: &PdfService, root: &Path, request: JobRequest, co
     at(Stage::Publish)?;
     control.check()?;
     let saved = service.publish_redaction_blocking(FinishedRedaction { id, revision, pages: plan.pages, words, file, destination, control: control.clone(), verified })?;
+    image_only.sort_unstable();
     Ok(Outcome::Saved { saved, searchable, left_out, image_only })
 }
 

@@ -123,8 +123,8 @@ export const exportPageImage = (request: PageImageExportRequest) => invoke<PageI
 export type RasterRedactionRect = { x: number; y: number; width: number; height: number };
 export type RedactionMarks = { id: number; revision: number; pages: { page: number; rectangles: RasterRedactionRect[] }[] };
 export type RedactionMarkRef = { page: number; mark: number };
-/** `edges`: marks with something running on past their edge. `tooLarge`: pages the OCR engine cannot read. */
-export type RedactionReview = { edges: RedactionMarkRef[]; tooLarge: number[]; textAvailable: boolean };
+/** `edges`: marks with something running on past their edge. `tooLarge`: pages the OCR engine cannot read. `unclear`: marked pages that get no text because of their tilt. */
+export type RedactionReview = { edges: RedactionMarkRef[]; tooLarge: number[]; unclear: number[]; textAvailable: boolean };
 /** `searchable`: null for a copy of pictures only, otherwise the pages the user agreed to leave without text. */
 export type RedactDocumentRequest = RedactionMarks & { reviewed: RedactionMarkRef[]; searchable: number[] | null };
 export type RedactionOutcome = { kind: 'saved'; saved: SavedCopy; searchable: boolean; leftOut: number; imageOnly: number[] } | { kind: 'textFailed'; reason: string };

@@ -148,7 +148,10 @@ pub fn parse_tesseract_tsv(
             )?;
             continue;
         }
-        if block == 0 || paragraph == 0 || line == 0 || word == 0 || width == 0 || height == 0 {
+        // The engine lists a page part it found nothing in as an empty block that
+        // holds one blank word without an area (seen on tilted pages).
+        let blank = text.trim_matches(' ').is_empty();
+        if block == 0 || paragraph == 0 || line == 0 || word == 0 || (!blank && (width == 0 || height == 0)) {
             return Err(format!(
                 "OCR TSV row {row_number} has an invalid word record"
             ));
@@ -259,7 +262,7 @@ pub fn map_words_to_display(
     Ok(mapped)
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Bounds {
     left: u32,
     top: u32,
@@ -306,7 +309,8 @@ impl Bounds {
     /// do not nest either: on real scans a line started 29 px left of its
     /// paragraph, a paragraph was 14 px wider than its block and a line box
     /// reached 43 px above its paragraph. A paragraph must still overlap its
-    /// block and a line its paragraph (and every box lies inside the page).
+    /// block and a line its paragraph (and every box lies inside the page). A box
+    /// without an area overlaps nothing; the parts of such a block must lie in it.
     fn overlaps(self, child: Self) -> bool {
         let (Some(right), Some(bottom), Some(child_right), Some(child_bottom)) = (
             self.left.checked_add(self.width),
@@ -316,7 +320,7 @@ impl Bounds {
         ) else {
             return false;
         };
-        child.left < right && self.left < child_right && child.top < bottom && self.top < child_bottom
+        ((self.width == 0 || self.height == 0) && self.contains(child)) || (child.left < right && self.left < child_right && child.top < bottom && self.top < child_bottom)
     }
 }
 
