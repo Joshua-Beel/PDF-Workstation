@@ -46,12 +46,13 @@ fn between(old: &str, new: &str) -> Vec<(String, String)> {
 fn plain(text: &str) -> ComparableText { ComparableText { text: text.to_owned(), reliable: true } }
 fn compare_texts(old: &[&str], new: &[&str], control: &Control, until: Instant) -> Result<Comparison, String> {
     let mut keys = Keys::default();
-    let [old, new] = [old, new].map(|pages| {
-        let mut stream = Stream::new(Source { pages: pages.len(), unsaved: false });
-        for page in pages { assert!(stream.add(PageRead::Text(plain(page)), &mut keys, &Limits::default())); }
-        stream
-    });
+    let [old, new] = [old, new].map(|pages| read_texts(pages, &mut keys));
     compare(old, new, &keys, control, until)
+}
+fn read_texts(pages: &[&str], keys: &mut Keys) -> Stream {
+    let mut stream = Stream::new(Source { pages: pages.len(), unsaved: false });
+    for page in pages { assert!(stream.add(PageRead::Text(plain(page)), keys, &Limits::default())); }
+    stream
 }
 
 // C1-7: what counts and what does not.
@@ -551,22 +552,22 @@ fn cancel_answers_within_two_seconds_while_reading_and_while_comparing() {
     assert_eq!(result.unwrap_err(), CANCELLED);
     assert!(took < Duration::from_secs(2), "{took:?}");
 
-    let noise = |seed: u64| { let mut state = seed; (0..1_000_000).map(|at| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; if at % 20 == 19 { "\n" } else if state % 2 == 0 { "a " } else { "b " } }).collect::<String>() };
-    let (old, new) = (noise(3), noise(5));
-    // Cancelled while the comparison runs, at several moments. One that had already ended keeps its result.
-    let mut stopped = 0;
+    // 200 separate parts, each expensive: many seconds of work, so every cancel comes in the middle of it.
+    let parts = |seed: u64| { let mut state = seed; (0..1_000_000).map(|at| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; if at % 5_000 == 0 { format!("w{at} ") } else if state % 2 == 0 { "a ".into() } else { "b ".into() } }).collect::<String>() };
+    let (old, new) = (parts(3), parts(5));
     for delay in [0, 100, 400, 800, 1_500] {
-        let control = Control::new();
+        // Splitting these texts is the work of this test, not of a comparison, so it is done before the time starts.
+        let (control, mut keys) = (Control::new(), Keys::default());
+        let [old, new] = [&old, &new].map(|text| read_texts(&[text.as_str()], &mut keys));
         std::thread::scope(|scope| {
-            let job = scope.spawn(|| compare_texts(&[&old], &[&new], &control, Instant::now() + Duration::from_secs(600)));
-            std::thread::sleep(Duration::from_millis(delay));
-            control.cancel();
-            let cancelled = Instant::now();
-            match job.join().unwrap() { Err(error) => { assert_eq!(error, CANCELLED); stopped += 1; } Ok(_) => assert!(delay > 100, "{delay} ms") }
-            assert!(cancelled.elapsed() < Duration::from_secs(2), "{delay} ms: {:?}", cancelled.elapsed());
+            let cancel = scope.spawn(|| { std::thread::sleep(Duration::from_millis(delay)); let cancelled = Instant::now(); control.cancel(); cancelled });
+            let result = compare(old, new, &keys, &control, Instant::now() + Duration::from_secs(600));
+            let ended = Instant::now();
+            assert_eq!(result.map(|_| ()).unwrap_err(), CANCELLED, "{delay} ms");
+            let took = ended.duration_since(cancel.join().unwrap());
+            assert!(took < Duration::from_secs(2), "{delay} ms: {took:?}");
         });
     }
-    assert!(stopped >= 2);
 }
 
 #[test]

@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The test of cancelling a comparison failed twice in CI, once with 2.2 seconds, over its limit of 2 (SM5; branch `sm5/compare-cancel-timing`; tests only, the app behaves as before).
+  - **Cause:** the time also covered the test's own splitting of two texts of a million words, each as one page. That takes 1.4 seconds in a debug build on this PC, and it does not look at Cancel. The shared PDF worker has no part in it. That it takes longer on a busy CI machine is inferred, not measured.
+  - **Cancel in the app:** no step is that long. The longest time between two looks at Cancel was 0.3 seconds in a release build and 0.9 in a debug build, for one page at the limit of 1 MiB of text. Measured with the comparison's own code and eight kinds of extreme text, outside the app.
+  - **Change:** the test now splits the texts before the time starts. The comparison is also longer (26 seconds in a debug build), so all five cancels come in the middle of it. Before, the first ones came during the splitting. The limit is still 2 seconds; the measured answers took at most 0.04.
+  - **Results:** beside four busy processes, the 31 native comparison tests pass, and this test three more times alone. The full suites were not run, and CI has not run it yet.
+
 - The list of tests that CI does not run names two new ones: the pixel comparison of searchable copies over real files, and the memory measurement of a large job (SM0; `sm0/integration-n`).
 
 - What a separate window leaves behind is removed at the next normal start (SM1; branch `sm1/open-with-two-copies`; source build; SM7 N1 and N2 on `baa86b1`).
