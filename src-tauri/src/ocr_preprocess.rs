@@ -17,12 +17,14 @@ const BAND_ROWS: usize = 64;
 pub(crate) struct PreprocessOptions {
     pub(crate) flatten_background: bool,
     pub(crate) deskew: bool,
+    /// The page's tilt when the caller has measured it (`tilt_beside`). Then the page is straightened by it or refused.
+    pub(crate) tilt: Option<f64>,
 }
 
 impl PreprocessOptions {
-    pub(crate) const PRODUCTION: Self = Self { flatten_background: true, deskew: true };
+    pub(crate) const PRODUCTION: Self = Self { flatten_background: true, deskew: true, tilt: None };
     #[cfg(test)]
-    pub(crate) const NONE: Self = Self { flatten_background: false, deskew: false };
+    pub(crate) const NONE: Self = Self { flatten_background: false, deskew: false, tilt: None };
 }
 
 /// Below this estimated paper level a region is a photo, a dark border or a
@@ -70,6 +72,9 @@ impl Skew {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(degrees: f64, width: usize, height: usize) -> Self { Self::for_page(degrees, width, height).unwrap() }
+
     /// A rotation about the centre of an unpadded canvas, for drawing tilted
     /// test pages.
     #[cfg(test)]
@@ -90,6 +95,12 @@ impl Skew {
     pub(crate) fn to_page(&self, x: f64, y: f64) -> (f64, f64) {
         let (dx, dy) = (x - self.canvas_centre.0, y - self.canvas_centre.1);
         (self.cos * dx - self.sin * dy + self.page_centre.0, self.sin * dx + self.cos * dy + self.page_centre.1)
+    }
+
+    /// Where a point of the rendered page is on the recognition image: the inverse of `to_page`.
+    pub(crate) fn from_page(&self, x: f64, y: f64) -> (f64, f64) {
+        let (dx, dy) = (x - self.page_centre.0, y - self.page_centre.1);
+        (self.cos * dx + self.sin * dy + self.canvas_centre.0, self.cos * dy - self.sin * dx + self.canvas_centre.1)
     }
 
     /// The page-pixel bounding box of a recognition-image rectangle, clamped
@@ -132,12 +143,12 @@ pub(crate) fn preprocess_p6(p6: &[u8], options: PreprocessOptions, is_cancelled:
     if options.flatten_background { flatten_background(&mut gray, is_cancelled)?; }
     let mut skew = Skew::NONE;
     if options.deskew {
-        let degrees = estimate_skew_degrees(&gray, is_cancelled)?;
+        let degrees = match options.tilt { Some(degrees) => degrees, None => estimate_skew_degrees(&gray, is_cancelled)? };
         if degrees.abs() >= MIN_DESKEW_DEGREES {
             if let Some(rotation) = Skew::for_page(degrees, width, height) {
                 skew = rotation;
                 gray = rotate(&gray, skew, is_cancelled)?;
-            }
+            } else if options.tilt.is_some() { return Err("the straightened page is too large for OCR".into()); }
         }
     }
     Ok(Prepared { p6: to_p6(&gray)?, skew })
@@ -287,10 +298,44 @@ fn otsu(pixels: &[u8]) -> u8 {
     threshold
 }
 
-/// Projection-profile skew estimate on the Otsu ink of a reduced image: the
-/// angle within ±5 degrees whose rotated row histogram is sharpest. A best
+/// The angle within ±5 degrees at which the page's rows are sharpest. A best
 /// angle on the search limit is treated as no reliable estimate.
 fn estimate_skew_degrees(gray: &Gray, is_cancelled: &dyn Fn() -> bool) -> Result<f64, String> {
+    let Rows::At { coarse, fine } = sharpest_rows(gray, MAX_DESKEW_DEGREES, is_cancelled)? else { return Ok(0.0) };
+    // A fine angle that runs into the limit is as unreliable as a coarse one.
+    Ok(if coarse.abs() >= MAX_DESKEW_DEGREES || fine.abs() > MAX_DESKEW_DEGREES - 0.125 { 0.0 } else { fine })
+}
+
+/// What is lighter than this after the lighting is evened out is paper.
+const PAPER: u8 = 230;
+
+/// How the text of a page lies when some areas of it are covered by black boxes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Tilt { Degrees(f64), Unclear }
+
+/// Measures the tilt of a page (P6) beside its `covered` areas (left, top, right, bottom in pixels). The boxes are
+/// level whatever the text does, so for this they count as paper. Text may lie in any direction: the angle is the one
+/// to the nearest quarter turn. `Unclear`: more than 5 degrees, too dark to tell, or too large once straightened.
+pub(crate) fn tilt_beside(p6: &[u8], covered: &[[usize; 4]]) -> Result<Tilt, String> {
+    let never = || false;
+    let (width, height, rgb) = split_p6(p6)?;
+    let mut gray = to_gray(width, height, rgb, &never)?;
+    flatten_background(&mut gray, &never)?;
+    // The grain of a page with hardly any text is not text.
+    for value in &mut gray.pixels { if *value > PAPER { *value = 255; } }
+    for &[left, top, right, bottom] in covered { for y in top..bottom { gray.pixels[y * width + left..y * width + right].fill(255); } }
+    let degrees = match sharpest_rows(&gray, 90.0, &never)? { Rows::TooLittle => 0.0, Rows::TooDark => return Ok(Tilt::Unclear), Rows::At { fine, .. } => fine - 90.0 * (fine / 90.0).round() };
+    // A page of exactly 5 degrees can measure a little more.
+    let fits = degrees.abs() < MIN_DESKEW_DEGREES || (degrees.abs() <= MAX_DESKEW_DEGREES + 0.125 && Skew::for_page(degrees, width, height).is_some());
+    Ok(if fits { Tilt::Degrees(degrees) } else { Tilt::Unclear })
+}
+
+/// `TooLittle` and `TooDark`: not enough ink, or too much, to say anything.
+enum Rows { TooLittle, TooDark, At { coarse: f64, fine: f64 } }
+
+/// Projection-profile skew estimate on the Otsu ink of a reduced image: the
+/// angle within ±`limit` degrees whose rotated row histogram is sharpest.
+fn sharpest_rows(gray: &Gray, limit: f64, is_cancelled: &dyn Fn() -> bool) -> Result<Rows, String> {
     let threshold = otsu(&gray.pixels);
     let step = gray.width.max(gray.height).div_ceil(1000).max(1);
     let mut points = Vec::new();
@@ -302,7 +347,8 @@ fn estimate_skew_degrees(gray: &Gray, is_cancelled: &dyn Fn() -> bool) -> Result
     }
     let reduced_width = gray.width.div_ceil(step) as f32;
     let reduced_height = gray.height.div_ceil(step) as f32;
-    if points.len() < 200 || points.len() as f32 > 0.5 * reduced_width * reduced_height { return Ok(0.0); }
+    if points.len() < 200 { return Ok(Rows::TooLittle); }
+    if points.len() as f32 > 0.5 * reduced_width * reduced_height { return Ok(Rows::TooDark); }
     if points.len() > DESKEW_SAMPLE_LIMIT {
         let keep = points.len().div_ceil(DESKEW_SAMPLE_LIMIT);
         points = points.into_iter().step_by(keep).collect();
@@ -331,12 +377,8 @@ fn estimate_skew_degrees(gray: &Gray, is_cancelled: &dyn Fn() -> bool) -> Result
         }
         Ok(best_angle)
     };
-    let coarse = search(-MAX_DESKEW_DEGREES, MAX_DESKEW_DEGREES, 0.25)?;
-    if coarse.abs() >= MAX_DESKEW_DEGREES { return Ok(0.0); }
-    let fine = search(coarse - 0.25, coarse + 0.25, 0.05)?;
-    // A fine angle that runs into the limit is as unreliable as a coarse one.
-    if fine.abs() > MAX_DESKEW_DEGREES - 0.125 { return Ok(0.0); }
-    Ok(fine)
+    let coarse = search(-limit, limit, 0.25)?;
+    Ok(Rows::At { coarse, fine: search(coarse - 0.25, coarse + 0.25, 0.05)? })
 }
 
 /// Bilinear resample through `skew` onto its canvas; areas from outside the
@@ -409,6 +451,39 @@ mod tests {
     }
 
     #[test]
+    fn a_black_box_does_not_hide_the_tilt_of_the_page() {
+        // The box is level and much blacker than the text, so the page looks level with it.
+        let covered = [100, 500, 850, 640];
+        let boxed = |degrees: f64| {
+            let mut page = skewed_lines(900, 1200, degrees);
+            let start = page.len() - 900 * 1200 * 3;
+            for y in covered[1]..covered[3] { page[start + (y * 900 + covered[0]) * 3..start + (y * 900 + covered[2]) * 3].fill(0); }
+            page
+        };
+        let near = |degrees: f64, expected: f64| {
+            let Tilt::Degrees(found) = tilt_beside(&boxed(degrees), &[covered]).unwrap() else { panic!("{degrees} is unclear") };
+            assert!((found - expected).abs() <= 0.15, "applied {degrees}, found {found}");
+        };
+        for degrees in [-5.0, -4.0, -2.5, 0.0, 0.6, 4.5, 5.0] { near(degrees, degrees); }
+        for degrees in [5.5, -10.0, 30.0] { assert_eq!(tilt_beside(&boxed(degrees), &[covered]).unwrap(), Tilt::Unclear, "{degrees}"); }
+        assert_eq!(tilt_beside(&p6(400, 300, |_, _| 255), &[]).unwrap(), Tilt::Degrees(0.0));
+        assert_eq!(tilt_beside(&p6(400, 300, |x, y| 255 - ((x * 5 + y * 3) % 7) as u8), &[]).unwrap(), Tilt::Degrees(0.0), "grain");
+        assert_eq!(tilt_beside(&p6(400, 300, |_, _| 0), &[]).unwrap(), Tilt::Unclear);
+        // Rows of dashes that run down the page instead of across it.
+        let down = p6(900, 1200, |x, y| if (60..840).contains(&x) && (60..1140).contains(&y) && x % 36 < 12 && y % 22 < 16 { 20 } else { 235 });
+        assert_eq!(tilt_beside(&down, &[]).unwrap(), Tilt::Degrees(0.0));
+    }
+
+    #[test]
+    fn a_measured_tilt_is_used_or_the_page_is_refused() {
+        let with = |page: &[u8], tilt| preprocess_p6(page, PreprocessOptions { tilt: Some(tilt), ..PreprocessOptions::PRODUCTION }, &never);
+        assert_eq!(with(&skewed_lines(900, 1200, 0.0), 2.0).unwrap().skew, Skew::for_test(2.0, 900, 1200));
+        assert!(with(&skewed_lines(900, 1200, 3.0), 0.0).unwrap().skew.is_identity());
+        let largest = p6(2366, 2363, |_, _| 255);
+        assert!(with(&largest, 2.0).is_err() && with(&largest, 0.0).is_ok());
+    }
+
+    #[test]
     fn deskewed_rows_are_level_on_a_canvas_that_holds_the_whole_page() {
         let input = skewed_lines(900, 1200, 3.0);
         let prepared = preprocess_p6(&input, PreprocessOptions::PRODUCTION, &never).unwrap();
@@ -457,7 +532,7 @@ mod tests {
         let input = p6(600, 400, |x, y| {
             if x < 300 { (15 + (x * 7 + y * 13) % 20) as u8 } else if (100..110).contains(&y) && x % 20 < 12 { 40 } else { 220 }
         });
-        let prepared = preprocess_p6(&input, PreprocessOptions { flatten_background: true, deskew: false }, &never).unwrap();
+        let prepared = preprocess_p6(&input, PreprocessOptions { flatten_background: true, deskew: false, tilt: None }, &never).unwrap();
         let (width, _, pixels) = gray_of(&prepared.p6);
         let dark = (0..400).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| u32::from(pixels[y * width + x])).collect::<Vec<_>>();
         let mean = dark.iter().sum::<u32>() / dark.len() as u32;
@@ -488,7 +563,7 @@ mod tests {
             let paper = 90 + (x * 120 / 600) as u8;
             if (100..110).contains(&y) && x % 20 < 12 { paper / 4 } else { paper }
         });
-        let prepared = preprocess_p6(&input, PreprocessOptions { flatten_background: true, deskew: false }, &never).unwrap();
+        let prepared = preprocess_p6(&input, PreprocessOptions { flatten_background: true, deskew: false, tilt: None }, &never).unwrap();
         let (width, _, pixels) = gray_of(&prepared.p6);
         let paper = [pixels[300 * width + 10], pixels[300 * width + 590], pixels[20 * width + 300]];
         assert!(paper.iter().all(|value| *value >= 200), "paper {paper:?}");
@@ -696,7 +771,7 @@ mod tests {
         let runner = runner();
         let options = match std::env::var("SM4_OCR_ACCURACY_PREPROCESS").as_deref() {
             Ok("none") => PreprocessOptions::NONE,
-            Ok("flatten") => PreprocessOptions { flatten_background: true, deskew: false },
+            Ok("flatten") => PreprocessOptions { flatten_background: true, deskew: false, tilt: None },
             _ => PreprocessOptions::PRODUCTION,
         };
         std::fs::create_dir_all(&output).unwrap();

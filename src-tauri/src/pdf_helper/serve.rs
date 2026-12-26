@@ -51,6 +51,7 @@ const DOCUMENT_KINDS: &[u16] = &[
     kind::THUMBNAIL_CHECK,
     kind::RENDER_BGRA,
     kind::RENDER_VIEWER_RGBA,
+    kind::CHARACTER_BOXES,
     #[cfg(test)]
     kind::PAGE_LABELS,
 ];
@@ -338,6 +339,15 @@ impl<'e> State<'e> {
                 reader.finish()?;
                 put_form_values(&mut out, document.form_values(&fields).as_ref());
                 Ok(())
+            }
+            kind::CHARACTER_BOXES => {
+                let index = reader.usize()?;
+                reader.finish()?;
+                match document.character_boxes(index) {
+                    Ok(boxes) if boxes.len() > MAX_BOXES => Err(general(TOO_MUCH_TEXT)),
+                    Ok(boxes) => Ok(put_boxes(&mut out, &boxes)),
+                    Err(error) => Err(general(error)),
+                }
             }
             kind::SOURCE_PAGE_SIZE => {
                 let index = reader.usize()?;

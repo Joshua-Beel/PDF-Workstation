@@ -838,6 +838,7 @@ fn remote_engine_matches_in_process_engine_on_the_fixtures() {
             same(format!("{page} placed characters over the limit"), format!("{:?}", left.placed_characters(source, 1)), format!("{:?}", right.placed_characters(source, 1)));
             same(format!("{page} thumbnail"), format!("{:?}", left.thumbnail_check(source)), format!("{:?}", right.thumbnail_check(source)));
             same(format!("{page} source text"), format!("{:?}", left.visible_text(PageTarget::Source(source))), format!("{:?}", right.visible_text(PageTarget::Source(source))));
+            same(format!("{page} character boxes"), format!("{:?}", left.character_boxes(source)), format!("{:?}", right.character_boxes(source)));
             let inspected = |document: &dyn EngineDocument| format!("{:?}", document.text_geometry_with_source(PageTarget::Source(source), 7, source as u16, 3).map(|inspected| (serde_json::to_string(&inspected.geometry).unwrap(), format!("{:?}", inspected.source_bounds))));
             same(format!("{page} inspected geometry"), inspected(&left), inspected(&right));
             let (width, height) = left.source_page_size(source).unwrap();

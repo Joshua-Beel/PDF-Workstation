@@ -50,7 +50,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Replace a strict full-page image in a new copy (source build); installed-app behaviour unverified.
 - Replace strict text in a new copy (in the 0.3.1 installer): one Helvetica run in a very narrow file profile, same length and width; installed-app behaviour unverified.
 - Export the current page as PNG or JPEG at 72, 150 or 300 DPI (in 0.3.1; the installed check covered PNG at 150 DPI). [Guide](docs/tools/export-page-image.md)
-- Raster redaction: mark areas on any number of pages and save a new copy that is one picture per page (source build). [Guide](docs/tools/redaction.md)
+- Raster redaction: mark areas on any number of pages and save a new copy that is one picture per page, searchable again by OCR where the engine is available (source build). [Guide](docs/tools/redaction.md)
 
 **[Annotate and forms](docs/features.md#annotate-and-forms)**
 - Comments and highlights: sticky notes and area highlights (in 0.3.1; installed check: add, save a copy, reopen); selected-text highlights (source build). [Guide](docs/tools/comments.md)
@@ -128,6 +128,13 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Merged master (`fe303b5`) into the searchable redaction branch (SM2; source build).
+- Redacted copies: tilt is measured without the boxes, pages over 5 degrees get no text, sideways lines count; OCR accepts pages without text (SM2 R2; source build).
+- Merged `sm0/integration-k` into the searchable redaction branch (SM2; source build).
+- Searchable redacted copies leave out every line that a box touches; this replaces the rule for widely spaced words (SM2 R2; source build).
+- Searchable redacted copies also leave out pieces of widely spaced words beside a box, and the app and guide state the limit that remains (SM2 R2 review fixes; source build).
+- Merged `sm0/integration-h` into the searchable redaction branch (SM2; source build).
+- Redacted copies can be made searchable again by OCR of the blacked pictures; words near a mark are left out, and boxes that something continues past are listed (SM2 R2; source build).
 - Removing pages reads a page drawn in several parts as it is drawn, so no picture it shows is taken for unused (SM3; source build).
 - Merge: master (large OCR jobs, kept searchable copies) joins the Combine work (SM3; source build).
 - Removing pages cleans only real resource lists, and leaves every list whole when a drawing could be read two ways (SM3; source build).

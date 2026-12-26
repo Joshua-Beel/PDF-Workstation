@@ -189,6 +189,8 @@ const notProbes: string[] = [
   ...under('object_numbers_tests', 'object_number_scan_time', 'pdfium_reads_an_object_at_the_ceiling'),
   ...under('structure_guard::tests', 'tag_check_limits_probe', 'tagged_census_real_files'),
   ...under('redaction_job::tests', 'redaction_private_bytes_stay_flat_over_98_and_1500_pages'),
+  ...under('redaction_text::tests', 'release_gate_what_is_under_a_mark_changes_nothing_with_the_real_engine', 'a_partly_covered_word_leaves_no_piece_and_no_guess_and_is_listed', 'a_partly_covered_word_with_widely_spaced_letters_leaves_no_piece'),
+  ...under('redaction_text::tests::covers', 'no_piece_is_kept_at_any_size', 'no_piece_is_kept_on_single_spaced_lines', 'no_piece_is_kept_with_any_space_between_the_letters', 'no_piece_is_kept_on_tilted_scans', 'no_piece_is_kept_in_tables', 'no_piece_is_kept_of_sideways_text', 'no_piece_is_kept_on_a_tilted_page_with_a_second_large_box', 'no_piece_is_kept_on_random_pages', 'the_same_box_on_every_page_leaves_no_piece_in_the_finished_copy'),
   ...under('annotations::qpdf_check::tests', 'qpdf_reads_the_interchange_fixtures_when_provided'),
   ...under('comments::tests', 'write_dialog_annotation_fixture'),
   ...under('comments::lockdown_tests', 'annotation_census_real_files', 'ink_points_per_file_census_real_files', 'ink_highlight_render_comparison_real_files'),

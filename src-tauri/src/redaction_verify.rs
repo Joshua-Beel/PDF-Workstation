@@ -10,14 +10,19 @@
 //! - a catalog with only `/Type` and `/Pages`, a two-level page tree, and per
 //!   page one page object, one content stream that draws one image, and that
 //!   image; the exact keys in the exact order, so there is no `/Info`, `/ID`,
-//!   font, annotation, comment or string anywhere;
+//!   annotation, comment or string anywhere;
+//! - text only where the plan has words for the page: the same content stream
+//!   then also draws exactly those words, invisibly, in one fixed font whose
+//!   character map holds exactly the characters used. No other operator, and
+//!   no word near a mark. Without words there is no font at all;
 //! - page count, order and size are the plan's;
 //! - each image decodes to the pixels of its own page, every pixel a mark
 //!   touches is 0,0,0, and the stream is the one canonical encoding of those
 //!   pixels, so it cannot carry anything else.
 //!
-//! PDFium's part of the check (the file reopens and holds no text) runs in the
-//! PDF worker just before the copy is published.
+//! PDFium's part of the check (the file reopens, holds the planned words and no
+//! others, and no character touches a mark) runs in the PDF worker just before
+//! the copy is published.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -32,6 +37,19 @@ const MAX_IMAGE_PIXELS: u64 = 32_000_000;
 const KIDS_PER_NODE: usize = 128;
 /// A mark reaching this far into a pixel, or less, only does so through floating-point rounding.
 const PIXEL_SLACK: f64 = 1e-6;
+/// The font's only glyph is a box: half an em wide, from 0.2 below the baseline to 0.8 above it.
+const ADVANCE: f64 = 0.5;
+const DESCENT: f64 = 0.2;
+/// The code of the character between words, which reads as a space.
+const SEPARATOR: usize = 0x2001;
+const MAX_CHARACTERS: usize = 8_192;
+const MAX_CONTENT_BYTES: usize = 64 * 1024 * 1024;
+/// No word may come this close to a mark, in pixels. The job drops words nearer than 3; the rest is rounding.
+const WORD_MARGIN: f64 = 2.5;
+/// How far a drawn word may lie from its planned box, in points.
+const PLACE_SLACK: f64 = 0.01;
+/// The fixed font program: its length and hash.
+const FONT_PROGRAM: (u64, &str) = (476, "2f2c703ad9e72d0245eb0f8d591cc51a4e33da3c1be0475429269bccbdc06b02");
 
 /// What the plan says one page of the copy must be.
 pub(crate) struct ExpectedPage {
@@ -43,7 +61,23 @@ pub(crate) struct ExpectedPage {
     pub(crate) marks: Vec<[f32; 4]>,
     /// SHA-256 of the page's RGB pixels after blacking.
     pub(crate) pixels_sha256: [u8; 32],
+    /// The words the page's invisible text must hold, in order. None for a page that is only a picture.
+    pub(crate) words: Vec<ExpectedWord>,
 }
+
+/// One word and its box in points from the displayed page's top left.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExpectedWord {
+    pub(crate) left: f64,
+    pub(crate) top: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+    pub(crate) text: String,
+}
+
+/// The one font of the copy, and the characters its codes 1, 2, 3... stand for, in order of first use.
+#[derive(Default)]
+struct Font { id: Option<u32>, characters: Vec<char> }
 
 /// The checked file's size and hash, so a later step can tell it still holds the same bytes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,10 +108,12 @@ pub(crate) fn verify_file(path: &Path, pages: &[ExpectedPage], mut before_page: 
     let mut file = File::open(path).map_err(|_| "The copy could not be read back.".to_owned())?;
     let (mut objects, root, verified) = scan(&mut file)?;
     let page_ids = page_tree(&mut objects, root, pages.len())?;
+    let mut font = Font::default();
     for (index, (id, expected)) in page_ids.into_iter().zip(pages).enumerate() {
         before_page(index as u32)?;
-        check_page(&mut file, &mut objects, id, expected).map_err(|what| fail(format!("page {}: {what}", index + 1)))?;
+        check_page(&mut file, &mut objects, id, expected, &mut font).map_err(|what| fail(format!("page {}: {what}", index + 1)))?;
     }
+    check_font(&mut file, &mut objects, &font).map_err(|what| fail(format!("the text font: {what}")))?;
     if let Some(unused) = objects.iter().position(|object| !object.used) { return Err(fail(format!("object {} is not used", unused + 1))); }
     Ok(verified)
 }
@@ -139,7 +175,8 @@ fn scan(file: &mut File) -> Result<(Vec<Object>, u32, Verified), String> {
         let line = scanner.line()?;
         if line == "xref" { break offset; }
         let id = line.strip_suffix(" 0 obj").and_then(plain_number).filter(|id| *id > 0).ok_or_else(|| fail("unexpected bytes between objects"))?;
-        let entries = dictionary(&scanner.line()?).ok_or_else(|| fail(format!("object {id} is not a plain dictionary")))?;
+        let line = scanner.line()?;
+        let entries = dictionary(&line).or_else(|| font_line(id, &line)).ok_or_else(|| fail(format!("object {id} is not a plain dictionary")))?;
         let stream = match scanner.line()?.as_str() {
             "endobj" => None,
             "stream" => {
@@ -183,6 +220,20 @@ fn dictionary(line: &str) -> Option<Vec<(String, Value)>> {
     let Value::Dictionary(entries) = value(&tokens, &mut at, 0)? else { return None };
     (at == tokens.len() && print_dictionary(&entries) == line).then_some(entries)
 }
+
+/// The three font objects that are not plain dictionaries (they hold a hyphen, a minus sign and two fixed strings) are
+/// known by their whole line. The key given back has a space in it, so no dictionary in the file can look like one.
+fn font_line(id: u32, line: &str) -> Option<Vec<(String, Value)>> {
+    let after = |count: u32| id.saturating_add(count);
+    let lines = [
+        format!("<< /Type /Font /Subtype /Type0 /BaseFont /InvisibleOcrText /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>", after(1), after(5)),
+        format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /InvisibleOcrText /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 500 /CIDToGIDMap {} 0 R >>", after(1), after(3)),
+        format!("<< /Type /FontDescriptor /FontName /InvisibleOcrText /Flags 5 /FontBBox [0 -200 500 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 800 /StemV 80 /FontFile2 {} 0 R >>", after(1)),
+    ];
+    lines.iter().position(|known| known == line).map(|which| vec![(font_key(which as u32), Value::Number("0".into()))])
+}
+
+fn font_key(which: u32) -> String { format!("font object {which}") }
 
 fn value(tokens: &[&str], at: &mut usize, depth: usize) -> Option<Value> {
     if depth > 4 { return None; }
@@ -287,7 +338,7 @@ fn page_tree(objects: &mut [Object], root: u32, page_count: usize) -> Result<Vec
     walk(objects).map_err(fail)
 }
 
-fn check_page(file: &mut File, objects: &mut [Object], id: u32, expected: &ExpectedPage) -> Result<(), String> {
+fn check_page(file: &mut File, objects: &mut [Object], id: u32, expected: &ExpectedPage, font: &mut Font) -> Result<(), String> {
     let (page, stream) = take(objects, id)?;
     let values = exactly(&page, &["Type", "Parent", "MediaBox", "Resources", "Contents"])?;
     let (width, height) = (expected.page_width.to_string(), expected.page_height.to_string());
@@ -295,14 +346,25 @@ fn check_page(file: &mut File, objects: &mut [Object], id: u32, expected: &Expec
     if stream.is_some() || !is_name(values[0], "Page") { return Err("the page object is wrong".into()); }
     if *values[2] != media_box { return Err("the page size is not the plan's".into()); }
     let Value::Dictionary(resources) = values[3] else { return Err("the page resources are wrong".into()) };
-    let Value::Dictionary(images) = exactly(resources, &["XObject"])?[0] else { return Err("the page resources are wrong".into()) };
+    let has_text = !expected.words.is_empty();
+    let resources = exactly(resources, if has_text { &["XObject", "Font"] } else { &["XObject"] })?;
+    let Value::Dictionary(images) = resources[0] else { return Err("the page resources are wrong".into()) };
     let image = reference(exactly(images, &["Image"])?[0])?;
 
     let (content, stream) = take(objects, reference(values[4])?)?;
-    exactly(&content, &["Length"])?;
     let drawing = format!("q\n{width} 0 0 {height} 0 0 cm\n/Image Do\nQ\n");
     let range = stream.ok_or("the page content is missing")?;
-    if range.1 != drawing.len() as u64 || read_range(file, range)? != drawing.as_bytes() { return Err("the page draws something other than its image".into()); }
+    if has_text {
+        let Value::Dictionary(fonts) = resources[1] else { return Err("the page resources are wrong".into()) };
+        let id = reference(exactly(fonts, &["F1"])?[0])?;
+        if *font.id.get_or_insert(id) != id { return Err("the page has another font".into()); }
+        let content = text_stream(file, &content, &[], range, MAX_CONTENT_BYTES)?;
+        let text = content.strip_prefix(drawing.as_bytes()).ok_or("the page draws something other than its image and text")?;
+        check_text(std::str::from_utf8(text).map_err(|_| "the page text has unexpected bytes")?, expected, &mut font.characters)?;
+    } else {
+        exactly(&content, &["Length"])?;
+        if range.1 != drawing.len() as u64 || read_range(file, range)? != drawing.as_bytes() { return Err("the page draws something other than its image".into()); }
+    }
 
     let (entries, stream) = take(objects, image)?;
     check_image(file, &entries, stream.ok_or("the page image is missing")?, expected)
@@ -316,7 +378,109 @@ fn read_range(file: &mut File, (start, length): (u64, u64)) -> Result<Vec<u8>, S
 
 fn deflate(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
-    encoder.write_all(bytes).and_then(|_| encoder.finish()).map_err(|_| "the image cannot be encoded again".into())
+    encoder.write_all(bytes).and_then(|_| encoder.finish()).map_err(|_| "a stream cannot be encoded again".into())
+}
+
+/// The data of a stream that belongs to the text. Its entries are `before`, then at most the filter, then the length, and
+/// it is stored in the one way those bytes are ever stored: compressed when that saves something, plain otherwise.
+fn text_stream(file: &mut File, entries: &[(String, Value)], before: &[&str], range: (u64, u64), limit: usize) -> Result<Vec<u8>, String> {
+    let compressed = entries.iter().any(|(key, _)| key == "Filter");
+    let values = exactly(entries, &[before, if compressed { &["Filter", "Length"] } else { &["Length"] }].concat())?;
+    if range.1 > limit as u64 { return Err("a text stream is too large".into()); }
+    let stored = read_range(file, range)?;
+    if !compressed {
+        return if deflate(&stored)?.len() + 19 >= stored.len() { Ok(stored) } else { Err("a text stream does not encode to the same bytes again".into()) };
+    }
+    if !is_name(values[before.len()], "FlateDecode") { return Err("a text stream has the wrong filter".into()); }
+    let mut data = Vec::new();
+    flate2::read::ZlibDecoder::new(stored.as_slice()).take(limit as u64 + 1).read_to_end(&mut data).map_err(|_| "a text stream cannot be decoded")?;
+    if data.len() > limit { return Err("a text stream is too large".into()); }
+    let again = deflate(&data)?;
+    if again.len() + 19 < data.len() && again == stored { Ok(data) } else { Err("a text stream does not encode to the same bytes again".into()) }
+}
+
+/// The text part of a page: invisible, one matrix and one string for each planned word, with at most one separator
+/// after a word, and nothing else.
+fn check_text(text: &str, expected: &ExpectedPage, characters: &mut Vec<char>) -> Result<(), String> {
+    let wrong = || "the page text is not in its only accepted form".to_owned();
+    let lines = text.strip_prefix("BT\n/F1 1 Tf\n3 Tr\n").and_then(|text| text.strip_suffix("ET\n")).ok_or_else(wrong)?;
+    let mut lines = lines.strip_suffix('\n').ok_or_else(wrong)?.split('\n');
+    let (page_width, page_height) = (f64::from(expected.page_width), f64::from(expected.page_height));
+    let near = [page_width / f64::from(expected.image_width) * WORD_MARGIN, page_height / f64::from(expected.image_height) * WORD_MARGIN];
+    let meets = |[left, top, right, bottom]: [f64; 4], [across, down]: [f64; 2]| expected.marks.iter().any(|&[x, y, width, height]| {
+        let (x0, y0) = (f64::from(x), f64::from(y));
+        left < x0 + f64::from(width) + across && right > x0 - across && top < y0 + f64::from(height) + down && bottom > y0 - down
+    });
+    let mut planned = expected.words.iter();
+    let mut may_separate = false;
+    while let Some(matrix) = lines.next() {
+        let string = lines.next().ok_or_else(wrong)?;
+        let numbers = matrix.strip_suffix(" Tm").ok_or_else(wrong)?.split(' ').map(plain_decimal).collect::<Option<Vec<_>>>().ok_or_else(wrong)?;
+        let &[across, 0.0, 0.0, down, x, baseline] = numbers.as_slice() else { return Err(wrong()) };
+        if across <= 0.0 || down <= 0.0 { return Err(wrong()); }
+        let digits = string.strip_prefix('<').and_then(|string| string.strip_suffix("> Tj")).ok_or_else(wrong)?;
+        if digits.is_empty() || digits.len() % 4 != 0 || !digits.bytes().all(|digit| matches!(digit, b'0'..=b'9' | b'A'..=b'F')) { return Err(wrong()); }
+        let codes = digits.as_bytes().chunks(4).map(|code| usize::from_str_radix(std::str::from_utf8(code).unwrap_or(""), 16).map_err(|_| wrong())).collect::<Result<Vec<_>, _>>()?;
+        let bottom = page_height - (baseline - DESCENT * down);
+        let place = [x, bottom - down, x + across * ADVANCE * codes.len() as f64, bottom];
+        if place[0] < -PLACE_SLACK || place[1] < -PLACE_SLACK || place[2] > page_width + PLACE_SLACK || place[3] > page_height + PLACE_SLACK { return Err("a word lies outside the page".into()); }
+        if codes == [SEPARATOR] {
+            if !may_separate { return Err(wrong()); }
+            may_separate = false;
+            if meets(place, [0.0, 0.0]) { return Err("the space between two words touches a marked area".into()); }
+            continue;
+        }
+        may_separate = true;
+        let word = planned.next().ok_or("the page has more words than planned")?;
+        if codes.len() != word.text.chars().count() { return Err("a word is not the planned one".into()); }
+        for (code, character) in codes.into_iter().zip(word.text.chars()) {
+            // A character's first use takes the next code.
+            if !characters.contains(&character) { characters.push(character); }
+            if code == 0 || characters.get(code - 1) != Some(&character) { return Err("a word is not the planned one".into()); }
+        }
+        if characters.len() > MAX_CHARACTERS { return Err("the text has too many different characters".into()); }
+        let plan = [word.left, word.top, word.left + word.width, word.top + word.height];
+        if place.iter().zip(plan).any(|(place, plan)| (place - plan).abs() > PLACE_SLACK) { return Err("a word is not at its planned place".into()); }
+        if meets(place, near) { return Err("a word is too close to a marked area".into()); }
+    }
+    if planned.next().is_some() { return Err("the page has fewer words than planned".into()); }
+    Ok(())
+}
+
+/// A decimal number in the one spelling a 32-bit number has.
+fn plain_decimal(text: &str) -> Option<f64> { text.parse::<f32>().ok().filter(|value| value.is_finite() && value.to_string() == text && text != "-0").map(f64::from) }
+
+/// The font: six objects in a row, all fixed except the map from codes to characters, which must be exactly the
+/// characters the words use.
+fn check_font(file: &mut File, objects: &mut [Object], font: &Font) -> Result<(), String> {
+    let Some(id) = font.id else { return Ok(()) };
+    for which in 0..3 {
+        let (entries, stream) = take(objects, id.checked_add(which).ok_or("a reference points nowhere")?)?;
+        if stream.is_some() || entries.len() != 1 || entries[0].0 != font_key(which) { return Err("a font object is wrong".into()); }
+    }
+    let mut data = |which: u32, before: &[&str]| -> Result<(Vec<(String, Value)>, Vec<u8>), String> {
+        let (entries, stream) = take(objects, id + which)?;
+        let data = text_stream(file, &entries, before, stream.ok_or("a font object is wrong")?, 1024 * 1024)?;
+        Ok((entries, data))
+    };
+    let (entries, program) = data(3, &["Length1"])?;
+    let hash = Sha256::digest(&program).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    if number(&entries[0].1).map(u64::from) != Some(FONT_PROGRAM.0) || program.len() as u64 != FONT_PROGRAM.0 || hash != FONT_PROGRAM.1 { return Err("the font program is not the fixed one".into()); }
+    // Every code but 0 draws glyph 1.
+    let glyphs = (0..=SEPARATOR).flat_map(|code| [0, u8::from(code != 0)]).collect::<Vec<_>>();
+    if data(4, &[])?.1 != glyphs { return Err("the glyph table is not the fixed one".into()); }
+    let mut map = String::from("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n");
+    for (block, characters) in font.characters.chunks(100).enumerate() {
+        map.push_str(&format!("{} beginbfchar\n", characters.len()));
+        for (at, character) in characters.iter().enumerate() {
+            let units = character.encode_utf16(&mut [0; 2]).iter().map(|unit| format!("{unit:04X}")).collect::<String>();
+            map.push_str(&format!("<{:04X}> <{units}>\n", block * 100 + at + 1));
+        }
+        map.push_str("endbfchar\n");
+    }
+    map.push_str(&format!("1 beginbfchar\n<{SEPARATOR:04X}> <0020>\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"));
+    if data(5, &[])?.1 != map.as_bytes() { return Err("the character map is not exactly the characters used".into()); }
+    Ok(())
 }
 
 fn check_image(file: &mut File, entries: &[(String, Value)], range: (u64, u64), expected: &ExpectedPage) -> Result<(), String> {

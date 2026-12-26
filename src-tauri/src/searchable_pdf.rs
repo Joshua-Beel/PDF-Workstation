@@ -282,6 +282,18 @@ pub(crate) fn page_text_content(
     font: &str,
     code: impl Fn(char) -> Option<u16>,
 ) -> Result<String, String> {
+    page_text_content_clear_of(words, page_height, font, code, |_, _, _, _| true)
+}
+
+/// The same, for a page with areas no character may touch: `clear` says whether a box (left, top, width, height in
+/// points) stays off them, and a separator that would fill a gap across one is a sliver at the end of its word instead.
+pub(crate) fn page_text_content_clear_of(
+    words: &[SearchableWord],
+    page_height: f64,
+    font: &str,
+    code: impl Fn(char) -> Option<u16>,
+    clear: impl Fn(f64, f64, f64, f64) -> bool,
+) -> Result<String, String> {
     use std::fmt::Write;
     if words.is_empty() {
         return Ok(String::new());
@@ -308,7 +320,7 @@ pub(crate) fn page_text_content(
             }
             let sliver = word.height * 0.05;
             let (start, width) = if next.x - end >= sliver {
-                (end, if same_line { next.x - end } else { sliver })
+                (end, if same_line && clear(end, word.y, next.x - end, word.height) { next.x - end } else { sliver })
             } else if next.x <= word.x {
                 (end, sliver)
             } else {

@@ -54,6 +54,8 @@ pub(crate) const BOOKMARK_TITLE_BUDGET: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_TEXT_REPLY_BYTES: usize = MAX_DTO_REPLY - 64 * 1024;
 #[cfg(test)]
 const MAX_LABEL_BYTES: usize = 64 * 1024;
+/// Character boxes in one reply: 16 bytes each, below `MAX_DTO_REPLY`.
+pub(crate) const MAX_BOXES: usize = 1_000_000;
 const MAX_FIELD_TEXT_BYTES: usize = 64 * 1024;
 const MAX_FORM_FIELDS: usize = 100_000;
 const MAX_METADATA_ENTRIES: usize = 8;
@@ -88,6 +90,8 @@ pub(crate) mod kind {
     pub(crate) const RENDER_VIEWER_RGBA: u16 = 21;
     pub(crate) const COMPARABLE_TEXT: u16 = 22;
     pub(crate) const PLACED_CHARACTERS: u16 = 23;
+    /// The boxes of a page's characters, without the characters.
+    pub(crate) const CHARACTER_BOXES: u16 = 24;
     #[cfg(test)]
     pub(crate) const PAGE_LABELS: u16 = 20;
     #[cfg(test)]
@@ -679,6 +683,18 @@ pub(crate) struct GeometryRequest {
     pub(crate) id: u64,
     pub(crate) index: u16,
     pub(crate) revision: u64,
+}
+
+pub(crate) fn put_boxes(writer: &mut FrameWriter, boxes: &[[f32; 4]]) {
+    writer.count(boxes.len());
+    for value in boxes.iter().flatten() {
+        writer.f32(*value);
+    }
+}
+
+pub(crate) fn get_boxes(reader: &mut WireReader<'_>) -> Result<Vec<[f32; 4]>, Malformed> {
+    let count = reader.count(MAX_BOXES, 16)?;
+    (0..count).map(|_| Ok([reader.finite_f32()?, reader.finite_f32()?, reader.finite_f32()?, reader.finite_f32()?])).collect()
 }
 
 pub(crate) fn put_geometry(writer: &mut FrameWriter, geometry: &PageTextGeometry) {

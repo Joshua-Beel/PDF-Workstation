@@ -19,6 +19,7 @@ use serde::Serialize;
 use crate::editor::{CropBox, PageSpec};
 
 #[derive(Clone, Serialize)]
+#[cfg_attr(test, derive(Debug))]
 pub struct PageSize { pub(crate) width: f32, pub(crate) height: f32 }
 
 /// A failed load. `Display` is the engine's own message, unchanged.
@@ -128,6 +129,9 @@ pub(crate) trait EngineDocument {
     fn render_viewer_png(&self, spec: &PageSpec, width: i32) -> Result<RenderedPng, String>;
     /// Text inside the page's bounding box.
     fn visible_text(&self, target: PageTarget<'_>) -> Result<String, TextError>;
+    /// The box of every character on an original page, wherever it lies and whether it is drawn or not: left, bottom,
+    /// right and top in page space, covering both the glyph and the space it takes up. No text is returned.
+    fn character_boxes(&self, index: usize) -> Result<Vec<[f32; 4]>, String>;
     /// The same text for the comparison, with what PDFium knows about each character.
     fn comparable_text(&self, target: PageTarget<'_>) -> Result<ComparableText, TextError>;
     fn text_geometry(&self, target: PageTarget<'_>, id: u64, index: u16, revision: u64) -> Result<crate::text_geometry::PageTextGeometry, String>;
@@ -364,6 +368,17 @@ impl EngineDocument for InProcessDocument<'_> {
             let visible = page.boundaries().bounding().map_err(|e| TextError::Bounds(e.to_string()))?.bounds;
             Ok(text.inside_rect(visible))
         }).map_err(TextError::Page)?
+    }
+    fn character_boxes(&self, index: usize) -> Result<Vec<[f32; 4]>, String> {
+        self.with_target(PageTarget::Source(index), |page| {
+            let text = page.text().map_err(|error| error.to_string())?;
+            let boxes = text.chars().iter().map(|character| {
+                let (tight, loose) = (character.tight_bounds().map_err(|error| error.to_string())?, character.loose_bounds().map_err(|error| error.to_string())?);
+                Ok([tight.left().value.min(loose.left().value), tight.bottom().value.min(loose.bottom().value), tight.right().value.max(loose.right().value), tight.top().value.max(loose.top().value)])
+            }).collect::<Result<Vec<_>, String>>()?;
+            // `iter` stops at a character it cannot read, so the count is checked against PDFium's own.
+            if boxes.len() == usize::try_from(text.len()).unwrap_or(usize::MAX) && boxes.iter().flatten().all(|value| value.is_finite()) { Ok(boxes) } else { Err("a character has no usable box".into()) }
+        })?
     }
     fn comparable_text(&self, target: PageTarget<'_>) -> Result<ComparableText, TextError> {
         self.with_reader(target, |page| {

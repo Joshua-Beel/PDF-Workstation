@@ -6,21 +6,26 @@ use crate::editor::PageEdit;
 use crate::raster_redaction::{render_blacked, BlackedPage};
 use crate::service::DocumentInfo;
 
-const NO_FAULT: &dyn Fn(Stage) -> Result<(), String> = &|_| Ok(());
+pub(crate) const NO_FAULT: &dyn Fn(Stage) -> Result<(), String> = &|_| Ok(());
 
 pub(crate) fn service() -> PdfService { PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll")) }
 
-fn rect(x: f32, y: f32, width: f32, height: f32) -> RasterRedactionRect { RasterRedactionRect { x, y, width, height } }
+pub(crate) fn rect(x: f32, y: f32, width: f32, height: f32) -> RasterRedactionRect { RasterRedactionRect { x, y, width, height } }
 
-fn marks(pages: &[(u32, RasterRedactionRect)]) -> Vec<PageMarks> {
+pub(crate) fn marks(pages: &[(u32, RasterRedactionRect)]) -> Vec<PageMarks> {
     pages.iter().map(|(page, mark)| PageMarks { page: *page, rectangles: vec![*mark] }).collect()
 }
 
 fn request(document: &DocumentInfo, marks: Vec<PageMarks>, destination: &Path) -> JobRequest {
-    JobRequest { id: document.id, revision: document.revision, marks, destination: destination.to_path_buf() }
+    JobRequest { id: document.id, revision: document.revision, marks, destination: destination.to_path_buf(), text: None, reviewed: Reviewed::Unchecked }
 }
 
-fn assert_empty(root: &Path) {
+/// A job that ends with a saved copy or an error.
+pub(crate) fn run(service: &PdfService, root: &Path, request: JobRequest, control: &Arc<Control>, at: &dyn Fn(Stage) -> Result<(), String>) -> Result<SavedCopy, String> {
+    match run_job(service, root, request, control, at)? { Outcome::Saved { saved, .. } => Ok(saved), Outcome::TextFailed { reason } => Err(reason) }
+}
+
+pub(crate) fn assert_empty(root: &Path) {
     let left = std::fs::read_dir(root).map(|entries| entries.flatten().map(|entry| entry.path()).collect::<Vec<_>>()).unwrap_or_default();
     assert!(left.is_empty(), "a redaction job left files behind: {left:?}");
 }
@@ -29,7 +34,7 @@ fn assert_empty(root: &Path) {
 pub(crate) fn redact(service: &PdfService, id: u64, revision: u64, marks: Vec<PageMarks>, destination: &Path) -> Result<SavedCopy, String> {
     let app_data = tempfile::tempdir().unwrap();
     let root = app_data.path().join(ROOT_NAME);
-    let result = run(service, &root, JobRequest { id, revision, marks, destination: destination.to_path_buf() }, &Arc::new(Control::new()), NO_FAULT);
+    let result = run(service, &root, JobRequest { id, revision, marks, destination: destination.to_path_buf(), text: None, reviewed: Reviewed::Unchecked }, &Arc::new(Control::new()), NO_FAULT);
     assert_empty(&root);
     result
 }
@@ -112,7 +117,7 @@ fn marks_are_clamped_by_the_rule_shared_with_the_app_window() {
 
 // R1-2: one owner for unblacked pixels.
 
-fn white_page(width: u32, height: u32, marks: Vec<RasterRedactionRect>) -> RedactionPage {
+pub(crate) fn white_page(width: u32, height: u32, marks: Vec<RasterRedactionRect>) -> RedactionPage {
     RedactionPage { page_width: width as f32, page_height: height as f32, image_width: width, image_height: height, marks }
 }
 
@@ -276,7 +281,7 @@ fn marks_land_where_they_were_seen_for_every_rotation_and_crop() {
 /// Three pages that each carry `secret` where the viewer does not show it: a print-only FreeText annotation, a layer
 /// that only prints, text under a Square and under a FreeText annotation without the Print flag, and text under a
 /// layer that is only for the screen.
-fn hidden_on_every_page(secret: &str) -> Vec<u8> {
+pub(crate) fn hidden_on_every_page(secret: &str) -> Vec<u8> {
     let extra = 4 + 2 * 3;
     let content = format!("BT /F1 12 Tf 20 60 Td ({secret}) Tj ET /OC /print BDC BT /F1 12 Tf 20 100 Td ({secret}) Tj ET EMC BT /F1 12 Tf 20 20 Td ({secret}) Tj ET /OC /cover BDC 0 g 10 10 180 30 re f EMC BT /F1 12 Tf 20 170 Td ({secret}) Tj ET");
     let entries = |page: usize| format!("/MediaBox [0 0 200 200] /Resources << /Font << /F1 3 0 R >> /Properties << /print {extra} 0 R /cover {} 0 R >> >> /Annots [{} 0 R {} 0 R {} 0 R]", extra + 1, extra + 5 + 3 * page, extra + 6 + 3 * page, extra + 7 + 3 * page);
@@ -428,7 +433,7 @@ fn a_copy_never_takes_the_name_of_an_existing_or_open_file() {
 #[test]
 fn one_job_at_a_time_and_cancel_reaches_it() {
     let folder = tempfile::tempdir().unwrap();
-    let jobs = RedactionJobs::new(folder.path().join(ROOT_NAME));
+    let jobs = RedactionJobs::new(folder.path().join(ROOT_NAME), folder.path().to_path_buf());
     assert!(jobs.progress().is_none() && !jobs.cancel());
     let active = jobs.begin().unwrap();
     assert!(jobs.begin().is_err());
@@ -501,7 +506,7 @@ fn a_killed_job_is_never_offered_again_and_its_folder_goes_at_the_next_start() {
     assert!(std::fs::read(left[0].join("output.part")).unwrap().starts_with(b"%PDW-PARTIAL"), "the leftover does not open as a PDF");
     assert!(crate::large_ocr_job::unfinished_jobs(&root).is_empty(), "nothing to resume");
     assert_ne!(ROOT_NAME, "ocr-jobs");
-    RedactionJobs::new(root.clone());
+    RedactionJobs::new(root.clone(), root.clone());
     assert_empty(&root);
     assert!(!folder.path().join("copy.pdf").exists());
 }
@@ -540,8 +545,8 @@ fn sample_page(index: u32) -> (RedactionPage, BlackedPage) {
     (page, blacked)
 }
 
-fn expectation(page: &RedactionPage, blacked: &BlackedPage) -> ExpectedPage {
-    ExpectedPage { page_width: page.page_width, page_height: page.page_height, image_width: page.image_width, image_height: page.image_height, marks: page.marks.iter().map(|mark| [mark.x, mark.y, mark.width, mark.height]).collect(), pixels_sha256: blacked.pixels_sha256() }
+pub(crate) fn expectation(page: &RedactionPage, blacked: &BlackedPage) -> ExpectedPage {
+    ExpectedPage { page_width: page.page_width, page_height: page.page_height, image_width: page.image_width, image_height: page.image_height, marks: page.marks.iter().map(|mark| [mark.x, mark.y, mark.width, mark.height]).collect(), pixels_sha256: blacked.pixels_sha256(), words: Vec::new() }
 }
 
 fn write_sample(folder: &Path, pages: u32) -> (PathBuf, Vec<ExpectedPage>) {
@@ -580,10 +585,10 @@ fn the_image_only_writer_refuses_wrong_order_missing_pages_and_everything_after_
 
 // R1-11: the verifier, one mutation per rule.
 
-type Objects = Vec<(u32, Vec<u8>)>;
+pub(crate) type Objects = Vec<(u32, Vec<u8>)>;
 
 /// The file's objects in file order, bodies without `n 0 obj` and `endobj`.
-fn take_apart(bytes: &[u8]) -> Objects {
+pub(crate) fn take_apart(bytes: &[u8]) -> Objects {
     let mut at = 16;
     let mut objects = Vec::new();
     let find = |from: usize, needle: &[u8]| from + bytes[from..].windows(needle.len()).position(|window| window == needle).unwrap();
@@ -603,7 +608,7 @@ fn take_apart(bytes: &[u8]) -> Objects {
     objects
 }
 
-fn put_together(objects: &Objects, trailer: &str) -> Vec<u8> {
+pub(crate) fn put_together(objects: &Objects, trailer: &str) -> Vec<u8> {
     let mut bytes = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n\n".to_vec();
     let mut offsets = std::collections::BTreeMap::new();
     for (id, body) in objects {
@@ -619,14 +624,14 @@ fn put_together(objects: &Objects, trailer: &str) -> Vec<u8> {
     bytes
 }
 
-fn stream_body(entries: &str, data: &[u8]) -> Vec<u8> {
+pub(crate) fn stream_body(entries: &str, data: &[u8]) -> Vec<u8> {
     let mut body = format!("<<{entries} /Length {} >>\nstream\n", data.len()).into_bytes();
     body.extend_from_slice(data);
     body.extend_from_slice(b"\nendstream");
     body
 }
 
-fn deflated(data: &[u8], level: flate2::Compression) -> Vec<u8> {
+pub(crate) fn deflated(data: &[u8], level: flate2::Compression) -> Vec<u8> {
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), level);
     std::io::Write::write_all(&mut encoder, data).unwrap();
     encoder.finish().unwrap()

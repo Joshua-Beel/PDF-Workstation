@@ -444,6 +444,9 @@ impl EngineDocument for RemoteDocument<'_> {
         self.request(kind::VISIBLE_TEXT, 64, |writer| put_target(writer, target), MAX_DTO_REPLY, Deadline::Read, class::TEXT, get_text).map_err(text_error)
     }
 
+    fn character_boxes(&self, index: usize) -> Result<Vec<[f32; 4]>, String> {
+        self.read(kind::CHARACTER_BOXES, |writer| writer.u64(index as u64), get_boxes)
+    }
     fn comparable_text(&self, target: PageTarget<'_>) -> Result<ComparableText, TextError> {
         self.request(kind::COMPARABLE_TEXT, 64, |writer| put_target(writer, target), MAX_DTO_REPLY, Deadline::Read, class::TEXT, get_comparable_text).map_err(text_error)
     }

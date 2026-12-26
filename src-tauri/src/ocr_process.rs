@@ -280,8 +280,14 @@ impl OcrProcessRunner {
         input: &[u8],
         operation: &OcrOperation,
     ) -> Result<OcrProcessOutput, OcrProcessError> {
+        self.recognize_p6_tsv_tilted(input, None, operation)
+    }
+
+    /// The same for a page whose tilt is known: it is straightened by exactly that angle, or fails.
+    pub(crate) fn recognize_p6_tsv_tilted(&self, input: &[u8], tilt: Option<f64>, operation: &OcrOperation) -> Result<OcrProcessOutput, OcrProcessError> {
         let mut options = RunOptions::production();
         options.background = true;
+        options.preprocess.tilt = tilt;
         self.recognize_inner_admitted(input, options, OcrOutputProfile::Tsv, operation)
     }
 
@@ -332,6 +338,7 @@ impl OcrProcessRunner {
         let (recognition, skew) = match preprocess_p6(input, options.preprocess, &|| cancellation.is_cancelled()) {
             Ok(prepared) => (std::borrow::Cow::Owned(prepared.p6), prepared.skew),
             Err(_) if cancellation.is_cancelled() => return Err(OcrProcessError::Cancelled),
+            Err(reason) if options.preprocess.tilt.is_some() => return Err(OcrProcessError::System(reason)),
             Err(_) => (std::borrow::Cow::Borrowed(input), Skew::NONE),
         };
         cancellation.ensure_runnable()?;
@@ -757,8 +764,8 @@ const BENIGN_STDERR_LINES: [&str; 4] = [
     "Error in boxClipToRectangle: box outside rectangle",
     "Error in pixScanForForeground: invalid box",
 ];
-/// The engine found too little text to lay out: the page has no text.
-const SKIPPED_PAGE_LINE: &str = "Too few characters. Skipping this page";
+/// The engine found too little text to lay out, or nothing at all: the page has no text.
+const SKIPPED_PAGE_LINES: [&str; 2] = ["Too few characters. Skipping this page", "Empty page!!"];
 const OCR_STDERR_MAX_LINES: usize = 64;
 
 #[derive(Debug, PartialEq)]
@@ -775,7 +782,7 @@ fn classify_stderr(stderr: &str) -> Option<StderrVerdict> {
         if index >= OCR_STDERR_MAX_LINES || line.len() > 200 {
             return None;
         }
-        if line == SKIPPED_PAGE_LINE {
+        if SKIPPED_PAGE_LINES.contains(&line) {
             verdict = StderrVerdict::PageSkipped;
         } else if !BENIGN_STDERR_LINES.iter().any(|template| matches_template(line, template)) {
             return None;
@@ -1392,10 +1399,12 @@ fn main() {
         assert_eq!(run("Detected 178 diacritics\r\nWarning:guessing pitch as xheight on row 4, block 21\n").unwrap(), "recognized text\n");
         assert_eq!(run("Error in boxClipToRectangle: box outside rectangle\nError in pixScanForForeground: invalid box\n").unwrap(), "recognized text\n");
         assert_eq!(run("Too few characters. Skipping this page\n").unwrap(), "", "a skipped page has no text");
+        assert_eq!(run("Empty page!!\r\n").unwrap(), "", "an empty page has no text");
         for refused in [
             "Detected 17a diacritics\n", "Detected  17 diacritics\n", "Detected 1234567890 diacritics\n",
             "detected 17 diacritics\n", "Detected 17 diacritics", "Detected 17 diacritics \n",
             "Detected -1 diacritics\n", "Warning:guessing pitch as xheight on row 4, block\n",
+            "Empty page!\n", "Empty page!! 1\n",
             "Detected 1 diacritics\nunexpected warning\n", "Error in boxClipToRectangle: box outside rectangle!\n",
         ] {
             assert!(matches!(run(refused), Err(OcrProcessError::UnexpectedStderr(_))), "{refused:?}");

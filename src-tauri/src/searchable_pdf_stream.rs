@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::searchable_pdf::{
-    cid_to_gid_map, glyphless_truetype, page_text_content, to_unicode_cmap, validate_word, SearchableWord, FONT_ASCENT, FONT_DESCENT, FONT_NAME, SPACE_CODE,
+    cid_to_gid_map, glyphless_truetype, page_text_content, page_text_content_clear_of, to_unicode_cmap, validate_word, SearchableWord, FONT_ASCENT, FONT_DESCENT, FONT_NAME, SPACE_CODE,
     GLYPH_ADVANCE, MAX_SEARCHABLE_DISTINCT_CHARS,
 };
 
@@ -262,7 +262,7 @@ fn page_dimension(value: f32) -> Result<String, StreamError> {
 /// bytes per object and the trailer.
 pub(crate) fn tail_upper_bound(pages: u32, characters: usize) -> u64 {
     static FONT_FIXED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    let font_fixed = *FONT_FIXED.get_or_init(|| font_objects(&[]).map(|objects| objects.iter().map(|(_, body)| body.len() as u64).sum()).unwrap_or(64 * 1024));
+    let font_fixed = *FONT_FIXED.get_or_init(|| font_objects(3, &[]).map(|objects| objects.iter().map(|(_, body)| body.len() as u64).sum()).unwrap_or(64 * 1024));
     let nodes = u64::from(node_count(pages));
     let font = font_fixed + 26 * characters as u64 + 1024;
     let tree = nodes * (u64::from(TREE_FAN_OUT) * 12 + 128) + nodes * 12 + 256;
@@ -552,7 +552,7 @@ impl PartialWriter {
             offsets[id + 1] = record.content_offset;
             offsets[id + 2] = record.page_offset;
         }
-        let font_objects = font_objects(&self.characters)?;
+        let font_objects = font_objects(3, &self.characters)?;
         for (id, body) in font_objects {
             offsets[id as usize] = self.position;
             self.put(&body)?;
@@ -741,7 +741,8 @@ fn parse_record(bytes: &[u8]) -> Option<(PageRecord, usize)> {
     }, 16 + length))
 }
 
-fn font_objects(characters: &[char]) -> Result<Vec<(u32, Vec<u8>)>, StreamError> {
+/// The six font objects, numbered from `first`.
+fn font_objects(first: u32, characters: &[char]) -> Result<Vec<(u32, Vec<u8>)>, StreamError> {
     fn stream_object(id: u32, extra: &str, data: Vec<u8>) -> Result<(u32, Vec<u8>), StreamError> {
         let mut stream = Stream::new(Dictionary::new(), data);
         stream.compress().map_err(|error| StreamError::Invalid(format!("OCR font compression failed: {error}")))?;
@@ -753,12 +754,12 @@ fn font_objects(characters: &[char]) -> Result<Vec<(u32, Vec<u8>)>, StreamError>
     }
     let program = glyphless_truetype();
     Ok(vec![
-        (3, format!("3 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /{FONT_NAME} /Encoding /Identity-H /DescendantFonts [4 0 R] /ToUnicode 8 0 R >>\nendobj\n").into_bytes()),
-        (4, format!("4 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{FONT_NAME} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 5 0 R /DW {GLYPH_ADVANCE} /CIDToGIDMap 7 0 R >>\nendobj\n").into_bytes()),
-        (5, format!("5 0 obj\n<< /Type /FontDescriptor /FontName /{FONT_NAME} /Flags 5 /FontBBox [0 {FONT_DESCENT} {GLYPH_ADVANCE} {FONT_ASCENT}] /ItalicAngle 0 /Ascent {FONT_ASCENT} /Descent {FONT_DESCENT} /CapHeight {FONT_ASCENT} /StemV 80 /FontFile2 6 0 R >>\nendobj\n").into_bytes()),
-        stream_object(6, &format!(" /Length1 {}", program.len()), program)?,
-        stream_object(7, "", cid_to_gid_map())?,
-        stream_object(8, "", to_unicode_cmap(characters).into_bytes())?,
+        (first, format!("{first} 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /{FONT_NAME} /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>\nendobj\n", first + 1, first + 5).into_bytes()),
+        (first + 1, format!("{} 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{FONT_NAME} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW {GLYPH_ADVANCE} /CIDToGIDMap {} 0 R >>\nendobj\n", first + 1, first + 2, first + 4).into_bytes()),
+        (first + 2, format!("{} 0 obj\n<< /Type /FontDescriptor /FontName /{FONT_NAME} /Flags 5 /FontBBox [0 {FONT_DESCENT} {GLYPH_ADVANCE} {FONT_ASCENT}] /ItalicAngle 0 /Ascent {FONT_ASCENT} /Descent {FONT_DESCENT} /CapHeight {FONT_ASCENT} /StemV 80 /FontFile2 {} 0 R >>\nendobj\n", first + 2, first + 3).into_bytes()),
+        stream_object(first + 3, &format!(" /Length1 {}", program.len()), program)?,
+        stream_object(first + 4, "", cid_to_gid_map())?,
+        stream_object(first + 5, "", to_unicode_cmap(characters).into_bytes())?,
     ])
 }
 
@@ -955,14 +956,16 @@ fn image_only_tail_upper_bound(pages: u32) -> u64 {
     nodes * (u64::from(TREE_FAN_OUT) * 12 + 128) + nodes * 12 + 256 + 20 * (3 + 3 * u64::from(pages) + nodes) + 512
 }
 
-/// The writer for redacted copies: one picture per page and nothing else.
+/// The writer for redacted copies: one picture per page, and invisible text on the pages that are given some.
 ///
-/// It takes only `BlackedPage`, so it cannot be given a page whose marks were not blacked. Unlike `PartialWriter` it
-/// has no font, text, manifest or journal, and it cannot resume: after any error it refuses everything, and its caller
+/// It takes only `BlackedPage`, so it cannot be given a page whose marks were not blacked, and only `KeptText`, so it
+/// cannot be given text that was not recognised from such a page. Unlike `PartialWriter` it has no manifest or journal,
+/// and it cannot resume: after any error it refuses everything, and its caller
 /// deletes the folder. Until `finish` the file starts with `%PDW-PARTIAL`, so it never opens as a PDF. It does not
 /// check its own output; `redaction_verify` does that from disk.
 ///
-/// Objects: 1 catalog, 2 page-tree root, three per page (image, content, page) from 3, then the page-tree nodes.
+/// Objects: 1 catalog, 2 page-tree root, three per page (image, content, page) from 3, then the page-tree nodes, then
+/// the font's six when any page has text. A page without words is written exactly as in a copy without text.
 pub(crate) struct ImageOnlyWriter {
     path: PathBuf,
     part: BufWriter<File>,
@@ -970,6 +973,8 @@ pub(crate) struct ImageOnlyWriter {
     size_cap: u64,
     position: u64,
     offsets: Vec<u64>,
+    characters: Vec<char>,
+    ids: HashMap<char, u16>,
     failed: bool,
 }
 
@@ -979,7 +984,7 @@ impl ImageOnlyWriter {
         if page_count == 0 || page_count > MAX_STREAM_PAGES { return Err(StreamError::Invalid("The redacted copy has an invalid page count.".into())); }
         let path = directory.join(PART_FILE);
         let part = OpenOptions::new().write(true).create_new(true).open(&path).map_err(io)?;
-        let mut writer = Self { path, part: BufWriter::with_capacity(1 << 20, part), page_count, size_cap: size_cap.min(MAX_STREAM_OUTPUT_BYTES), position: 0, offsets: Vec::new(), failed: false };
+        let mut writer = Self { path, part: BufWriter::with_capacity(1 << 20, part), page_count, size_cap: size_cap.min(MAX_STREAM_OUTPUT_BYTES), position: 0, offsets: Vec::new(), characters: Vec::new(), ids: HashMap::new(), failed: false };
         writer.put(PARTIAL_HEADER, 0)?;
         Ok(writer)
     }
@@ -997,22 +1002,34 @@ impl ImageOnlyWriter {
 
     fn start_object(&mut self) { self.offsets.push(self.position); }
 
-    /// Appends page `index`, which must be the next one.
-    pub(crate) fn append(&mut self, index: u32, page: &crate::raster_redaction::BlackedPage) -> Result<(), StreamError> {
+    /// Appends page `index`, which must be the next one, as a picture only.
+    #[cfg(test)]
+    pub(crate) fn append(&mut self, index: u32, page: &crate::raster_redaction::BlackedPage) -> Result<(), StreamError> { self.append_with_text(index, page, None) }
+
+    /// Appends page `index`, which must be the next one, with the words that were recognised on it.
+    pub(crate) fn append_with_text(&mut self, index: u32, page: &crate::raster_redaction::BlackedPage, text: Option<&crate::redaction_text::KeptText>) -> Result<(), StreamError> {
         if self.failed { return Err(StreamError::Invalid("The redacted copy stopped after an earlier error.".into())); }
-        let result = self.append_inner(index, page);
+        let result = self.append_inner(index, page, text);
         self.failed = result.is_err();
         result
     }
 
-    fn append_inner(&mut self, index: u32, page: &crate::raster_redaction::BlackedPage) -> Result<(), StreamError> {
+    fn append_inner(&mut self, index: u32, page: &crate::raster_redaction::BlackedPage, text: Option<&crate::redaction_text::KeptText>) -> Result<(), StreamError> {
         if index >= self.page_count || self.offsets.len() as u32 != 3 * index { return Err(StreamError::Invalid("The redacted copy's pages are out of order.".into())); }
         let invalid = |_| StreamError::Invalid(format!("Page {} cannot be written to the redacted copy.", index + 1));
         let (page_width, page_height) = page.page_size();
         let (page_width, page_height) = (page_dimension(page_width).map_err(invalid)?, page_dimension(page_height).map_err(invalid)?);
         let (width, height) = page.image_size();
         let image = encode_image_within(width, height, page.rgb(), MAX_REDACTED_PAGE_BYTES).map_err(invalid)?;
-        let reserve = image_only_tail_upper_bound(self.page_count);
+        let mut content = format!("q\n{page_width} 0 0 {page_height} 0 0 cm\n/Image Do\nQ\n").into_bytes();
+        let text = text.filter(|text| !text.words().is_empty());
+        if let Some(text) = text { content.extend_from_slice(self.text_content(index, page.page_size(), text)?.as_bytes()); }
+        let mut content = Stream::new(Dictionary::new(), content);
+        // Only a page with text: an image-only copy keeps its plain content.
+        if text.is_some() { content.compress().map_err(|_| StreamError::Invalid(format!("Page {} cannot be written to the redacted copy.", index + 1)))?; }
+        let packed = if content.dict.get(b"Filter").is_ok() { " /Filter /FlateDecode" } else { "" };
+        let font = if text.is_some() { format!(" /Font << /F1 {} 0 R >>", self.node(node_count(self.page_count))) } else { String::new() };
+        let reserve = image_only_tail_upper_bound(self.page_count) + if self.characters.is_empty() { 0 } else { tail_upper_bound(0, self.characters.len()) + 6 * 20 };
         let id = image_only_page_object(index);
         let space = if image.colors == 1 { "DeviceGray" } else { "DeviceRGB" };
         let filter = if image.compressed { format!(" /Filter /FlateDecode /DecodeParms << /Predictor 12 /Colors {} /BitsPerComponent {} /Columns {width} >>", image.colors, image.bits) } else { String::new() };
@@ -1020,15 +1037,31 @@ impl ImageOnlyWriter {
         self.put(format!("{id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /{space} /BitsPerComponent {}{filter} /Length {} >>\nstream\n", image.bits, image.data.len()).as_bytes(), reserve)?;
         self.put(&image.data, reserve)?;
         self.put(b"\nendstream\nendobj\n", reserve)?;
-        let content = format!("q\n{page_width} 0 0 {page_height} 0 0 cm\n/Image Do\nQ\n");
         self.start_object();
-        self.put(format!("{} 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n", id + 1, content.len()).as_bytes(), reserve)?;
+        self.put(format!("{} 0 obj\n<<{packed} /Length {} >>\nstream\n", id + 1, content.content.len()).as_bytes(), reserve)?;
+        self.put(&content.content, reserve)?;
+        self.put(b"\nendstream\nendobj\n", reserve)?;
         self.start_object();
         self.put(format!(
-            "{} 0 obj\n<< /Type /Page /Parent {} 0 R /MediaBox [0 0 {page_width} {page_height}] /Resources << /XObject << /Image {id} 0 R >> >> /Contents {} 0 R >>\nendobj\n",
+            "{} 0 obj\n<< /Type /Page /Parent {} 0 R /MediaBox [0 0 {page_width} {page_height}] /Resources << /XObject << /Image {id} 0 R >>{font} >> /Contents {} 0 R >>\nendobj\n",
             id + 2, self.node(index / TREE_FAN_OUT), id + 1,
         ).as_bytes(), reserve)?;
         self.part.flush().map_err(io)
+    }
+
+    /// Gives new characters their codes, in order of first use, and draws the words.
+    fn text_content(&mut self, index: u32, (page_width, page_height): (f32, f32), text: &crate::redaction_text::KeptText) -> Result<String, StreamError> {
+        let invalid = |_| StreamError::Invalid(format!("The text of page {} cannot be written to the redacted copy.", index + 1));
+        for word in text.words() {
+            validate_word(word, f64::from(page_width), f64::from(page_height), index as usize + 1).map_err(invalid)?;
+            for character in word.text.chars() {
+                if self.ids.contains_key(&character) { continue; }
+                if self.characters.len() >= crate::searchable_pdf::MAX_SEARCHABLE_DISTINCT_CHARS { return Err(StreamError::Invalid("The redacted copy has too many different characters.".into())); }
+                self.characters.push(character);
+                self.ids.insert(character, self.characters.len() as u16);
+            }
+        }
+        page_text_content_clear_of(text.words(), f64::from(page_height), "F1", |character| self.ids.get(&character).copied(), |x, y, width, height| text.clear(x, y, width, height)).map_err(invalid)
     }
 
     fn node(&self, node: u32) -> u32 { image_only_page_object(self.page_count) + node }
@@ -1044,6 +1077,9 @@ impl ImageOnlyWriter {
             let kids = (first..last).map(|page| format!("{} 0 R", image_only_page_object(page) + 2)).collect::<Vec<_>>().join(" ");
             self.start_object();
             self.put(format!("{} 0 obj\n<< /Type /Pages /Parent 2 0 R /Count {} /Kids [{kids}] >>\nendobj\n", self.node(node), last - first).as_bytes(), 0)?;
+        }
+        if !self.characters.is_empty() {
+            for (_, body) in font_objects(self.node(node_count(pages)), &self.characters)? { self.start_object(); self.put(&body, 0)?; }
         }
         let root_offset = self.position;
         let kids = (0..node_count(pages)).map(|node| format!("{} 0 R", self.node(node))).collect::<Vec<_>>().join(" ");

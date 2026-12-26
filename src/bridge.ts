@@ -137,11 +137,18 @@ export type PageImageExportRequest = { id: number; revision: number; page: numbe
 export type PageImageExport = { path: string; documentId: number; revision: number; page: number; dpi: number; width: number; height: number; format: PageImageFormat };
 export const exportPageImage = (request: PageImageExportRequest) => invoke<PageImageExport | null>('export_page_image', request);
 export type RasterRedactionRect = { x: number; y: number; width: number; height: number };
-export type RedactDocumentRequest = { id: number; revision: number; pages: { page: number; rectangles: RasterRedactionRect[] }[] };
-export type RedactionProgress = { phase: 'pages' | 'checking' | 'saving'; pagesDone: number; pageCount: number; bytesWritten: number; projectedBytes: number | null };
+export type RedactionMarks = { id: number; revision: number; pages: { page: number; rectangles: RasterRedactionRect[] }[] };
+export type RedactionMarkRef = { page: number; mark: number };
+/** `edges`: marks with something running on past their edge. `tooLarge`: pages the OCR engine cannot read. `unclear`: marked pages that get no text because of their tilt. */
+export type RedactionReview = { edges: RedactionMarkRef[]; tooLarge: number[]; unclear: number[]; textAvailable: boolean };
+/** `searchable`: null for a copy of pictures only, otherwise the pages the user agreed to leave without text. */
+export type RedactDocumentRequest = RedactionMarks & { reviewed: RedactionMarkRef[]; searchable: number[] | null };
+export type RedactionOutcome = { kind: 'saved'; saved: SavedCopy; searchable: boolean; leftOut: number; imageOnly: number[] } | { kind: 'textFailed'; reason: string };
+export type RedactionProgress = { phase: 'reviewing' | 'pages' | 'checking' | 'saving'; pagesDone: number; pageCount: number; bytesWritten: number; projectedBytes: number | null };
 export const redactionProgress = () => invoke<RedactionProgress | null>('redaction_progress');
 export const cancelRedaction = () => invoke<boolean>('cancel_redaction');
-export const redactDocument = (request: RedactDocumentRequest) => invoke<SavedCopy | null>('redact_document', request);
+export const reviewRedaction = (marks: RedactionMarks) => invoke<RedactionReview>('review_redaction', marks);
+export const redactDocument = (request: RedactDocumentRequest) => invoke<RedactionOutcome | null>('redact_document', request);
 export type FormTextField = { kind: 'text'; fieldId: string; name: string; label?: string | null; page: number; value: string; maxLength: number | null };
 export type FormCheckboxField = { kind: 'checkbox'; fieldId: string; name: string; label?: string | null; page: number; checked: boolean };
 export type FormRadioField = { kind: 'radio'; fieldId: string; name: string; label?: string | null; page: number; options: { optionId: string; label: string }[]; selectedOptionId: string | null };

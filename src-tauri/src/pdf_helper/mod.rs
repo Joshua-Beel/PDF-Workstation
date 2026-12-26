@@ -243,6 +243,9 @@ impl EngineDocument for SelectedDocument<'_> {
     fn visible_text(&self, target: PageTarget<'_>) -> Result<String, TextError> {
         dispatch!(self, document => document.visible_text(target))
     }
+    fn character_boxes(&self, index: usize) -> Result<Vec<[f32; 4]>, String> {
+        dispatch!(self, document => document.character_boxes(index))
+    }
     fn comparable_text(&self, target: PageTarget<'_>) -> Result<ComparableText, TextError> {
         dispatch!(self, document => document.comparable_text(target))
     }
