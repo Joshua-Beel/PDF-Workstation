@@ -130,24 +130,41 @@ fn a_copy_that_low_memory_stops_is_not_called_changed() {
     assert_eq!(session.export(None).unwrap(), copy);
 }
 
-/// A Fill & Sign mark on a tagged file comes back from its recovery record and saves, with the tags as they were.
+/// Edits on a tagged file come back from their recovery record and save, with the tags as they were: a Fill & Sign mark
+/// alone, and bookmark, label, comment and Fill & Sign edits together in one record.
 #[test]
 fn a_recovered_mark_saves_on_a_tagged_file_and_keeps_the_tags() {
     use crate::recovery_journal::{decode_recovery, encode_recovery};
     let (bytes, parts) = tagged(ShapeKind::Square, |_, _| {});
-    let mut session = EditSession::new(bytes.clone(), 2);
-    mark(&mut session, &parts);
-    let identity = crate::service::recovery_source_identity(&bytes).unwrap();
-    let record = encode_recovery(&crate::service::recovery_record(&session, identity, 1, 0, 2).unwrap()).unwrap();
-    let record = decode_recovery(&record, crate::service::recovery_source_identity(&bytes).unwrap(), None, 0).unwrap();
-    let mut restored = EditSession::new(bytes.clone(), 2);
-    crate::service::restore_recovery_session(&mut restored, &record).unwrap();
-    assert!(restored.plan == session.plan && restored.plan[1].fills.len() == 1);
-    let (before, after) = (load(&bytes), load(&restored.export(None).unwrap()));
-    check(&before, &after, &planned(&restored)).unwrap();
-    for id in [parts.tree, parts.figure, parts.parents] { assert_eq!(object(&after, id), object(&before, id)); }
-    for key in [b"StructTreeRoot".as_slice(), b"MarkInfo", b"Lang"] { assert_eq!(after.catalog().unwrap().get(key).unwrap(), before.catalog().unwrap().get(key).unwrap()); }
-    assert_ne!(value(get(&after, parts.pages[1]), b"Contents"), value(get(&before, parts.pages[1]), b"Contents"), "the mark is written");
+    let before = load(&bytes);
+    let tags: Vec<_> = before.objects.iter().filter(|(_, object)| object.as_dict().is_ok_and(|dict| dict.get(b"Type").and_then(Object::as_name).is_ok_and(|kind| matches!(kind, b"StructTreeRoot" | b"StructElem")))).map(|(id, _)| *id).chain([parts.parents]).collect();
+    assert_eq!(tags.len(), 5);
+    let identity = || crate::service::recovery_source_identity(&bytes).unwrap();
+    for (steps, together) in [(&[mark as fn(&mut EditSession, &Parts)][..], false), (&[bookmarks, labels, note, mark], true)] {
+        let mut session = EditSession::new(bytes.clone(), 2);
+        for step in steps { step(&mut session, &parts); }
+        let record = encode_recovery(&crate::service::recovery_record(&session, identity(), 1, 0, 2).unwrap()).unwrap();
+        let record = decode_recovery(&record, identity(), None, 0).unwrap();
+        let state = &record.edit_state;
+        assert_eq!((state.marks.is_some(), state.outline.is_some(), state.labels.is_some(), state.pages[0].annotations.len()), (true, together, together, usize::from(together)));
+        let mut restored = EditSession::new(bytes.clone(), 2);
+        crate::service::restore_recovery_session(&mut restored, &record).unwrap();
+        assert!(restored.plan == session.plan && restored.plan[1].fills.len() == 1);
+        assert!(restored.outline.pending() == session.outline.pending() && restored.labels.pending() == session.labels.pending());
+        let copy = restored.export(None).unwrap();
+        assert!(copy == session.export(None).unwrap(), "the copy saved without a restart");
+        let after = load(&copy);
+        check(&before, &after, &planned(&restored)).unwrap();
+        for id in &tags { assert_eq!(object(&after, *id), object(&before, *id)); }
+        for key in [b"StructTreeRoot".as_slice(), b"MarkInfo", b"Lang"] { assert_eq!(after.catalog().unwrap().get(key).unwrap(), before.catalog().unwrap().get(key).unwrap()); }
+        assert_ne!(value(get(&after, parts.pages[1]), b"Contents"), value(get(&before, parts.pages[1]), b"Contents"), "the mark is written");
+        let (bookmark, old) = (get(&after, parts.bookmark), get(&before, parts.bookmark));
+        assert_eq!(value(bookmark, b"SE"), value(old, b"SE"), "the bookmark's link to its tag");
+        assert_eq!(value(bookmark, b"Title") != value(old, b"Title"), together, "the bookmark is renamed");
+        assert_eq!(after.catalog().unwrap().has(b"PageLabels"), together, "the labels are written");
+        let notes = entries(&after, get(&after, parts.pages[0])).iter().filter(|entry| get(&after, entry.as_reference().unwrap()).get(b"Subtype").unwrap().as_name().unwrap() == b"Text").count();
+        assert_eq!(notes, usize::from(together), "the comment is written");
+    }
 }
 
 /// Condition 4 (and 8 for the move): every planned change saves on its own and all of them together, for each kind.

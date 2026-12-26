@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- One recovery record with bookmark, page-label, comment and Fill & Sign edits is tested on a tagged PDF, as the join review of `sm0/integration-m` asked (SM3; test only).
+  - `a_recovered_mark_saves_on_a_tagged_file_and_keeps_the_tags` now also makes all four edits, restores them from the bytes of their record into a fresh tab and saves. The copy is byte for byte the one saved without a restart, holds every edit, and every tag and the bookmark's link to its tag are as they were.
+  - **Tests:** the 19 tests of the tag checks pass. Nothing else was run, as no app code changed.
+
 - The "Open with" installer check takes the machine as it finds it (SM1; branch `sm1/open-with-installer-fix`). Scripts and workflow only; the app and the installer did not change.
   - **Why:** the first run on GitHub stopped before the install. The check expected its own test program to be the default for PDF files, but that machine opens PDF files with Edge, whatever the current user's `.pdf` value says.
   - **Default app:** the check now reads the default before the install and requires the same one after the install, a second install, an update, a cancelled uninstall and an uninstall. The `.pdf` value of another program must stay unchanged too.

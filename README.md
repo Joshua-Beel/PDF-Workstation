@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A test recovers bookmark, label, comment and Fill & Sign edits together on a tagged PDF and saves with the tags unchanged (SM3; test only).
 - The "Open with" installer check accepts any default PDF app and proves that it stays the same (SM1; scripts only; not yet run on GitHub).
 - The eight new crash recovery tests for bookmarks and page labels run in the automatic check, each alone (SM0).
 - A test restores a Fill & Sign mark on a tagged PDF from its recovery record and saves it with the tags unchanged (SM5; test and comment only).
