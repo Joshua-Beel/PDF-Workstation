@@ -100,7 +100,7 @@ fn picture(page: &BlackedPage) -> Vec<u8> {
     picture
 }
 
-/// The tilt of a page beside its marks, or none for a page without marks: the engine's own estimate will do there.
+/// The tilt of a page near its marks, or none for a page without marks: the engine's own estimate will do there.
 /// `Unclear` means that lines cannot be followed on this page, so none of its text may be kept.
 fn tilt(page: &BlackedPage, picture: &[u8]) -> Result<Option<Tilt>, TextStop> {
     let marks = page.marked_pixels();
@@ -120,10 +120,10 @@ pub(crate) fn page_text(page: &BlackedPage, recognizer: &dyn Recognizer) -> Resu
     let marks = page.marked_pixels();
     let (across, down) = (f64::from(page_width) / f64::from(width), f64::from(page_height) / f64::from(height));
     let blocked = marks.iter().map(|[left, top, right, bottom]| [*left as f64 * across, *top as f64 * down, *right as f64 * across, *bottom as f64 * down]).collect();
-    let tilt = match tilt(page, &picture)? {
+    let (tilt, drift) = match tilt(page, &picture)? {
         Some(Tilt::Unclear) => return Ok(KeptText { words: Vec::new(), left_out: 0, blocked, unclear: true }),
-        Some(Tilt::Degrees(degrees)) => Some(degrees),
-        None => None,
+        Some(Tilt::Degrees { degrees, drift }) => (Some(degrees), drift),
+        None => (None, MIN_DESKEW_DEGREES),
     };
     let (table, skew) = recognizer.table(&picture, tilt)?;
     drop(picture);
@@ -138,7 +138,7 @@ pub(crate) fn page_text(page: &BlackedPage, recognizer: &dyn Recognizer) -> Resu
     let found = parsed.words.len();
     let mut lines = lines.into_iter();
     parsed.words.retain(|word| {
-        let on_a_marked_line = lines.next().is_none_or(|line| straight.iter().any(|mark| touches(line, *mark)));
+        let on_a_marked_line = lines.next().is_none_or(|line| straight.iter().any(|mark| touches(line, *mark, drift)));
         !on_a_marked_line && !marks.iter().any(|mark| near(word, *mark)) && !joined(word, &reached, width as usize)
     });
     let left_out = (found - parsed.words.len()) as u32;
@@ -174,15 +174,15 @@ fn straightened([left, top, right, bottom]: [usize; 4], skew: Skew) -> [f64; 4] 
 /// Whether a mark lies at the height of a line, anywhere along it or beyond its ends: the engine can split one line of
 /// the page into several. The engine also reads text that runs up or down the page, as lines that are taller than wide;
 /// for those a mark anywhere above or below counts too.
-fn touches(line: [f64; 4], mark: [f64; 4]) -> bool {
+fn touches(line: [f64; 4], mark: [f64; 4], drift: f64) -> bool {
     let turned = |[left, top, right, bottom]: [f64; 4]| [top, left, bottom, right];
-    level_with(line, mark) || (line[3] - line[1] > line[2] - line[0] && level_with(turned(line), turned(mark)))
+    level_with(line, mark, drift) || (line[3] - line[1] > line[2] - line[0] && level_with(turned(line), turned(mark), drift))
 }
 
-/// A page that is tilted too little to be straightened moves the far parts of a line up or down.
-fn level_with([left, top, right, bottom]: [f64; 4], mark: [f64; 4]) -> bool {
+/// A line can still be tilted by `drift` degrees, which moves its far parts up or down.
+fn level_with([left, top, right, bottom]: [f64; 4], mark: [f64; 4], drift: f64) -> bool {
     let apart = (left - mark[2]).max(mark[0] - right).max(0.0);
-    let drift = apart * MIN_DESKEW_DEGREES.to_radians().tan();
+    let drift = apart * drift.to_radians().tan();
     top <= mark[3] + drift && bottom >= mark[1] - drift
 }
 

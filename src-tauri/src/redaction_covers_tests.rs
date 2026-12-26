@@ -137,7 +137,7 @@ fn cover(page: &Page, pictures: &mut [(u32, u32, Vec<u8>)], engine: &dyn Recogni
         let tilt = crate::ocr_preprocess::tilt_beside(&picture, &all).unwrap();
         // Counted clockwise there. Level columns outweigh a sideways note.
         let expected = if side != 0.0 && !page.rules.is_empty() { 0.0 } else { 90.0 * (page.degrees / 90.0).round() - page.degrees };
-        let right = match tilt { crate::ocr_preprocess::Tilt::Degrees(found) => (found - expected).abs() <= 0.5, crate::ocr_preprocess::Tilt::Unclear => page.may_be_unclear };
+        let right = match tilt { crate::ocr_preprocess::Tilt::Degrees { degrees, drift } => (degrees - expected).abs() <= drift, crate::ocr_preprocess::Tilt::Unclear => page.may_be_unclear };
         assert!(right || all.is_empty(), "{}: {tilt:?} with rows {rows:?} covered", page.name);
         blacked
     };
@@ -260,6 +260,91 @@ fn no_piece_is_kept_of_short_tilted_lines_under_a_level_header() {
         pages.push(page);
     } } } } }
     run("level header", &pages);
+}
+
+/// One or two level lines as a court or a fax machine prints them, with the lowest baseline at `y`.
+fn level_header(kind: usize, y: f64) -> String {
+    let court = |y: f64| format!("BT /F1 10 Tf 60 {y:.1} Td (Case 2:26-cv-01042-ABC Document 17-3 Filed 03/04/26 Page 3 of 9 PageID 1187) Tj ET ");
+    let fax = |y: f64| format!("BT /F1 9 Tf 40 {y:.1} Td (03/04/2026 14:07 FAX 555 010 4477) Tj 270 0 Td (LOGAN COUNTY CLERK) Tj 200 0 Td (P. 003/009) Tj ET ");
+    match kind { 0 => court(y), 1 => fax(y), _ => court(y) + &fax(y + 14.0) }
+}
+
+const TILTS: [f64; 6] = [4.5, -3.0, 2.5, 1.6, 0.9, 0.0];
+
+/// The same with the header one, two or five lines above the text, so that it lies near the boxes as well.
+#[test]
+#[ignore = "needs the OCR engine (see the top of this file)"]
+fn no_piece_is_kept_between_a_level_header_and_tilted_lines() {
+    let mut pages = Vec::new();
+    for degrees in TILTS { for kind in 0..3 { for gap in [1.0, 2.0, 5.0] { for rows in [1, 3, 6] { for thin in [false, true] {
+        let (size, spacing) = [(12.0, 0.0), (10.0, 3.0), (14.0, 12.0)][(pages.len() / 2 + pages.len() / 6) % 3];
+        let mut page = prose(format!("header {kind}, {gap} lines above, tilt {degrees}, {size} pt, {spacing} pt between letters, {rows} lines, thin {thin}"), "Helvetica", size, spacing, degrees, false);
+        page.rows.truncate(rows);
+        for (row, items) in page.rows.iter_mut().enumerate() { items[2].1 = [" and wife", " of Logan", ""][row % 3].into(); }
+        (page.pitch, page.first_cut, page.thin, page.may_be_unclear) = (22.0, pages.len() / 2 + rows, thin, true);
+        // The first line starts on the left, which is its upper end when the page leans down to the right.
+        let top = first_baseline(&page) + (250.0 * -degrees.to_radians().sin()).max(0.0);
+        page.rules = level_header(kind, top + size * 0.8 + gap * 12.0);
+        pages.push(page);
+    } } } } }
+    run("near a header", &pages);
+}
+
+/// The covered word is in the level header itself, on a curved page, on a page with hardly any text, or a whole line.
+#[test]
+#[ignore = "needs the OCR engine (see the top of this file)"]
+fn no_piece_is_kept_where_the_tilt_is_hard_to_tell() {
+    let mut pages = Vec::new();
+    let mut add = |mut page: Page, thin: bool| { (page.first_cut, page.thin, page.may_be_unclear) = (pages.len() / 2, thin, true); pages.push(page); };
+    for thin in [false, true] {
+        for degrees in TILTS {
+            for (gap, rows) in [(1.0, 3), (1.0, 6), (2.0, 3), (2.0, 6), (5.0, 3), (5.0, 6)] {
+                let mut below = prose(String::new(), "Helvetica", 12.0, 0.0, degrees, false);
+                below.rows.truncate(rows);
+                below.pitch = 22.0;
+                // The header is the only row of the page, in the middle; the tilted lines hang below it.
+                let down = first_baseline(&below) + (250.0 * degrees.to_radians().sin().abs()) + 10.0 + gap * 12.0 - HIGH / 2.0;
+                let mut page = prose(format!("a word in the header, {rows} lines {gap} lines below at {degrees}, thin {thin}"), "Helvetica", 10.0, 0.0, 0.0, false);
+                page.rows = vec![vec![(Some(60.0), "Case 2:26-cv-01042-ABC Filed by ".into(), false), (None, "Montgomery".into(), true), (None, " on 03/04/26 Page 3 of 9".into(), false)]];
+                page.rules = format!("q 1 0 0 1 0 {:.2} cm {} Q ", -down, content(&below, false));
+                add(page, thin);
+            }
+            for (after, spacing) in [("", 0.0), (" and wife", 0.0), (" to the State of Texas", 6.0)] {
+                let mut page = prose(format!("one line at {degrees}, {after:?} after the word, {spacing} pt between letters, thin {thin}"), "Helvetica", 12.0, spacing, degrees, false);
+                page.rows.truncate(1);
+                page.rows[0][2].1 = after.into();
+                add(page, thin);
+            }
+            for header in [false, true] {
+                let mut page = prose(format!("whole lines at {degrees}, header {header}, thin {thin}"), "Helvetica", 12.0, 0.0, degrees, false);
+                page.rows.truncate(6);
+                for row in [1, 4] { for item in &mut page.rows[row] { item.2 = true; } }
+                for row in [0, 2, 3, 5] { page.rows[row][0].2 = true; }
+                if header { page.rules = level_header(0, first_baseline(&page) + 250.0 * degrees.to_radians().sin().abs() + 24.0); }
+                add(page, thin);
+            }
+        }
+        // The angle changes by 4 degrees from the left of the page to its right.
+        for bend in [0.008, -0.008_f64] { for at in [70.0, 250.0, 430.0] { for middle in [0.0, 2.0] { for (size, spacing) in [(10.0, 0.0), (12.0, 5.0)] {
+            let degrees = middle + bend * (at + 50.0 - WIDE / 2.0);
+            let mut page = prose(format!("curved by {bend}, word at {at}, {degrees:.2} there, {size} pt, {spacing} pt between letters, thin {thin}"), "Helvetica", size, spacing, degrees, false);
+            page.rows = (0..6).map(|row| vec![(Some(at), COVERED[row % 5].to_owned(), true)]).collect();
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            for row in 0..6 {
+                let (dx, dy) = (at - WIDE / 2.0, first_baseline(&page) - page.pitch * row as f64 - HIGH / 2.0);
+                let (x0, y0) = (WIDE / 2.0 + dx * cos - dy * sin, HIGH / 2.0 + dx * sin + dy * cos);
+                for (word, x) in ["County", "deeds", "record", "Logan", "either", "lessee", "north", "acres"].into_iter().zip((0..8).map(|at| 40.0 + 68.0 * f64::from(at))) {
+                    // Room for the covered word.
+                    if x + 45.0 > at && x < at + size * 8.0 + spacing * 11.0 { continue; }
+                    let (sin, cos) = (degrees + bend * (x + 15.0 - x0)).to_radians().sin_cos();
+                    let y = y0 + degrees.to_radians().tan() * (x - x0) + bend.to_radians() * (x - x0).powi(2) / 2.0;
+                    page.rules += &format!("BT /F1 {size} Tf {cos:.5} {sin:.5} {:.5} {cos:.5} {x:.2} {y:.2} Tm ({word}) Tj ET ", -sin);
+                }
+            }
+            add(page, thin);
+        } } } }
+    }
+    run("hard to tell", &pages);
 }
 
 /// Whole pages on their side, and a sideways note between two columns of level text.
