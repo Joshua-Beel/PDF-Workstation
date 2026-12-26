@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+## 2026-12-26 — Large OCR actions name their job
+
+Cancel confirmed just as a window's job was saved could fall on another window's paused job and delete its work. The
+panel now sends the id of the job it shows with Cancel, Resume, Save in parts and Save elsewhere, and each acts on that
+job only, under its lock; a question opened about one job cannot answer for another. A discard that could not remove the
+saved progress says so. A failed searchable-copy query is now silent only at app start, not after a copy was started.
+
+Tested in the unit tests; two running app windows were not tried.
+
 ## 2026-12-26 — Unfinished searchable copies stay up to date between windows
 
 - The list is read again when the window gets the focus and when it is opened after "Not now", so a copy freed by
@@ -25,6 +34,15 @@ holds a file beside the job's folder, which Windows removes when the process end
 - A job saved by an earlier version has no lock file and opens as before.
 
 Tested with a held lock standing in for the other window; two running app windows were not tried.
+
+## 2026-12-26 — No alert about searchable copies nobody asked about
+
+The panel asks for unfinished searchable copies when the app starts. When that query failed, an alert and a Close
+button showed even for someone who had never made such a copy, and nine tests of the main window, which give no
+such query, failed on the second alert. A failed query now says something only while a job or a kept copy is already
+shown; a failed action still does.
+
+Tested: the SearchableKeep and App unit tests. The app was not run.
 
 - The list of tests that CI does not run names two new ones: the pixel comparison of searchable copies over real files, and the memory measurement of a large job (SM0; `sm0/integration-n`).
 

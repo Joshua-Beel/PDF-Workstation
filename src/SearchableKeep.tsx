@@ -59,8 +59,12 @@ export default function SearchableKeepPanel({ refresh, openCopy, api = defaultAp
   const [hidden, setHidden] = useState(false);
   // What a Discard button has asked about and not yet been told to do.
   const [asking, setAsking] = useState<string | null>(null);
+  // A failed query is silent only while no copy has been started or found: not for someone who never used this.
+  const atStart = useRef(refresh);
+  const quiet = useRef(true);
+  quiet.current = refresh === atStart.current && !status?.job && !status?.kept.length;
   const poll = useCallback(async () => {
-    try { setStatus(await api.status()); } catch (reason) { setError(message(reason)); }
+    try { setStatus(await api.status()); } catch (reason) { if (!quiet.current) setError(message(reason)); }
   }, [api]);
   const job = status?.job ?? null;
   const running = job?.progress.state === 'running';

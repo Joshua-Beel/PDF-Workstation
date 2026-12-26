@@ -117,3 +117,27 @@ it('reads the list again when the window gets the focus and when the list is ope
   await act(async () => { button(ui, 'Unfinished searchable copies (1)').props.onClick(); });
   expect(ui.toJSON()).toBeNull();
 });
+
+it('stays silent when the query at start fails, and tells of a failure while a copy runs', async () => {
+  const silent = api(status());
+  silent.status.mockRejectedValue(new Error('no answer'));
+  expect((await mount(silent)).ui.toJSON()).toBeNull();
+
+  vi.useFakeTimers();
+  const running = api(status({ job: { id: 'a', sourceName: 'scan.pdf', destination: 'E:/out.pdf', progress: { state: 'running', phase: 'reading', done: 1, total: 3 } } }));
+  const { ui } = await mount(running);
+  running.status.mockRejectedValue(new Error('no answer'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+  expect(text(ui)).toContain('no answer');
+  act(() => ui.unmount());
+  vi.useRealTimers();
+});
+
+it('tells of a failed query once a copy has been started', async () => {
+  const calls = api(status());
+  calls.status.mockRejectedValue(new Error('no answer'));
+  const { ui } = await mount(calls);
+  expect(ui.toJSON()).toBeNull();
+  await act(async () => { ui.update(<SearchableKeepPanel refresh={1} openCopy={vi.fn()} api={calls} />); });
+  expect(text(ui)).toContain('no answer');
+});

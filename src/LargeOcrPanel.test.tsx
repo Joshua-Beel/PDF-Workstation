@@ -76,7 +76,7 @@ it('warns about a projected size over 1 GiB and offers to save in parts while ru
   const { ui } = await mount(calls);
   expect(text(ui)).toContain('larger than 1 GiB');
   await act(async () => { button(ui, 'Save in parts').props.onClick(); });
-  expect(calls.saveInParts).toHaveBeenCalledWith(null, null);
+  expect(calls.saveInParts).toHaveBeenCalledWith('abc', null, null);
 });
 
 it('says when a running job is saving in parts', async () => {
@@ -93,7 +93,7 @@ it('offers Save in parts when paused at the size cap, with the open document', a
   expect(text(ui)).toContain('(part 1 of N)');
   expect(ui.root.findAllByType('button').map(item => item.children.join(''))).toEqual(['Save in parts', 'Discard progress']);
   await act(async () => { button(ui, 'Save in parts').props.onClick(); });
-  expect(calls.saveInParts).toHaveBeenCalledWith(3, 9);
+  expect(calls.saveInParts).toHaveBeenCalledWith('abc', 3, 9);
   const { ui: closed } = await mount(api(status(paused)), null);
   expect(button(closed, 'Save in parts').props.disabled).toBe(true);
 });
@@ -111,14 +111,14 @@ it('shows parts already saved on a paused job and confirms before discarding the
   expect(calls.cancel).not.toHaveBeenCalled();
   expect(text(ui)).toContain('will stay as an incomplete set: big (part 1 of 3).pdf');
   await act(async () => { button(ui, 'Discard anyway').props.onClick(); });
-  expect(calls.cancel).toHaveBeenCalledWith(true);
+  expect(calls.cancel).toHaveBeenCalledWith('abc', true);
 });
 
 it('discards a paused job with nothing saved without asking', async () => {
   const calls = api(status(job({ running: false }, { state: 'paused' })));
   const { ui } = await mount(calls);
   await act(async () => { button(ui, 'Discard progress').props.onClick(); });
-  expect(calls.cancel).toHaveBeenCalledWith(false);
+  expect(calls.cancel).toHaveBeenCalledWith('abc', false);
 });
 
 it('lists each saved part with its page range and opens any part', async () => {
@@ -144,10 +144,10 @@ it('resumes a paused job with the open document and offers discard', async () =>
   const { ui } = await mount(calls);
   expect(text(ui)).toContain('5 pages in a row could not be read');
   await act(async () => { button(ui, 'Resume').props.onClick(); });
-  expect(calls.resume).toHaveBeenCalledWith(3, 9);
+  expect(calls.resume).toHaveBeenCalledWith('abc', 3, 9);
   expect(text(ui)).toContain('The copy will be saved as E:/out/big-searchable.pdf.');
   await act(async () => { button(ui, 'Save elsewhere…').props.onClick(); });
-  expect(calls.relocate).toHaveBeenCalledWith(3, 9);
+  expect(calls.relocate).toHaveBeenCalledWith('abc', 3, 9);
   await act(async () => { button(ui, 'Discard progress').props.onClick(); });
   expect(calls.cancel).toHaveBeenCalledOnce();
 });
