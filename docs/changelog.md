@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copies: the writer's integration test expects sorted codes (SM3; `sm3/searchable-joins`; source build).
+  - `tests/searchable_pdf.rs` still expected codes in order of first use. The three searchable integration test files pass (38 tests, 1 measurement ignored).
+  - The real-engine redaction tests of `docs/tools/redaction.md` were run with the engine of the installed app. The first run had 10 of 12 pass; two cover tests each had one page refused because text recognition took too long, with no piece kept. Those two passed when run again by themselves.
+
 - Searchable copies: character codes in sorted order, and tests of the join with page removal (SM3; `sm3/searchable-joins`; source build).
   - Every searchable writer (the OCR copy, the searchable redacted copy, the copy that keeps pages) now gives a page's new characters their codes in sorted order, not in order of first use. A font's character map can stay after its page is removed; it no longer lists that page's characters in the order of its words. It still lists which characters were used.
   - The redacted-copy checker and the appended-copy checker expect the same order. The OCR copy's pinned byte hashes were taken again.

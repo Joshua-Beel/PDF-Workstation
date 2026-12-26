@@ -72,8 +72,8 @@ fn unicode_words_use_a_type0_identity_font_with_to_unicode_for_every_code() {
     assert_eq!(cid.get(b"Subtype").unwrap().as_name().unwrap(), b"CIDFontType2");
     assert_eq!(cid.get(b"DW").unwrap().as_i64().unwrap(), 500);
     for line in [
-        "<0001> <0063>", "<0004> <00E9>", "<0005> <FB01>", "<0006> <201C>", "<0007> <0078>",
-        "<0008> <201D>", "<0009> <2014>", "<000A> <D835DD04>", "<000B> <D83DDE00>",
+        "<0001> <0061>", "<0002> <0063>", "<0004> <0078>", "<0005> <00E9>", "<0006> <2014>",
+        "<0007> <201C>", "<0008> <201D>", "<0009> <FB01>", "<000A> <D835DD04>", "<000B> <D83DDE00>",
     ] {
         assert!(to_unicode.contains(line), "{line} missing from {to_unicode}");
     }
@@ -99,7 +99,7 @@ fn unicode_words_use_a_type0_identity_font_with_to_unicode_for_every_code() {
     // The three words share a row, so a separator is drawn after the first two.
     assert_eq!(shown.len(), 5);
     assert_eq!([&shown[1], &shown[3]], [&vec![0x20, 0x01]; 2]);
-    assert_eq!(shown[4], vec![0, 4, 0, 10, 0, 11]);
+    assert_eq!(shown[4], vec![0, 5, 0, 10, 0, 11]);
 }
 
 #[test]

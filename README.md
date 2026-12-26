@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Fixed the searchable PDF test that still expected codes in order of first use (SM3; source build).
 - Searchable copies give each page's new characters sorted codes, and are tested with delete, combine and replace (SM3; source build).
 - The redaction guide says to share the redacted copy itself, not the original with a redacted page put back (SM0; docs only).
 - Merged master (`fe303b5`) into the searchable redaction branch (SM2; source build).
