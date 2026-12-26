@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Removing pages also drops patterns and named properties only they used, and the warning now covers fonts and headings (SM3; source build).
 - Combine, Insert and Replace keep chapters in place when bookmarks are joined, and drop anything extra held in document settings (SM3; source build).
 - Delete, Extract, Split and Replace leave out pictures that only the removed pages showed, where that can be told for certain (SM3; source build).
 - Combine, Insert and Replace keep only text in the description of a linked file (SM3; source build).

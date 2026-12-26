@@ -24,7 +24,7 @@ fn holds(bytes: &[u8], marker: &str) -> bool {
     document.objects.values().any(|object| object.as_stream().is_ok_and(|stream| stream.content == marker.as_bytes() || stream.decompressed_content().is_ok_and(|content| content == marker.as_bytes())))
 }
 
-/// The sample with one list of pictures for all pages. Page 1 draws `One`, page 2 `Two`, a form and a pattern, page 3
+/// The sample with one list of pictures for all pages. Page 1 draws `One`, page 2 `Two`, a form and the pattern, page 3
 /// `Three` and a name written with an escape; a comment on page 2 draws `Stamp`. `direct` writes the list inside
 /// each page's resources instead of as an object of its own.
 fn marked(direct: bool) -> Document { drawn(direct, false) }
@@ -50,7 +50,7 @@ fn drawn(direct: bool, commented: bool) -> Document {
         dictionary! { "XObject" => list, "Pattern" => dictionary! { "P" => pattern } }
     };
     let resources: Object = if direct { resources.into() } else { document.add_object(resources).into() };
-    let drawings = ["/One Do /Gone Do", "/Two Do /Outer Do", "/Three Do /Es#20cape Do"];
+    let drawings = ["/One Do /Gone Do", "/Two Do /Outer Do /Pattern cs /P scn", "/Three Do /Es#20cape Do"];
     for (number, id) in document.get_pages() {
         let drawing = drawings.get(number as usize - 1).copied().unwrap_or("");
         let content = document.add_object(Stream::new(Dictionary::new(), drawing.as_bytes().to_vec()));
@@ -108,6 +108,52 @@ fn replaced_pages_take_their_pictures_along() {
 }
 
 #[test]
+fn patterns_and_named_properties_leave_with_the_only_page_that_used_them() {
+    for direct in [false, true] {
+        let mut document = sample();
+        let tile = picture(&mut document, "TILEPICTURE");
+        let gone = document.add_object(Stream::new(dictionary! { "PatternType" => 1, "Resources" => dictionary! { "XObject" => dictionary! { "Tile" => tile } } }, b"% GONEPATTERN /Tile Do".to_vec()));
+        let kept = document.add_object(Stream::new(dictionary! { "PatternType" => 1 }, b"% KEPTPATTERN".to_vec()));
+        let words = |document: &mut Document, marker: &str| document.add_object(Stream::new(Dictionary::new(), marker.as_bytes().to_vec()));
+        let (first, second) = (words(&mut document, "GONEWORDS"), words(&mut document, "KEPTWORDS"));
+        let patterns = dictionary! { "Gone" => gone, "Kept" => kept };
+        let properties = dictionary! { "MC0" => dictionary! { "Extra" => first }, "MC1" => dictionary! { "Extra" => second } };
+        let resources: Object = if direct {
+            dictionary! { "Pattern" => patterns, "Properties" => properties }.into()
+        } else {
+            let (patterns, properties) = (document.add_object(patterns), document.add_object(properties));
+            document.add_object(dictionary! { "Pattern" => patterns, "Properties" => properties }).into()
+        };
+        for (number, id) in document.get_pages() {
+            let drawing = if number == 1 { "/Pattern cs /Gone scn /Span /MC0 BDC EMC" } else { "/Pattern cs /Kept scn /Span /MC1 BDC EMC" };
+            let content = document.add_object(Stream::new(Dictionary::new(), drawing.as_bytes().to_vec()));
+            let page = document.get_dictionary_mut(id).unwrap();
+            page.set("Contents", content);
+            page.set("Resources", resources.clone());
+        }
+        let mut source = session(document);
+        source.apply(crate::editor::PageEdit::Delete { pages: vec![0] }).unwrap();
+        let output = source.export(None).unwrap();
+        for marker in ["% GONEPATTERN /Tile Do", "TILEPICTURE", "GONEWORDS"] { assert!(!holds(&output, marker), "{direct}: {marker}"); }
+        for marker in ["% KEPTPATTERN", "KEPTWORDS"] { assert!(holds(&output, marker), "{direct}: {marker}"); }
+    }
+}
+
+#[test]
+fn a_name_the_new_pages_use_does_not_keep_a_replaced_picture() {
+    let mut donor = sample();
+    let own = picture(&mut donor, "DONORPICTURE");
+    let content = donor.add_object(Stream::new(Dictionary::new(), b"/One Do".to_vec()));
+    let first = donor.get_pages()[&1];
+    let page = donor.get_dictionary_mut(first).unwrap();
+    page.set("Contents", content);
+    page.set("Resources", dictionary! { "XObject" => dictionary! { "One" => own } });
+    let output = crate::combine::assemble_replacement(&session(marked(false)), &session(donor), 0, 1).unwrap();
+    without_page_one(&output, "replace");
+    assert!(holds(&output, "DONORPICTURE"));
+}
+
+#[test]
 fn nothing_is_removed_when_a_drawing_cannot_be_read_or_the_file_is_tagged() {
     for tagged in [false, true] {
         let mut document = marked(false);
@@ -123,7 +169,7 @@ fn nothing_is_removed_when_a_drawing_cannot_be_read_or_the_file_is_tagged() {
         document.delete_pages(&[1]);
         assert_eq!(document.get_pages().len(), pages.len() - 1);
         crate::pdf_load::prune_unreachable(&mut document);
-        super::drop_undrawn(&mut document);
+        super::drop_undrawn(&mut document, u32::MAX);
         let mut output = Vec::new(); document.save_to(&mut output).unwrap();
         assert!(holds(&output, "ONLYPAGEONE"), "{tagged}");
     }

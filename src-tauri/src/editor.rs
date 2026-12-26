@@ -997,7 +997,7 @@ impl EditSession {
         let pages = document.get_pages().len();
         let mut document = self.build(&self.plan, plan, document)?;
         // Pictures only the pages left out drew leave with them (SM7 R-3).
-        if plan.len() < pages { crate::unused_pictures::drop_undrawn(&mut document); }
+        if plan.len() < pages { crate::unused_pictures::drop_undrawn(&mut document, u32::MAX); }
         #[cfg(test)]
         crate::structure_guard::tests::damage(&mut document);
         let bytes = crate::object_numbers::save(&mut document, &numbers)?;

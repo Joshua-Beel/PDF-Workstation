@@ -1,5 +1,5 @@
-//! When pages leave a file, the pictures only they drew leave with them (SM7 R-3). Many programs give all pages one
-//! list of pictures and drawings, so every kept page would otherwise carry the whole list along.
+//! When pages leave a file, the pictures, patterns and named properties only they used leave with them (SM7 R-3,
+//! T-1). Many programs give all pages one list of each, so every kept page would otherwise carry the whole list along.
 //!
 //! An entry goes only when its name appears nowhere in any drawing instructions the file still holds. That keeps
 //! too much rather than too little. Nothing at all is removed when any of those instructions cannot be read whole,
@@ -83,8 +83,11 @@ fn streams_in(document: &Document, value: &Object, into: &mut Vec<ObjectId>, dep
     Some(())
 }
 
-/// Where one dictionary of `/XObject` entries is stored: the object `object`, or inside it along `path`.
-struct List { object: ObjectId, path: Vec<Vec<u8>> }
+/// The resource lists that are cleaned. Fonts stay: the panel and the guide say so.
+const LISTS: [&[u8]; 3] = [b"XObject", b"Pattern", b"Properties"];
+
+/// Where one list of resources is stored: the object `object`, or inside it along `path`.
+struct List { object: ObjectId, path: Vec<Vec<u8>>, kind: &'static [u8] }
 
 fn at<'a>(document: &'a Document, list: &List) -> Option<&'a Dictionary> {
     let mut target = document.objects.get(&list.object)?;
@@ -104,10 +107,11 @@ fn at_mut<'a>(document: &'a mut Document, list: &List) -> Option<&'a mut Diction
     target.as_dict_mut().ok()
 }
 
-/// Removes the `/XObject` entries that nothing kept draws and prunes what only they held. `document` must already be
-/// without the removed pages, and pruned.
-pub(crate) fn drop_undrawn(document: &mut Document) {
-    let Some(lists) = undrawn(document) else { return };
+/// Removes the entries that nothing kept uses and prunes what only they held. `document` must already be without the
+/// removed pages, and pruned. Only objects numbered under `below` are looked at, so that in a joined file the names one
+/// source uses keep nothing of the other's (SM7 T-2).
+pub(crate) fn drop_undrawn(document: &mut Document, below: u32) {
+    let Some(lists) = undrawn(document, below) else { return };
     let mut removed = false;
     for (list, keys) in lists {
         let Some(entries) = at_mut(document, &list) else { continue };
@@ -117,15 +121,15 @@ pub(crate) fn drop_undrawn(document: &mut Document) {
 }
 
 /// The entries to remove from each list, or nothing when the answer is not certain.
-fn undrawn(document: &Document) -> Option<Vec<(List, Vec<Vec<u8>>)>> {
+fn undrawn(document: &Document, below: u32) -> Option<Vec<(List, Vec<Vec<u8>>)>> {
     if document.catalog().ok()?.has(b"StructTreeRoot") { return None; }
     let mut content = Vec::new();
     let mut forms = Vec::new();
     let mut lists = Vec::new();
-    for page in document.get_pages().into_values() {
+    for page in document.get_pages().into_values().filter(|page| page.0 < below) {
         if let Ok(value) = document.get_dictionary(page).ok()?.get(b"Contents") { streams_in(document, value, &mut content, 0)?; }
     }
-    for (id, object) in &document.objects {
+    for (id, object) in document.objects.iter().filter(|(id, _)| id.0 < below) {
         let mut remaining: Vec<(Vec<Vec<u8>>, &Object)> = vec![(Vec::new(), object)];
         while let Some((path, value)) = remaining.pop() {
             let dictionary = match value {
@@ -136,23 +140,25 @@ fn undrawn(document: &Document) -> Option<Vec<(List, Vec<Vec<u8>>)>> {
                 }
                 Object::Array(items) => {
                     // A list inside an array has no path here; such a file is left as it is.
-                    if items.iter().any(|item| item.as_dict().is_ok_and(|item| item.has(b"Resources") || item.has(b"XObject"))) { return None; }
+                    if items.iter().any(|item| item.as_dict().is_ok_and(|item| item.has(b"Resources") || LISTS.iter().any(|kind| item.has(kind)))) { return None; }
                     continue;
                 }
                 _ => continue,
             };
             // A list that is an object of its own, or written inside its resources.
-            match dictionary.get(b"XObject") {
-                Ok(Object::Reference(_)) => {
-                    let (list, value) = document.dereference(dictionary.get(b"XObject").ok()?).ok()?;
-                    if value.as_dict().is_ok() { lists.push(List { object: list?, path: Vec::new() }); }
+            for kind in LISTS {
+                match dictionary.get(kind) {
+                    Ok(value @ Object::Reference(_)) => {
+                        let (list, value) = document.dereference(value).ok()?;
+                        if value.as_dict().is_ok() { lists.push(List { object: list?, path: Vec::new(), kind }); }
+                    }
+                    Ok(Object::Dictionary(_)) => {
+                        let mut path = path.clone();
+                        path.push(kind.to_vec());
+                        lists.push(List { object: *id, path, kind });
+                    }
+                    _ => (),
                 }
-                Ok(Object::Dictionary(_)) => {
-                    let mut path = path.clone();
-                    path.push(b"XObject".to_vec());
-                    lists.push(List { object: *id, path });
-                }
-                _ => (),
             }
             // The drawing of a soft mask is reached by reference, whatever else lists it.
             if let Ok(value) = dictionary.get(b"G") { streams_in(document, value, &mut content, 0)?; }
@@ -170,7 +176,7 @@ fn undrawn(document: &Document) -> Option<Vec<(List, Vec<Vec<u8>>)>> {
     // A listed drawing counts only once its name is used, so that what a dropped one drew can go with it.
     let mut listed = HashMap::<Vec<u8>, Vec<ObjectId>>::new();
     let mut held = HashSet::new();
-    for list in &lists {
+    for list in lists.iter().filter(|list| list.kind != b"Properties") {
         for (key, value) in at(document, list)?.iter() {
             let Ok((id, Object::Stream(stream))) = document.dereference(value) else { continue };
             if is_name(document, &stream.dict, b"Subtype", b"Image") { continue; }

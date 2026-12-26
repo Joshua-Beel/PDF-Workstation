@@ -540,8 +540,8 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     let mut joined = bookmarks::join(&mut output, trees.0, trees.1, at, &order)?;
     crate::editor::remove_page_references(&mut output, removed);
     crate::pdf_load::prune_unreachable(&mut output);
-    // Replaced pages take along the pictures only they drew (SM7 R-3).
-    if matches!(sequence, CopyOperation::Replace { .. }) { crate::unused_pictures::drop_undrawn(&mut output); }
+    // Replaced pages take along what only they used (SM7 R-3). The second file was cleaned when it was exported.
+    if matches!(sequence, CopyOperation::Replace { .. }) { crate::unused_pictures::drop_undrawn(&mut output, start); }
     joined.extend([root, catalog]);
     stays_apart(&output, start, &joined)?;
     let bytes = crate::object_numbers::save(&mut output, &numbers)?;

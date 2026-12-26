@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Removed pages: more is left out, and the warning says what can stay (SM3; SM7 T-1, T-2; branch `sm3/combine-real`; source build).
+  - Patterns and named properties that only removed pages used now leave with their pictures. Fonts in a shared list stay.
+  - In Replace, a name the new pages use no longer keeps a replaced page's picture of the same name.
+  - The sentence in Organize pages and the guide now covers fonts, other parts and headings in the bookmarks.
+
 - Combine, Insert and Replace: review fixes for bookmarks and settings (SM3; code review F3, F4, N11 to N14; branch `sm3/combine-real`; source build).
   - **Bookmarks:** the second file's go between the first file's top-level bookmarks by page, so a chapter stays whole. A bookmark to a removed page goes even when a script follows the jump. Too many or too deep trees are told as that, and bookmarks already deleted in the session are not counted.
   - **Settings:** the print colour profile and extension details keep listed words and numbers only; anything else in them is removed and asked about. A different language is now noted after saving instead of asked, and capitals do not count. A page shown on opening that is named by number is kept.
