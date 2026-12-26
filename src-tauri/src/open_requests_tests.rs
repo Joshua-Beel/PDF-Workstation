@@ -52,6 +52,16 @@ fn nothing_is_taken_once_the_app_closes_and_no_file_is_forgotten() {
     assert!(requests.take_over(vec![r"C:\c.pdf".into()]));
 }
 
+#[test]
+fn a_window_that_hangs_gets_no_files_unless_the_app_is_still_starting() {
+    let (requests, soon, late) = (OpenRequests::default(), std::time::Duration::from_secs(1), STARTING);
+    assert!(requests.usable(soon, || panic!("not asked while starting")));
+    assert!(requests.usable(late, || true) && !requests.usable(late, || false));
+    // The page is there.
+    requests.list();
+    assert!(requests.usable(soon, || true) && !requests.usable(soon, || false));
+}
+
 fn service() -> PdfService { PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll")) }
 fn wait<T>(future: impl std::future::Future<Output = T>) -> T { tauri::async_runtime::block_on(future) }
 fn ids(requests: &OpenRequests) -> Vec<u64> { requests.list().files.iter().map(|file| file.id).collect() }

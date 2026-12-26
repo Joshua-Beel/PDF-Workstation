@@ -80,7 +80,7 @@ fn pipe_name(identifier: &str, me: &Runner, scope: Option<&Path>) -> String {
     name
 }
 
-/// Takes the files of a later start. False: closing, so the later start opens them itself.
+/// Takes the files of a later start. False: closing, or the window hangs, so the later start opens them itself.
 pub(crate) type Take = Arc<dyn Fn(Vec<PathBuf>) -> bool + Send + Sync>;
 
 pub(crate) struct Listener { name: String, me: Runner, pipe: Option<NamedPipeServer> }
@@ -104,7 +104,7 @@ async fn start_as(name: String, me: Runner, arguments: &FileArguments, within: D
     // Files that were refused are named in a message, which only the process that got them can show.
     let message = if arguments.refused.is_empty() { encode(&arguments.files) } else { None };
     loop {
-        if let Ok(pipe) = listen(&name, &me.user, true) { return Start::Run(Some(Listener { name, me, pipe: Some(pipe) })); }
+        if let Ok(pipe) = listen(&name, &me, true) { return Start::Run(Some(Listener { name, me, pipe: Some(pipe) })); }
         let Some(message) = &message else { break };
         match timeout(end.saturating_duration_since(Instant::now()), hand_over(&name, &me, message)).await {
             Ok(HandOver::Accepted) => return Start::HandedOver,
@@ -140,12 +140,12 @@ impl Listener {
         loop {
             let Some(waiting) = pipe.take() else {
                 sleep(LISTEN_AGAIN).await;
-                pipe = listen(&name, &me.user, true).ok();
+                pipe = listen(&name, &me, true).ok();
                 continue;
             };
             let connected = waiting.connect().await.is_ok();
             // The next end exists before this one is answered or dropped, so the name stays ours.
-            while pipe.is_none() { match listen(&name, &me.user, false) { Ok(next) => pipe = Some(next), Err(_) => sleep(TRY_AGAIN).await } }
+            while pipe.is_none() { match listen(&name, &me, false) { Ok(next) => pipe = Some(next), Err(_) => sleep(TRY_AGAIN).await } }
             if connected { let (me, take) = (me.clone(), take.clone()); tokio::spawn(async move { let _ = timeout(ANSWER_WITHIN, answer(waiting, &me, &take)).await; }); }
         }
     }
@@ -160,7 +160,9 @@ async fn answer(mut pipe: NamedPipeServer, me: &Runner, take: &Take) -> io::Resu
         pipe.read_exact(&mut body).await?;
         decode(&body)
     } else { None };
-    let accepted = files.is_some_and(|files| take(files));
+    // It asks the window first, which can take a second.
+    let take = take.clone();
+    let accepted = tauri::async_runtime::spawn_blocking(move || files.is_some_and(|files| take(files))).await.unwrap_or(false);
     pipe.write_all(&[if accepted { ACCEPTED } else { REFUSED }]).await?;
     pipe.flush().await?;
     // Closing at once could drop the answer before it is read: wait until the other side has closed.

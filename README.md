@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The installer adds the app to "Open with" for PDFs without becoming the default; not yet proven on a real install (SM1; source build).
 - A PDF from Windows opens in one tab only, waits for every tool in use, and leaves errors on screen (SM1; source build).
 - A second start opens its PDFs in the window that is already open, or in its own when that one does not answer (SM1; source build; not in the installer yet).
 - The app opens PDFs given to it at the start, one tab each, and says which ones wait or failed (SM1; source build; not in the installer yet).

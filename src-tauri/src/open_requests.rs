@@ -57,7 +57,9 @@ pub(crate) fn is_whole_pdf_path(path: &Path) -> bool {
 struct Waiting { id: u64, path: PathBuf, identity: Option<crate::start_win::FileIdentity> }
 
 #[derive(Default)]
-struct Requests { next: u64, waiting: VecDeque<Waiting>, refused: Vec<String>, too_many: Vec<String>, unnamed: usize, closing: bool }
+struct Requests { next: u64, waiting: VecDeque<Waiting>, refused: Vec<String>, too_many: Vec<String>, unnamed: usize, closing: bool, listed: bool }
+
+const STARTING: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Requests {
     fn add(&mut self, arguments: FileArguments) {
@@ -93,6 +95,11 @@ impl OpenRequests {
     fn lock(&self) -> MutexGuard<'_, Requests> { self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
 
     pub(crate) fn add(&self, arguments: FileArguments) { self.lock().add(arguments); }
+    /// Whether a later start can rely on this window: its thread answers (SM7 O-31), or the app is still starting. A start keeps
+    /// that thread busy at times, so until the page has asked for the files, and for a minute at most, it is not asked.
+    pub(crate) fn usable(&self, running: std::time::Duration, responds: impl FnOnce() -> bool) -> bool {
+        !self.lock().listed && running < STARTING || responds()
+    }
     /// The files of a later start. False once the app has decided to close or to update: that start then opens them itself (SM7 O-8).
     pub(crate) fn take_over(&self, files: Vec<PathBuf>) -> bool {
         let mut requests = self.lock();
@@ -112,6 +119,7 @@ impl OpenRequests {
     pub(crate) fn resume(&self) { self.lock().closing = false; }
     fn list(&self) -> WaitingFiles {
         let mut requests = self.lock();
+        requests.listed = true;
         let (refused, too_many, unnamed) = (std::mem::take(&mut requests.refused), std::mem::take(&mut requests.too_many), std::mem::take(&mut requests.unnamed));
         WaitingFiles { files: requests.waiting.iter().map(|waiting| WaitingFile { id: waiting.id, name: shown_name(&waiting.path) }).collect(), refused, too_many, unnamed }
     }

@@ -568,7 +568,7 @@ fn main() {
     if test_dirs.is_some() { data_dirs::defer_configured_windows(&mut context); }
     let arguments = open_requests::file_arguments(std::env::args_os().skip(1));
     let requests = std::sync::Arc::new(open_requests::OpenRequests::default());
-    let running = std::sync::Arc::new(std::sync::OnceLock::<tauri::AppHandle>::new());
+    let running = std::sync::Arc::new(std::sync::OnceLock::<(tauri::AppHandle, isize)>::new());
     #[cfg(windows)]
     {
         #[cfg(debug_assertions)]
@@ -579,10 +579,12 @@ fn main() {
             hand_over::Start::HandedOver => return,
             hand_over::Start::Run(None) => {}
             hand_over::Start::Run(Some(listener)) => {
-                let (requests, running) = (requests.clone(), running.clone());
+                let (requests, running, begun) = (requests.clone(), running.clone(), std::time::Instant::now());
                 tauri::async_runtime::spawn(listener.run(std::sync::Arc::new(move |files| {
-                    let taken = requests.take_over(files);
-                    if let Some(app) = running.get().filter(|_| taken) { open_requests::come_forward(app); }
+                    let window = running.get();
+                    // The handle was read before: asking the window for it would hang with the window.
+                    let taken = requests.usable(begun.elapsed(), || window.is_some_and(|(_, handle)| start_win::responds(*handle))) && requests.take_over(files);
+                    if let Some((app, _)) = window.filter(|_| taken) { open_requests::come_forward(app); }
                     taken
                 })));
             }
@@ -622,8 +624,9 @@ fn main() {
         if let Some(window) = app.get_webview_window("main") {
             let requests = requests.clone();
             window.on_window_event(move |event| if matches!(event, tauri::WindowEvent::Destroyed) { requests.close(); });
+            #[cfg(windows)]
+            let _ = running.set((app.handle().clone(), window.hwnd()?.0 as isize));
         }
-        let _ = running.set(app.handle().clone());
         if let Some(window) = app.get_webview_window("main") {
             let handle = app.handle().clone();
             window.on_window_event(move |event| {

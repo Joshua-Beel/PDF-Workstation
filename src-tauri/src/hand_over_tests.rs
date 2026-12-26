@@ -111,7 +111,7 @@ fn a_copy_beside_the_first_one_listens_once_the_first_is_gone() {
 #[test]
 fn another_program_user_or_session_gets_and_gives_nothing() {
     wait(async {
-        let others = [Runner { program: r"c:\other.exe".into(), ..me() }, Runner { user: "S-1-5-18".into(), ..me() }, Runner { session: me().session + 1, ..me() }, Runner { elevated: !me().elevated, ..me() }];
+        let others = [Runner { program: r"c:\other.exe".into(), ..me() }, Runner { user: "S-1-5-18".into(), ..me() }, Runner { session: me().session + 1, ..me() }, Runner { elevated: !me().elevated, ..me() }, Runner { level: "S-1-16-4096".into(), ..me() }];
         for other in others {
             let name = unique("other"); let (taken, take) = collect(true);
             // The listener expects someone else than this process.

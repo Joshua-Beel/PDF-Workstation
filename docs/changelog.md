@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The installer adds the app to "Open with" for PDF files (SM1; branch `sm1/open-with`; source build; third part of opening a PDF from Windows). **The installer has only been compiled so far, never run:** install, update and uninstall still have to be proven on a throw-away machine.
+  - **Entries.** `src-tauri/installer/open-with.nsh` writes, for the current user only, the app's own file type and one value in the "Open with" list of `.pdf`, on every install and update. It never sets the default app for PDFs: that stays the user's choice.
+  - **Uninstall.** They are removed after the files are gone, not during an update, and only if they point to the folder that is uninstalled. The uninstaller of an older version does not know them and leaves them behind.
+  - **A window that hangs** gets no more files. Before the first window accepts files, its thread has to answer within a second; if it does not, the second start opens them itself. While the app is still starting this is not asked, for at most a minute.
+  - **Less rights.** The pipe is closed to programs with less rights than the app, such as sandboxed ones, and both sides also compare that level before a path is sent.
+
 - PDFs from Windows: fixes from the code review (SM1; branch `sm1/open-with`; source build).
   - **One tab for one file.** Whether a file is open already was asked before its turn, so a file reached by two paths, or opened by the user in the meantime, could open twice. The PDF worker now compares again at the moment of opening and answers with the tab that shows it.
   - **Errors stay.** A file that opened by itself removed an error on screen that the user may not have read. It now stays, and the list of files that failed follows it.
