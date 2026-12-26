@@ -38,6 +38,8 @@ export function typing(now = Date.now()): boolean {
 type Check = { since: number; done: null | { state: 'ready' } | { state: 'open'; document: number } };
 type Options = {
   enabled: boolean;
+  /** The engine can open files. Until then they are listed and wait. */
+  ready: boolean;
   /** Read at the moment it is asked. While it is true nothing is touched: the files wait. */
   blocked: () => boolean;
   /** Shows the tab; false when it is no longer there. */
@@ -53,6 +55,8 @@ export function useWaitingFiles(options: Options) {
   const now = useRef(options);
   now.current = options;
   const list = useRef(files);
+  /** Nothing the user does holds them up: the app reads them, or waits for a server. */
+  const [reading, setReading] = useState(true);
   const checks = useRef(new Map<number, Check>());
   const opening = useRef(false);
   const failures = useRef<Failure[]>([]);
@@ -79,10 +83,16 @@ export function useWaitingFiles(options: Options) {
       unnamed.current += waiting.unnamed;
       change(waiting.files);
       if (waiting.refused.length || waiting.tooMany.length || waiting.unnamed) settle();
-    } catch { /* Outside the desktop app nothing waits. */ }
+    } catch (reason) {
+      // Outside the desktop app nothing waits.
+      if ((globalThis as { isTauri?: boolean }).isTauri) now.current.report(`PDFs from Windows could not be opened. ${String(reason)}`);
+    }
   }, [change, settle]);
   const step = useCallback(() => {
-    if (opening.current || now.current.blocked()) return;
+    if (opening.current) return;
+    const blocked = now.current.ready && now.current.blocked();
+    setReading(!blocked);
+    if (blocked || !now.current.ready) return;
     for (const { id, name } of list.current) {
       const check = checks.current.get(id);
       if (!check) {
@@ -104,7 +114,11 @@ export function useWaitingFiles(options: Options) {
       // It no longer waits, so the notice leaves it out.
       checks.current.delete(id);
       change(list.current.filter(item => item.id !== id));
-      openWaitingFile(id).then(result => { if (result) now.current.accept(result); }, reason => { failures.current.push({ name, reason: String(reason) }); })
+      openWaitingFile(id).then(result => {
+        if (!result) return;
+        if ('status' in result) now.current.accept(result);
+        else if (!now.current.show(result.document)) failures.current.push({ name, reason: 'Its tab is closed. Open it again.' });
+      }, reason => { failures.current.push({ name, reason: String(reason) }); })
         .finally(() => { opening.current = false; now.current.setBusy(false); settle(); });
       return;
     }
@@ -144,5 +158,5 @@ export function useWaitingFiles(options: Options) {
     return stopped !== false;
   }, [refresh]);
   const resume = useCallback(() => { void (async () => takeFilesAgain())().catch(() => {}); }, []);
-  return { stop, resume, files, waiting: useCallback(() => list.current.length > 0, []), cancel, refresh };
+  return { stop, resume, files, reading, waiting: useCallback(() => list.current.length > 0, []), cancel, refresh };
 }

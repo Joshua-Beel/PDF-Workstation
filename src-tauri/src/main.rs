@@ -589,7 +589,7 @@ fn main() {
         }
     }
     requests.add(arguments);
-    tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(no_autofill::plugin()).manage(update_commands::PendingUpdate::default()).setup(move |app| {
+    tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(no_autofill::plugin()).manage(update_commands::PendingUpdate::default()).manage(requests.clone()).setup(move |app| {
         #[cfg(debug_assertions)]
         if let Some(dirs) = &test_dirs { data_dirs::create_windows(app, dirs)?; }
         let library = app.path().resource_dir()?.join("resources/pdfium/bin/pdfium.dll");
@@ -623,7 +623,6 @@ fn main() {
             let requests = requests.clone();
             window.on_window_event(move |event| if matches!(event, tauri::WindowEvent::Destroyed) { requests.close(); });
         }
-        app.manage(requests.clone());
         let _ = running.set(app.handle().clone());
         if let Some(window) = app.get_webview_window("main") {
             let handle = app.handle().clone();

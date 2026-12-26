@@ -1,7 +1,7 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
-import type { OpenResult } from './bridge';
+import { openDocument, type OpenResult } from './bridge';
 import type { DocumentInfo } from './model';
 import { failureText, typing } from './useWaitingFiles';
 import { waitingText } from './WaitingFilesNotice';
@@ -50,7 +50,12 @@ it('opens each file in its own tab, in order, and shows the last one', async () 
 
 it('waits until the engine has started', async () => {
   app.holdStart = true; list(waits(1)); await mount(); await pass(5000);
-  expect(waitingFiles).not.toHaveBeenCalled();
+  expect(checkWaitingFile).not.toHaveBeenCalled();
+  expect(text()).toContain('1 PDF from Windows is waiting: 1.pdf. It opens as soon as it can be read.');
+  const preventDefault = vi.fn();
+  act(() => app.close!({ preventDefault }));
+  expect(preventDefault).toHaveBeenCalled();
+  act(() => button('Cancel')!.props.onClick());
   await act(async () => { app.started!(); }); await pass(600);
   expect(order()).toEqual([1]);
 });
@@ -61,6 +66,32 @@ it('shows the tab of a file that is open already', async () => {
   expect(order()).toEqual([1, 2]);
   expect(cancelWaitingFiles).toHaveBeenCalledWith([9]);
   expect(shown()).toEqual([1]);
+});
+
+it('shows the tab of a file that was opened after the check, and says so when that tab is gone', async () => {
+  list(waits(1, 2, 3));
+  vi.mocked(openWaitingFile).mockImplementation(async id => id === 1 ? opens(1) : { state: 'open', document: id === 2 ? 1 : 77 });
+  await mount(); await pass(3000);
+  expect(order()).toEqual([1, 2, 3]);
+  expect(shown()).toEqual([1]);
+  expect(ui.root.findAll(node => node.type === 'button' && String(node.props['aria-label']).startsWith('Close '))).toHaveLength(1);
+  expect(text()).toContain('A file from Windows could not be opened. 3.pdf: Its tab is closed. Open it again.');
+});
+
+it('keeps an error the user may not have read, and adds its own after it', async () => {
+  list([]); await mount(); await pass(500);
+  vi.mocked(openDocument).mockRejectedValueOnce('The copy could not be saved.');
+  await act(async () => { button('Open a file')!.props.onClick(); });
+  list(waits(1, 2, 3)); vi.mocked(openWaitingFile).mockImplementation(async id => { if (id > 1) throw 'Damaged.'; return opens(id); });
+  await act(async () => { app.look!(); }); await pass(3000);
+  expect(shown()).toEqual([1]);
+  expect(text()).toContain('"The copy could not be saved. 2 files from Windows could not be opened. 2.pdf, 3.pdf: Damaged."');
+});
+
+it('says when the list of waiting files cannot be read', async () => {
+  vi.stubGlobal('isTauri', true); vi.mocked(waitingFiles).mockRejectedValue('No answer.');
+  await mount(); await pass(500);
+  expect(text()).toContain('PDFs from Windows could not be opened. No answer.');
 });
 
 it('lists the files that failed together and opens the others', async () => {
@@ -112,6 +143,7 @@ it('lets the next file go first when a server is slow, and keeps the app usable'
   expect(button('Open a file')!.props.disabled).toBeFalsy();
   await pass(3000);
   expect(order()).toEqual([2]);
+  expect(text()).toContain('1 PDF from Windows is waiting: 1.pdf. It opens as soon as it can be read.');
   await act(async () => { answer({ state: 'ready' }); }); await pass(600);
   expect(order()).toEqual([2, 1]);
   expect(checkWaitingFile).toHaveBeenCalledTimes(2);

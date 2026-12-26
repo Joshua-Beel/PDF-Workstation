@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- PDFs from Windows: fixes from the code review (SM1; branch `sm1/open-with`; source build).
+  - **One tab for one file.** Whether a file is open already was asked before its turn, so a file reached by two paths, or opened by the user in the meantime, could open twice. The PDF worker now compares again at the moment of opening and answers with the tab that shows it.
+  - **Errors stay.** A file that opened by itself removed an error on screen that the user may not have read. It now stays, and the list of files that failed follows it.
+  - **Waiting.** What stops the window from closing now also makes a file wait, so new tools are covered: Fill & Sign is. Each state has a test: 14 cases, and removing a condition fails one unless another condition covers the same state.
+  - **Notice.** It is also shown while the app is still starting, and closing then asks. When the app waits for a server and not for the user, it says so. If the list of waiting files cannot be read, that is reported.
+
 - A second start hands its PDFs to the window that is already open (SM1; branch `sm1/open-with`; source build; second part of opening a PDF from Windows). Without a file it brings that window to the front. The installer does not add the app to "Open with" yet.
   - The first start listens on a named pipe (`hand_over.rs`) that only the same Windows user can connect to, and no other computer. Both sides check that the other process has the same user, session, rights and program file before a path is sent. The app started as administrator keeps to its own window.
   - A message holds a version and at most 32 whole paths, 256 KiB in all, exactly as Windows spells them. Anything else is refused as a whole. It cannot carry a command.

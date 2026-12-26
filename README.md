@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A PDF from Windows opens in one tab only, waits for every tool in use, and leaves errors on screen (SM1; source build).
 - A second start opens its PDFs in the window that is already open, or in its own when that one does not answer (SM1; source build; not in the installer yet).
 - The app opens PDFs given to it at the start, one tab each, and says which ones wait or failed (SM1; source build; not in the installer yet).
 - Compare says that text typed with Fill & Sign is compared, and a file with unsaved comments or marks needs less memory too (SM3; source build).

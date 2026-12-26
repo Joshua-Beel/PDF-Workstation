@@ -745,13 +745,25 @@ export default function App() {
     catch (reason) { if (!await handleCommittedRecoveryFailure(target.id, target.revision, reason)) throw reason; }
     finally { setBusy(false); }
   };
+  const windowsReport = useRef('');
   const fromWindows = useWaitingFiles({
-    enabled: native && !starting,
-    blocked: () => dropOpening.current || passwordBlocking.current || closingDocument.current !== null || latest.current.busy || latest.current.dialogOpen || latest.current.recoveryLocked || !!latest.current.drawing || !!latest.current.text || latest.current.unsavedMarks || redactionDraft !== null || overlayEdits.current.size > 0 || dialogOnScreen() || typing(),
+    enabled: native,
+    ready: !starting,
+    blocked: () => {
+      // All that stops the window from closing, except edits that are safe in their own tab.
+      const blocker = closeBlocker(latest.current.busy, latest.current.dialogOpen || dialogOnScreen());
+      return blocker !== null && blocker !== 'edits' || dropOpening.current || passwordBlocking.current || redactionDraft !== null || typing();
+    },
     show: id => { if (!documents.some(document => document.id === id)) return false; activate(id); return true; },
     accept: result => acceptOpen(result, false),
-    setBusy: value => { if (!mounted.current) return; if (value) setError(''); setBusy(value); },
-    report: message => { if (mounted.current) setError(message); },
+    // An error that is on screen stays: the user may not have read it.
+    setBusy: value => { if (mounted.current) setBusy(value); },
+    report: message => {
+      if (!mounted.current) return;
+      const last = windowsReport.current;
+      windowsReport.current = message;
+      setError(current => [last && current.endsWith(last) ? current.slice(0, -last.length).trim() : current, message].filter(Boolean).join(' '));
+    },
   });
   waitingFromWindows.current = fromWindows;
   const reopenRef = useRef(reopen);
@@ -1197,7 +1209,7 @@ export default function App() {
       <div className={s.globalActions}><IconButton icon={Search} label="Find text" disabled={!doc || busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen} active={searchOpen} onClick={() => { if (!newCopyModalOpen) { setView('document'); setOrganizing(false); searchOpen ? closeSearch() : setSearchOpen(true); } }} /><span className={s.divider} /><IconButton icon={Undo2} label="Undo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || (!doc?.can_undo && !pen.pending)} penSurface={!!pen.pending} onClick={() => { if (pen.pending) pen.undoStroke(); else void edit({ kind: 'undo' }); }} /><IconButton icon={Redo2} label="Redo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc?.can_redo} onClick={() => void edit({ kind: 'redo' })} /><IconButton icon={Save} label="Save a copy" penSave disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => void save()} /><IconButton icon={Printer} label="Print" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => { if (!searchableOcrTarget && !newCopyModalOpen) launchPrint(); }} /><IconButton icon={Sun} label="Toggle theme" onClick={() => setDark(v => !v)} /><IconButton icon={CircleHelp} label="Build information" onClick={() => setNotice(buildSummary(ocr.available))} /><button className={s.openButton} onClick={() => void open()} disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen}><FolderOpen size={16} /> {busy ? 'Working…' : 'Open a file'}</button></div>
     </div>
     {(error || notice || lostDrawing) && <div className={`${s.banner} ${error || lostDrawing ? s.error : ''}`} data-pen-passthrough="" role={error || lostDrawing ? 'alert' : 'status'}><span>{[error || notice, lostDrawing].filter(Boolean).join(' ')}</span>{error && showsQuarantineFolder(error) && <button onClick={revealQuarantine}>Show quarantine folder</button>}<IconButton icon={X} label="Dismiss message" onClick={() => { setError(''); setNotice(''); setLostDrawing(''); }} /></div>}
-    <WaitingFilesNotice files={fromWindows.files} cancel={fromWindows.cancel} />
+    <WaitingFilesNotice files={fromWindows.files} reading={fromWindows.reading} cancel={fromWindows.cancel} />
     {closingWithFiles && <ConfirmDialog title="Close without opening them?" message={WAITING_WHEN_CLOSING} confirmLabel="Close" onCancel={() => setClosingWithFiles(false)} onConfirm={() => void closeWindow()} />}
     {startWait && <div className={s.banner} role="status">Getting crash recovery ready. This usually takes less than 15 seconds.</div>}
     <NoCrashRecoveryStatus className={s.banner} hiddenClassName={s.visuallyHidden} notice={onScreen === undefined ? undefined : unprotectedDocs[onScreen]?.notice} others={documents.filter(document => document.id !== onScreen && lacksRecovery(document)).map(document => document.name)} partly={documents.filter(document => document.id !== onScreen && partlyLacksRecovery(document)).map(document => document.name)} />

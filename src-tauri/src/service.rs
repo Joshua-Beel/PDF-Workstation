@@ -27,6 +27,10 @@ type FileIdentity = ();
 #[cfg(not(windows))]
 fn file_identity(_: &std::path::Path) -> Option<FileIdentity> { None }
 
+/// The first tab that shows this file, by its identity or its path.
+fn shown_in(sessions: &HashMap<u64, (EditSession, DocumentInfo)>, identities: &HashMap<u64, FileIdentity>, path: &std::path::Path, identity: Option<&FileIdentity>) -> Option<u64> {
+    sessions.iter().filter(|(id, (_, info))| same_path(&info.path, &path.to_string_lossy()) || identity.is_some() && identities.get(id) == identity).map(|(id, _)| *id).min()
+}
 /// Two spellings of one whole path. Windows ignores case, and `\\?\` only turns off the length limit.
 fn same_path(a: &str, b: &str) -> bool {
     let plain = |text: &str| { let text = text.replace('/', "\\").to_lowercase(); match text.strip_prefix(r"\\?\unc\") { Some(rest) => format!(r"\\{rest}"), None => text.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(text) } };
@@ -161,6 +165,8 @@ enum Request {
     DiscardRecovery(u64, u64, Reply<()>),
     SetAsideRecovery(u64, Reply<Vec<u64>>),
     BeginOpen(PathBuf, Reply<ReplyLease<OpenResult>>),
+    /// Like `BeginOpen`, unless a tab shows this file: then the first sender gets that tab and nothing opens.
+    BeginOpenOnce(PathBuf, Option<FileIdentity>, oneshot::Sender<u64>, Reply<ReplyLease<OpenResult>>),
     Unlock(u64, String, Reply<ReplyLease<OpenResult>>),
     FindOpen(PathBuf, Option<FileIdentity>, Reply<Option<u64>>),
     OwnerUnlock(u64, u64, String, Reply<()>),
@@ -371,6 +377,13 @@ impl PdfService {
                     Request::Combine(first, second, path, reply) => Request::CreateCopy(first, second, CopyOperation::Combine, path, reply),
                     Request::InsertPages(target, donor, at, path, reply) => Request::CreateCopy(target, donor, CopyOperation::Insert { at }, path, reply),
                     Request::ReplacePages(target, donor, start, count, path, reply) => Request::CreateCopy(target, donor, CopyOperation::Replace { start, count }, path, reply),
+                    Request::BeginOpenOnce(path, identity, open, reply) => {
+                        if let Some(id) = shown_in(&sessions, &file_identities, &path, identity.as_ref()) { let _ = open.send(id); continue; }
+                        Request::BeginOpen(path, reply)
+                    }
+                    other => other,
+                };
+                let request = match request {
                     Request::BeginOpen(path, reply) => {
                         if reply.is_closed() { continue; }
                         if pending.len() >= 8 { let _ = reply.send(Err("Close an existing password prompt before opening another PDF.".into())); continue; }
@@ -753,12 +766,11 @@ impl PdfService {
                         drop(admission);
                         if !reply.is_closed() { let _ = reply.send(result); }
                     }
-                    Request::BeginOpen(_, _)|Request::DurableEdit(..)|Request::DurableEditAt(..)|Request::SaveAt(..)|Request::DurableCrop(..)|Request::DurableCropPages(..)|Request::DurableResetCrops(..)|Request::DurableComment(..) => unreachable!(),
+                    Request::BeginOpen(_, _)|Request::BeginOpenOnce(..)|Request::DurableEdit(..)|Request::DurableEditAt(..)|Request::SaveAt(..)|Request::DurableCrop(..)|Request::DurableCropPages(..)|Request::DurableResetCrops(..)|Request::DurableComment(..) => unreachable!(),
                     Request::CancelPassword(id, reply) => { pending.remove(&id); let _ = reply.send(Ok(())); }
                     Request::Started(reply) => { let _ = reply.send(Ok(())); }
                     Request::FindOpen(path, identity, reply) => {
-                        let found = sessions.iter().filter(|(id, (_, info))| same_path(&info.path, &path.to_string_lossy()) || identity.is_some() && file_identities.get(id) == identity.as_ref()).map(|(id, _)| *id).min();
-                        let _ = reply.send(Ok(found));
+                        let _ = reply.send(Ok(shown_in(&sessions, &file_identities, &path, identity.as_ref())));
                     }
                     Request::Unlock(request_id, password, reply) => {
                         if reply.is_closed() { pending.remove(&request_id); continue; }
@@ -1982,6 +1994,13 @@ impl PdfService {
     }
     pub fn print_render_blocking(&self, token: u64, page: usize, max_width: u32, max_height: u32) -> Result<PrintBitmap, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::PrintRender(token, page, max_width, max_height, tx)).map_err(|error| error.to_string())?; rx.blocking_recv().map_err(|error| error.to_string())?
+    }
+    /// Opens the file, or gives the tab that shows it (SM7 O-23). The worker compares at the moment of opening, so nothing comes between.
+    pub(crate) async fn begin_open_once(&self, path: PathBuf, identity: Option<FileIdentity>, origin: crate::open_path::OpenOrigin) -> Result<Result<OpenResult, u64>, String> {
+        let path = crate::open_path::gate_open_path_from(path, origin).await?;
+        let (open, shown) = oneshot::channel();
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::BeginOpenOnce(path, identity, open, tx)).map_err(|error| error.to_string())?;
+        match rx.await { Ok(result) => result.map(|lease| Ok(lease.accept())), Err(error) => shown.await.map(Err).map_err(|_| error.to_string()) }
     }
     /// The tab that shows this file, by its identity or its path. Touches no file.
     pub(crate) async fn find_open(&self, path: PathBuf, identity: Option<FileIdentity>) -> Result<Option<u64>, String> {

@@ -6,15 +6,15 @@ import s from './Workspace.module.css';
 /** A file that opens at once needs no notice. */
 const SHOW_AFTER = 600;
 
-export function waitingText(files: WaitingFile[]): string {
+export function waitingText(files: WaitingFile[], reading = false): string {
   const names = files.map(file => file.name).join(', ');
   return files.length === 1
-    ? `1 PDF from Windows is waiting: ${names}. It opens when you finish what you are doing.`
-    : `${files.length} PDFs from Windows are waiting: ${names}. They open when you finish what you are doing.`;
+    ? `1 PDF from Windows is waiting: ${names}. It opens ${reading ? 'as soon as it can be read' : 'when you finish what you are doing'}.`
+    : `${files.length} PDFs from Windows are waiting: ${names}. They open ${reading ? 'as soon as they can be read' : 'when you finish what you are doing'}.`;
 }
 
 /** Says what waits, and cancels it. Inside an open dialog while there is one, because the page behind it cannot be used. */
-export default function WaitingFilesNotice({ files, cancel }: { files: WaitingFile[]; cancel: () => void }) {
+export default function WaitingFilesNotice({ files, reading, cancel }: { files: WaitingFile[]; reading: boolean; cancel: () => void }) {
   const [shown, setShown] = useState(false);
   const [dialog, setDialog] = useState<Element | null>(null);
   const some = files.length > 0;
@@ -29,7 +29,7 @@ export default function WaitingFilesNotice({ files, cancel }: { files: WaitingFi
   if (!some) return null;
   // The live region is there before its text, so that a screen reader announces it.
   const notice = <div className={!shown ? undefined : dialog ? `${s.banner} ${s.waitingInDialog}` : s.banner} data-pen-passthrough="">
-    <span role="status">{shown ? waitingText(files) : ''}</span>
+    <span role="status">{shown ? waitingText(files, reading) : ''}</span>
     {shown && <button type="button" onClick={cancel}>{files.length === 1 ? 'Do not open it' : 'Do not open them'}</button>}
   </div>;
   return dialog ? createPortal(notice, dialog) : notice;

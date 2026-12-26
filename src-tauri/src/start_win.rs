@@ -128,7 +128,12 @@ mod tests {
         let program = std::env::current_exe().unwrap();
         if std::env::var_os(CHILD).is_some() {
             assert_ne!(std::env::current_dir().unwrap(), program.parent().unwrap());
+            // SAFETY: a constant, terminated string, and a buffer passed with its size.
+            unsafe { SetDllDirectoryW(w!("C:\\elsewhere")) }.unwrap();
+            let mut folder = [0u16; 64];
             leave_start_folder();
+            // SAFETY: as above.
+            assert_eq!(unsafe { windows::Win32::System::LibraryLoader::GetDllDirectoryW(Some(&mut folder)) }, 0);
             assert_eq!(std::env::current_dir().unwrap(), program.parent().unwrap());
             println!("moved-ok");
             return;

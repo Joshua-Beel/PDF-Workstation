@@ -35,7 +35,7 @@ fn at_most_32_wait_in_order_without_repeats_and_the_rest_are_named_once() {
     requests.cancel(&list.files[..31].iter().map(|file| file.id).collect::<Vec<_>>());
     requests.add(arguments(&[r"C:\new.pdf"]));
     assert_eq!(requests.list().files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["31.pdf", "new.pdf"]);
-    assert_eq!(requests.take(list.files[0].id), None);
+    assert!(requests.take(list.files[0].id).is_none());
 }
 
 #[test]
@@ -70,11 +70,12 @@ fn a_waiting_file_opens_by_its_number_and_one_that_is_open_is_found_by_any_path(
     requests.add(file_arguments([&plan, &link, &copy, &odd, &missing].map(|path| path.clone().into_os_string())));
     let [plan_id, link_id, copy_id, odd_id, missing_id] = ids(&requests)[..] else { panic!("five wait") };
     assert_eq!(wait(requests.check(&service, plan_id)), Ok(CheckedFile::Ready));
-    let Some(OpenResult::Opened { document, .. }) = wait(requests.open(&service, plan_id)).unwrap() else { panic!("opens") };
+    let Some(OpenedFile::New(OpenResult::Opened { document, .. })) = wait(requests.open(&service, plan_id)).unwrap() else { panic!("opens") };
     assert_eq!(wait(requests.check(&service, link_id)), Ok(CheckedFile::Open { document: document.id }));
     assert_eq!(wait(requests.check(&service, copy_id)), Ok(CheckedFile::Ready));
     assert_eq!(wait(requests.check(&service, odd_id)), Ok(CheckedFile::Ready));
-    assert!(matches!(wait(requests.open(&service, odd_id)).unwrap(), Some(OpenResult::Opened { .. })));
+    assert!(matches!(wait(requests.open(&service, odd_id)).unwrap(), Some(OpenedFile::New(OpenResult::Opened { .. }))));
+    assert!(!ids(&requests).contains(&odd_id), "an opened file no longer waits");
     // The same path is the same tab, also when another program has put a new file there.
     std::fs::remove_file(&plan).unwrap(); std::fs::copy(&sample, &plan).unwrap();
     requests.add(file_arguments([OsString::from(plan.to_string_lossy().to_uppercase())]));
@@ -88,6 +89,35 @@ fn a_waiting_file_opens_by_its_number_and_one_that_is_open_is_found_by_any_path(
     requests.cancel(&[copy_id]);
     assert_eq!(wait(requests.check(&service, copy_id)), Ok(CheckedFile::Gone));
     assert!(wait(requests.open(&service, copy_id)).unwrap().is_none());
+}
+
+/// Both were checked before either was open, or the user was quicker (SM7 O-23).
+#[test]
+fn a_file_that_was_opened_since_the_check_does_not_open_twice() {
+    let (service, folder) = (service(), tempfile::tempdir().unwrap());
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf");
+    let [plan, link, own] = ["plan.pdf", "link.pdf", "own.pdf"].map(|name| folder.path().join(name));
+    for path in [&plan, &own] { std::fs::copy(&sample, path).unwrap(); }
+    std::fs::hard_link(&plan, &link).unwrap();
+    let requests = OpenRequests::default();
+    requests.add(file_arguments([&plan, &link, &own].map(|path| path.clone().into_os_string())));
+    let known = ids(&requests);
+    for id in &known { assert_eq!(wait(requests.check(&service, *id)), Ok(CheckedFile::Ready)); }
+    let Some(OpenedFile::New(OpenResult::Opened { document: first, .. })) = wait(requests.open(&service, known[0])).unwrap() else { panic!("opens") };
+    let OpenResult::Opened { document: users, .. } = wait(service.begin_open_from(own, OpenOrigin::UserChosen)).unwrap() else { panic!("opens") };
+    for (id, document) in [(known[1], first.id), (known[2], users.id)] {
+        let shown = wait(requests.open(&service, id)).unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&shown).unwrap(), serde_json::json!({ "state": "open", "document": document }));
+    }
+    assert!(ids(&requests).is_empty());
+}
+
+#[test]
+fn a_file_on_a_share_is_looked_for_and_not_refused_as_one_from_the_page() {
+    let requests = OpenRequests::default();
+    requests.add(arguments(&[r"\\localhost\no-such-share\a.pdf"]));
+    let error = wait(requests.check(&service(), ids(&requests)[0])).unwrap_err();
+    assert!(error.contains("could not be found or read"), "{error}");
 }
 
 /// The page gives numbers only. Nothing it can call takes a path and treats it as one from Windows (SM7 O-15).

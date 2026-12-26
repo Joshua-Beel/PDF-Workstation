@@ -54,7 +54,7 @@ pub(crate) fn is_whole_pdf_path(path: &Path) -> bool {
 }
 
 #[derive(Clone)]
-struct Waiting { id: u64, path: PathBuf }
+struct Waiting { id: u64, path: PathBuf, identity: Option<crate::start_win::FileIdentity> }
 
 #[derive(Default)]
 struct Requests { next: u64, waiting: VecDeque<Waiting>, refused: Vec<String>, too_many: Vec<String>, unnamed: usize, closing: bool }
@@ -63,7 +63,7 @@ impl Requests {
     fn add(&mut self, arguments: FileArguments) {
         for path in arguments.files {
             if self.waiting.iter().any(|waiting| waiting.path == path) { continue; }
-            if self.waiting.len() < MAX_WAITING { self.next += 1; let id = self.next; self.waiting.push_back(Waiting { id, path }); }
+            if self.waiting.len() < MAX_WAITING { self.next += 1; let id = self.next; self.waiting.push_back(Waiting { id, path, identity: None }); }
             else if self.too_many.len() < MAX_REFUSED_NAMES { self.too_many.push(shown_name(&path)); }
             else { self.unnamed += 1; }
         }
@@ -83,6 +83,11 @@ pub(crate) struct WaitingFiles { files: Vec<WaitingFile>, refused: Vec<String>, 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum CheckedFile { Gone, Ready, Open { document: u64 } }
+
+/// A new tab, or the one that shows the file already.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum OpenedFile { New(OpenResult), Shown(CheckedFile) }
 
 impl OpenRequests {
     fn lock(&self) -> MutexGuard<'_, Requests> { self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
@@ -111,10 +116,10 @@ impl OpenRequests {
         WaitingFiles { files: requests.waiting.iter().map(|waiting| WaitingFile { id: waiting.id, name: shown_name(&waiting.path) }).collect(), refused, too_many, unnamed }
     }
     fn path(&self, id: u64) -> Option<PathBuf> { self.lock().waiting.iter().find(|waiting| waiting.id == id).map(|waiting| waiting.path.clone()) }
-    fn take(&self, id: u64) -> Option<PathBuf> {
+    fn take(&self, id: u64) -> Option<Waiting> {
         let mut requests = self.lock();
         let index = requests.waiting.iter().position(|waiting| waiting.id == id)?;
-        requests.waiting.remove(index).map(|waiting| waiting.path)
+        requests.waiting.remove(index)
     }
     fn cancel(&self, ids: &[u64]) { self.lock().waiting.retain(|waiting| !ids.contains(&waiting.id)); }
 
@@ -130,11 +135,13 @@ impl OpenRequests {
         #[cfg(not(windows))]
         let identity = None;
         let open = service.find_open(path, identity).await?;
-        if self.path(id).is_none() { return Ok(CheckedFile::Gone); }
+        match self.lock().waiting.iter_mut().find(|waiting| waiting.id == id) { Some(waiting) => waiting.identity = identity, None => return Ok(CheckedFile::Gone) }
         Ok(open.map_or(CheckedFile::Ready, |document| CheckedFile::Open { document }))
     }
-    async fn open(&self, service: &PdfService, id: u64) -> Result<Option<OpenResult>, String> {
-        match self.take(id) { Some(path) => service.begin_open_from(path, OpenOrigin::Windows).await.map(Some), None => Ok(None) }
+    /// The check can be long ago: the file may have been opened since, also by the user. So it is compared once more, in the worker.
+    async fn open(&self, service: &PdfService, id: u64) -> Result<Option<OpenedFile>, String> {
+        let Some(Waiting { path, identity, .. }) = self.take(id) else { return Ok(None) };
+        Ok(Some(match service.begin_open_once(path, identity, OpenOrigin::Windows).await? { Ok(result) => OpenedFile::New(result), Err(document) => OpenedFile::Shown(CheckedFile::Open { document }) }))
     }
 }
 
@@ -149,7 +156,7 @@ pub(crate) fn waiting_files(requests: State<'_, Arc<OpenRequests>>) -> WaitingFi
 #[tauri::command]
 pub(crate) async fn check_waiting_file(service: State<'_, PdfService>, requests: State<'_, Arc<OpenRequests>>, id: u64) -> Result<CheckedFile, String> { requests.check(&service, id).await }
 #[tauri::command]
-pub(crate) async fn open_waiting_file(service: State<'_, PdfService>, requests: State<'_, Arc<OpenRequests>>, id: u64) -> Result<Option<OpenResult>, String> { requests.open(&service, id).await }
+pub(crate) async fn open_waiting_file(service: State<'_, PdfService>, requests: State<'_, Arc<OpenRequests>>, id: u64) -> Result<Option<OpenedFile>, String> { requests.open(&service, id).await }
 #[tauri::command]
 pub(crate) fn cancel_waiting_files(requests: State<'_, Arc<OpenRequests>>, ids: Vec<u64>) { requests.cancel(&ids); }
 

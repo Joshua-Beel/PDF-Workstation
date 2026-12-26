@@ -8,7 +8,7 @@ export type WaitingFiles = { files: WaitingFile[]; refused: string[]; tooMany: s
 export type CheckedFile = { state: 'gone' } | { state: 'ready' } | { state: 'open'; document: number };
 export const waitingFiles = () => invoke<WaitingFiles>('waiting_files');
 export const checkWaitingFile = (id: number) => invoke<CheckedFile>('check_waiting_file', { id });
-export const openWaitingFile = (id: number) => invoke<OpenResult | null>('open_waiting_file', { id });
+export const openWaitingFile = (id: number) => invoke<OpenResult | { state: 'open'; document: number } | null>('open_waiting_file', { id });
 /** Before the window closes: false when a file came that is not in `known`. */
 export const stopTakingFiles = (known: number[]) => invoke<boolean>('stop_taking_files', { known });
 export const takeFilesAgain = () => invoke<void>('take_files_again');
