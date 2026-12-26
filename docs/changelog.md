@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- One recovery record with bookmark, page-label, comment and Fill & Sign edits is tested on a tagged PDF, as the join review of `sm0/integration-m` asked (SM3; test only).
+  - `a_recovered_mark_saves_on_a_tagged_file_and_keeps_the_tags` now also makes all four edits, restores them from the bytes of their record into a fresh tab and saves. The copy is byte for byte the one saved without a restart, holds every edit, and every tag and the bookmark's link to its tag are as they were.
+  - **Tests:** the 19 tests of the tag checks pass. Nothing else was run, as no app code changed.
+
 - The eight ignored tests of crash recovery for bookmark and page label edits joined the list of tests that CI runs one at a time, now 47; their two child processes are listed as started by a parent (SM0; `sm0/integration-m`).
 
 - Closed two notes from the code review of `a9e3bb5` (SM5; test and comment only).
