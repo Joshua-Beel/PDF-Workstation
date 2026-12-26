@@ -2,6 +2,16 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **The tilt of a redacted page is measured near the boxes (SM2, SM7 finding E-1 and its seven conditions; `sm2/redact-tilt-local`; source build).** The running app was not exercised.
+  - **The change:** letters are joined to lines, and each line near a box is measured by itself, long lines in parts. The page is straightened by the middle between the smallest and the largest of these tilts. A line then counts as level with a box within the largest difference that is left plus half a degree. Before, one tilt was measured for the whole page. Ordinary OCR measures as before.
+  - **No text:** a marked page gets none, and is named in the review, when no line of at least eight letters lies near a box, when a line near a box is more than 4 degrees off the angle used, or when that angle is over 5 degrees. This holds for pages with hardly any text too. An empty page still counts as level.
+  - **Long boxes:** whether a line is level with a box is now followed to the far end of the box, with two pixels for rounding.
+  - **Results** with the real engine, on made-up pages, no piece kept: 864 covers under a level header (9 pieces before), 1,512 with the header one, two or five lines away, 702 in the header itself, on curved pages, on single lines and across whole lines. The older sets: 4,992 covers. The reviewer's layouts: 1,024 covers. What is under a box still changes nothing in the copy.
+  - **Pages that lose all their text:** of 800 real pages, with one box at four places each, 180 of 3,200; with all four boxes, 97 of 800. Before, measured without boxes, it was 5 of 800. Most have lines at clearly different angles. Letters below 6 points can be too small to measure.
+  - **More words left out:** on neighbouring lines, 271 of 503 words on single-spaced pages with many boxes (before 110) and 262 of 1,633 in tables (before 138).
+  - **Time:** at most 0.9 seconds a page in a debug build, also with 256 boxes on the largest page.
+  - **Tests:** three new cover tests, and unit tests for the lines near a box and for long boxes. TypeScript check, 80 front-end and script tests, 266 native tests and 70 integration tests passed. The full suites and the large OCR job's tests were not run.
+
 - **Dark scan edges no longer hide the tilt of a redacted page (SM2, code review of `b019981`; `sm2/redact-tilt-edges`; source build).** The running app was not exercised.
   - **The gap:** the boxes did not count when the tilt was measured, but other dark, level things did. Beside the black edge of a scan, a frame or a photo, three lines tilted 4.5 degrees were taken for level, and the review's experiment kept a piece in 4 of 240 covers. The half-degree result in the R2 entry below holds only for its own pages.
   - **The change:** only what can be letters is measured now. Left out are ink in the outer 1/40 of the page, dark edges with the crumbs beside them, anything that hangs together over 1/8 of the page, bars and dashes. Each letter counts by its size, not by its ink. Ordinary OCR measures as before.
