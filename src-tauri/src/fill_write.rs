@@ -5,7 +5,8 @@
 //! the marks. Only the touched page dictionary is changed, and only its `/Contents` and `/Resources`, which become
 //! new direct values: the old content streams, content arrays, resource and XObject dictionaries may be shared with
 //! other pages and stay exactly as they were. `/Annots`, the form, the structure tree and the page labels are not
-//! touched, which is why files with those can take marks although they cannot take comments.
+//! touched. That is why a file with form fields or page labels can take marks although it cannot take comments. A tagged
+//! file can take both; the marks are not tagged, and `structure_guard.rs` checks the copy.
 //!
 //! Every page is read before the document is changed. The caller discards the document when this fails, since some
 //! pages may have been written by then.

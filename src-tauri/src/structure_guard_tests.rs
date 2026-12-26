@@ -130,6 +130,26 @@ fn a_copy_that_low_memory_stops_is_not_called_changed() {
     assert_eq!(session.export(None).unwrap(), copy);
 }
 
+/// A Fill & Sign mark on a tagged file comes back from its recovery record and saves, with the tags as they were.
+#[test]
+fn a_recovered_mark_saves_on_a_tagged_file_and_keeps_the_tags() {
+    use crate::recovery_journal::{decode_recovery, encode_recovery};
+    let (bytes, parts) = tagged(ShapeKind::Square, |_, _| {});
+    let mut session = EditSession::new(bytes.clone(), 2);
+    mark(&mut session, &parts);
+    let identity = crate::service::recovery_source_identity(&bytes).unwrap();
+    let record = encode_recovery(&crate::service::recovery_record(&session, identity, 1, 0, 2).unwrap()).unwrap();
+    let record = decode_recovery(&record, crate::service::recovery_source_identity(&bytes).unwrap(), None, 0).unwrap();
+    let mut restored = EditSession::new(bytes.clone(), 2);
+    crate::service::restore_recovery_session(&mut restored, &record).unwrap();
+    assert!(restored.plan == session.plan && restored.plan[1].fills.len() == 1);
+    let (before, after) = (load(&bytes), load(&restored.export(None).unwrap()));
+    check(&before, &after, &planned(&restored)).unwrap();
+    for id in [parts.tree, parts.figure, parts.parents] { assert_eq!(object(&after, id), object(&before, id)); }
+    for key in [b"StructTreeRoot".as_slice(), b"MarkInfo", b"Lang"] { assert_eq!(after.catalog().unwrap().get(key).unwrap(), before.catalog().unwrap().get(key).unwrap()); }
+    assert_ne!(value(get(&after, parts.pages[1]), b"Contents"), value(get(&before, parts.pages[1]), b"Contents"), "the mark is written");
+}
+
 /// Condition 4 (and 8 for the move): every planned change saves on its own and all of them together, for each kind.
 #[test]
 fn every_planned_change_saves_on_a_tagged_file_and_keeps_the_tags() {

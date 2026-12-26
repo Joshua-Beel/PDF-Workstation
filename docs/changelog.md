@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Closed two notes from the code review of `a9e3bb5` (SM5; test and comment only).
+  - A new test takes a tick placed with Fill & Sign on a tagged PDF through its recovery record, restores it into a fresh tab and saves. The tags stay as they were.
+  - The comment at the top of `fill_write.rs` still said that tagged PDFs cannot take comments; it now says which files cannot.
+  - 89 native tests (release build) for the tag check and Fill & Sign pass.
+
 - Merge of `sm0/integration-l` (`515ca17`: limits when opening PDFs, opening from Windows, Compare fix) into `sm5/tagged-comments` (SM5; source build).
   - The check on a copy of a tagged PDF now reads the copy within the limits on objects, decoded size and depth, like every other file the app made itself. A copy that such a limit or a lack of memory stops is refused with that reason. Before, it would have been reported as a copy that lost its accessibility tags.
   - The check's own limits stay: 1,000,000 objects, the same number as for opening, and 10,000,000 values. Past them the message says that the check was not possible, not that the PDF cannot be opened.
