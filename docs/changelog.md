@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: trial in the app (SM4; debug source build, own data folder, made-up pages).
+  - Paused at 12 pages, closed, continued; closed again while reading at 36 pages, continued and saved, 60 of 60 pages with text. Find showed the one matching page and the highlight sat on the word.
+  - A second copy was cancelled as reading began. No job folder, temporary file or engine process was left either time.
+
 - Searchable copy: review fixes E1, E2, D6 and the D9 tests (SM4; source build).
   - Pages that failed in an earlier run are tried again after the others and then left without text and named, once the engine is seen to read a page it read before. A document with no readable page ends with a reason.
   - A word's contrast is also looked at in its box and just inside it, so a tight cover in a light tone drops it.

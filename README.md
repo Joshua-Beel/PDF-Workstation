@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Searchable copy: tried in a debug source build on 60 made-up pages: pause, close, continue, save, search, cancel (SM4; docs).
 - Searchable copy: unreadable pages no longer block a job, light tight covers drop the word, the copy takes its folder's permissions (SM4; source build).
 - Searchable copy: guide, privacy text and features list (SM4; docs; source build only).
 - Searchable copy: the lockdown test also covers a copy made this way: its actions are kept and none runs in the app's engine (SM4; tests only).
