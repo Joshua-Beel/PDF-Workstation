@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Removing pages reads a page drawn in several parts as it is drawn, so no picture it shows is taken for unused (SM3; source build).
 - Merge: master (large OCR jobs, kept searchable copies) joins the Combine work (SM3; source build).
 - Removing pages cleans only real resource lists, and leaves every list whole when a drawing could be read two ways (SM3; source build).
 - Removing pages also drops patterns and named properties only they used, and the warning now covers fonts and headings (SM3; source build).

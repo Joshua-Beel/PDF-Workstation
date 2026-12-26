@@ -313,7 +313,7 @@ fn undrawn(document: &Document, below: u32) -> Option<Vec<(List, Vec<Vec<u8>>)>>
         let mut drawing = Vec::new();
         for id in streams {
             drawing.extend(decoded(document, id, &mut left)?);
-            drawing.push(b'\n');
+            drawing.push(b' ');
         }
         note(&drawing, &mut content)?;
     }

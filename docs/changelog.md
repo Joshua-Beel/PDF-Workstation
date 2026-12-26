@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Removed pages: a page's content streams are joined with a space, as PDFium joins them, so a comment left open cannot hide a picture the page draws (SM3; code review N18; branch `sm3/combine-real`; source build).
+
 - Merge of master `fe303b5` into `sm3/combine-real` (SM3; source build): both sides kept; the check that draws real files before and after the clean-up is run by hand.
 
 - Removed pages: nothing a kept page draws can be taken for unused (SM3; code review F5, F6, N15, N16; SM7 T-3; branch `sm3/combine-real`; source build).

@@ -187,6 +187,19 @@ fn leaves(second: &str) -> bool {
 }
 
 #[test]
+fn a_pages_streams_are_joined_with_a_space_as_they_are_drawn() {
+    // A comment that the first stream leaves open runs into the second, so its bracket opens no text there.
+    let mut document = marked(false);
+    let streams = ["%", "(\nq /Two Do Q\n% )"].map(|drawing| Object::from(document.add_object(Stream::new(Dictionary::new(), drawing.as_bytes().to_vec()))));
+    let page = document.get_pages()[&2];
+    document.get_dictionary_mut(page).unwrap().set("Contents", streams.to_vec());
+    let mut source = session(document);
+    source.apply(crate::editor::PageEdit::Delete { pages: vec![0] }).unwrap();
+    let output = source.export(None).unwrap();
+    assert!(holds(&output, "PAGETWOPICTURE") && !holds(&output, "ONLYPAGEONE"));
+}
+
+#[test]
 fn a_drawing_that_could_be_read_two_ways_keeps_every_list_whole() {
     assert!(leaves("/Two Do % (One) Do\n(/One Do) Tj <4f> Tj /P <</MCID 0>> BDC EMC"));
     for drawing in ["(One) Do", "<4F6E65> Do", "BI /W 1 /H 1 ID x EI", "<4g> Tj", "(open", "1 > 2", "{ }", "/A#zz gs", "(P) scn"] {
