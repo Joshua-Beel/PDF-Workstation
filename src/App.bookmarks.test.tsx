@@ -9,13 +9,14 @@ vi.mock('./bridge', () => ({ native: false, openDocument: vi.fn(), reopenDocumen
 vi.mock('./Viewer', () => ({ default: () => <div /> }));
 
 const document = (dirty = false): DocumentInfo => ({ id: 1, name: 'notes.pdf', path: 'C:/notes.pdf', pages: [{ width: 612, height: 792 }, { width: 612, height: 792 }], revision: 0, dirty, can_undo: false, can_redo: false });
+const edited: DocumentInfo = { ...document(true), revision: 1 };
 beforeEach(() => {
   vi.clearAllMocks(); const storage = new Map();
   vi.stubGlobal('window', { localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) }, addEventListener: vi.fn(), removeEventListener: vi.fn() });
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it('marks the open document as having unsaved changes after a bookmark edit, without a new revision', async () => {
+it('marks the open document as having unsaved changes after a bookmark edit, with a new revision', async () => {
   vi.mocked(openDocument).mockResolvedValue({ status: 'opened', document: document() });
   vi.mocked(documentBookmarks).mockResolvedValue({ items: [], truncated: false });
   vi.mocked(editBookmarks).mockResolvedValueOnce({ view: { editable: true, reason: null, version: 0, entries: [], can_undo: false, can_redo: false, changed: false }, document: document() });
@@ -25,13 +26,14 @@ it('marks the open document as having unsaved changes after a bookmark edit, wit
   await act(async () => ui.root.findAllByType('button').find(item => item.children.includes('Edit bookmarks'))!.props.onClick());
   act(() => ui.root.findByProps({ 'aria-label': 'Add bookmark at current page' }).props.onClick());
   expect(ui.root.findByType('form').findByType('input').props.value).toBe('Page 1');
-  vi.mocked(editBookmarks).mockResolvedValueOnce({ view: { editable: true, reason: null, version: 1, entries: [{ uid: 0, title: 'Page 1', depth: 0, page: 0, open: true, has_children: false, added: true }], can_undo: true, can_redo: false, changed: true }, document: document(true) });
+  vi.mocked(editBookmarks).mockResolvedValueOnce({ view: { editable: true, reason: null, version: 1, entries: [{ uid: 0, title: 'Page 1', depth: 0, page: 0, open: true, has_children: false, added: true }], can_undo: true, can_redo: false, changed: true }, document: edited });
   await act(async () => ui.root.findByType('form').props.onSubmit({ preventDefault() {} }));
-  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 0, op: { kind: 'add', page: 0, title: 'Page 1', after: null } });
+  expect(editBookmarks).toHaveBeenLastCalledWith(1, 0, { version: 0, op: { kind: 'add', page: 0, title: 'Page 1', after: null } }, 0);
   const rendered = JSON.stringify(ui.toJSON());
   expect(rendered).toContain('"notes.pdf"," *"');
   expect(rendered).toContain('Unsaved changes');
-  expect(ui.root.findByType(Viewer).props.document).toMatchObject({ id: 1, revision: 0, dirty: true });
+  expect(rendered).toContain('Added bookmark'); expect(editBookmarks).toHaveBeenCalledTimes(2);
+  expect(ui.root.findByType(Viewer).props.document).toMatchObject({ id: 1, revision: 1, dirty: true });
   act(() => ui.unmount());
 });
 
@@ -45,7 +47,7 @@ async function closeBeforeReply(then?: (ui: ReactTestRenderer) => Promise<void>)
   await act(async () => ui.root.findAllByType('button').find(item => item.children.includes('Edit bookmarks'))!.props.onClick());
   act(() => ui.root.findByProps({ 'aria-label': 'Add bookmark at current page' }).props.onClick());
   let reply!: () => void;
-  vi.mocked(editBookmarks).mockImplementationOnce(() => new Promise(done => { reply = () => done({ view: { editable: true, reason: null, version: 1, entries: [], can_undo: true, can_redo: false, changed: true }, document: document(true) }); }));
+  vi.mocked(editBookmarks).mockImplementationOnce(() => new Promise(done => { reply = () => done({ view: { editable: true, reason: null, version: 1, entries: [], can_undo: true, can_redo: false, changed: true }, document: edited }); }));
   await act(async () => ui.root.findByType('form').props.onSubmit({ preventDefault() {} }));
   await act(async () => ui.root.findByProps({ 'aria-label': 'Close bookmarks' }).props.onClick());
   await then?.(ui);
@@ -55,13 +57,16 @@ async function closeBeforeReply(then?: (ui: ReactTestRenderer) => Promise<void>)
 
 it('marks the tab unsaved when the panel is closed before the bookmark reply arrives', async () => {
   const ui = await closeBeforeReply();
-  expect(ui.root.findByType(Viewer).props.document).toMatchObject({ revision: 0, dirty: true });
+  expect(ui.root.findByType(Viewer).props.document).toMatchObject({ revision: 1, dirty: true });
   act(() => ui.unmount());
 });
 
-it('does not let a late bookmark reply replace a newer revision of the document', async () => {
-  vi.mocked(editPages).mockResolvedValue({ ...document(true), revision: 1 });
+it('starts no other edit until the bookmark reply is there', async () => {
   const ui = await closeBeforeReply(ui => act(async () => ui.root.findByProps({ 'aria-label': 'Undo' }).props.onClick()));
-  expect(ui.root.findByType(Viewer).props.document).toMatchObject({ revision: 1 });
+  expect(editPages).not.toHaveBeenCalled();
+  expect(ui.root.findByType(Viewer).props.document).toMatchObject({ revision: 1, dirty: true });
+  vi.mocked(editPages).mockResolvedValue({ ...document(true), revision: 2 });
+  await act(async () => ui.root.findByProps({ 'aria-label': 'Undo' }).props.onClick());
+  expect(editPages).toHaveBeenCalledWith(1, 1, { kind: 'undo' }, 0);
   act(() => ui.unmount());
 });

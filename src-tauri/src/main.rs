@@ -5,10 +5,19 @@ mod pdf_engine;
 mod test_cpu;
 mod pdf_helper;
 mod open_path;
+mod open_requests;
+#[cfg(windows)]
+mod hand_over;
+#[cfg(windows)]
+mod start_win;
 mod no_autofill;
 mod open_limits;
+mod load_budget;
+#[cfg(test)]
+mod load_budget_tests;
 mod pdf_load;
 mod object_numbers;
+mod structure_guard;
 #[cfg(test)]
 mod object_numbers_tests;
 mod xref_resolve;
@@ -77,6 +86,7 @@ mod image_pdf_commands;
 mod image_edit_commands;
 mod page_image;
 mod recovery_absence;
+mod recovery_lists;
 mod recovery_journal;
 mod recovery_store;
 mod recovery_commands;
@@ -98,6 +108,26 @@ mod searchable_ocr_job;
 mod data_dirs;
 #[cfg(windows)]
 mod searchable_pdf_stream;
+// Make Searchable PDF on the original pages: built in slices, not reachable from the app yet.
+#[cfg(windows)]
+#[allow(dead_code)]
+mod searchable_layer;
+#[cfg(windows)]
+#[allow(dead_code)]
+mod searchable_append;
+#[cfg(windows)]
+#[allow(dead_code)]
+mod searchable_append_check;
+#[cfg(windows)]
+#[allow(dead_code)]
+mod searchable_read;
+#[cfg(windows)]
+#[allow(dead_code)]
+mod searchable_keep_job;
+#[cfg(windows)]
+mod searchable_keep_commands;
+#[cfg(windows)]
+mod job_lock;
 #[cfg(windows)]
 mod large_ocr_job;
 #[cfg(windows)]
@@ -217,25 +247,25 @@ async fn start_large_ocr(app: tauri::AppHandle, jobs: State<'_, large_ocr_comman
 }
 #[cfg(windows)]
 #[tauri::command]
-async fn resume_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, document_id: u64, revision: u64) -> Result<large_ocr_commands::LargeOcrStatus, String> {
+async fn resume_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, job: String, document_id: u64, revision: u64) -> Result<large_ocr_commands::LargeOcrStatus, String> {
     let source = large_ocr_source(&jobs, document_id, revision).await?;
     let jobs = jobs.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || jobs.resume(document_id, revision, source, false)).await.map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || jobs.resume(&job, document_id, revision, source, false)).await.map_err(|error| error.to_string())?
 }
 #[cfg(windows)]
 #[tauri::command]
-async fn save_large_ocr_in_parts(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, document_id: Option<u64>, revision: Option<u64>) -> Result<large_ocr_commands::LargeOcrStatus, String> {
+async fn save_large_ocr_in_parts(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, job: String, document_id: Option<u64>, revision: Option<u64>) -> Result<large_ocr_commands::LargeOcrStatus, String> {
     let document = match (document_id, revision) {
         (Some(document_id), Some(revision)) if !jobs.is_running() => Some((document_id, revision, large_ocr_source(&jobs, document_id, revision).await?)),
         _ => None,
     };
     let jobs = jobs.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || jobs.save_in_parts(document)).await.map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || jobs.save_in_parts(&job, document)).await.map_err(|error| error.to_string())?
 }
 #[cfg(windows)]
 #[tauri::command]
-async fn relocate_large_ocr(app: tauri::AppHandle, jobs: State<'_, large_ocr_commands::LargeOcrJobs>, document_id: Option<u64>, revision: Option<u64>) -> Result<Option<large_ocr_commands::LargeOcrStatus>, String> {
-    let saved = jobs.saved_destination().ok_or("There is no saved OCR progress to resume.")?;
+async fn relocate_large_ocr(app: tauri::AppHandle, jobs: State<'_, large_ocr_commands::LargeOcrJobs>, job: String, document_id: Option<u64>, revision: Option<u64>) -> Result<Option<large_ocr_commands::LargeOcrStatus>, String> {
+    let saved = jobs.saved_destination(&job).ok_or("There is no saved OCR progress to resume.")?;
     let window = app.get_webview_window("main").ok_or("Application window is unavailable")?;
     let suggested = saved.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let path = tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().set_parent(&window).set_title("Save the searchable OCR copy elsewhere").add_filter("PDF documents", &["pdf"]).set_file_name(suggested).save_file()).await.map_err(|error| error.to_string())?;
@@ -245,17 +275,62 @@ async fn relocate_large_ocr(app: tauri::AppHandle, jobs: State<'_, large_ocr_com
         _ => None,
     };
     let jobs = jobs.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || jobs.relocate(path, document)).await.map_err(|error| error.to_string())?.map(Some)
+    tauri::async_runtime::spawn_blocking(move || jobs.relocate(&job, path, document)).await.map_err(|error| error.to_string())?.map(Some)
 }
 #[cfg(windows)]
 #[tauri::command]
 fn pause_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>) -> large_ocr_commands::LargeOcrStatus { jobs.pause(); jobs.status() }
 #[cfg(windows)]
 #[tauri::command]
-fn cancel_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, keep_saved_parts: Option<bool>) -> Result<large_ocr_commands::LargeOcrStatus, String> { jobs.cancel(keep_saved_parts.unwrap_or(false))?; Ok(jobs.status()) }
+fn cancel_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, job: String, keep_saved_parts: Option<bool>) -> Result<large_ocr_commands::LargeOcrStatus, String> { jobs.cancel(&job, keep_saved_parts.unwrap_or(false))?; Ok(jobs.status()) }
 #[cfg(windows)]
 #[tauri::command]
 fn dismiss_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>) -> large_ocr_commands::LargeOcrStatus { jobs.dismiss(); jobs.status() }
+#[cfg(windows)]
+async fn searchable_keep(jobs: &searchable_keep_commands::SearchableJobs, work: impl FnOnce(&searchable_keep_commands::SearchableJobs) -> Result<(), String> + Send + 'static) -> Result<searchable_keep_commands::Status, String> {
+    let jobs = jobs.clone();
+    tauri::async_runtime::spawn_blocking(move || work(&jobs).map(|()| jobs.status())).await.map_err(|error| error.to_string())?
+}
+/// The name the person chooses for a searchable copy. `name` only fills in the file dialog.
+#[cfg(windows)]
+async fn choose_searchable_name(app: &tauri::AppHandle, name: &str) -> Result<Option<std::path::PathBuf>, String> {
+    let window = app.get_webview_window("main").ok_or("Application window is unavailable")?;
+    let stem = std::path::Path::new(name).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let suggested = format!("{stem}-searchable.pdf");
+    tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().set_parent(&window).set_title("Save a searchable copy").add_filter("PDF documents", &["pdf"]).set_file_name(suggested).save_file()).await.map_err(|error| error.to_string())
+}
+#[cfg(windows)]
+#[tauri::command]
+async fn searchable_keep_status(jobs: State<'_, searchable_keep_commands::SearchableJobs>) -> Result<searchable_keep_commands::Status, String> { searchable_keep(&jobs, |_| Ok(())).await }
+#[cfg(windows)]
+#[tauri::command]
+async fn start_searchable_keep(app: tauri::AppHandle, jobs: State<'_, searchable_keep_commands::SearchableJobs>, document_id: u64, revision: u64, name: String) -> Result<Option<searchable_keep_commands::Status>, String> {
+    if jobs.is_running() { return Err("A searchable copy is already being made.".into()); }
+    let Some(path) = choose_searchable_name(&app, &name).await? else { return Ok(None) };
+    searchable_keep(&jobs, move |jobs| jobs.start(document_id, revision, &path)).await.map(Some)
+}
+#[cfg(windows)]
+#[tauri::command]
+async fn resume_searchable_keep(app: tauri::AppHandle, jobs: State<'_, searchable_keep_commands::SearchableJobs>, id: String, name: Option<String>) -> Result<Option<searchable_keep_commands::Status>, String> {
+    // A name is passed to choose another destination than the job holds.
+    let destination = match name {
+        Some(name) => match choose_searchable_name(&app, &name).await? { Some(path) => Some(path), None => return Ok(None) },
+        None => None,
+    };
+    searchable_keep(&jobs, move |jobs| jobs.resume(&id, destination.as_deref())).await.map(Some)
+}
+#[cfg(windows)]
+#[tauri::command]
+async fn pause_searchable_keep(jobs: State<'_, searchable_keep_commands::SearchableJobs>) -> Result<searchable_keep_commands::Status, String> { searchable_keep(&jobs, |jobs| { jobs.pause(); Ok(()) }).await }
+#[cfg(windows)]
+#[tauri::command]
+async fn cancel_searchable_keep(jobs: State<'_, searchable_keep_commands::SearchableJobs>) -> Result<searchable_keep_commands::Status, String> { searchable_keep(&jobs, |jobs| { jobs.cancel(); Ok(()) }).await }
+#[cfg(windows)]
+#[tauri::command]
+async fn dismiss_searchable_keep(jobs: State<'_, searchable_keep_commands::SearchableJobs>) -> Result<searchable_keep_commands::Status, String> { searchable_keep(&jobs, |jobs| { jobs.dismiss(); Ok(()) }).await }
+#[cfg(windows)]
+#[tauri::command]
+async fn discard_searchable_keep(jobs: State<'_, searchable_keep_commands::SearchableJobs>, id: String) -> Result<searchable_keep_commands::Status, String> { searchable_keep(&jobs, move |jobs| jobs.discard(&id)).await }
 #[tauri::command]
 async fn open_example(app: tauri::AppHandle, service: State<'_, PdfService>) -> Result<DocumentInfo, String> {
     service.open(app.path().resource_dir().map_err(|e| e.to_string())?.join("resources/welcome.pdf")).await
@@ -291,10 +366,10 @@ async fn page_text_geometry(service: State<'_, PdfService>, id: u64, page: u16, 
 async fn document_bookmarks(service: State<'_, PdfService>, id: u64, revision: u64) -> Result<service::BookmarkList, String> { service.bookmarks(id, revision).await }
 
 #[tauri::command]
-async fn edit_bookmarks(service: State<'_, PdfService>, id: u64, revision: u64, version: Option<u64>, op: Option<outline_edit::BookmarkOp>) -> Result<service::BookmarkEditResult, String> { service.edit_bookmarks(id, revision, version.zip(op)).await }
+async fn edit_bookmarks(service: State<'_, PdfService>, id: u64, revision: u64, version: Option<u64>, op: Option<outline_edit::BookmarkOp>, current_page: u32) -> Result<service::BookmarkEditResult, String> { service.edit_bookmarks(id, revision, version.zip(op), current_page).await }
 
 #[tauri::command]
-async fn edit_page_labels(service: State<'_, PdfService>, id: u64, revision: u64, version: Option<u64>, op: Option<page_label_edit::LabelOp>) -> Result<service::PageLabelEditResult, String> { service.edit_page_labels(id, revision, version.zip(op)).await }
+async fn edit_page_labels(service: State<'_, PdfService>, id: u64, revision: u64, version: Option<u64>, op: Option<page_label_edit::LabelOp>, current_page: u32) -> Result<service::PageLabelEditResult, String> { service.edit_page_labels(id, revision, version.zip(op), current_page).await }
 
 #[tauri::command]
 async fn document_page_labels(service: State<'_, PdfService>, id: u64, revision: u64) -> Result<page_labels::DocumentPageLabels, String> { service.page_labels(id, revision).await }
@@ -550,19 +625,70 @@ async fn fill_form_copy(app: tauri::AppHandle, service: State<'_, PdfService>, i
 }
 
 fn main() {
+    #[cfg(windows)]
+    start_win::leave_start_folder();
     #[cfg(all(debug_assertions, windows))]
     if pdf_helper::helper_mode_requested(std::env::args_os()) {
         pdf_helper::run_helper_mode();
     }
-    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut context = tauri::generate_context!();
     #[cfg(debug_assertions)]
     let test_dirs = data_dirs::test_override().unwrap_or_else(|error| { eprintln!("{error}"); std::process::exit(2) });
     #[cfg(debug_assertions)]
     if test_dirs.is_some() { data_dirs::defer_configured_windows(&mut context); }
-    tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(no_autofill::plugin()).manage(update_commands::PendingUpdate::default()).setup(move |app| {
+    let arguments = open_requests::file_arguments(std::env::args_os().skip(1));
+    let requests = std::sync::Arc::new(open_requests::OpenRequests::default());
+    let running = std::sync::Arc::new(std::sync::OnceLock::<(tauri::AppHandle, isize)>::new());
+    #[cfg(not(windows))]
+    let apart = false;
+    #[cfg(windows)]
+    let apart;
+    #[cfg(windows)]
+    {
         #[cfg(debug_assertions)]
-        if let Some(dirs) = &test_dirs { data_dirs::create_windows(app, dirs)?; }
+        let scope = test_dirs.as_ref().map(|dirs| dirs.app_data.clone());
+        #[cfg(not(debug_assertions))]
+        let scope: Option<std::path::PathBuf> = None;
+        let start = tauri::async_runtime::block_on(hand_over::start(&context.config().identifier, &arguments, scope.as_deref()));
+        apart = start.apart();
+        match start {
+            hand_over::Start::HandedOver => return,
+            hand_over::Start::Run(None) => {}
+            hand_over::Start::Run(Some(listener)) => {
+                let (requests, running, begun) = (requests.clone(), running.clone(), std::time::Instant::now());
+                tauri::async_runtime::spawn(listener.run(std::sync::Arc::new(move |files| {
+                    let window = running.get();
+                    // The handle was read before: asking the window for it would hang with the window.
+                    if !requests.usable(begun.elapsed(), || window.is_some_and(|(_, handle)| start_win::responds(*handle))) { return if requests.gone() { hand_over::Taken::Closing } else { hand_over::Taken::Hangs }; }
+                    if !requests.take_over(files) { return hand_over::Taken::Closing; }
+                    if let Some((app, _)) = window { open_requests::come_forward(app); }
+                    hand_over::Taken::Yes
+                })));
+            }
+        }
+    }
+    if apart { data_dirs::defer_configured_windows(&mut context); }
+    requests.add(arguments);
+    tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(no_autofill::plugin()).manage(update_commands::PendingUpdate::default()).manage(requests.clone()).setup(move |app| {
+        #[cfg(debug_assertions)]
+        let usual = test_dirs.as_ref().map(|dirs| dirs.webview.clone());
+        #[cfg(not(debug_assertions))]
+        let usual: Option<std::path::PathBuf> = None;
+        if apart {
+            #[cfg(windows)]
+            let own = data_dirs::own_webview_root(app.handle()).ok().as_deref().and_then(data_dirs::own_webview);
+            #[cfg(not(windows))]
+            let own: Option<data_dirs::OwnWebview> = None;
+            match own {
+                // Held until the app ends.
+                Some(own) => { data_dirs::create_windows(app, &own.folder, true)?; app.manage(own); }
+                None => data_dirs::create_windows(app, &match usual { Some(folder) => folder, None => app.path().app_local_data_dir()? }, false)?,
+            }
+        } else {
+            #[cfg(windows)]
+            if let Ok(root) = data_dirs::own_webview_root(app.handle()) { std::thread::spawn(move || data_dirs::remove_left_webviews(&root)); }
+            if let Some(folder) = usual { data_dirs::create_windows(app, &folder, false)?; }
+        }
         let library = app.path().resource_dir()?.join("resources/pdfium/bin/pdfium.dll");
         let recovery_root = data_dirs::app_data_dir(app.handle())?.join("recovery");
         std::fs::create_dir_all(&recovery_root)?;
@@ -571,15 +697,21 @@ fn main() {
         {
             let commands = ocr_commands::OcrCommands::new(service.clone(), app.path().resource_dir()?);
             let large_ocr = large_ocr_commands::LargeOcrJobs::new(service.clone(), app.path().resource_dir()?, data_dirs::app_data_dir(app.handle())?.join("ocr-jobs"));
+            // Searchable copies that keep their pages. What is finished with, expired or left by a crash goes at every start.
+            let (engine_id, engine) = searchable_keep_commands::built_in_engine(app.path().resource_dir()?);
+            let searchable = searchable_keep_commands::SearchableJobs::new(service.clone(), data_dirs::app_local_data_dir(app.handle())?.join(searchable_keep_job::ROOT_NAME), engine_id, engine);
+            searchable.sweep_in_background();
+            let close_searchable = searchable.clone();
             let close_commands = commands.clone();
             let close_large_ocr = large_ocr.clone();
             if let Some(window) = app.get_webview_window("main") {
                 window.on_window_event(move |event| {
-                    if matches!(event, tauri::WindowEvent::Destroyed) { close_commands.cancel_active(); close_large_ocr.pause(); }
+                    if matches!(event, tauri::WindowEvent::Destroyed) { close_commands.cancel_active(); close_large_ocr.pause(); close_searchable.pause(); }
                 });
             }
             app.manage(commands);
             app.manage(large_ocr);
+            app.manage(searchable);
         }
         let redactions = redaction_job::RedactionJobs::new(data_dirs::app_data_dir(app.handle())?.join(redaction_job::ROOT_NAME), app.path().resource_dir()?);
         let close_redactions = redactions.clone();
@@ -590,6 +722,12 @@ fn main() {
         app.manage(compare::Comparisons::default());
         app.manage(service);
         app.manage(open_path::OpenPathGrants::default());
+        if let Some(window) = app.get_webview_window("main") {
+            let requests = requests.clone();
+            window.on_window_event(move |event| if matches!(event, tauri::WindowEvent::Destroyed) { requests.close(); });
+            #[cfg(windows)]
+            let _ = running.set((app.handle().clone(), window.hwnd()?.0 as isize));
+        }
         if let Some(window) = app.get_webview_window("main") {
             let handle = app.handle().clone();
             window.on_window_event(move |event| {
@@ -607,6 +745,6 @@ fn main() {
         app.manage(text_edit_commands::TextReplacementSelections::default());
         app.manage(recovery_commands::RecoveryCommands::default());
         Ok(())
-    }).invoke_handler(tauri::generate_handler![no_autofill::autofill_off_failed, recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::review_redaction, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment, compare::compare_documents, compare::comparison_progress, compare::cancel_comparison, document_marks, check_marks, place_mark, update_mark, delete_mark, choose_signature_picture, signature_picture_preview, forget_signature_picture])
+    }).invoke_handler(tauri::generate_handler![open_requests::waiting_files, open_requests::check_waiting_file, open_requests::open_waiting_file, open_requests::cancel_waiting_files, open_requests::stop_taking_files, open_requests::take_files_again, no_autofill::autofill_off_failed, recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::review_redaction, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, searchable_keep_status, start_searchable_keep, resume_searchable_keep, pause_searchable_keep, cancel_searchable_keep, dismiss_searchable_keep, discard_searchable_keep, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment, compare::compare_documents, compare::comparison_progress, compare::cancel_comparison, document_marks, check_marks, place_mark, update_mark, delete_mark, choose_signature_picture, signature_picture_preview, forget_signature_picture])
       .run(context).expect("Desktop application failed");
 }

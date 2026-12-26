@@ -215,6 +215,12 @@ macro_rules! dispatch {
     };
 }
 
+#[cfg(test)]
+impl SelectedDocument<'_> {
+    /// The helper process has no short-lived reader.
+    pub(crate) fn has_reader(&self) -> bool { match self { Self::InProcess(document) => document.has_reader(), #[cfg(windows)] Self::Remote(_) => false } }
+}
+
 impl EngineDocument for SelectedDocument<'_> {
     fn page_count(&self) -> usize {
         dispatch!(self, document => document.page_count())
@@ -279,6 +285,9 @@ impl EngineDocument for SelectedDocument<'_> {
     }
     fn render_bgra_into(&self, target: PageTarget<'_>, mode: RenderMode, width: u32, height: u32, out: &mut [u8]) -> Result<(), RenderError> {
         dispatch!(self, document => document.render_bgra_into(target, mode, width, height, out))
+    }
+    fn placed_characters(&self, page: usize, limit: usize) -> Result<Option<Vec<crate::text_geometry::PlacedCharacter>>, String> {
+        dispatch!(self, document => document.placed_characters(page, limit))
     }
     fn retry(&self) {
         dispatch!(self, document => document.retry())

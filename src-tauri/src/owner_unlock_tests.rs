@@ -89,6 +89,20 @@ fn the_owner_password_removes_security_for_every_revision_and_keeps_the_pages() 
     }
 }
 
+/// The unlock is the first real read of a locked file, so the limits for opening a file apply to it. They also apply
+/// to its second reading of a file that opened without a password.
+#[test]
+fn a_locked_file_over_the_limits_is_not_unlocked() {
+    for (flavor, user) in FLAVORS.into_iter().flat_map(|flavor| [(flavor, "limit user"), (flavor, "")]) {
+        let bytes = [encrypted(flavor, user, OWNER), b"% over the limits\n".to_vec()].concat();
+        let held = crate::load_budget::lowered::over_the_limit(&bytes);
+        let refused = remove_security(&bytes, OWNER).unwrap_err();
+        assert!(refused.contains("too much memory"), "{flavor:?} user {user:?}: {refused}");
+        drop(held);
+        assert!(remove_security(&bytes, OWNER).is_ok(), "{flavor:?} user {user:?}");
+    }
+}
+
 #[test]
 fn a_wrong_password_the_user_password_and_near_misses_are_refused() {
     for flavor in FLAVORS {
@@ -328,6 +342,12 @@ fn unlocked_sessions_edit_undo_and_save_under_a_recovery_folder_without_writing_
     let (_, current) = id_and_revision(&json(&block(service.edit(id, rotate(), 0)).unwrap()));
     assert!(current > edited);
     assert!(block(service.checkpoint_recovery(recovery.clone(), id, current, 0)).unwrap_err().contains("not available after unlocking"));
+    // Bookmarks and labels too (SM7 B13): the edit is made, no record is written, and the tab says so.
+    let listed = json(&block(service.edit_bookmarks(id, current, None, 0)).unwrap());
+    let op = crate::outline_edit::BookmarkOp::Add { page: 0, title: "Typed".into(), after: None };
+    let marked = json(&block(service.edit_bookmarks(id, current, Some((listed["view"]["version"].as_u64().unwrap(), op)), 0)).unwrap());
+    assert_eq!(marked["document"]["outside_recovery"], "also");
+    let current = marked["document"]["revision"].as_u64().unwrap();
     let output = folder.join("copy.pdf");
     block(service.save_at(id, current, None, output.clone())).unwrap();
     assert!(!std::fs::read(&output).unwrap().windows(8).any(|window| window == b"/Encrypt"));

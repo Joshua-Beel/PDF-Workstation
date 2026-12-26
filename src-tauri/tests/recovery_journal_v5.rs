@@ -23,7 +23,7 @@ fn shape_patch(number: u32) -> RecoveryPatch {
 }
 fn note(n: u64, contents: String) -> RecoveryAnnotation { RecoveryAnnotation { id: uuid(n), kind: RecoveryAnnotationKind::Note, rect: rect(1.0, 1.0, 2.0, 2.0), contents, quads: vec![], created: Some(DATE.into()), modified: Some(DATE.into()) } }
 fn page(source: u32) -> RecoveryPage { RecoveryPage { source, ..Default::default() } }
-fn record(pages: Vec<RecoveryPage>) -> RecoveryRecord { RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages: 3, source: identity(), edit_state: RecoveryEditState { pages, marks: None } } }
+fn record(pages: Vec<RecoveryPage>) -> RecoveryRecord { RecoveryRecord { active: true, generation: 3, revision: 2, current_page: 0, source_pages: 3, source: identity(), edit_state: RecoveryEditState { pages, marks: None, ..Default::default() } } }
 fn boxes(text_boxes: Vec<RecoveryTextBox>) -> RecoveryRecord { record(vec![RecoveryPage { text_boxes, ..page(0) }]) }
 fn patches(text_patches: Vec<RecoveryTextPatch>) -> RecoveryRecord { record(vec![RecoveryPage { text_patches, ..page(0) }]) }
 fn v5_record() -> RecoveryRecord {
@@ -64,7 +64,7 @@ fn refused(label: &str, hostile: &RecoveryRecord) {
 fn text_boxes_and_patches_round_trip_at_version_5() {
     let expected = v5_record();
     let bytes = encode_recovery(&expected).unwrap();
-    assert_eq!((version(&bytes), NEWEST_VERSION), (5, 6));
+    assert_eq!((version(&bytes), NEWEST_VERSION), (5, 7));
     assert_eq!(decode(&bytes).unwrap(), expected);
     let text = String::from_utf8(bytes[78..bytes.len() - 32].to_vec()).unwrap();
     for part in ["\"font\":\"Times-BoldItalic\"", "\"align\":\"centre\"", "\"rotation\":\"270\"", "\"source_text\":{\"bytes\":11,\"sha256\":\"0123"] { assert!(text.contains(part), "{part}"); }
@@ -265,4 +265,13 @@ fn mutated_version_5_frames_never_panic_and_never_decode_to_an_invalid_record() 
     }
     assert!(decoded_v5 > 0, "the loop must reach valid text box records");
     eprintln!("journal version 5 mutation loop: {total} frames, {decoded} decoded to valid records, {decoded_v5} of them with text box content");
+}
+
+/// These bytes were taken from the code before version 7, which must not change them (SM7 B1).
+#[test]
+fn version_5_payload_is_unchanged_byte_for_byte() {
+    let bytes = encode_recovery(&v5_record()).unwrap();
+    assert_eq!(version(&bytes), 5);
+    let digest = Sha256::digest(&bytes[78..bytes.len() - 32]).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    assert_eq!(digest, "b4719848061ef35e98de3efc087f1948c5927c396e02c04fec682a781b236a86");
 }

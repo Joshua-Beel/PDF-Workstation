@@ -547,6 +547,11 @@ impl EngineDocument for RemoteDocument<'_> {
         self.request(kind::THUMBNAIL_CHECK, 16, |writer| writer.u64(index as u64), MAX_CONTROL_REPLY, Deadline::Render, class::PROBE, |reader| reader.bool()).map_err(probe_error)
     }
 
+    fn placed_characters(&self, page: usize, limit: usize) -> Result<Option<Vec<crate::text_geometry::PlacedCharacter>>, String> {
+        let limit = limit.min(MAX_PLACED_CHARACTERS);
+        self.request(kind::PLACED_CHARACTERS, 64, |writer| { writer.u64(page as u64); writer.u32(limit as u32); }, MAX_DTO_REPLY, Deadline::Read, class::ONLY_GENERAL, |reader| get_placed(reader, limit)).map_err(CallError::message)
+    }
+
     fn render_bgra_into(&self, target: PageTarget<'_>, mode: RenderMode, width: u32, height: u32, out: &mut [u8]) -> Result<(), RenderError> {
         if bgra_len(width, height) != Some(out.len()) {
             return Err(RenderError::Layout);

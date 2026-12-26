@@ -38,6 +38,7 @@ const DOCUMENT_KINDS: &[u16] = &[
     kind::PLANNED_PAGE_SIZE,
     kind::VISIBLE_TEXT,
     kind::COMPARABLE_TEXT,
+    kind::PLACED_CHARACTERS,
     kind::TEXT_GEOMETRY,
     kind::TEXT_GEOMETRY_WITH_SOURCE,
     kind::BOOKMARKS,
@@ -277,6 +278,11 @@ impl<'e> State<'e> {
                     Ok(page) => Ok(put_comparable_text(&mut out, &page)),
                     Err(error) => Err(text_error(error)),
                 }
+            }
+            kind::PLACED_CHARACTERS => {
+                let (page, limit) = (reader.usize()?, reader.u32()? as usize);
+                reader.finish()?;
+                document.placed_characters(page, limit.min(MAX_PLACED_CHARACTERS)).map(|found| put_placed(&mut out, found.as_deref())).map_err(general)
             }
             kind::TEXT_GEOMETRY | kind::TEXT_GEOMETRY_WITH_SOURCE => {
                 let target = get_target(&mut reader)?;

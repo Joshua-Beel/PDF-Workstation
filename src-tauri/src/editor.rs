@@ -1,3 +1,4 @@
+use crate::load_budget::LoadFailure;
 use lopdf::{dictionary, Document, Object, ObjectId};
 use serde::Deserialize;
 use std::{collections::{HashSet, VecDeque}, io::Write, path::Path};
@@ -194,12 +195,16 @@ pub struct EditSession {
     load_error: Option<String>,
     /// Read-only survey of the source's annotations other than the app's editable ones, by source page.
     view_only: Option<crate::annotations::Survey>,
+    /// The source has accessibility tags, which new comments are not added to.
+    tagged: bool,
     text_extraction_permission: Result<(), String>,
     next_note: u64,
     pub outline: crate::outline_edit::OutlineEdits,
     pub labels: crate::page_label_edit::LabelEdits,
-    /// The document revision and the bookmark and label versions that the last full copy holds.
-    overlay_copied: Option<(u64, u64, u64)>,
+    /// The revision that the last full copy holds.
+    overlay_copied: Option<u64>,
+    /// The revision that this session's recovery record holds.
+    pub(crate) recorded: Option<u64>,
     /// Whether the source names a page by number in any local destination; scanned once per session.
     page_numbers: std::sync::OnceLock<bool>,
     /// Size of the file as opened from disk; `source` is the decrypted copy once the owner password lifted the security.
@@ -228,21 +233,25 @@ pub(crate) fn pages_loaded() -> usize { LOADED.with(std::cell::Cell::get) }
 pub(crate) struct EditSessionSnapshot {
     plan: Vec<PageSpec>, undo: VecDeque<Vec<PageSpec>>, redo: VecDeque<Vec<PageSpec>>,
     history_bytes: usize, saved: Vec<PageSpec>, revision: u64, next_note: u64,
+    outline: crate::outline_edit::OutlineEdits, labels: crate::page_label_edit::LabelEdits, recorded: Option<u64>,
 }
 
 impl EditSession {
     pub(crate) fn snapshot(&self) -> EditSessionSnapshot {
-        EditSessionSnapshot { plan: self.plan.clone(), undo: self.undo.clone(), redo: self.redo.clone(), history_bytes: self.history_bytes, saved: self.saved.clone(), revision: self.revision, next_note: self.next_note }
+        EditSessionSnapshot { plan: self.plan.clone(), undo: self.undo.clone(), redo: self.redo.clone(), history_bytes: self.history_bytes, saved: self.saved.clone(), revision: self.revision, next_note: self.next_note, outline: self.outline.clone(), labels: self.labels.clone(), recorded: self.recorded }
     }
     pub(crate) fn restore(&mut self, snapshot: EditSessionSnapshot) {
         self.plan = snapshot.plan; self.undo = snapshot.undo; self.redo = snapshot.redo;
         self.history_bytes = snapshot.history_bytes; self.saved = snapshot.saved;
         self.revision = snapshot.revision; self.next_note = snapshot.next_note;
+        self.outline = snapshot.outline; self.labels = snapshot.labels; self.recorded = snapshot.recorded;
         locked(&self.placed).take();
     }
+    /// For tests. The app parses first, so that a limit is an error there and not a view-only tab.
+    #[cfg(test)]
     pub fn new(source: impl Into<SourceBytes>, count: usize) -> Self {
         let source = source.into();
-        let parsed = crate::pdf_load::load(&source).map_err(|error| error.to_string());
+        let parsed = crate::pdf_load::load_admitted(&source).map_err(|error| error.to_string());
         Self::opened(source, parsed, count, None)
     }
     /// A session for a source already parsed by `pdf_load::load_for_open`, so an open parses it once.
@@ -277,7 +286,8 @@ impl EditSession {
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
         let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: source_shapes[source].clone(), shape_patches: Vec::new(), text_boxes: source_text_boxes[source].clone(), text_patches: Vec::new(), fills: Vec::new() }).collect();
         let original_size = source.len();
-        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, source_shapes, source_text_boxes, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), overlay_copied: None, page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), fill_reason: Default::default(), placed: Default::default() }
+        let tagged = parsed.as_ref().is_ok_and(crate::structure_guard::is_tagged);
+        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, source_shapes, source_text_boxes, comments_reason, load_error, view_only, tagged, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), overlay_copied: None, recorded: None, page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), fill_reason: Default::default(), placed: Default::default() }
     }
     /// Marks a session built from the decrypted copy a correct owner password produced. Its `source` no longer matches the file on disk.
     pub(crate) fn mark_owner_unlocked(&mut self, original_size: usize) { self.original_size = original_size; self.owner_unlocked = true; }
@@ -294,50 +304,64 @@ impl EditSession {
     }
     pub(crate) fn original_size(&self) -> usize { self.original_size }
     pub fn dirty(&self) -> bool { self.plan != self.saved }
-    /// Unsaved page edits, bookmark edits or page-label edits. The last two are not part of the page plan or of recovery points.
+    /// Unsaved page edits, bookmark edits or page-label edits. The last two are not part of the page plan.
     pub fn unsaved(&self) -> bool { self.dirty() || self.outline.changed() || self.labels.changed() }
     /// `document` must be the parsed source (before any copy is built from it); the answer is cached.
     fn source_has_page_numbers(&self, document: &Document) -> bool {
         *self.page_numbers.get_or_init(|| crate::named_dests::page_number_destination_left(document, self.source_page_count))
     }
-    fn overlay_state(&self) -> (u64, u64, u64) { (self.revision, self.outline.version(), self.labels.version()) }
-    pub fn overlay_version(&self) -> u64 { self.outline.version() + self.labels.version() }
     /// Records that a full copy with the current bookmark and label edits was written. A copy leaves out a bookmark whose page
     /// is deleted, while Undo here would bring it back, so with such a bookmark nothing is recorded.
     pub fn mark_overlay_copied(&mut self) {
         let pages = self.plan.iter().map(|page| page.source).collect::<HashSet<_>>();
         let complete = self.outline.pending().is_none_or(|entries| entries.iter().filter_map(|entry| entry.source_page).all(|page| pages.contains(&page)));
-        if complete { self.overlay_copied = Some(self.overlay_state()); }
+        if complete { self.overlay_copied = Some(self.revision); }
     }
-    /// Bookmark or label edits that a crash would lose: no copy holds them. A later page edit counts as a change, because the
+    /// Bookmark or label edits that a crash would lose: neither the recovery record nor a copy holds them. A later page edit counts as a change, because the
     /// copy may lack a bookmark whose page was deleted then.
-    pub fn overlay_at_risk(&self) -> bool { self.overlay_pending() && self.overlay_copied != Some(self.overlay_state()) }
+    pub fn overlay_at_risk(&self) -> bool { self.overlay_pending() && ![self.overlay_copied, self.recorded].contains(&Some(self.revision)) }
     pub fn overlay_pending(&self) -> bool { self.outline.changed() || self.labels.changed() }
     /// Copies built from the source bytes cannot carry bookmark or page-label overlay edits, so they refuse while any are pending.
     pub fn overlay_guard(&self) -> Result<(), String> {
         if self.overlay_pending() { Err("Save a copy with your bookmark and page-label edits first, or discard them.".into()) } else { Ok(()) }
     }
-    fn load_labels(&mut self) {
-        if self.labels.loaded() { return; }
+    /// `Err` when a limit, such as too little memory just now, stopped the load; that is not remembered.
+    pub(crate) fn load_labels(&mut self) -> Result<(), String> {
+        if self.labels.loaded() { return Ok(()); }
         let count = self.source_page_count;
-        let result = self.load_source().and_then(|document| { check_supported(&document, false, false)?; crate::page_labels::read_ranges(&document, count) });
+        let result = self.supported_source()?.and_then(|document| crate::page_labels::read_ranges(&document, count));
         self.labels.load(result, count);
+        Ok(())
     }
-    pub fn label_view(&mut self) -> crate::page_label_edit::EditView { self.load_labels(); self.labels.view(&self.plan) }
+    pub fn label_view(&mut self) -> crate::page_label_edit::EditView {
+        let limit = self.load_labels().err();
+        let mut view = self.labels.view(&self.plan);
+        if limit.is_some() { view.reason = limit; }
+        view
+    }
     pub fn label_edit(&mut self, version: u64, op: crate::page_label_edit::LabelOp) -> Result<crate::page_label_edit::EditView, String> {
-        self.load_labels();
+        self.load_labels()?;
         self.labels.apply(version, op, &self.plan)?;
+        if self.labels.version() != version { self.revision += 1; }
         Ok(self.labels.view(&self.plan))
     }
-    fn load_outline(&mut self) {
-        if self.outline.loaded() { return; }
-        let result = self.load_source().and_then(|document| { check_supported(&document, false, false)?; crate::outline_edit::read(&document) });
+    /// As `load_labels`.
+    pub(crate) fn load_outline(&mut self) -> Result<(), String> {
+        if self.outline.loaded() { return Ok(()); }
+        let result = self.supported_source()?.and_then(|document| crate::outline_edit::read(&document));
         self.outline.load(result);
+        Ok(())
     }
-    pub fn bookmark_view(&mut self) -> crate::outline_edit::EditView { self.load_outline(); self.outline.view(&self.plan) }
+    pub fn bookmark_view(&mut self) -> crate::outline_edit::EditView {
+        let limit = self.load_outline().err();
+        let mut view = self.outline.view(&self.plan);
+        if limit.is_some() { view.reason = limit; }
+        view
+    }
     pub fn bookmark_edit(&mut self, version: u64, op: crate::outline_edit::BookmarkOp) -> Result<crate::outline_edit::EditView, String> {
-        self.load_outline();
+        self.load_outline()?;
         self.outline.apply(version, op, &self.plan)?;
+        if self.outline.version() != version { self.revision += 1; }
         Ok(self.outline.view(&self.plan))
     }
     pub fn can_undo(&self) -> bool { !self.undo.is_empty() }
@@ -353,6 +377,7 @@ impl EditSession {
     pub fn comments_reason(&self) -> Option<&str> { self.comments_reason.as_deref() }
     /// Why the whole PDF is open for viewing only: it did not load for editing.
     pub(crate) fn view_only_reason(&self) -> Option<&str> { self.load_error.as_deref() }
+    pub(crate) fn tagged(&self) -> bool { self.tagged }
     pub fn view_only_annotations(&self) -> Option<&crate::annotations::Survey> { self.view_only.as_ref() }
     pub fn text_extraction_permission(&self) -> Result<(), String> { self.text_extraction_permission.clone() }
     /// For output built from page pixels (page images, OCR, redaction). It copies no source object, so the object-number
@@ -548,6 +573,7 @@ impl EditSession {
             let Some(lopdf::Object::Dictionary(annotation)) = document.objects.get(&object) else { return Err("This shape is not a plain annotation object in the document.".into()) };
             if let Some(reason) = crate::annotation_shape_patch::shape_lock_refusal(&document, annotation, true) { return Err(reason.into()); }
             if let Some(reason) = crate::annotation_shape_patch::style_refusal(&document, annotation, &original)? { return Err(format!("{reason} Its colours and width stay as they are.")); }
+            if let Some(reason) = targets.look_refusal(&document, annotation) { return Err(reason.into()); }
         }
         let position = spec.shape_patches.iter().position(|patch| patch.object == object);
         let current = position.map(|position| &spec.shape_patches[position]);
@@ -642,14 +668,17 @@ impl EditSession {
         let owned = crate::comments::read_owned(&document)?;
         let spec = self.plan.get(page).ok_or("Page is out of range")?;
         let page_id = *document.get_pages().values().nth(spec.source).ok_or("Source page mapping is invalid.")?;
-        let (annotation, original) = target(&document, page_id, object, &crate::annotation_shape_plan::PatchTargets::of(&document, &owned))?;
+        let targets = crate::annotation_shape_plan::PatchTargets::of(&document, &owned);
+        let (annotation, original) = target(&document, page_id, object, &targets)?;
         if let Some(reason) = crate::annotation_freetext_patch::freetext_lock_refusal(&document, annotation, true) { return Err(reason.into()); }
-        Ok(patched(&original.edit?, patch_for(&spec.text_patches, object)))
+        let original = original.edit?;
+        if let Some(reason) = targets.counts.redraw_refusal(&document, annotation) { return Err(reason.into()); }
+        Ok(patched(&original, patch_for(&spec.text_patches, object)))
     }
     /// The plan with one new mark on `page`. `rect` is in source space, as `fill_items::place` gives it, and must be
     /// visible. The mark is written into a copy of the source first, so a file or page that cannot take it is refused
-    /// here and not when saving. Unlike a comment this does not need `comments_reason` to be empty: forms and tagged
-    /// files can take marks.
+    /// here and not when saving. Unlike a comment this does not need `comments_reason` to be empty: forms can
+    /// take marks.
     pub(crate) fn proposed_fill(&self, page: usize, rect: CropBox, turns: u8, colour: [f32; 3], kind: crate::fill_items::FillKind) -> Result<Vec<PageSpec>, String> {
         let mut next = self.plan.clone();
         let spec = next.get_mut(page).ok_or("Page is out of range")?;
@@ -673,9 +702,15 @@ impl EditSession {
     }
     /// The mark `id` and the plan page that holds it.
     pub(crate) fn fill(&self, id: &str) -> Result<(usize, &crate::fill_items::FillItem), String> { self.find_fill(id).map(|(page, position)| (page, &self.plan[page].fills[position])) }
-    /// Why no page of this PDF can take marks. The source does not change, so it is looked for once.
-    pub(crate) fn fill_reason(&self) -> Option<&str> {
-        self.fill_reason.get_or_init(|| self.load_numbered().and_then(|(document, _)| { check_supported(&document, false, false)?; crate::fill_write::refuse_document(&document) }).err()).as_deref()
+    /// Why no page of this PDF can take marks. The source does not change, so it is looked for once. A limit, such as
+    /// too little memory just now, is not remembered, so asking again reads the source again.
+    pub(crate) fn fill_reason(&self) -> Option<String> {
+        if let Some(reason) = self.fill_reason.get() { return reason.clone(); }
+        let reason = match self.supported_source() {
+            Ok(document) => document.and_then(|document| crate::fill_write::refuse_document(&document)).err(),
+            Err(limit) => return Some(limit),
+        };
+        self.fill_reason.get_or_init(|| reason).clone()
     }
     fn find_fill(&self, id: &str) -> Result<(usize, usize), String> {
         self.plan.iter().enumerate()
@@ -709,8 +744,8 @@ impl EditSession {
         crate::fill_write::notices(&document, &self.plan, &pages)
     }
     /// Writes the plan's annotations, then its marks. A plan with marks only leaves the annotation writer out: it
-    /// refuses files with form fields and tagged files, which marks do not change. `known` leaves out reading pages that took a mark
-    /// before; it is only for documents that are shown, never for one that is saved.
+    /// refuses forms, page labels and article threads, which marks do not change. `known` leaves out reading pages that
+    /// took a mark before; it is only for documents that are shown, never for one that is saved.
     fn write_overlays(&self, document: &mut Document, plan: &[PageSpec], known: bool) -> Result<(), String> {
         if self.notes_changed(plan) || !crate::fill_write::has_items(plan) { crate::comments::write(document, plan)?; }
         let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
@@ -773,6 +808,9 @@ impl EditSession {
         if self.removes_pages_with_shapes(plan) { self.build(plan, plan, self.load_source()?)?; }
         Ok(())
     }
+    /// The source with the planned annotations and marks, to be rendered only and never written to a file. That is why
+    /// it skips the check that a tagged copy keeps its tags (`structure_guard`), which `export` makes; the object
+    /// numbering rule applies here too.
     pub fn note_source(&self, plan: &[PageSpec]) -> Result<Option<Vec<u8>>, String> {
         if !self.notes_changed(plan) && !crate::fill_write::has_items(plan) { return Ok(None); }
         // The document of the placement that made this plan, used once.
@@ -798,29 +836,41 @@ impl EditSession {
             self.history_bytes -= snapshot_bytes(&snapshot);
         }
     }
+    /// The source, or why its content cannot be edited, which stays true. The outer `Err` is a limit that stopped the load,
+    /// such as too little memory just now: say it, do not remember it.
+    fn supported_source(&self) -> Result<Result<Document, String>, String> {
+        match self.numbered() {
+            Ok((document, _)) => Ok(check_supported(&document, false, false).map(|()| document)),
+            Err(LoadFailure::Limit(message)) => Err(message),
+            Err(LoadFailure::Parse(message)) => Ok(Err(message)),
+        }
+    }
     fn load_source(&self) -> Result<Document, String> { self.load_numbered().map(|(document, _)| document) }
     /// The source as loaded, for work that copies none of its objects. Anything that edits or saves uses `load_numbered`.
-    fn load_checked(&self) -> Result<Document, String> {
+    fn load_checked(&self) -> Result<Document, String> { self.checked().map_err(|error| error.to_string()) }
+    fn checked(&self) -> Result<Document, LoadFailure> {
         #[cfg(test)]
         LOADED.with(|count| count.set(count.get() + 1));
-        let document = crate::pdf_load::load(&self.source).map_err(|e| e.to_string())?;
-        if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be edited in this build.".into()); }
+        let refused = |message: &str| Err(LoadFailure::Parse(message.into()));
+        let document = crate::pdf_load::load_admitted(&self.source)?;
+        if document.is_encrypted() || document.encryption_state.is_some() { return refused("Encrypted PDFs cannot be edited in this build."); }
         let pages = document.get_pages();
         if pages.len() != self.source_page_count {
-            return Err("The PDF engines disagree about the source page count. Editing and export are blocked to preserve the document.".into());
+            return refused("The PDF engines disagree about the source page count. Editing and export are blocked to preserve the document.");
         }
         if pages.values().collect::<HashSet<_>>().len() != pages.len() {
-            return Err("The PDF repeats a page object in its page tree. Editing and export are blocked to avoid changing other pages.".into());
+            return refused("The PDF repeats a page object in its page tree. Editing and export are blocked to avoid changing other pages.");
         }
         Ok(document)
     }
     /// The source, numbered so that nothing added to it takes a number the source uses or refers to (`object_numbers`).
-    fn load_numbered(&self) -> Result<(Document, crate::object_numbers::ObjectNumbers), String> {
-        let mut document = self.load_checked()?;
+    fn load_numbered(&self) -> Result<(Document, crate::object_numbers::ObjectNumbers), String> { self.numbered().map_err(|error| error.to_string()) }
+    fn numbered(&self) -> Result<(Document, crate::object_numbers::ObjectNumbers), LoadFailure> {
+        let mut document = self.checked()?;
         // An unused object above the ceiling is pruned from every copy; a used one would refuse the save, so it refuses the edit.
         let above = |id: &ObjectId| id.0 > crate::object_numbers::CEILING;
         if document.objects.keys().next_back().is_some_and(above) && crate::pdf_load::reachable(&document).iter().any(|id| above(id) && document.objects.contains_key(id)) {
-            return Err(crate::object_numbers::TOO_HIGH.into());
+            return Err(LoadFailure::Parse(crate::object_numbers::TOO_HIGH.into()));
         }
         let numbers = crate::object_numbers::reserve(&mut document);
         Ok((document, numbers))
@@ -934,10 +984,29 @@ impl EditSession {
             }
             None => self.plan.clone(),
         };
-        let (document, numbers) = self.load_numbered()?;
-        let mut document = self.build(&self.plan, &plan, document)?;
-        crate::object_numbers::save(&mut document, &numbers)
+        self.export_checked(&plan, true)
     }
+    /// The copy holding the pages of `plan`. For a tagged source, what the copy must keep is taken from the source before
+    /// the plan is written into it, and the finished copy is checked against that.
+    fn export_checked(&self, plan: &[PageSpec], check: bool) -> Result<Vec<u8>, String> {
+        let (document, numbers) = self.load_numbered()?;
+        let expected = (check && crate::structure_guard::is_tagged(&document)).then(|| {
+            let planned = crate::structure_guard::Planned { plan, annotated: self.notes_changed(&self.plan), outline: self.outline.pending(), labels: self.labels.changed() };
+            crate::structure_guard::Expected::of(&document, &planned)
+        });
+        let mut document = self.build(&self.plan, plan, document)?;
+        #[cfg(test)]
+        crate::structure_guard::tests::damage(&mut document);
+        let bytes = crate::object_numbers::save(&mut document, &numbers)?;
+        drop(document);
+        // After the build, so that a page operation is still refused with its own reason.
+        if let Some(expected) = expected { expected?.check_copy(&bytes)?; }
+        Ok(bytes)
+    }
+    #[cfg(test)]
+    pub(crate) fn export_unchecked_for_test(&self) -> Result<Vec<u8>, String> { self.export_checked(&self.plan, false) }
+    #[cfg(test)]
+    pub(crate) fn load_source_for_test(&self) -> Document { self.load_checked().unwrap() }
 
     /// The output document for `plan`, before serialization. Structural page edits also run it when they are
     /// made, so a page order whose copy would be refused is refused at the edit instead of at save time.
@@ -1101,13 +1170,18 @@ fn validate_selection(pages: &[usize], count: usize) -> Result<HashSet<usize>, S
     Ok(pages.iter().copied().collect())
 }
 
-pub(crate) fn inherited(document: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option<Object>, String> {
+pub(crate) fn inherited(document: &Document, id: ObjectId, key: &[u8]) -> Result<Option<Object>, String> {
+    inherited_at(document, id, key)?.map(|(_, value)| Ok(document.dereference(value).map_err(|e| e.to_string())?.1.clone())).transpose()
+}
+
+/// The same walk, giving the node that declares `key` and the value as it is written there.
+pub(crate) fn inherited_at<'a>(document: &'a Document, mut id: ObjectId, key: &[u8]) -> Result<Option<(ObjectId, &'a Object)>, String> {
     let mut visited = HashSet::new();
     loop {
         if !visited.insert(id) { return Err("The page tree contains a cycle.".into()); }
         let dictionary = document.get_dictionary(id).map_err(|e| e.to_string())?;
         if let Ok(value) = dictionary.get(key) {
-            return Ok(Some(document.dereference(value).map_err(|e| e.to_string())?.1.clone()));
+            return Ok(Some((id, value)));
         }
         match dictionary.get(b"Parent") {
             Ok(parent) => id = parent.as_reference().map_err(|e| e.to_string())?,

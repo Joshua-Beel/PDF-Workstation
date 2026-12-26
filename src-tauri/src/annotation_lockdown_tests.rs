@@ -78,7 +78,7 @@ fn literal(text: &str) -> Object { Object::String(text.as_bytes().to_vec(), Stri
 /// One page carrying every action route PDFium could take on load, render or print: a document open action,
 /// document and page additional actions, document JavaScript, a URI link chained to JavaScript, a Launch link,
 /// a Screen with page-visible actions and a text field with keystroke, format and focus actions.
-fn hostile_actions_pdf(marker: &Path) -> Vec<u8> {
+pub(crate) fn hostile_actions_pdf(marker: &Path) -> Vec<u8> {
     let command = command_line(marker);
     let launch = || dictionary! { "S" => "Launch", "F" => literal("cmd.exe"), "Win" => dictionary! { "F" => literal("cmd.exe"), "P" => literal(&command) } };
     let script = |code: &str| dictionary! { "S" => "JavaScript", "JS" => literal(code) };
@@ -136,14 +136,21 @@ impl OwnJob {
 /// Launch target never writes its marker. A control then starts one process the same way a Launch would, to
 /// prove both detectors work.
 #[cfg(windows)]
+pub(crate) const LOCKDOWN_CHILD: &str = "SM3_ANNOT_LOCKDOWN_CHILD";
+#[cfg(windows)]
+pub(crate) const LOCKDOWN_NAME: &str = "comments::lockdown_tests::pdfium_with_a_form_handle_runs_no_action_and_starts_no_process";
+/// A copy of the hostile file made by another part of the app, checked in place of the file itself, and the marker
+/// its actions would write.
+#[cfg(windows)]
+pub(crate) const LOCKDOWN_COPY: [&str; 2] = ["SM3_ANNOT_LOCKDOWN_COPY", "SM3_ANNOT_LOCKDOWN_MARKER"];
+
+#[cfg(windows)]
 #[test]
 fn pdfium_with_a_form_handle_runs_no_action_and_starts_no_process() {
     use crate::pdf_engine::{EngineDocument, PageTarget, PdfEngine, RenderMode};
-    const CHILD: &str = "SM3_ANNOT_LOCKDOWN_CHILD";
-    const NAME: &str = "comments::lockdown_tests::pdfium_with_a_form_handle_runs_no_action_and_starts_no_process";
-    if std::env::var_os(CHILD).is_none() {
+    if std::env::var_os(LOCKDOWN_CHILD).is_none() {
         let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", NAME, "--nocapture", "--test-threads=1"]).env(CHILD, "1")).unwrap();
+            .args(["--exact", LOCKDOWN_NAME, "--nocapture", "--test-threads=1"]).env(LOCKDOWN_CHILD, "1")).unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && stdout.contains("annotation-lockdown-ok"), "child failed:\n{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
         return;
@@ -152,8 +159,9 @@ fn pdfium_with_a_form_handle_runs_no_action_and_starts_no_process() {
     assert_eq!(job.total_processes(), 1, "the job holds only this test process");
     let folder = RemoveOnDrop(std::env::temp_dir().join(format!("sm3-annot-lockdown-{}", std::process::id())));
     std::fs::create_dir_all(&folder.0).unwrap();
-    let marker = folder.0.join("launched.txt");
-    let bytes = hostile_actions_pdf(&marker);
+    let [copy, its_marker] = LOCKDOWN_COPY.map(std::env::var_os);
+    let marker = its_marker.map_or_else(|| folder.0.join("launched.txt"), PathBuf::from);
+    let bytes = copy.map_or_else(|| hostile_actions_pdf(&marker), |path| std::fs::read(path).unwrap());
     let engine = crate::pdf_engine::InProcessEngine::bind(library()).unwrap();
     assert!(!engine.load_from_vec(blank_page(), None).unwrap().has_form_handle(), "control: a file without /AcroForm binds no form handle");
     for _ in 0..2 {
@@ -450,7 +458,7 @@ fn annotation_census_real_files() {
                 add("view-only survey: annotations listed".into(), survey.pages.iter().map(Vec::len).sum());
                 add("view-only survey: not listed (over a limit)".into(), survey.truncated);
                 add(format!("view-only survey: page count matches: {}", survey.pages.len() == document.get_pages().len()), 1);
-                let verdict = match crate::comments::read(&document) { Ok(_) => "accepted", Err(reason) if reason.contains("forms, tagged") => "refused: form, tagged, labels or threads", Err(reason) if reason.contains("Signed") => "refused: signed", Err(reason) if reason.contains("Encrypted") => "refused: encrypted", Err(reason) if reason.contains("262,144") => "refused: over the entry cap", Err(reason) if reason.contains("malformed annotation array") => "refused: malformed /Annots", Err(_) => "refused: other" };
+                let verdict = match crate::comments::read(&document) { Ok(_) => "accepted", Err(reason) if reason.contains("Commenting on forms") => "refused: form, labels or threads", Err(reason) if reason.contains("Signed") => "refused: signed", Err(reason) if reason.contains("Encrypted") => "refused: encrypted", Err(reason) if reason.contains("262,144") => "refused: over the entry cap", Err(reason) if reason.contains("malformed annotation array") => "refused: malformed /Annots", Err(_) => "refused: other" };
                 add(format!("today's comments::read on annotated files: {verdict}"), 1);
                 // P2-0: split the structure refusal by catalog key. A file can have several; each combination is
                 // one bucket, and each key is also counted on its own (overlapping).

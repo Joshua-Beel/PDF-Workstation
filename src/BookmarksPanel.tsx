@@ -22,7 +22,7 @@ export function subtreeEnd(entries: BookmarkEditEntry[], index: number): number 
 }
 const pageText = (page: number | null) => page === null ? 'No page' : `Page ${page + 1}`;
 
-export default function BookmarksPanel({ document, page = 0, go, close, onDocument, onSending }: { document: DocumentInfo; page?: number; go: (page: number, destination?: BookmarkDestination | null) => void; close: () => void; onDocument?: (info: DocumentInfo) => void; onSending?: (sending: boolean) => void }) {
+export default function BookmarksPanel({ document, page = 0, go, close, onDocument, onSending, blocked = false, onFailure }: { document: DocumentInfo; page?: number; go: (page: number, destination?: BookmarkDestination | null) => void; close: () => void; onDocument?: (info: DocumentInfo) => void; onSending?: (sending: boolean) => void; blocked?: boolean; /** Whether the failure was dealt with. */ onFailure?: (revision: number, reason: unknown) => Promise<boolean> }) {
   const [bookmarks, setBookmarks] = useState<BookmarkList | null>(null);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -30,11 +30,16 @@ export default function BookmarksPanel({ document, page = 0, go, close, onDocume
   const [selected, setSelected] = useState<number | null>(null);
   const [form, setForm] = useState<Form | null>(null);
   const [status, setStatus] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [sending, setBusy] = useState(false);
+  const busy = sending || blocked;
   const working = useRef(false);
   const mounted = useRef(true);
   const panel = useRef<HTMLElement>(null);
   const wantFocus = useRef<string | null>(null);
+  // The revision that what is shown belongs to. This panel's own edits raise it with their reply.
+  const shown = useRef(-1);
+  const editing = useRef(false);
+  editing.current = !!edit;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const begin = useCallback(async () => {
@@ -44,12 +49,24 @@ export default function BookmarksPanel({ document, page = 0, go, close, onDocume
       const result = await editBookmarks(document.id, document.revision, null);
       if (!mounted.current) return;
       if (!result.view.editable) { setError(result.view.reason ?? 'These bookmarks cannot be edited.'); return; }
-      setError(''); setEdit(result);
+      shown.current = result.document.revision; setError(''); setEdit(result);
     } catch (reason) { if (mounted.current) setError(String(reason)); }
     finally { working.current = false; if (mounted.current) setBusy(false); }
   }, [document.id, document.revision]);
 
+  // An edit made elsewhere, such as a deleted page: only the list is read again, and the form, selection and message stay.
   useEffect(() => {
+    if (!editing.current || shown.current === document.revision) return;
+    let disposed = false;
+    editBookmarks(document.id, document.revision, null).then(result => {
+      if (disposed || result.document.revision < shown.current) return;
+      shown.current = result.document.revision; setEdit(result);
+    }).catch(reason => { if (!disposed) setError(String(reason)); });
+    return () => { disposed = true; };
+  }, [document.id, document.revision, !!edit]);
+
+  useEffect(() => {
+    if (editing.current) return;
     let disposed = false;
     documentBookmarks(document.id, document.revision).then(value => {
       if (disposed) return;
@@ -64,11 +81,12 @@ export default function BookmarksPanel({ document, page = 0, go, close, onDocume
     working.current = true; setBusy(true); setStatus(''); setError('');
     onSending?.(true);
     try {
-      const result = await editBookmarks(document.id, document.revision, { version: edit.view.version, op });
+      const result = await editBookmarks(document.id, document.revision, { version: edit.view.version, op }, page);
+      shown.current = result.document.revision;
       onDocument?.(result.document);
       if (!mounted.current) return;
       setEdit(result); done?.(edit, result);
-    } catch (reason) { if (mounted.current) setError(String(reason)); }
+    } catch (reason) { if (!await onFailure?.(document.revision, reason) && mounted.current) setError(String(reason)); }
     finally { onSending?.(false); working.current = false; if (mounted.current) setBusy(false); }
   };
 
@@ -122,7 +140,7 @@ export default function BookmarksPanel({ document, page = 0, go, close, onDocume
     <div className={s.heading}><h2>Bookmarks</h2><button aria-label="Close bookmarks" onClick={close}>×</button></div>
     {error && <p role="alert">{error}</p>}
     {edit ? <>
-      <p role="note">Bookmark changes stay in this open document until you save a copy. They are not part of recovery points, and the original file is never changed.</p>
+      <p role="note">Bookmark changes stay in this open document until you save a copy. The original file is never changed.</p>
       <div className={e.toolbar} role="toolbar" aria-label="Bookmark editing">
         {toolbarButton('Add bookmark at current page', 'Add', false, () => setForm({ kind: 'add', title: `Page ${page + 1}` }))}
         {toolbarButton('Rename bookmark', 'Rename', !current, () => current && setForm({ kind: 'rename', title: current.title }))}
@@ -135,7 +153,7 @@ export default function BookmarksPanel({ document, page = 0, go, close, onDocume
         {toolbarButton('Undo bookmark change', 'Undo', !edit.view.can_undo, () => void run({ kind: 'undo' }, () => setStatus('Undid the last bookmark change.')))}
         {toolbarButton('Redo bookmark change', 'Redo', !edit.view.can_redo, () => void run({ kind: 'redo' }, () => setStatus('Redid the bookmark change.')))}
       </div>
-      {form && <form aria-label={form.kind === 'add' ? 'New bookmark' : 'Rename bookmark'} onSubmit={submit} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); closeForm(form.kind === 'add' ? 'Add bookmark at current page' : 'Rename bookmark'); } }}>
+      {form && <form data-draft={form.title !== '' ? 'true' : undefined} aria-label={form.kind === 'add' ? 'New bookmark' : 'Rename bookmark'} onSubmit={submit} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); closeForm(form.kind === 'add' ? 'Add bookmark at current page' : 'Rename bookmark'); } }}>
         <label>{form.kind === 'add' ? `New bookmark title (page ${page + 1})` : 'Bookmark title'}
           <input autoComplete="off" autoFocus type="text" maxLength={512} value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} />
         </label>

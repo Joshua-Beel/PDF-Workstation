@@ -140,6 +140,16 @@ it('keeps an automatic recovery offer explicit until the recovered revision is a
   expect(JSON.stringify(ui.toJSON())).not.toContain('Recovered edits are available');
 });
 
+it('tells Organize pages about recovered label edits although the label panel was never opened', async () => {
+  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+  vi.mocked(openDocument).mockResolvedValue({ status: 'opened', document: cleanSource, recovery: { revision: 4, currentPage: 1 } });
+  vi.mocked(keepRecoveredEdits).mockResolvedValue({ document: { ...source, label_edits: true }, currentPage: 1 });
+  await mount();
+  await act(async () => button('Keep recovered edits').props.onClick());
+  await act(async () => ui.root.findAllByType('button').find(item => item.children.includes('Organize pages'))!.props.onClick());
+  expect(ui.root.findByProps({ 'aria-label': 'Move selected page later' }).props).toMatchObject({ disabled: true, title: expect.stringContaining('page-label edits are pending') });
+});
+
 it('opens the original only through the explicit recovery choice', async () => {
   vi.mocked(openDocument).mockResolvedValue({ status: 'opened', document: cleanSource, recovery: { revision: 4, currentPage: 1 } });
   vi.mocked(openOriginal).mockResolvedValue(cleanSource);

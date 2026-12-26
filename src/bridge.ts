@@ -44,6 +44,22 @@ export const ocrCapability = () => invoke<OcrCapability>('ocr_capability');
 export const recognizePageOcr = (request: OcrRequest) => invoke<OcrReceipt>('recognize_page_ocr', request);
 export const cancelPageOcr = (requestId: string) => invoke<OcrCancelAck>('cancel_page_ocr', { requestId });
 export type SearchableOcrCopyRequest = { requestId: string; documentId: number; revision: number };
+export type SearchableKeepSummary = { pages: number; withText: number; leftOutWords: number; notDone: { page: number; reason: string }[]; notDoneCount: number };
+export type SearchableKeepJob = { id: string; sourceName: string; destination: string; progress:
+  | { state: 'running'; phase: 'reading' | 'writing' | 'checking' | 'saving' | null; done: number; total: number }
+  | { state: 'saved'; summary: SearchableKeepSummary }
+  | { state: 'paused'; reason: string }
+  | { state: 'failed'; reason: string }
+  | { state: 'cancelled'; note: string | null } };
+export type SearchableKept = { id: string; sourceName: string | null; takenAt: number | null; tryAgain: boolean };
+export type SearchableKeepStatus = { available: boolean; job: SearchableKeepJob | null; kept: SearchableKept[]; keptDays: number };
+export const searchableKeepStatus = () => invoke<SearchableKeepStatus>('searchable_keep_status');
+export const startSearchableKeep = (documentId: number, revision: number, name: string) => invoke<SearchableKeepStatus | null>('start_searchable_keep', { documentId, revision, name });
+export const resumeSearchableKeep = (id: string, name: string | null) => invoke<SearchableKeepStatus | null>('resume_searchable_keep', { id, name });
+export const pauseSearchableKeep = () => invoke<SearchableKeepStatus>('pause_searchable_keep');
+export const cancelSearchableKeep = () => invoke<SearchableKeepStatus>('cancel_searchable_keep');
+export const dismissSearchableKeep = () => invoke<SearchableKeepStatus>('dismiss_searchable_keep');
+export const discardSearchableKeep = (id: string) => invoke<SearchableKeepStatus>('discard_searchable_keep', { id });
 export const createSearchableOcrCopy = (request: SearchableOcrCopyRequest) => invoke<SavedCopy | null>('create_searchable_ocr_copy', request);
 export type LargeOcrPauseReason = { kind: 'user' } | { kind: 'sizeLimit' } | { kind: 'engineFailing' | 'document' | 'disk' | 'publish'; message: string };
 export type LargeOcrPageReport = { page: number; outcome: 'text' | 'imageOnly' | 'placeholder'; issue: 'none' | 'timedOut' | 'engineStopped' | 'engineOutputRefused' | 'renderFailed' | 'tooManyCharacters' | 'internalError'; reducedResolution: boolean; droppedWords: number };
@@ -53,11 +69,11 @@ export type LargeOcrJob = { job: string; sourceName: string; destination: string
 export type LargeOcrStatus = { available: boolean; reason: string | null; maxPages: number; job: LargeOcrJob | null };
 export const largeOcrStatus = () => invoke<LargeOcrStatus>('large_ocr_status');
 export const startLargeOcr = (documentId: number, revision: number) => invoke<LargeOcrStatus | null>('start_large_ocr', { documentId, revision });
-export const resumeLargeOcr = (documentId: number, revision: number) => invoke<LargeOcrStatus>('resume_large_ocr', { documentId, revision });
-export const saveLargeOcrInParts = (documentId: number | null, revision: number | null) => invoke<LargeOcrStatus>('save_large_ocr_in_parts', { documentId, revision });
-export const relocateLargeOcr = (documentId: number | null, revision: number | null) => invoke<LargeOcrStatus | null>('relocate_large_ocr', { documentId, revision });
+export const resumeLargeOcr = (job: string, documentId: number, revision: number) => invoke<LargeOcrStatus>('resume_large_ocr', { job, documentId, revision });
+export const saveLargeOcrInParts = (job: string, documentId: number | null, revision: number | null) => invoke<LargeOcrStatus>('save_large_ocr_in_parts', { job, documentId, revision });
+export const relocateLargeOcr = (job: string, documentId: number | null, revision: number | null) => invoke<LargeOcrStatus | null>('relocate_large_ocr', { job, documentId, revision });
 export const pauseLargeOcr = () => invoke<LargeOcrStatus>('pause_large_ocr');
-export const cancelLargeOcr = (keepSavedParts = false) => invoke<LargeOcrStatus>('cancel_large_ocr', { keepSavedParts });
+export const cancelLargeOcr = (job: string, keepSavedParts = false) => invoke<LargeOcrStatus>('cancel_large_ocr', { job, keepSavedParts });
 export const dismissLargeOcr = () => invoke<LargeOcrStatus>('dismiss_large_ocr');
 export type PrintResult = { status: 'cancelled' } | { status: 'submitted'; pages: number };
 export const printDocument = (id: number, revision: number, currentPage: number, requestId: string) => invoke<PrintResult>('print_document', { id, revision, currentPage, requestId });
@@ -82,7 +98,7 @@ export type PageLabelRange = { start_page: number; end_page: number; style: Page
 export type PageLabelEditView = { editable: boolean; reason: string | null; version: number; page_count: number; ranges: PageLabelRange[]; can_undo: boolean; can_redo: boolean; changed: boolean };
 export type PageLabelEditResult = { view: PageLabelEditView; document: DocumentInfo };
 export type PageLabelOp = { kind: 'set'; start_page: number; style: PageLabelStyle | null; prefix: string; first: number } | { kind: 'delete'; start_page: number } | { kind: 'undo' | 'redo' };
-export const editPageLabels = (id: number, revision: number, change: { version: number; op: PageLabelOp } | null) => invoke<PageLabelEditResult>('edit_page_labels', { id, revision, version: change?.version ?? null, op: change?.op ?? null });
+export const editPageLabels = (id: number, revision: number, change: { version: number; op: PageLabelOp } | null, currentPage = 0) => invoke<PageLabelEditResult>('edit_page_labels', { id, revision, version: change?.version ?? null, op: change?.op ?? null, currentPage });
 export const dependencyNotices = () => invoke<string>('dependency_notices');
 export const pageText = (id: number, page: number, revision: number) => invoke<string>('page_text', { id, page, revision });
 export type PageTextGeometry = {
@@ -97,7 +113,7 @@ export type BookmarkEditEntry = { uid: number; title: string; depth: number; pag
 export type BookmarkEditView = { editable: boolean; reason: string | null; version: number; entries: BookmarkEditEntry[]; can_undo: boolean; can_redo: boolean; changed: boolean };
 export type BookmarkEditResult = { view: BookmarkEditView; document: DocumentInfo };
 export type BookmarkOp = { kind: 'add'; page: number; title: string; after: number | null } | { kind: 'rename'; uid: number; title: string } | { kind: 'delete' | 'move_up' | 'move_down' | 'indent' | 'outdent'; uid: number } | { kind: 'set_open'; uid: number; open: boolean } | { kind: 'undo' | 'redo' };
-export const editBookmarks = (id: number, revision: number, change: { version: number; op: BookmarkOp } | null) => invoke<BookmarkEditResult>('edit_bookmarks', { id, revision, version: change?.version ?? null, op: change?.op ?? null });
+export const editBookmarks = (id: number, revision: number, change: { version: number; op: BookmarkOp } | null, currentPage = 0) => invoke<BookmarkEditResult>('edit_bookmarks', { id, revision, version: change?.version ?? null, op: change?.op ?? null, currentPage });
 export const editPages = (id: number, revision: number, edit: PageEdit, currentPage: number) => invoke<DocumentInfo>('edit_pages', { id, revision, edit, currentPage });
 export type SavedCopy = { path: string; document: DocumentInfo };
 export const saveCopy = (id: number, revision: number, pages?: number[]) => invoke<SavedCopy | null>('save_copy', { id, revision, pages: pages ?? null });
@@ -184,7 +200,7 @@ export type ShapePoint = [number, number];
 export type AppShape = { id: string; page: number; kind: ShapeKind; rect: CommentRect | null; points: ShapePoint[]; stroke: number[]; interior: number[]; width: number; opacity: number; dash: number[] | null; endings: [string, string] };
 export type ShapeInput = { kind: ShapeKind; rect?: CommentRect; points?: ShapePoint[]; stroke: number[]; interior: number[]; width: number; opacity: number; dash?: number[]; endings?: [string, string] };
 export type ShapeStyleInput = { stroke?: number[]; interior?: number[]; width?: number; endings?: [string, string] };
-export type DocumentAnnotations = { documentId: number; revision: number; status: 'supported' | 'unsupported'; reason: string | null; annotations: Annotation[]; drawings: Drawing[]; shapes?: AppShape[]; textBoxes?: AppTextBox[]; viewOnly: ViewOnlyAnnotation[]; viewOnlyTruncated: number };
+export type DocumentAnnotations = { documentId: number; revision: number; status: 'supported' | 'unsupported'; reason: string | null; annotations: Annotation[]; drawings: Drawing[]; shapes?: AppShape[]; textBoxes?: AppTextBox[]; viewOnly: ViewOnlyAnnotation[]; viewOnlyTruncated: number; tagged?: boolean };
 export const createShape = (id: number, revision: number, page: number, shape: ShapeInput, currentPage: number) => invoke<DocumentInfo>('create_shape', { id, revision, page, shape, currentPage });
 export const updateShape = (id: number, revision: number, shapeId: string, shape: ShapeInput, currentPage: number) => invoke<DocumentInfo>('update_shape', { id, revision, shapeId, shape, currentPage });
 export const deleteShape = (id: number, revision: number, shapeId: string, currentPage: number) => invoke<DocumentInfo>('delete_shape', { id, revision, shapeId, currentPage });

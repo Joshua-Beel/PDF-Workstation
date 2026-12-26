@@ -57,7 +57,8 @@ function tarNumber(bytes, offset, length) {
   return text ? Number.parseInt(text, 8) : 0;
 }
 
-export function archiveFileHashes(bytes) {
+/** The regular files of a `.crate` archive by path. */
+export function archiveFiles(bytes) {
   const tar = gunzipSync(bytes);
   const files = new Map();
   for (let offset = 0; offset < tar.length;) {
@@ -71,13 +72,17 @@ export function archiveFileHashes(bytes) {
     const type = header[156] || 48;
     if (type === 48) {
       if (!name || name.startsWith('/') || name.split('/').some(part => part === '..') || files.has(name)) throw new Error(`Unsafe or duplicate tar path: ${name}.`);
-      files.set(name, sha256(tar.subarray(offset + 512, offset + 512 + size)));
+      files.set(name, tar.subarray(offset + 512, offset + 512 + size));
     } else if (![53, 120, 103].includes(type)) {
       throw new Error(`Unsupported tar entry type for ${name || 'unnamed entry'}.`);
     }
     offset += 512 + paddedSize;
   }
   return files;
+}
+
+export function archiveFileHashes(bytes) {
+  return new Map([...archiveFiles(bytes)].map(([name, content]) => [name, sha256(content)]));
 }
 
 function sourceFileHashes(folder) {

@@ -497,7 +497,7 @@ impl PartialWriter {
         let content_offset = self.position;
         let mut content = format!("q\n{} 0 0 {} 0 0 cm\n/Image Do\nQ\n", page_dimension(page.page_width)?, page_dimension(page.page_height)?);
         let kept_words = kept.into_iter().cloned().collect::<Vec<_>>();
-        content.push_str(&page_text_content(&kept_words, f64::from(page.page_height), |character| self.ids.get(&character).copied())
+        content.push_str(&page_text_content(&kept_words, f64::from(page.page_height), "F1", |character| self.ids.get(&character).copied())
             .map_err(StreamError::Invalid)?);
         if content.len() > MAX_CONTENT_BYTES { return Err(StreamError::Invalid("OCR page text is too large.".into())); }
         let mut stream = Stream::new(Dictionary::new(), content.into_bytes());
@@ -1061,7 +1061,7 @@ impl ImageOnlyWriter {
                 self.ids.insert(character, self.characters.len() as u16);
             }
         }
-        page_text_content_clear_of(text.words(), f64::from(page_height), |character| self.ids.get(&character).copied(), |x, y, width, height| text.clear(x, y, width, height)).map_err(invalid)
+        page_text_content_clear_of(text.words(), f64::from(page_height), "F1", |character| self.ids.get(&character).copied(), |x, y, width, height| text.clear(x, y, width, height)).map_err(invalid)
     }
 
     fn node(&self, node: u32) -> u32 { image_only_page_object(self.page_count) + node }

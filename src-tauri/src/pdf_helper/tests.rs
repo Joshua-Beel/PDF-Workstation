@@ -570,15 +570,16 @@ fn one_request_limit_admits_exactly_one_frame() {
     assert_eq!(limit.load(Ordering::Acquire), 0);
 }
 
-/// Render modes keep fixed wire values (0 Print, 1 Plain, 2 Viewer, the redaction path); others are refused.
+/// Render modes keep fixed wire values (0 Print, 1 Plain, 2 Viewer, the redaction path, 3 Content, 4 PrintContent);
+/// others are refused.
 #[test]
 fn render_modes_have_fixed_wire_values() {
-    for (mode, value) in [(RenderMode::Print, 0_u8), (RenderMode::Plain, 1), (RenderMode::Viewer, 2)] {
+    for (mode, value) in [(RenderMode::Print, 0_u8), (RenderMode::Plain, 1), (RenderMode::Viewer, 2), (RenderMode::Content, 3), (RenderMode::PrintContent, 4)] {
         let encoded = payload_of(&frame(kind::RENDER_BGRA, 1, |writer| put_mode(writer, mode)));
         assert_eq!(encoded, [value]);
         assert_eq!(decode(&encoded, get_mode), Ok(mode));
     }
-    for value in [3_u8, 255] {
+    for value in [5_u8, 255] {
         assert!(decode(&[value], get_mode).is_err());
     }
 }
@@ -833,6 +834,8 @@ fn remote_engine_matches_in_process_engine_on_the_fixtures() {
         for source in 0..left.page_count().min(2) {
             let page = format!("{name} page {source}");
             same(format!("{page} source size"), format!("{:?}", left.source_page_size(source)), format!("{:?}", right.source_page_size(source)));
+            same(format!("{page} placed characters"), format!("{:?}", left.placed_characters(source, 100_000)), format!("{:?}", right.placed_characters(source, 100_000)));
+            same(format!("{page} placed characters over the limit"), format!("{:?}", left.placed_characters(source, 1)), format!("{:?}", right.placed_characters(source, 1)));
             same(format!("{page} thumbnail"), format!("{:?}", left.thumbnail_check(source)), format!("{:?}", right.thumbnail_check(source)));
             same(format!("{page} source text"), format!("{:?}", left.visible_text(PageTarget::Source(source))), format!("{:?}", right.visible_text(PageTarget::Source(source))));
             same(format!("{page} character boxes"), format!("{:?}", left.character_boxes(source)), format!("{:?}", right.character_boxes(source)));
@@ -858,7 +861,7 @@ fn remote_engine_matches_in_process_engine_on_the_fixtures() {
                     same(format!("{case} displayed crop"), format!("{:?}", left.displayed_crop(&spec, rect)), format!("{:?}", right.displayed_crop(&spec, rect)));
                     let notes = [crop.unwrap_or(CropBox { left: 10.0, bottom: 10.0, right: 200.0, top: 300.0 }), CropBox { left: -50.0, bottom: -50.0, right: -10.0, top: -10.0 }];
                     same(format!("{case} note rects"), format!("{:?}", left.displayed_note_rects(&spec, &notes)), format!("{:?}", right.displayed_note_rects(&spec, &notes)));
-                    for mode in [RenderMode::Print, RenderMode::Viewer, RenderMode::Plain] {
+                    for mode in [RenderMode::Print, RenderMode::Viewer, RenderMode::Plain, RenderMode::Content, RenderMode::PrintContent] {
                         let (pixel_width, pixel_height) = (613_u32, 457_u32);
                         let mut expected = vec![0; (pixel_width * pixel_height * 4) as usize];
                         let mut actual = vec![1; expected.len()];

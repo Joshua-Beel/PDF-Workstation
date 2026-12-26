@@ -45,6 +45,7 @@ describe('push and pull request CI workflow', () => {
       'run: npx tsc -b',
       'run: cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml',
       'run: node scripts/dependency-notices.mjs --check',
+      'run: node scripts/vendored-lopdf.mjs',
       'run: npm test -- --pool=threads --maxWorkers=1 --no-file-parallelism',
       'run: npm run build',
       'run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bins --tests\n',
@@ -160,7 +161,7 @@ describe('pinned Rust toolchain', () => {
   it('installs one explicit toolchain version in every workflow that installs Rust', () => {
     const files = readdirSync('.github/workflows').filter((name) => /\.ya?ml$/.test(name));
     const installers = files.filter((name) => readFileSync(join('.github/workflows', name), 'utf8').includes('dtolnay/rust-toolchain@'));
-    expect(installers.sort()).toEqual(['ci.yml', 'ocr-signed-artifact.yml', 'release.yml', 'windows-validation.yml']);
+    expect(installers.sort()).toEqual(['ci.yml', 'dependency-audit.yml', 'ocr-signed-artifact.yml', 'open-with-installer-check.yml', 'release.yml', 'windows-validation.yml']);
     for (const name of installers) {
       const text = readFileSync(join('.github/workflows', name), 'utf8').replace(/\r\n?/g, '\n');
       expect(text.match(/dtolnay\/rust-toolchain@/g), name).toHaveLength(1);
@@ -171,7 +172,9 @@ describe('pinned Rust toolchain', () => {
 });
 
 const notProbes: string[] = [
-  ...under('service::recovery_restart_tests', 'restart_child_a_persists_without_close', 'restart_child_b_keeps_and_undoes', 'restart_child_c_observes_tombstone', 'restart_child_marks_are_placed', 'restart_child_marks_are_restored'),
+  ...under('service::recovery_restart_tests', 'restart_child_a_persists_without_close', 'restart_child_b_keeps_and_undoes', 'restart_child_c_observes_tombstone', 'restart_child_marks_are_placed', 'restart_child_marks_are_restored', 'restart_child_lists_are_edited', 'restart_child_lists_are_restored'),
+  // 21 to 61 s, by how busy the disk is, against the app's own time limits: run it by hand after a change to Compare.
+  ...under('compare::tests', 'long_saves_and_opens_during_the_last_check_do_not_lose_the_result'),
   ...under('fill_speed_tests', 'time_to_place_marks'),
   ...under('service::fill_service_tests', 'time_of_a_whole_edit_with_signatures'),
   ...under('service::structural_refs_tests', 'timing_move_and_delete_on_a_large_file'),
@@ -184,6 +187,7 @@ const notProbes: string[] = [
   ...under('annotations::tests', 'write_interchange_fixtures', 'write_ink_fixture', 'write_shapes_fixture'),
   ...under('annotation_freetext_patch::fixture_tests', 'write_freetext_fixture'),
   ...under('object_numbers_tests', 'object_number_scan_time', 'pdfium_reads_an_object_at_the_ceiling'),
+  ...under('structure_guard::tests', 'tag_check_limits_probe', 'tagged_census_real_files'),
   ...under('redaction_job::tests', 'redaction_private_bytes_stay_flat_over_98_and_1500_pages'),
   ...under('redaction_text::tests', 'release_gate_what_is_under_a_mark_changes_nothing_with_the_real_engine', 'a_partly_covered_word_leaves_no_piece_and_no_guess_and_is_listed', 'a_partly_covered_word_with_widely_spaced_letters_leaves_no_piece'),
   ...under('redaction_text::tests::covers', 'no_piece_is_kept_at_any_size', 'no_piece_is_kept_on_single_spaced_lines', 'no_piece_is_kept_with_any_space_between_the_letters', 'no_piece_is_kept_on_tilted_scans', 'no_piece_is_kept_in_tables', 'no_piece_is_kept_of_sideways_text', 'no_piece_is_kept_on_a_tilted_page_with_a_second_large_box', 'no_piece_is_kept_on_random_pages', 'the_same_box_on_every_page_leaves_no_piece_in_the_finished_copy'),
@@ -195,6 +199,8 @@ const notProbes: string[] = [
   ...under('recovery_owner::tests', 'owner_child_holds_a_claim'),
   ...under('recovery_store::process_tests', 'store_process_child'),
   ...under('searchable_ocr_job::tests', 'real_engine_creates_searchable_copies_that_pdfium_extracts', 'scan_pages_save_through_the_searchable_copy_path'),
+  ...under('searchable_append::tests', 'real_files_keep_every_pixel'),
+  ...under('searchable_keep_job::tests', 'memory_of_a_job_over_a_large_document'),
   ...under('large_ocr_job::tests', 'private_bytes_stay_flat_on_a_large_job'),
   ...under('large_ocr_commands::tests', 'real_engine_large_job_publishes_a_searchable_copy'),
   ...under('ocr_process::tests', 'verified_engine_recognizes_the_owned_known_text_fixture', 'verified_engine_accepts_a_deterministic_near_input_cap_page'),
@@ -215,7 +221,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
   const listed = listedProbes();
 
   it('lists the recovery, shape, drawing and unwired probes, each a full test path, once', () => {
-    expect(listed.length).toBe(37);
+    expect(listed.length).toBe(47);
     expect(new Set(listed).size).toBe(listed.length);
     for (const name of [
       'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',
@@ -241,7 +247,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
     expect(helper).not.toMatch(/continue-on-error|--include-ignored|--skip/);
   });
 
-  it('lists exactly the source probes that must run alone, plus the three multi-process parents, at their real module paths', () => {
+  it('lists exactly the source probes that must run alone, plus the four multi-process parents, at their real module paths', () => {
     const found = ignoredTests(readIfPresent);
     const alone = found.filter((test) => test.reason.includes(aloneReason));
     expect(alone.length).toBeGreaterThanOrEqual(15);
@@ -363,7 +369,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
 });
 
 const aloneReason = 'must run alone because PDFium binding is process-global';
-const multiProcessParents = ['restart_recovery_survives_fresh_workers', 'marks_survive_a_process_that_ends_without_closing', 'cross_process_lock_serializes_admission_and_generations'];
+const multiProcessParents = ['restart_recovery_survives_fresh_workers', 'marks_survive_a_process_that_ends_without_closing', 'bookmarks_and_labels_survive_a_process_that_ends_without_closing', 'cross_process_lock_serializes_admission_and_generations'];
 
 type Token = { kind: 'word' | 'string' | 'punct'; text: string };
 type IgnoredTest = { path: string; reason: string };

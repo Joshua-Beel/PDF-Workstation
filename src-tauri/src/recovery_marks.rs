@@ -173,7 +173,7 @@ impl RecoveryMarks {
 fn entropy(source: SourceIdentity) -> Vec<u8> { [PURPOSE, source.sha256.as_slice()].concat() }
 
 /// Encrypts or decrypts `data` with the current Windows user's key, never showing a prompt.
-fn crypt(data: &[u8], entropy: &[u8], protect: bool) -> Option<Vec<u8>> {
+pub(crate) fn crypt(data: &[u8], entropy: &[u8], protect: bool) -> Option<Vec<u8>> {
     let blob = |bytes: &[u8]| Some(CRYPT_INTEGER_BLOB { cbData: u32::try_from(bytes.len()).ok()?, pbData: bytes.as_ptr().cast_mut() });
     let (input, entropy, mut output) = (blob(data)?, blob(entropy)?, CRYPT_INTEGER_BLOB::default());
     // SAFETY: Windows only reads the two inputs, which outlive the call. On success it returns `cbData` bytes at

@@ -116,7 +116,7 @@ fn mark_number(name: &[u8]) -> Option<u32> {
 }
 
 /// The page's content streams: none, one reference, or an array of references (the array may be its own object).
-fn content_parts(document: &Document, page: &Dictionary) -> Result<Vec<ObjectId>, String> {
+pub(crate) fn content_parts(document: &Document, page: &Dictionary) -> Result<Vec<ObjectId>, String> {
     let refused = || UNREADABLE.to_owned();
     let mut value = match page.get(b"Contents") { Ok(value) => value, Err(_) => return Ok(Vec::new()) };
     for _ in 0..8 {

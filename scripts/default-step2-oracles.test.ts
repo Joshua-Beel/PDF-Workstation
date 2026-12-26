@@ -251,7 +251,7 @@ describe('default Step 2 oracles', () => {
     const reactDom = readFileSync('node_modules/react-dom/cjs/react-dom.development.js', 'utf8');
     expect(reactDom).toContain("registerSimpleEvent('focusout', 'onBlur');");
     const app = readFileSync('src/App.tsx', 'utf8');
-    expect(app).toContain('<input aria-label="Page number" key={`${doc.id}-${page}`} type="number" min={1} max={doc.pages.length} defaultValue={page + 1}');
+    expect(app).toContain('<input autoComplete="off" aria-label="Page number" key={`${doc.id}-${page}`} type="number" min={1} max={doc.pages.length} defaultValue={page + 1}');
     expect(app).toContain('label="Previous page" disabled={page === 0}');
   });
 

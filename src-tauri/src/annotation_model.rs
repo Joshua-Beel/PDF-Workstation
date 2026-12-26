@@ -60,7 +60,7 @@ pub struct CommentList { pub document_id: u64, pub revision: u64, pub status: &'
 pub struct AnnotationInfo { pub id: String, pub kind: AnnotationKind, pub page: usize, pub rect: Option<DisplayRect>, pub contents: Option<String>, pub quads: Option<Vec<DisplayRect>> }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AnnotationList { pub document_id: u64, pub revision: u64, pub status: &'static str, pub reason: Option<String>, pub annotations: Vec<AnnotationInfo>, pub drawings: Vec<DrawingInfo>, pub shapes: Vec<ShapeInfo>, pub text_boxes: Vec<crate::freetext_input::TextBoxInfo>, pub view_only: Vec<ViewOnlyInfo>, pub view_only_truncated: usize }
+pub struct AnnotationList { pub document_id: u64, pub revision: u64, pub status: &'static str, pub reason: Option<String>, pub annotations: Vec<AnnotationInfo>, pub drawings: Vec<DrawingInfo>, pub shapes: Vec<ShapeInfo>, pub text_boxes: Vec<crate::freetext_input::TextBoxInfo>, pub view_only: Vec<ViewOnlyInfo>, pub view_only_truncated: usize, pub tagged: bool }
 /// One of the app's own shapes in the plan (P2-10 8c): its ID, for `update_shape` and `delete_shape`, and every value
 /// `update_shape` takes, in displayed fractions of the shown page, so the UI can move or restyle it without resetting
 /// anything. `rect` is the box of a rectangle or oval, or the `/Rect` around a line. Nothing is clipped: a value can

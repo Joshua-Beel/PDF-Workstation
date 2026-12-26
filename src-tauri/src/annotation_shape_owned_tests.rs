@@ -280,7 +280,7 @@ fn undo_gives_a_deleted_saved_shape_back_before_and_after_saving_a_copy() {
 fn refused_documents_refuse_the_delete_of_a_saved_shape() {
     let shape = app(shape(ShapeKind::Square, false));
     let base = Document::load_mem(&saved(vec![shape.clone()])).unwrap();
-    for key in ["AcroForm", "StructTreeRoot", "PageLabels", "Threads", "Perms"] {
+    for key in ["AcroForm", "PageLabels", "Threads", "Perms"] {
         let mut document = base.clone(); document.catalog_mut().unwrap().set(key, dictionary! { "Fields" => vec![Object::Null] });
         let mut session = EditSession::new(bytes(&mut document), 6);
         assert!(session.plan[0].shapes.is_empty(), "{key}");

@@ -138,6 +138,8 @@ impl PatchTargets {
     pub(crate) fn of(document: &Document, owned: &crate::comments::Owned) -> Self {
         Self { counts: ReferenceCounts::of(document), app_owned: owned.app.keys().chain(owned.popups.values()).copied().collect() }
     }
+    /// Why a restyle may not replace the look of `annotation` (`structure_guard::TagLinks`).
+    pub(crate) fn look_refusal(&self, document: &Document, annotation: &lopdf::Dictionary) -> Option<&'static str> { self.counts.look_refusal(document, annotation) }
 }
 
 /// The unpatched foreign shape behind `object` on `page_id` (S2, S6, S8): an indirect entry of that page's `/Annots`,
@@ -167,7 +169,10 @@ pub(crate) fn replay(document: &mut Document, page_id: ObjectId, patch: &ShapePa
     validate_shape_patch(patch)?;
     check_target(document, page_id, patch, targets)?;
     if patch.moves() { move_foreign_shape(document, patch.object, patch.dx, patch.dy, &patch.modified)?; }
-    if patch.restyles() { restyle_foreign_shape(document, patch.object, &patch.style, &patch.modified)?; }
+    if patch.restyles() {
+        if let Some(reason) = document.get_dictionary(patch.object).ok().and_then(|annotation| targets.look_refusal(document, annotation)) { return Err(reason.into()); }
+        restyle_foreign_shape(document, patch.object, &patch.style, &patch.modified)?;
+    }
     Ok(())
 }
 

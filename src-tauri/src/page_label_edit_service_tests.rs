@@ -11,22 +11,25 @@ fn direct<T>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) ->
     service.sender.send(request(reply)).map_err(|error| error.to_string())?;
     receiver.blocking_recv().map_err(|error| error.to_string())?
 }
+/// The tab's revision, which every bookmark and page-label edit raises.
+fn now(service: &PdfService, info: &DocumentInfo) -> u64 { direct(service, |reply| Request::OcrWorkerState(info.id, reply)).map_or(info.revision, |state| state.revision) }
 fn service() -> PdfService { PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll")) }
 fn open_bytes(service: &PdfService, folder: &Path, name: &str, bytes: &[u8]) -> DocumentInfo {
     let path = folder.join(name); std::fs::write(&path, bytes).unwrap();
     direct(service, |reply| Request::Open(path.clone(), reply)).map(ReplyLease::accept).unwrap()
 }
 fn plain(service: &PdfService, folder: &Path, name: &str) -> DocumentInfo {
-    let mut bytes = Vec::new(); sample().save_to(&mut bytes).unwrap();
+    let mut document = sample(); outline_edit_tests::distinct(&mut document, folder);
+    let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
     open_bytes(service, folder, name, &bytes)
 }
-fn view(service: &PdfService, info: &DocumentInfo) -> PageLabelEditResult { direct(service, |reply| Request::PageLabelEdit(info.id, info.revision, None, reply)).unwrap() }
+fn view(service: &PdfService, info: &DocumentInfo) -> PageLabelEditResult { direct(service, |reply| Request::PageLabelEdit(info.id, now(service, info), None, reply)).unwrap() }
 fn edit(service: &PdfService, info: &DocumentInfo, version: u64, op: LabelOp) -> Result<PageLabelEditResult, String> {
-    direct(service, |reply| Request::PageLabelEdit(info.id, info.revision, Some((version, op)), reply))
+    direct(service, |reply| Request::PageLabelEdit(info.id, now(service, info), Some((version, op)), reply))
 }
 fn set(start_page: usize, style: Option<Style>, prefix: &str, first: u64) -> LabelOp { LabelOp::Set { start_page, style, prefix: prefix.into(), first } }
 fn app_labels(service: &PdfService, info: &DocumentInfo) -> Vec<String> {
-    let labels = direct(service, |reply| Request::PageLabels(info.id, info.revision, reply)).unwrap();
+    let labels = direct(service, |reply| Request::PageLabels(info.id, now(service, info), reply)).unwrap();
     match labels.status {
         PageLabelStatus::None => (1..=info.pages.len()).map(|n| n.to_string()).collect(),
         PageLabelStatus::Supported => labels.labels.into_iter().map(|label| label.label).collect(),
@@ -65,7 +68,7 @@ fn edited_labels_save_into_a_new_copy_that_lopdf_pdfium_and_the_app_read_identic
     assert_eq!(app_labels(&service, &info), strs(&["1", "2", "3", "4", "5", "6"]));
     let (edited, expected) = defined(&service, &info);
     assert!(edited.document.dirty && edited.view.changed, "a label edit marks the document as having unsaved changes");
-    assert_eq!(edited.document.revision, info.revision, "label edits do not invalidate rendered pages");
+    assert_eq!(edited.document.revision, info.revision + 3, "each label edit is an edit of the document (SM7 B10)");
     assert_eq!(app_labels(&service, &info), expected, "the page list shows the unsaved labels");
 
     assert!(save(&service, &info, None, PathBuf::from(&info.path)).err().unwrap().contains("new filename"));
@@ -172,7 +175,7 @@ fn extracting_and_splitting_a_labelled_copy_keeps_each_page_label() {
     let part = direct(&service, |reply| Request::Open(extract, reply)).map(ReplyLease::accept).unwrap();
     assert_eq!(pdfium_labels(&service, &part), want);
 
-    let output = direct(&service, |reply| Request::Split(info.id, info.revision, 4, folder.path().join("parts"), reply)).unwrap();
+    let output = direct(&service, |reply| Request::Split(info.id, now(&service, &info), 4, folder.path().join("parts"), reply)).unwrap();
     assert_eq!(output.files.len(), 2);
     assert_eq!(lopdf_labels(&output.files[0].path), expected[..4].to_vec());
     assert_eq!(lopdf_labels(&output.files[1].path), expected[4..].to_vec());
@@ -208,21 +211,21 @@ fn signed_encrypted_and_hostile_documents_are_not_editable_and_say_why() {
 }
 
 #[test]
-fn label_only_edits_are_not_recovery_points_can_be_discarded_and_block_combining() {
+fn label_only_edits_are_recovery_points_can_be_discarded_and_block_combining() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let info = plain(&service, folder.path(), "discard.pdf");
     let (labelled, expected) = defined(&service, &info);
     assert_eq!(labelled.document.outside_recovery, Some(OutsideRecovery::Only));
-    let root = folder.path().join("recovery");
-    let error = direct(&service, |reply| Request::CheckpointRecovery(root, info.id, info.revision, 0, reply)).err().unwrap();
-    assert!(error.contains("Page-label edits are not included in recovery points"), "{error}");
-    assert!(direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision + 1, reply)).err().unwrap().contains("Discard again"));
+    let root = folder.path().join("recovery"); std::fs::create_dir(&root).unwrap();
+    direct(&service, |reply| Request::CheckpointRecovery(root, info.id, now(&service, &info), 0, reply)).unwrap();
+    assert_eq!(view(&service, &info).document.outside_recovery, None, "the recovery point holds it");
+    assert!(direct(&service, |reply| Request::DiscardRecovery(info.id, now(&service, &info) + 1, reply)).err().unwrap().contains("Discard again"));
     assert_eq!(app_labels(&service, &info), expected);
-    direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).expect("a label-only edit can be discarded");
+    direct(&service, |reply| Request::DiscardRecovery(info.id, now(&service, &info), reply)).expect("a label-only edit can be discarded");
     let after = view(&service, &info);
     assert!(after.view.changed && after.document.dirty, "a discard whose close fails later keeps the labels");
     assert_eq!(app_labels(&service, &info), expected);
-    direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).expect("the discard can be repeated");
+    direct(&service, |reply| Request::DiscardRecovery(info.id, now(&service, &info), reply)).expect("the discard can be repeated");
     direct(&service, |reply| Request::Close(info.id, reply)).unwrap();
 
     let mut bytes = Vec::new(); sample().save_to(&mut bytes).unwrap();
@@ -244,7 +247,7 @@ fn stale_versions_stale_revisions_and_failed_edits_change_nothing() {
     assert!(edit(&service, &info, start.view.version, set(1, Some(Style::Decimal), "", 1)).err().unwrap().contains("changed"));
     assert!(edit(&service, &info, first.view.version, set(9, Some(Style::Decimal), "", 1)).err().unwrap().contains("out of range"));
     assert!(edit(&service, &info, first.view.version, LabelOp::Delete { start_page: 3 }).is_err());
-    assert!(direct(&service, |reply| Request::PageLabelEdit(info.id, info.revision + 1, Some((first.view.version, LabelOp::Undo)), reply)).err().unwrap().contains("changed"));
+    assert!(direct(&service, |reply| Request::PageLabelEdit(info.id, now(&service, &info) + 1, Some((first.view.version, LabelOp::Undo)), reply)).err().unwrap().contains("changed"));
     assert!(direct(&service, |reply| Request::PageLabelEdit(info.id + 1000, info.revision, None, reply)).err().unwrap().contains("closed"));
     assert_eq!(view(&service, &info).view.version, first.view.version);
     let undone = edit(&service, &info, first.view.version, LabelOp::Undo).unwrap();
@@ -264,9 +267,9 @@ fn marks() -> Vec<crate::redaction_job::PageMarks> { vec![crate::redaction_job::
 fn form_fill_refuses_while_label_edits_are_pending() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let info = with_pending_label(&service, folder.path(), "form.pdf");
-    let error = direct(&service, |reply| Request::CheckFormCopy(info.id, info.revision, Vec::new(), reply)).unwrap_err();
+    let error = direct(&service, |reply| Request::CheckFormCopy(info.id, now(&service, &info), Vec::new(), reply)).unwrap_err();
     assert_eq!(error, OVERLAY_REFUSAL);
-    let error = direct(&service, |reply| Request::FillFormCopy(info.id, info.revision, Vec::new(), folder.path().join("form-copy.pdf"), reply)).err().unwrap();
+    let error = direct(&service, |reply| Request::FillFormCopy(info.id, now(&service, &info), Vec::new(), folder.path().join("form-copy.pdf"), reply)).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
 }
 
@@ -274,10 +277,10 @@ fn form_fill_refuses_while_label_edits_are_pending() {
 fn redaction_refuses_while_label_edits_are_pending() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let info = with_pending_label(&service, folder.path(), "redact.pdf");
-    let error = direct(&service, |reply| Request::PlanRedaction(info.id, info.revision, marks(), None, reply)).err().unwrap();
+    let error = direct(&service, |reply| Request::PlanRedaction(info.id, now(&service, &info), marks(), None, reply)).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
     let target = folder.path().join("redacted.pdf");
-    let error = crate::redaction_job::tests::redact(&service, info.id, info.revision, marks(), &target).err().unwrap();
+    let error = crate::redaction_job::tests::redact(&service, info.id, now(&service, &info), marks(), &target).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
     assert!(!target.exists());
 }
@@ -287,9 +290,9 @@ fn redaction_refuses_while_label_edits_are_pending() {
 fn searchable_ocr_and_its_large_document_start_refuse_while_label_edits_are_pending() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let info = with_pending_label(&service, folder.path(), "ocr.pdf");
-    let error = direct(&service, |reply| Request::PreflightSearchableOcr(info.id, info.revision, reply)).err().unwrap();
+    let error = direct(&service, |reply| Request::PreflightSearchableOcr(info.id, now(&service, &info), reply)).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
-    let error = direct(&service, |reply| Request::OcrJobSource(info.id, info.revision, reply)).err().unwrap();
+    let error = direct(&service, |reply| Request::OcrJobSource(info.id, now(&service, &info), reply)).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
 }
 
@@ -298,9 +301,9 @@ fn searchable_ocr_and_its_large_document_start_refuse_while_label_edits_are_pend
 fn image_and_text_replacement_refuse_while_label_edits_are_pending() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let info = with_pending_label(&service, folder.path(), "replace.pdf");
-    let error = direct(&service, |reply| Request::InspectImageReplacement(info.id, info.revision, 0, reply)).err().unwrap();
+    let error = direct(&service, |reply| Request::InspectImageReplacement(info.id, now(&service, &info), 0, reply)).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
-    let error = direct(&service, |reply| Request::InspectTextReplacement(info.id, info.revision, 0, reply)).err().unwrap();
+    let error = direct(&service, |reply| Request::InspectTextReplacement(info.id, now(&service, &info), 0, reply)).err().unwrap();
     assert_eq!(error, OVERLAY_REFUSAL);
 }
 
@@ -308,10 +311,10 @@ fn image_and_text_replacement_refuse_while_label_edits_are_pending() {
 fn closing_after_a_discard_drops_the_overlay_edits_and_the_refusal() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let info = with_pending_label(&service, folder.path(), "lifted.pdf");
-    direct(&service, |reply| Request::DiscardRecovery(info.id, info.revision, reply)).unwrap();
+    direct(&service, |reply| Request::DiscardRecovery(info.id, now(&service, &info), reply)).unwrap();
     direct(&service, |reply| Request::Close(info.id, reply)).unwrap();
     let info = direct(&service, |reply| Request::Open(PathBuf::from(&info.path), reply)).map(ReplyLease::accept).unwrap();
-    let outcome = direct(&service, |reply| Request::PlanRedaction(info.id, info.revision, marks(), None, reply));
+    let outcome = direct(&service, |reply| Request::PlanRedaction(info.id, now(&service, &info), marks(), None, reply));
     assert!(outcome.is_ok(), "{outcome:?}");
 }
 
@@ -327,6 +330,6 @@ fn selected_pages_and_split_still_save_after_every_page_label_is_removed() {
     let extracted = folder.path().join("extracted.pdf");
     save(&service, &info, Some(vec![2, 3, 12]), extracted.clone()).unwrap();
     assert_eq!(lopdf_labels(&extracted), strs(&["1", "2", "3"]));
-    let split = direct(&service, |reply| Request::Split(info.id, info.revision, 7, folder.path().join("parts"), reply)).unwrap();
+    let split = direct(&service, |reply| Request::Split(info.id, now(&service, &info), 7, folder.path().join("parts"), reply)).unwrap();
     assert_eq!(split.files.len(), 2);
 }

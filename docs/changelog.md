@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Merge of master (`fe303b5`) into `sm2/redact-searchable` (SM2; source build). Both sides are kept.
+  - Two joins needed more than taking both sides. Each side had given the PDF helper a new request with number 23: character boxes are now 24. The text writer takes the font's name from one side and the check that keeps separators off the boxes from the other.
+  - Results on the merge: TypeScript check, 420 app and script tests, 263 native tests for redaction, OCR, the PDF helper, opening limits, comparing and process locks, and 70 integration tests passed. With the real engine: 456 covers on tilted pages, with and without a second large box, kept no piece, and what is under a box changes nothing in the copy. The full test suites and the large OCR job's tests were not run.
+
 - **Pages where the engine reads nothing are no longer refused; sideways text beside a redaction (SM2 R2, SM7 notes 1 and 3, code review findings 1 and 2; source build).** The running app was not exercised.
   - **Four tilted pages were refused** in the cover tests. The engine had found no text on them, and the app did not know two of its ways to say so. On three it listed an empty block without an area, holding one blank word; the parser refused that. On one it wrote only "Empty page!!", which was not on the list of known lines. The entry below names one message for all four; the fourth really said "Text recognition stopped." Both are now read as a page without text, also in ordinary searchable OCR. A word with text but without an area, and any other unknown line, still fail the page.
   - **What the user saw:** the message was true but did not say why. Nothing was saved, and the panel offered a copy without searchable text.
@@ -46,6 +50,434 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **Partly covered words:** 11 covers at 6 angles (0 to 5 degrees), 66 copies with the real engine: no piece of the word was kept, and every one had an edge warning. This is one word in one font.
   - **Not covered:** letters spaced as widely as words cannot be told from separate words. A piece of such a word can be kept; the edge warning is the guard only when ink crosses the edge.
   - **Results:** 127 targeted native tests, `redaction_adversarial` 42, 49 front-end and script tests, and `npx tsc --noEmit` clean. The helper's hang test failed once under load (10.9 s) and passed alone. The engine tests used the installed app's signed engine, read only. The full suites were not run.
+
+## 2026-12-26 — Large OCR actions name their job
+
+Cancel confirmed just as a window's job was saved could fall on another window's paused job and delete its work. The
+panel now sends the id of the job it shows with Cancel, Resume, Save in parts and Save elsewhere, and each acts on that
+job only, under its lock; a question opened about one job cannot answer for another. A discard that could not remove the
+saved progress says so. A failed searchable-copy query is now silent only at app start, not after a copy was started.
+
+Tested in the unit tests; two running app windows were not tried.
+
+## 2026-12-26 — Unfinished searchable copies stay up to date between windows
+
+- Two checks that read the source know the new code of searchable copies (SM0; `sm0/integration-n`; tests only). The list of `status()` calls that start no process names the job tests, and the pinned drawing settings of redaction show the two new modes beside `Plain`. The settings redaction uses (`Viewer`) did not change.
+
+- The list is read again when the window gets the focus and when it is opened after "Not now", so a copy freed by
+  ending another window shows without a restart.
+- Continue on a copy that another window has finished or discarded says that it is no longer here, not that its
+  saved work is damaged.
+
+Tested in the unit tests; two running app windows were not tried.
+
+## 2026-12-26 — The large OCR job has one owner
+
+With a second window open, the large OCR job that makes a picture copy could be taken for an interrupted one while it
+was still running in the first window: the second offered to resume or discard it, and Discard could delete its working
+files. It now has the same lock as a kept searchable copy (`job_lock.rs`, shared by both): the window that runs a job
+holds a file beside the job's folder, which Windows removes when the process ends, also when it is killed.
+
+- A job held by another window is not listed, and Resume, Save elsewhere, Discard and the clean-up at start leave it
+  alone. A job that was listed here and then taken up elsewhere answers "That OCR job is running in another window."
+- A paused job can be continued from either window, one at a time. Resume and Discard act on the job the panel shows.
+- A second window may now start its own large OCR job while the first one runs.
+- A job saved by an earlier version has no lock file and opens as before.
+
+Tested with a held lock standing in for the other window; two running app windows were not tried.
+
+## 2026-12-26 — No alert about searchable copies nobody asked about
+
+The panel asks for unfinished searchable copies when the app starts. When that query failed, an alert and a Close
+button showed even for someone who had never made such a copy, and nine tests of the main window, which give no
+such query, failed on the second alert. A failed query now says something only while a job or a kept copy is already
+shown; a failed action still does.
+
+Tested: the SearchableKeep and App unit tests. The app was not run.
+
+- The test of cancelling a comparison failed twice in CI, once with 2.2 seconds, over its limit of 2 (SM5; branch `sm5/compare-cancel-timing`; tests only, the app behaves as before).
+  - **Cause:** the time also covered the test's own splitting of two texts of a million words, each as one page. That takes 1.4 seconds in a debug build on this PC, and it does not look at Cancel. The shared PDF worker has no part in it. That it takes longer on a busy CI machine is inferred, not measured.
+  - **Cancel in the app:** no step is that long. The longest time between two looks at Cancel was 0.3 seconds in a release build and 0.9 in a debug build, for one page at the limit of 1 MiB of text. Measured with the comparison's own code and eight kinds of extreme text, outside the app.
+  - **Change:** the test now splits the texts before the time starts. The comparison is also longer (26 seconds in a debug build), so all five cancels come in the middle of it. Before, the first ones came during the splitting. The limit is still 2 seconds; the measured answers took at most 0.04.
+  - **Results:** beside four busy processes, the 31 native comparison tests pass, and this test three more times alone. The full suites were not run, and CI has not run it yet.
+
+- The list of tests that CI does not run names two new ones: the pixel comparison of searchable copies over real files, and the memory measurement of a large job (SM0; `sm0/integration-n`).
+
+- What a separate window leaves behind is removed at the next normal start (SM1; branch `sm1/open-with-two-copies`; source build; SM7 N1 and N2 on `baa86b1`).
+  - **Removed:** the folders `webview-apart\1` to `8` that no running copy uses. Each is locked before it is removed and until it is gone, so a window that starts at that moment takes another one. Anything under another name stays, and links are never followed. The small, empty lock files stay.
+  - **What is kept until then:** in one trial with a debug build, a PDF with a marked name and marked text was opened in such a window, and a marked word was typed in two fields. After closing the window, none of the three was found in its folder; the marked name was found in the usual folder, where recent files are kept. Compressed data was not unpacked, and there is no automatic test of this.
+  - Tests cover folders in use, other names and links. The trial also removed the folder left by an earlier one.
+
+- A PDF opened from Windows while the app's window hangs no longer opens in an empty window (SM1; branch `sm1/open-with-two-copies`; source build).
+  - **Before:** the second copy of the app shared one browser process (WebView2) with the first. When that process was waiting for the window that hung, the second window stayed empty and the PDF never appeared. The installer check on GitHub found it in its "two copies" case.
+  - **Now:** a copy that starts beside a window that may hang gets a browser process and a WebView2 folder of its own, `webview-apart` in the app's local data folder. It is private (WebView2 InPrivate): recent files, stars and view choices are not kept. The browser still writes technical files there. When the first window says that it is closing, the usual folder is used as before.
+  - **Limit:** such a second window starts without the list of recent files and the saved view choices, and does not remember its own.
+  - **Installer check:** the second copy has its own debugging port, which also proves that it has its own browser. When a case fails, the log now shows whether each window answers, its kind, and what each page shows.
+  - Tested with a debug build on a PC: with the first window frozen and its browser process waiting for it, the second window stayed empty before and showed the PDF after. The native tests of opening from Windows and the script tests pass; two older ones with time limits failed now and then before that (twice and once in about 20 runs; the cause is not established). The installer check has not run on GitHub with this yet.
+
+- Searchable copy: window review fixes F1 to F5 (SM4; source build; tests only, the app was not run again).
+  - After Not now a button brings the list back, and a copy that pauses is listed again. Cancel and Discard ask first. A fault in the job's thread shows as paused. A failed Discard says why. Pages with no words, only covered words or existing text are named.
+
+- Searchable copy: D3, D4, D7 (SM4; source build).
+  - A helper process that dies is retried once, then the job pauses; nothing is recorded against a page or refused for it. Tested with the helper on in a child process.
+  - The job records the version of its word rules and reads the pages again when it differs.
+  - A job stopped after its copy got its name finishes on Continue instead of saying the file exists.
+
+- Searchable copy: privacy text (SM4; dialog, guide, features; source build).
+  - SM7's four additions: name and path unencrypted; a whole copy may be left after a crash; only the kept copy is encrypted; not a backup.
+
+- Searchable copy: trial in the app (SM4; debug source build, own data folder, made-up pages).
+  - Paused at 12 pages, closed, continued; closed again while reading at 36 pages, continued and saved, 60 of 60 pages with text. Find showed the one matching page and the highlight sat on the word.
+  - A second copy was cancelled as reading began. No job folder, temporary file or engine process was left either time.
+
+- Searchable copy: review fixes E1, E2, D6 and the D9 tests (SM4; source build).
+  - Pages that failed in an earlier run are tried again after the others and then left without text and named, once the engine is seen to read a page it read before. A document with no readable page ends with a reason.
+  - A word's contrast is also looked at in its box and just inside it, so a tight cover in a light tone drops it.
+  - The copy is always written as a new file beside the chosen name, so it has that folder's permissions.
+  - Tests for the text check in the job, the read-back and a cover that only prints; the loading guard also catches conversions.
+  - Two panel messages reworded.
+
+- Searchable copy: docs (SM4; docs only).
+  - New guide docs/tools/searchable-copy.md, a features entry and a privacy sentence on what is stored while a copy is made.
+
+- Searchable copy: lockdown test (SM4; tests only).
+  - A hostile file goes through a searchable copy; the copy keeps its actions, and the form-handle lockdown check runs on the copy.
+
+- Make searchable copy that keeps the pages (SM4; source build; the built app was not run; wording is a draft for approval).
+  - New menu item. The dialog says what stays in the copy, that scripts and open actions are kept, and what is stored while the job runs.
+  - A panel shows progress with Pause and Cancel, the result, and every unfinished copy with its name, age, Continue and Discard.
+  - The picture copy is unchanged.
+
+- Searchable copy: passing read failures (SM4; source build).
+  - A file of a kept job that another program holds gives "try again"; only wrong content is called damaged.
+
+- Load guard: narrower exception (SM4; tests only).
+  - Only the four lines of the searchable copy's writer that name IncrementalDocument are allowed.
+
+- Searchable copy: covers in the same tone (SM4; source build).
+  - A word is also left out when its ink stands out much less on the shown page than in the page content alone, looked at letter by letter.
+  - Tests: a grey and a blue bar with white words, grey and faint ink, and a cover over half a word.
+
+- Searchable copy: a file that cannot be read for a moment (SM4; source build).
+  - Reading the finished copy back is tried for about a second, then the job pauses and keeps its pages.
+  - The note of a temporary file is flushed to disk before the file is made.
+
+- Searchable copy: broken engine (SM4; source build).
+  - Five pages in a row that cannot be recognised pause the job, as does a job where none could be.
+  - A failed page is not written to the journal, so a resumed job reads it again.
+
+- Searchable copy: files left by a crash (SM4; source build).
+  - Resume and startup clean-up remove the noted temporary file beside the destination; the note stays while the file may still be there.
+  - Clean-up is started with the app, from local app data, and holds a job's lock while it cleans. The app start was not exercised.
+
+- Searchable copy: paused work is encrypted (SM4; source build).
+  - The kept base and every journal line are protected with Windows data protection, as crash-recovery marks are.
+  - A test checks that a paused job's folder holds neither the document nor its words in readable form.
+  - The copy being written is still plain while the job runs; it is removed on pause and, after a crash, at the next start.
+
+- Searchable copy: the OCR engine answers to the job's stop signal (SM4; source build).
+  - Tried once with the engine the app carries, on made-up picture pages: pause stopped it mid-page, and the resumed job added all 22 words of each page.
+
+- Searchable copy: two refusal tests (SM4; tests only).
+  - An owner-unlocked document gets no job folder.
+  - Neither does one with an attachment that could not be decrypted; it is refused by the protection or unlock rule, which comes before the attachment rule.
+
+- Searchable copy: the load limits (SM4; source build).
+  - The finished copy is opened with every limit of opening a file before it gets its name.
+  - A refusal for low memory or a slow read pauses the job; it no longer deletes the recognised pages.
+
+- Merge of `sm0/integration-l` into the searchable-copy branch (SM4; source build).
+  - The searchable copy reads with the load limits for a file the app has already opened.
+  - The test that no load goes around the limits now accepts the searchable copy's update writer (`IncrementalDocument::create_from`), and still refuses every way of loading there.
+
+- Searchable copy that keeps the original pages: the job behind it (SM4; source build; no command or dialog starts it yet).
+  - **Kept job:** its own folder in local app data with a lock, the document as it was when the job began, and a journal of pages read. A paused or killed job resumes to the same bytes; one not finished is kept 7 days.
+  - **Checks before the copy gets its name:** every page compared as the Viewer and as printed, the text compared word for word, and the copy opened again. A page that would look different gets no text and is named; any other difference saves nothing.
+  - **Naming:** never over an existing file; on another drive through a temporary file beside the destination that is read back first.
+  - **Reading under annotations:** covers that only show in print, and redaction marks reaching outside their rectangle, now hide words.
+  - **Tested:** with a stand-in recognizer, killed child processes and 1,000 small pages. One 200 MiB document peaked near 1.0 GiB (test process). Not run in the app, with the OCR engine, or on real files as a job.
+
+- Searchable copy that keeps the original pages: fixes from the code review and the SM7 review of slices 1 and 2 (SM4; source build; nothing in the app uses it yet).
+  - **Page order:** a file whose pages the two PDF readers could number differently is refused before anything is written.
+  - **Check 2:** no unaccounted trailer key, stream key or number of the cross-reference stream is accepted.
+  - **Memory:** resources are copied only when a new object is made from them; the finished file is written straight to disk; the check takes the source from that file. By reading, about twice the document where it was about four times; not measured.
+  - **Tests:** a real classic-table source (the earlier "table" one was not), and tampered files for the rules that had none. One rule that repeated another was removed. 18 tests of the three slices pass.
+  - **Over real files again (read only, counts only):** 96 tried in ten minutes on a busy machine, all made a checked copy; 366 viewer and print renders unchanged, 732 made-up words all extracted. The full suites and the running app were not run.
+
+- Searchable copy that keeps the original pages, slice 3: what is read, which words are added, and the report (SM4; source build; nothing in the app uses it yet).
+  - **What is read:** each page's own content, without annotations or form values, at 150 DPI of its real size (`/UserUnit` counted). `RenderMode::Plain` draws both, so this path has its own render.
+  - **Words dropped:** those under anything drawn over the page, decided from the two pictures (a highlight that leaves the ink clear keeps them); those on a Fill & Sign mark or an unapplied redaction mark; those where the page already has text. A page with this app's invisible font gets nothing.
+  - **Report and check 4:** per page, the words added and dropped, or why the page is left alone. Every character of the source must keep its box, and the only others may be the added words.
+  - **Limits:** marks are recognised by the names and form this app writes. A page of a searchable copy that holds no text at all has no font to know it by. Only the in-process engine can read pages this way; the job needs the helper to do it too.
+  - **Tests:** 5 new, on made pages: the kinds of cover, a switched-off layer and cropped-away content (by the picture that is read, no recognizer run), marks saved in one and two writings and at four rotations, existing text, over 20,000 characters.
+
+- Searchable copy that keeps the original pages, slice 2: the appended copy and its first two checks (SM4; source build; nothing in the app uses it yet).
+  - **What it does:** the document is exported as Save a Copy would write it, unsaved edits included, and the text is added as one incremental update with the same kind of cross-reference. Owner-unlocked, encrypted or restricted, signed and certified documents are refused before anything is written.
+  - **Checks on the finished file, held closed to other writers:** it begins with the exported bytes (by hash); every later byte is an allowed object, the cross-reference section or the trailer, read by a separate reader; a page differs only in its content list and resources; the added content holds only invisible text; it reopens with the same pages.
+  - **Not built yet:** covered text, mark areas, pages that already have text, the comparison of pixels and text per page, the job folder, publishing under a name and the dialog.
+  - **Tests:** 5 new and the real-file run below, with table, object-stream and updated sources holding an outline, labels, a link, a comment, a form field, a tag tree and an attachment, and 20 kinds of tampering on each. All 11 tests of both slices pass. 106 tests around the changed shared code pass at slice 1.
+  - **Over real files (read only, counts only):** 156 tried in ten minutes; 154 made a checked copy and 2 over 100 MiB were not tried. 1,152 made-up words on 288 pages: all 576 viewer and print renders unchanged and every word extracted. The full suites and the running app were not run.
+
+- Searchable copy that keeps the original pages, slice 1: placement (SM4; source build; nothing in the app uses it yet).
+  - **What it does:** for pages with recognised words it plans one text stream, listed before the page's own, one resources object (shared by pages whose resources were the same) with one added invisible font, and the page dictionary with those two entries replaced. No source object is changed.
+  - **Left alone:** a page whose content list, resources, boxes or rotation cannot be read with certainty. Repeated page objects, a page count or size that differs from PDFium's, or too much added data refuse the whole job.
+  - **Tests:** 6 new. On 14 constructed pages (turned, cropped, `/UserUnit`, state left open, broken ends) every pixel is unchanged in the viewer and print renders and each word is within 0.5% of its box. The running app was not used.
+- One recovery record with bookmark, page-label, comment and Fill & Sign edits is tested on a tagged PDF, as the join review of `sm0/integration-m` asked (SM3; test only).
+  - `a_recovered_mark_saves_on_a_tagged_file_and_keeps_the_tags` now also makes all four edits, restores them from the bytes of their record into a fresh tab and saves. The copy is byte for byte the one saved without a restart, holds every edit, and every tag and the bookmark's link to its tag are as they were.
+  - **Tests:** the 19 tests of the tag checks pass. Nothing else was run, as no app code changed.
+
+- The "Open with" installer check takes the machine as it finds it (SM1; branch `sm1/open-with-installer-fix`). Scripts and workflow only; the app and the installer did not change.
+  - **Why:** the first run on GitHub stopped before the install. The check expected its own test program to be the default for PDF files, but that machine opens PDF files with Edge, whatever the current user's `.pdf` value says.
+  - **Default app:** the check now reads the default before the install and requires the same one after the install, a second install, an update, a cancelled uninstall and an uninstall. The `.pdf` value of another program must stay unchanged too.
+  - **Our app as the default:** this is set in the `.pdf` value. If Windows keeps its own choice, the run shows a warning and only the registry value is checked. `UserChoice` is protected by Windows and is not changed.
+  - **Not covered:** a machine without any default, because that would need changes to protected or machine-wide settings. That case, and our app as the user's own choice, stay to be checked by hand.
+  - **Other assumptions removed:** each of the five cases starts from the state in which the machine was found; one that fails no longer hides the others, and the run still fails at the end. A failure logs the open windows and the text of the app's page. Slow updates of the "Open with" list and of the debugging port are waited for.
+  - The script tests pass, and the parts that only read were tried on a PC. The installer was not run there; the new version has not run on GitHub yet.
+
+- The eight ignored tests of crash recovery for bookmark and page label edits joined the list of tests that CI runs one at a time, now 47; their two child processes are listed as started by a parent (SM0; `sm0/integration-m`).
+
+- Closed two notes from the code review of `a9e3bb5` (SM5; test and comment only).
+  - A new test takes a tick placed with Fill & Sign on a tagged PDF through its recovery record, restores it into a fresh tab and saves. The tags stay as they were.
+  - The comment at the top of `fill_write.rs` still said that tagged PDFs cannot take comments; it now says which files cannot.
+  - 89 native tests (release build) for the tag check and Fill & Sign pass.
+
+- Merge of `sm0/integration-l` (`515ca17`: limits when opening PDFs, opening from Windows, Compare fix) into `sm5/tagged-comments` (SM5; source build).
+  - The check on a copy of a tagged PDF now reads the copy within the limits on objects, decoded size and depth, like every other file the app made itself. A copy that such a limit or a lack of memory stops is refused with that reason. Before, it would have been reported as a copy that lost its accessibility tags.
+  - The check's own limits stay: 1,000,000 objects, the same number as for opening, and 10,000,000 values. Past them the message says that the check was not possible, not that the PDF cannot be opened.
+  - Native tests (release build) pass: 25 for the tag check and for the rule that every load keeps to the limits, among them a new one for low memory, and 633 for opening limits, comments, recovery, forms, Fill & Sign, bookmarks, page labels, splitting, combining and comparing. The type check passes. The full suites were not run and the app was not started. The sample of real tagged PDFs is run again separately.
+
+- Merge of `sm0/integration-k` (`09b03e6`: Fill & Sign, Compare memory, deleting saved shapes and text boxes) into `sm5/tagged-comments` (SM5; source build).
+  - **Deleting after reopening:** the check on a copy of a tagged PDF now compares the app's shapes and text boxes with those in the source. Before, deleting the last saved one on a page would have been refused, because the check did not expect that page to change.
+  - **Stricter:** the check had an exception for the app's own saved shapes, which used to be changed as if they were another app's. They are now changed as the app's own, so the exception is gone.
+  - **Tagged later:** a shape or text box of this app that another program tagged, or that a tag refers to, is kept and cannot be deleted, like a note or drawing. When a tag refers to it, the list says so with the existing sentence.
+  - **Fill & Sign** works on tagged PDFs, as before the merge. Its additions are not tagged and the copy is checked. The guide now says so; the bar shows no note.
+  - **Tried in a debug build** on two synthetic tagged PDFs, one with an empty form: a note, an area highlight, a rectangle, a text box and a Fill & Sign tick were added and a copy saved. After reopening, the first four were deleted from the Comments panel and saved again. A separate reader (PyMuPDF) found the tags and the other program's tagged shape and text box unchanged in every copy. On a third file, a text box whose look is linked to the tags was refused with its own sentence and could still be moved.
+  - Native tests (576, release build) pass for the check, comments, recovery, forms, Fill & Sign, bookmarks, page labels, splitting, combining and comparing; so do 79 interface tests and the type check. Two merged tests that expected a tagged PDF to refuse deleting now leave that case out. The full suites were not run, and the installed app was not tried.
+
+- Tagged PDFs: fixes from the reviews of `2890beb` (SM5; branch `sm5/tagged-comments`; source build).
+  - **Bounded work:** pages can share one annotation list. The look-up of what the tags refer to, and the check on a copy, now go through such a list once instead of once per page, and its entries count towards the limit of 10,000,000 values. A test with 2,002 pages, 2,000 of them sharing 5,000 entries, checks the work done on both paths.
+  - The check now also hashes on the thread it runs on, so it finishes if Windows cannot start more threads.
+  - The census of real files can take a random sample, and prints its totals as it goes.
+  - **Real PDFs (read only):** 4,607 files, 431 of them tagged, with each edit alone and all together. No edit was refused and every copy kept everything: page rotation, a note, a drawing, a shape, a text box, a mark and crop on all 431; bookmarks on 28. Very few files had another app's shape or text box: one shape was moved and restyled and one text box was moved, and none had its text or colours changed. Page labels were not edited. Four files over 512 MiB were left out and two did not load. It ran in two parts: 1,827 files before the fixes above, stopped early with its counts read from the paused program, and the other 2,780 with them.
+  - Native tests (432, release build) pass for the check, comments, recovery, forms, bookmarks, marks and split.
+
+- **Comments on tagged PDFs** (SM5; branch `sm5/tagged-comments`; source build). Covered by automated tests, not tried in the running app.
+  - **What changed:** a PDF with accessibility tags takes notes, highlights, drawings, shapes and text boxes. Other apps' shapes and text boxes in it can be changed too. New comments are not added to the tags. The Comments panel says this once, for every tagged PDF that takes comments: "This PDF has accessibility tags. New comments are not tagged."
+  - **Still refused:** signed, encrypted, page-label and article-thread files and real forms, tagged or not. The message no longer names tagged PDFs. Moving, deleting, extracting, splitting and combining the pages of a tagged file are refused before and after a comment, after undo, after a restore and after reopening.
+  - **The check on each copy** (`structure_guard.rs`) now covers text boxes. A change to another app's text box may write only its own keys. The planned edits of a page are taken apart field by field, so a new kind of edit does not compile until the check handles it.
+  - **Text boxes the tags depend on** can be moved, but not given new text or colours. The list, both commands and the writer refuse. Shapes already had this rule.
+  - **Tagged later:** a note or drawing of this app that another program tagged, or that a tag refers to, counts as another app's. It is kept and cannot be changed or deleted.
+  - **Recovery:** a record from 0.3.1, or from a build before this change, lists no notes for a tagged file. Restoring one where the file has saved notes is refused and the record is kept, so no note is lost.
+  - **Large scan (release build):** a tagged file of 1,020 MiB, just under the open limit, saved in 2.2 s. Memory peaked at 3,349 MiB; opening it alone reaches 2,068 MiB. This is the highest peak measured.
+  - **Tests:** the switch that let only tests comment on tagged files is gone. New ones cover each point above, an empty form in a tagged file (its form and tags stay as they were through add, edit, delete and reopen), and five parts of the check that had no test of their own. Native tests for comments, the check, recovery, forms, bookmarks, marks and split pass, and so do the panel and workflow tests.
+
+- Tagged PDFs: checking a copy is faster and needs less memory (SM5; branch `sm5/tagged-comments`; source build). It checks the same things.
+  - **How:** what a copy must keep is taken from the source once, before the plan is written into it, as SHA-256 digests (`structure_guard.rs`, `Expected`). The source is then released, so it and the finished copy are no longer in memory together, and it is loaded once less. Digests are taken on up to eight threads.
+  - **Limit:** 10,000,000 values per check, half of before. The largest of 431 real tagged files needed 354,475.
+  - **Measured (release build, one process per case, whole save, highest memory of the process):**
+    - 999,900 tag objects: 9.5 s and 2,317 MiB before, 6.8 s and 1,400 MiB now. Opening the file alone reaches 1,287 MiB.
+    - 10,000,000 values: 11.0 s and 3,602 MiB before, 7.0 s and 2,457 MiB now. Opening alone reaches 2,387 MiB.
+    - 300 MiB of page resources: 0.74 s and 1,227 MiB before, 0.83 s and 947 MiB now.
+  - The "2.0 GB" in the entry below was measured another way and is too low.
+  - Native tests: 9 for the check, and 356 for the areas that save, restore or comment. A new one covers what counts as the same value.
+
+- Tagged PDFs: the checks that must exist before they can take comments (SM5; branch `sm5/tagged-comments`; source build). Commenting on them stays refused.
+  - **Copies keep their tags:** `EditSession::export` now loads the finished copy of a tagged PDF again and compares it with the source (`structure_guard.rs`). Save a Copy, Split, extract and both recovery restores use it. Everything the catalog and the document information reach must be equal, except what the edits plan: page rotation and crop, the page's annotation list, a patched shape's own keys, bookmark order and titles, page labels and placed marks. A broken reference must stay broken, only a page's `/Annots` may lead to a new annotation, and no new object may have a tag number. Otherwise nothing is written.
+  - **Restyling:** another app's shape keeps its look when the tags depend on it: a tag number anywhere in the appearance, or a reference from the tag tree. The list, the command and the writer all refuse, and moving stays available. This only applies to tagged files.
+  - **Limits:** 1,000,000 objects and 20,000,000 values per check, and 1,024 objects per shape's appearance. Past a limit the save or the restyle is refused. All refusals are fixed text.
+  - **Measured on 4,607 real PDFs (read only):** 431 are tagged, and all 431 kept everything in a copy with one page rotated, so the check refused none of them. The largest needed 354,475 values. The check about doubles the time of a save: median 11 ms more, longest 0.56 s. Four files over 512 MiB were left out. Of the 431, 133 also have a form; 298 have no other reason to refuse comments.
+  - **At the limits (release build):** a file with 999,900 tag objects saved in 11.6 s and one with 10,000,000 values in 14.0 s; the test process peaked at 2.0 GB.
+  - **Not covered:** form filling and removing an owner password write their copies another way and do not run this check. Text and image replacement refuse tagged files.
+  - The new tests comment on tagged files through a switch that exists only in test builds. Native tests for the check, shapes, bookmarks, marks, split, recovery and object numbers pass.
+
+- Merge of `sm0/integration-l` (`515ca17`: limits when opening PDFs, opening from Windows, the Compare fix) into the crash recovery of bookmark and page-label edits (SM3; source build).
+  - **Over the limits:** a PDF that would now be refused for its size still opens to offer recovered bookmark and page-label edits, and gives them back.
+  - **Low memory:** when the PDF's own bookmarks or labels cannot be read for lack of memory, a restore says so and the record stays as it was. It is not taken for a record that does not fit, nor for a PDF without bookmarks, and asking again reads the PDF again.
+  - **Files from Windows:** no change needed; they wait while the question about recovered edits is on screen, and while a bookmark or label edit is being recorded.
+  - **Packages:** `Cargo.toml` and `Cargo.lock` are those of `515ca17`, and generating the notices inventory again changes nothing.
+  - **Tests:** 565 of 568 targeted native tests passed together, among them the one that finds loads outside the limits. Two of the others, a new test and one that read the same PDF beside it, failed through mistakes in the new test, which are corrected; the third, the 2 second limit for Cancel in Compare, failed while the machine was loaded. All three pass in a second, short run. The 41 native tests that must run alone, two of them for files over the limits, the byte tests of every crash-recovery version, the recovery store tests, 465 interface tests in 56 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
+- Merge of `sm0/integration-k` (`ff9db48`: Fill & Sign, Compare with less memory) into the crash recovery of bookmark and page-label edits (SM3; source build).
+  - **One record:** placed text, marks and signatures are encrypted for the Windows account; typed bookmark titles and page-label prefixes beside them are plain text. A record with either list is version 7, with or without marks. A new test places every kind of mark beside bookmark and label edits, checks that nothing readable of the marks is on disk, restores, and compares the lists, the marks and the saved copy.
+  - **Texts:** the decisions page now says in one place what is encrypted and what is not.
+  - **Changed test:** a Fill & Sign test expected a bookmark beside marks to be outside crash recovery; it now expects one version 7 record.
+  - **Tests:** 345 of 346 targeted native tests passed together; the other, a Compare test, was told that the PDF engine was busy while the machine was loaded, and passes when run alone. The 37 native tests that must run alone, the byte tests of every crash-recovery version, the recovery store tests, 432 interface tests in 54 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
+- Review follow-ups for the crash recovery of bookmark and page-label edits (SM3; source build).
+  - **Organize pages after a restore:** Move and Delete are off, with the reason, as soon as recovered page-label edits are kept. Before, they stayed on until the Page labels panel had been opened, and the move or delete was then refused. The document information now says whether label edits are pending.
+  - **Texts:** the guides now say that a title or prefix of the PDF is stored when the user reuses it in an entry they change. An older sentence said that saving a full copy marks the document saved; it does not, and the sentence now says so.
+  - **New tests:** every restored bookmark has its own number; a label edit that changes nothing writes nothing; a record whose labels equal the PDF's own is refused; a discard that finds no record leaves the tab marked; Organize pages after a restore.
+  - **Tests:** 126 targeted native tests, six native tests that must run alone, 124 interface tests in 9 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
+- Texts match the crash recovery of bookmark and page-label edits (slice 3 of 3, SM7 ruling B17 to B19; SM3; source build).
+  - **On the screen:** the notes in the Bookmarks and Page labels panels no longer say these edits are left out, nor does the notice after a manual recovery point. All wording is a draft for the owner.
+  - **What is stored:** the decisions page, the features page and the page-label guide say that typed bookmark titles and page-label prefixes are kept as plain text on this PC, that the PDF's own are not copied unless reused in an entry that is changed, and that saving a copy does not remove the record.
+  - **Tab mark:** no code change. A tab is unmarked only while a record or a full copy holds its bookmark and label edits.
+  - **Tried in a debug build, with made-up files:** bookmark edits only, label edits only, and both with a page rotation. The app was force-stopped, restarted and told to keep the edits. Each copy saved after the restore was byte for byte the copy saved before the stop. No tab was marked, and undoing the restored bookmark edits took the typed titles out of the record.
+  - **An older build:** a debug build that reads up to version 6 opened two of those PDFs for viewing only, refused a page rotation, and left the version 7 records unchanged byte for byte.
+  - **Tests:** 79 interface tests in 9 files and `npx tsc --noEmit` pass. No native code changed, so native tests were not run again. Not tried: the installed 0.3.1, a size refusal or an owner-password unlock in the running app, and the full suites.
+
+- Bookmark and page-label edits have crash recovery (slice 2 of 3, SM7 ruling B1 to B16; SM3; source build). Not for release alone: the panels' notes, the save notice, the README feature list and the page-label guide still say these edits are not covered. Slice 3 changes those texts.
+  - **Each edit is recorded first:** a bookmark or page-label edit, its Undo and its Redo are written to the recovery record and read back like a page edit. When that fails, the lists, their steps and the revision go back to what they were. When the write cannot be confirmed, the tab locks, as for a page edit.
+  - **New refusals:** a new edit is refused when the PDF changed on disk, another tab or window owns its recovery data, or recovered edits still wait for an answer. Undo and Redo still work after a change on disk.
+  - **Restore:** every bookmark and label range of the PDF must be accounted for exactly once; otherwise nothing is restored and the record stays. After a restore, one Undo in the panel returns to the PDF's own list.
+  - **What is stored:** only titles and prefixes the user typed. Tests search the record for the PDF's own.
+  - **Too large to record:** the change is refused, so the last record still holds what the tab holds. The app says why and what makes room (draft wording). Save a Copy, removing something and Discard still work.
+  - **Long prefixes:** a label edit is refused when a prefix, also one of the PDF's own, would be over 512 bytes once written. Such a list could be neither saved nor restored. The message names the page, not the text.
+  - **Panels:** each edit now raises the document revision. The panels keep their selection, form, message and focus, and are off while the document is busy or areas are marked for redaction.
+  - **Tab mark:** "No crash recovery for bookmark and page-label edits" stays only where no record holds them, such as after an owner-password unlock.
+  - **Slice 1 review:** the check for whether a record can be restored names every part of a record, so a part added later cannot be dropped without a word. Restore also refuses a range with nothing to show, and titles that together are too long, the PDF's own included.
+  - **Includes** a merge of `sm0/integration-j`.
+  - **Tests:** 312 targeted native tests, `--test recovery_store` 35, the five `recovery_journal` test files, 31 native tests that must run alone (one ends a process and restores in the next), 342 interface tests in 43 files and `npx tsc --noEmit` pass. The full suites, the running app and real older builds were not run.
+
+- Tests hold the exact payload bytes of crash-recovery versions 4 and 5, as version 7 must not change them (SM3; tests only).
+  - **Where the bytes come from:** `8f5e2ab`, which has no version 7. Versions 2 and 3 already had such a test.
+  - **Version 6 has none:** its marks are encrypted with fresh random data each time, so its bytes differ on every write. A test checks that its version is still 6 and that it names no new field.
+  - **Results after the merge:** 234 targeted native tests, `--test recovery_store` 35 and the five `recovery_journal` test files pass; the full suites were not run.
+
+- Crash-recovery record version 7: a format for edited bookmarks and page labels (slice 1 of 3, SM7 ruling B1 to B7 and B15; SM3; source build). No edit writes it and the app does not read it yet, so nothing changes for users: such edits are still not covered, and their tabs stay marked.
+  - **When it is used:** exactly when a record holds one of the two lists, whatever else it holds. All other records keep their version and bytes.
+  - **Bookmarks:** the whole edited list, with the PDF's own bookmarks as object numbers, and the ones the user deleted. A title is stored only for an added or renamed bookmark.
+  - **Page labels:** the whole edited list, with the PDF's own ranges as start pages, and the start pages of removed ranges. A range whose prefix the user left alone says so instead of copying it.
+  - **Limits:** the editors' own, held while the file is parsed. Tests keep the numbers and the text rules equal to the editors'.
+  - **Safe until it can be restored:** the app's reader still stops at version 6. It treats a version 7 record as made by a newer version, keeps it unchanged, and refuses to write one.
+  - **Largest record:** measured on encoded bytes, the lists add at most 1.4 MiB (bookmarks) and 2.3 MiB (labels) to the 28.0 MiB of the largest marks and drawings. On a 65,536-page PDF the largest marks and drawings together with the largest bookmark list already go over 32 MiB. An edit that would make the record that large is refused and changes nothing; the record before it stays.
+  - **Tests:** 131 targeted native tests, `--test recovery_store` and the five `recovery_journal` test files pass; the full suites were not run.
+
+- Tests that did not match the merged code (SM5; branch `sm5/integration-l-fixes`). Tests and scripts only; the app did not change.
+  - **Integration tests:** `tests/dialog_fixtures.rs` includes source files that load PDFs, but not `load_budget.rs`, so it did not build. `cargo test --locked --no-run --bins --tests` passes and all 15 programs ran.
+  - **Ignored tests:** the Compare test with long saves and opens is listed as one to run by hand. Alone it took 21 to 61 seconds on a busy PC, and it checks the app's own time limits. The list of probes that CI runs stays at 39.
+  - **Capability:** the page now imports `listen`, to hear about files opened from Windows. The capability already allowed listening and nothing more, so it stays as it was. The test now also fails if the page imports anything else from the event module or sends events.
+
+- The inventory of third-party notices was generated again after merging opening from Windows and the opening limits, which both changed `Cargo.toml` (SM0; `sm0/integration-l`). Only its checksum changed; no package was added.
+
+- The end of a comparison always reaches the PDF engine (SM5; branch `sm5/compare-test-load`; source build).
+  - With a full queue, for example when Cancel was pressed while the engine was busy, the request to let go of what was read was refused. The text then stayed in memory until the next comparison ended or the file was closed. It is now always accepted, like closing a file.
+  - The two questions of the last check are now queued together or not at all. Before, the first could take the only free place in a full queue again and again.
+  - The test of a comparison that uses all its time now tries again only when the engine was busy, not after any other error.
+  - Tests cover the full queue for both. They and the related comparison tests pass; not tried in the running app.
+
+- A finished comparison is no longer lost while the PDF engine is busy (SM5; branch `sm5/compare-test-load`; source build).
+  - **Before:** the check at the end, that neither file changed, gave up after 5 seconds. When another file was being opened or saved for longer, the finished result was discarded with "The PDF engine is busy. Try the comparison again."
+  - **Now:** the check waits for its turn without a limit, also when the queue of the engine is full. It ends early only on Cancel, or when the engine has stopped, which has its own message. That wording is a proposal: "The PDF engine stopped, so the result could not be checked. Restart the app and compare again."
+  - **As strict as before:** a changed or closed file still discards the result, with the same message. Both files are now asked about together, so a long wait does not come between the two questions.
+  - **Not covered:** an engine that hangs on one request looks the same as a busy one, so then the check waits until Cancel. The message about a busy engine remains for a comparison that cannot begin within 120 seconds.
+  - **Correction to the entry below:** the last check has no limit of its own any more, in the app or in the tests.
+  - **Results:** a new test, to be run alone, queues real saves and opens of a 1,500-page file just before the check. Before the fix the result was lost after 5 seconds; now it is shown after waiting 83 seconds. New tests cover a full queue, a change in either file, Cancel and a stopped engine. 368 related native tests pass beside four busy processes. Not tried in the running app; the full suites were not run.
+
+- Compare tests under load (SM5; branch `sm5/compare-test-load`; tests only, the app behaves as before).
+  - **Cause:** all tests of a run share one PDF worker, which handles one request at a time. At the end of a comparison both files are checked once more, for at most 5 seconds. In a loaded run that check waited up to 28 seconds behind the opening, saving, splitting and form copies of other tests; the longest single request took 29 seconds.
+  - **Change:** that limit is now part of the comparison's limits. The tests pass in longer ones (300 seconds for reading, 360 in total, 120 for the last check). The test of a comparison that uses all its time tries again with more time, only when the worker was too busy for the reading to begin. New tests hold the app to 90, 120 and 5 seconds, and check that a wait for a worker that never answers ends.
+  - **In the app:** the same message is possible in ordinary use. When a file is opened, saved or split just as a comparison ends, and that takes more than 5 seconds, the finished result is discarded. This is known from the code and not tried in the app; it is not changed here.
+  - **Results:** the same 364 related native tests, up to 40 at once, beside four busy processes for the first 65 seconds. With the old limit at least 8 comparison tests failed (that run was stopped early); now all 364 pass, 25 of them for the comparison. The full suites were not run.
+
+- Editing bookmarks and page labels does not remember a refusal for low memory either (SM5; branch `sm5/limits-join`, code review note). Source build and tests only; the installed app was not run.
+  - The entry below did this for Fill & Sign. An earlier entry said that page labels do not remember a limit; that was true for reading them, not for editing them. All three now use one shared check, and a lasting reason is still looked for once. A new test covers both.
+
+- Fill & Sign does not remember a refusal for low memory (SM5; branch `sm5/limits-join`, review note). Source build and tests only; the installed app was not run.
+  - **Fill & Sign:** the check whether a PDF can take marks remembers a lasting reason only. After too little memory, or another limit, choosing the tool again reads the PDF again. A new test covers it.
+  - **Test only:** `refuses_every_open_pdf_and_leaves_it_alone` failed now and then because the tests share one service. Another test left a PDF with the same file name open and deleted its folder, and saving over that name is then refused on purpose. The file in this test now has a name of its own. Saving attachments did not change.
+
+- The message about a lost OCR result no longer depends on which check runs out of memory first (SM5; branch `sm5/limits-join`). Source build and tests only; the installed app was not run.
+  - The finished searchable copy is read back before the other checks, some of which may read the original PDF again. Its test failed on the two entries below and passes now, with the tests for loads outside the limits, refused copies and searchable copies.
+
+- `sm0/integration-k` (`09b03e6`: Fill & Sign, and Compare with less memory) merged into `sm5/limits-join` (SM5). Source build and tests only; the installed app was not run.
+  - **Loading:** Fill & Sign and Compare add no PDF load of their own in the app code outside the limits. The second document Compare reads pages through is a PDFium one, which these limits do not cover, as before.
+  - **By hand:** the count of listed probes is now 39 (33 before both branches, 2 from this one and 4 from the other), `Cargo.toml` keeps the Windows features and packages of both, and the notices list has the new checksums.
+  - **Results:** 422 native tests in the areas touched passed in a debug build, among them the one that finds loads outside the limits; one failed and is settled in the entry above. The workflow script tests (20), the type check and the vendored lopdf check passed.
+
+- Too little memory for a copy, and the limit messages in the running app (SM5; branch `sm5/limits-join`). Source build; the installed app was not run.
+  - **OCR:** a searchable copy asks for the memory to read the PDF before OCR starts. If memory runs out later, the message adds that the OCR result was not kept. Keeping it for a second try is left for later.
+  - **New tests:** Save a copy and a filled form, refused for low memory, write nothing, leave a file at the target and the unsaved edits as they were, and work again afterwards. A refused searchable copy writes nothing. PDFs made from images and copies with a replaced image or text follow the same order in the code but have no such test.
+  - **Test setting, debug builds only:** with `PDF_WORKSTATION_TEST_DATA_DIR` set, `load-limits.txt` in that folder makes the memory, time and reserve limits stricter, never looser. It is not compiled into a release build.
+  - **Seen in a debug build** with its own data folder and synthetic files: an ordinary PDF and one of 2,000 pages and 241 MB open; each limit shows its message and opens nothing; a copy of a rotated page is refused for low memory and saved once the setting is gone; the notice about stored edits shows, and is gone after closing and opening the PDF again. The OCR message was not seen in the app.
+  - **Results:** tested together with the merge above.
+
+- Low memory is named as the reason, and does not last (SM5; branch `sm5/limits-join`, review notes). Source build and tests only; the installed app was not run.
+  - **Forms:** when memory runs out during the second read of a form, the message says so. It said before that objects could not be loaded within the form-loading limits.
+  - **Page labels and Attachments:** a limit is named instead of a general error, and is not remembered: asking again reads the PDF again. Before, only closing and reopening the PDF helped.
+  - **New copies:** searchable copies, filled forms, PDFs made from images, and copies with a replaced image or text are read back before they are written. With too little memory nothing is written and the message says why. Before, the file was written and its tab stayed view-only until it was opened again.
+  - **Checks:** the test that finds loads outside the limits now also reads the subfolders of `src-tauri/src`. The test of `.cargo/audit.toml` fails when an exception is past its review date.
+  - **Results:** 950 native tests around loading, forms, unlocking, attachments, page labels, combining, editing, recovery, redaction and comparing passed in a debug build, and so did the 35 isolated probes, 102 integration tests, the type check and the workflow tests. That a new copy is not written when memory runs out was checked by reading only.
+
+- Master (`d6931b7`) merged into `sm5/limits-join` (SM5). Source build and tests only; the installed app was not run.
+  - **Loading:** the changes that came in, such as deleting saved shapes and text boxes after reopening and the marks on tabs, add no load of their own outside owner unlocking. Every load in owner unlocking, and the check of the unlocked copy, runs within the limits, and the list of attachments that could not be decrypted still decides whether a copy may be made.
+  - **Messages:** a PDF whose structure or security settings cannot be read gets the newer plain sentences; a limit keeps its own message, also while unlocking.
+  - **Results:** tested together with the entry above.
+
+- A release never reuses an old security notice check (SM5; branch `sm5/limits-join`; workflow files and their tests).
+  - **Before:** "Re-run failed jobs", or a long wait for the release approval, kept the result of an earlier check.
+  - **Now:** the `installer` and `publish` jobs of `release.yml` start by comparing the check's attempt and time with their own. They stop unless it passed in the same attempt and at most a day ago, and ask for "Re-run all jobs". `docs/releases.md` says so too.
+  - **Exceptions list:** the test of `.cargo/audit.toml` now reads every line, so a `]` in a reason hides nothing, and refuses any other setting in that file.
+  - **Results:** the workflow tests passed; one runs the new step with current, old, earlier-attempt and missing values. The workflows themselves have not run on GitHub yet.
+
+- Memory, time and depth limits when opening PDFs (SM5; branch `sm5/limits-join`). Source build and tests only; the installed app was not run.
+  - **Limits:** a load stops at half of the computer's memory (at least 1.5 GiB, at most 4 GiB), after 20 seconds, at 32 objects that depend on each other, or when Windows has under 512 MiB left to give. The message says which limit it was, and for low memory asks to close other files and try again. The older limits on object count and decoded size now also cover encrypted files. A PDF over a limit is refused, not opened view-only.
+  - **How:** `src-tauri/vendor/lopdf` is lopdf 0.45.0 plus `lopdf.patch`. Each load has its own limits, and a load that is stopped returns an error, never part of a document. Every load goes through `load_budget.rs`, in its own thread pool; a test fails on any other call into lopdf's loader. Memory that several threads take at once is counted once, so a file that fits opens every time.
+  - **Checks after the load:** the cross-reference check and the comparison with the source file (`faithful_load.rs`) run within the same memory limit and the same 20 seconds. When a limit is passed there, the file is refused with that limit's message, not opened view-only.
+  - **Password-locked PDFs:** removing security with the owner password is the first full read of a locked file, so the limits for opening a file apply to it. They also cover finding out which attachments could not be decrypted; such an attachment still stops every copy.
+  - **Recovery:** a PDF that is already open, and one with saved recovery edits, are not held to the memory and time limits, so an over-limit PDF with recovery edits still opens with the offer to restore them. A failed restore leaves the record unchanged and says that the edits were kept. When there is too little memory to check a record from version 0.3.x, the PDF opens with a notice to close other files and try again; it no longer says that restoring could delete notes, or offers to set the record aside.
+  - **New copies:** Combine, Insert Pages, Replace Pages and Redact check that the result opens within the normal limits before they write it. Save a Copy is not refused for this.
+  - **Image editing:** the size of an image is checked against the pixel limit before the image is decoded.
+  - **Checks:** `scripts/vendored-lopdf.mjs` compares the copy with the published crate plus the patch and runs in CI; the third-party notices name the change; the release gate runs one limit test in a release build.
+  - **Results:** native tests around loading, forms, unlocking, combining, attachments, the PDF worker, editing, recovery, redaction, comparing and text boxes passed in a debug build, 86 around loading and its checks passed in a release build, and so did the 35 isolated probes. One timing test of Compare went 4 ms over its 2 seconds while other tests ran and passed alone. Stopped at each point of a load (spread evenly over longer loads), every sample gives the error or the same document as the published lopdf, now also with AES-128, AES-256 and a password to open the file. In a release build, files with 600,000 tagged objects, 300,000 annotations or 75 revisions open within the smallest limit (more revisions of that file pass the older limit on cross-reference rows and open view-only); the checks add at most 0.6 seconds, and the load and its checks together peak at 1.2 GiB. An 883 MiB file of large images opened 10 times out of 10 with a limit of 1.5 GiB.
+  - **Not tested:** the installed app, and any real encrypted file (the encrypted samples are made by the tests).
+
+- Rust packages with published security notices, and a check for them (SM5; branch `sm5/dependency-updates`; lockfile, notices and workflows; source build and tests).
+  - **Updated:** `cookie` 0.18.2 to 0.18.4, `rustls-webpki` 0.103.15 to 0.103.17, `serde_json` 1.0.151 to 1.0.157, `url` 2.5.8 to 2.5.9 (with `form_urlencoded` 1.2.2 to 1.2.3) and `webpki-root-certs` 1.0.9 to 1.0.12. `cargo audit` listed seven notices in these five packages and now lists none; its warnings about unmaintained, unsound or yanked packages remain.
+  - **Check:** `.github/workflows/dependency-audit.yml` runs `cargo audit` with a pinned version on pushes and pull requests, every week, and on request. It is separate from `ci.yml`, so a new notice does not hold up other work, and it fails visibly.
+  - **Releases:** `release.yml` runs the same check first and builds nothing when it fails. `.cargo/audit.toml` holds any exception, each with its reason and a review date; it is empty now. `docs/releases.md` says to run the check before the tag.
+  - **Not run:** the workflows themselves have not run on GitHub yet.
+  - **Results:** a debug build, 218 native tests around recovery, updating, unlocking, forms and the PDF worker (0 failed, 23 ignored), the notices check (369 packages, none left to review) and the workflow tests passed.
+
+- The installer check waits for the real end of an uninstall (SM1; branch `sm1/open-with`; code review W1). It looked for a process name that the current NSIS does not use, so it could compare the registry too early. It now follows the copy that the uninstaller starts, whatever its name, and fails if it does not see one. Tried with a harmless test uninstaller; the workflow itself has still not run.
+  - It also fails if the update had already ended when the second PDF was opened, and changes the installed program file before the update to see that it is replaced. The update installs the same build with `/UPDATE`. A new `package-lock.json` starts the workflow too, because it can bring a new installer script.
+
+- PDFs from Windows that could not be opened stay named (SM1; branch `sm1/open-with`; source build; code review F1). Files of one selection arrive one after another, and the message about a later one replaced the message about an earlier one. They now have a message of their own that lists all of them until the user dismisses it; other work and other errors do not remove it. Known limit: if only the page has crashed while its window still answers, a later start still hands its files to it.
+
+- A workflow that proves the installer's "Open with" entries on a GitHub machine (SM1; branch `sm1/open-with`; SM7 O-30). **It has not run yet:** it needs GitHub, and the installer is never run on a developer's PC.
+  - **When:** `open-with-installer-check.yml` runs by hand, and when the installer hooks, the app's configuration or its own scripts change. It builds an unsigned installer with `build-installer.ps1`, with a read-only token and no secrets.
+  - **What:** `verify-open-with-installer.ps1` compares the registry, the default app and Windows' own "Open with" list after an install, the same version again, an update, a cancelled uninstall and an uninstall, once with another app as the default and once with ours. Install folders and file names have spaces and non-Latin letters. A second install folder and an uninstall during an update are covered too.
+  - **The installed app** is started through the entry, with a second PDF, with the old arguments and a missing file after an update, during an update, and as two real copies with recovery data (O-27).
+  - **Errors, not skips:** a step that cannot be checked fails. The script refuses to run outside a GitHub-hosted machine.
+  - **By hand:** the user's own choice of default app, which Windows protects; a double-click in Explorer; and the restart that the installer does itself, because that machine has no Explorer.
+  - **Tried locally, without the installer:** the registry comparison, the "Open with" list, the dialog buttons on a harmless test window, and two copies of a debug build.
+
+- A window whose page never came up gets no PDFs from a later start (SM1; branch `sm1/open-with`; source build; security review). If the page has not asked for its files within a minute of the start, the later start opens them itself. Before, only the window's thread was asked, which answers even when nothing can be shown.
+
+- The installer adds the app to "Open with" for PDF files (SM1; branch `sm1/open-with`; source build; third part of opening a PDF from Windows). **The installer has only been compiled so far, never run:** install, update and uninstall still have to be proven on a throw-away machine.
+  - **Entries.** `src-tauri/installer/open-with.nsh` writes, for the current user only, the app's own file type and one value in the "Open with" list of `.pdf`, on every install and update. It never sets the default app for PDFs: that stays the user's choice.
+  - **Uninstall.** They are removed after the files are gone, not during an update, and only if they point to the folder that is uninstalled. The uninstaller of an older version does not know them and leaves them behind.
+  - **A window that hangs** gets no more files. Before the first window accepts files, its thread has to answer within a second; if it does not, the second start opens them itself. While the app is still starting this is not asked, for at most a minute.
+  - **Less rights.** The pipe is closed to programs with less rights than the app, such as sandboxed ones, and both sides also compare that level before a path is sent.
+
+- PDFs from Windows: fixes from the code review (SM1; branch `sm1/open-with`; source build).
+  - **One tab for one file.** Whether a file is open already was asked before its turn, so a file reached by two paths, or opened by the user in the meantime, could open twice. The PDF worker now compares again at the moment of opening and answers with the tab that shows it.
+  - **Errors stay.** A file that opened by itself removed an error on screen that the user may not have read. It now stays, and the list of files that failed follows it.
+  - **Waiting.** What stops the window from closing now also makes a file wait, so new tools are covered: Fill & Sign is. Each state has a test: 14 cases, and removing a condition fails one unless another condition covers the same state.
+  - **Notice.** It is also shown while the app is still starting, and closing then asks. When the app waits for a server and not for the user, it says so. If the list of waiting files cannot be read, that is reported.
+
+- A second start hands its PDFs to the window that is already open (SM1; branch `sm1/open-with`; source build; second part of opening a PDF from Windows). Without a file it brings that window to the front. The installer does not add the app to "Open with" yet.
+  - The first start listens on a named pipe (`hand_over.rs`) that only the same Windows user can connect to, and no other computer. Both sides check that the other process has the same user, session, rights and program file before a path is sent. The app started as administrator keeps to its own window.
+  - A message holds a version and at most 32 whole paths, 256 KiB in all, exactly as Windows spells them. Anything else is refused as a whole. It cannot carry a command.
+  - The second start ends only when the first one answers that the files are in its queue. With no answer within 5 seconds, a failed check or a refusal, it opens the files itself in its own window. A file can then be open twice, but it is not lost. It does the same when it was given more than 32 files, or something that is not a PDF, which it names itself.
+  - Once the window has decided to close or to install an update it takes no more files. A file that arrives just before is asked about first.
+  - All unsafe code for this is in `start_win.rs`.
+
+- The app opens PDFs it is started with (SM1; branch `sm1/open-with`; source build; first part of opening a PDF from Windows). A path given at the start, as Explorer does, opens in a tab. The installer does not add the app to "Open with" yet, and a second start still opens a second window; both follow.
+  - Files wait in a queue in Rust (`open_requests.rs`), at most 32. Only whole paths ending in `.pdf` are taken; options are ignored. The page asks for a file by its number: it cannot name a path or add a file.
+  - Each file goes through the same path check, size limits and loader as Open. Network paths are allowed, as for a file picked in the Open dialog, and the server is first contacted when it is that file's turn. A slow server does not hold up the next file.
+  - Files open one at a time, and only when nothing else is going on: no dialog, running work, redaction marks, drawing, text being typed, password or recovery question is closed or answered. A notice names what waits and can cancel it, also while a dialog is open. Closing the window or installing an update with files waiting asks or refuses first.
+  - A file that is already open shows its tab, also by another path (Windows file number, or the same path in other spelling). Files that fail are listed in one message and do not stop the others.
+  - At its start the app leaves the folder it was started in and takes the current folder out of the DLL search, so a DLL beside a downloaded PDF is not loaded and the folder is not kept in use.
+
+- Tests only: two script checks that quote the interface source follow the page number box without autofill and the text selection rule with Fill & Sign (SM0; `sm0/integration-k`). The product did not change.
+
+- Compare files and Fill & Sign: two gaps from joining them (SM3; branch `sm3/compare-join-fix`; source build).
+  - **Wording:** the panel and the guide still said that marks are never compared. They now say that text typed with Fill & Sign, typed signatures included, is compared by its words, and that comments, text boxes, ticks, crosses, dots and drawn or picture signatures are not.
+  - **Memory:** a file with unsaved comments, text boxes or marks was read through the document used for display, which then kept the data of every page. It now uses the short-lived document as well, which is closed when the comparison ends, is cancelled or fails. The memory was not measured for such a file.
+  - **Not affected:** print, OCR and page pictures load the same marked document. Only its source buffer is held differently, and only the comparison uses that.
+  - **Results:** 30 native comparison tests, one at a time, with a new one for a file with unsaved marks; the separate probe that prints, recognizes, redacts, exports and compares a marked page; 30 interface tests in 4 files; `npx tsc --noEmit` clean. Not tried in the running app; the full suites were not run.
 
 - Comparing encrypted files that open without a password also needs less memory (SM1; branch `sm1/compare-memory-2`; source build). Every encrypted file was read through the open document, because opening it a second time can need the password and the password is not kept. A file that only restricts what is allowed opens without one, so it now uses the short-lived document too, also when it was opened with the owner password. Whether text may be extracted is still decided by the open document, before every page.
   - A file that asks for a password on opening still keeps the data of every page that was read, until it is closed. It is tried once for each comparison, then read directly.

@@ -3,21 +3,26 @@
 //! the job folder in app data. SM5's isolated render helper can replace
 //! `InProcessSource` behind the same `PageSource` trait.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
+use crate::job_lock;
 use crate::large_ocr_job::{
     automatic_workers, run_job, unfinished_jobs, JobControl, JobOutcome, JobProgress, JobSettings, JobStart, JobState,
     PageError, PageRecognizer, PageReport, PageSource, PauseReason, RenderedPage,
 };
 use crate::ocr::{OcrJobRaster, OcrJobSource, OcrPageRequest};
 use crate::ocr_process::{OcrCancellation, OcrOperation, OcrProcessError, OcrProcessRunner};
-use crate::searchable_pdf_stream::{hex, sha256, JobManifest, PageIssue, MANIFEST_FORMAT};
+use crate::searchable_pdf_stream::{hex, sha256, JobManifest, PageIssue, MANIFEST_FILE, MANIFEST_FORMAT};
 use crate::service::PdfService;
 
 const UNAVAILABLE: &str = "OCR is not available in this build.";
+const IN_USE: &str = "That OCR job is running in another window.";
+const NO_SAVED_JOB: &str = "There is no saved OCR progress to resume.";
 
 struct InProcessSource {
     service: PdfService,
@@ -50,9 +55,9 @@ impl PageSource for InProcessSource {
     }
 }
 
-struct TesseractRecognizer {
-    runner: OcrProcessRunner,
-    operation: Arc<OcrOperation>,
+pub(crate) struct TesseractRecognizer {
+    pub(crate) runner: OcrProcessRunner,
+    pub(crate) operation: Arc<OcrOperation>,
 }
 
 impl PageRecognizer for TesseractRecognizer {
@@ -99,6 +104,8 @@ struct ActiveJob {
     directory: PathBuf,
     control: JobControl,
     status: Arc<Mutex<LargeOcrJobStatus>>,
+    /// Set when a run ends with its saved job on disk.
+    kept: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -112,15 +119,18 @@ struct Inner {
     service: PdfService,
     available: bool,
     active: Mutex<Option<ActiveJob>>,
-    /// The saved job from an earlier session, read once (status is polled).
-    interrupted: Mutex<Option<Option<LargeOcrJobStatus>>>,
+    /// The saved job no window holds, as last shown: reading its progress
+    /// again at every poll would cost too much.
+    interrupted: Mutex<Option<(PathBuf, LargeOcrJobStatus)>>,
 }
+
+fn has_saved_job(directory: &Path) -> bool { directory.join(MANIFEST_FILE).exists() }
 
 const STALE_FOLDER_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 fn is_job_folder_name(name: &str) -> bool { name.len() == 24 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) }
 
-/// Startup cleanup: job folders older than a day whose description is missing
+/// Startup cleanup, of jobs no window holds: job folders older than a day whose description is missing
 /// or invalid are removed (never one that is only locked or unreadable right
 /// now, or written by a newer app); a temporary copy left next to a
 /// destination by an interrupted cross-volume publish is removed.
@@ -131,6 +141,8 @@ fn sweep(root: &Path) {
         let named = entry.file_name().to_str().is_some_and(is_job_folder_name);
         let Ok(metadata) = std::fs::symlink_metadata(&path) else { continue };
         if !named || !metadata.is_dir() || metadata.file_type().is_symlink() { continue; }
+        // A job that another window holds is not touched.
+        let Ok(_lock) = job_lock::take(&path) else { continue };
         use crate::searchable_pdf_stream::ManifestState;
         match crate::searchable_pdf_stream::inspect_manifest(&path) {
             ManifestState::Valid(manifest) => remove_stale_publish_temps(&path, &manifest),
@@ -141,6 +153,7 @@ fn sweep(root: &Path) {
             ManifestState::Newer | ManifestState::Unreadable => {}
         }
     }
+    job_lock::remove_left(root, is_job_folder_name);
 }
 
 impl LargeOcrJobs {
@@ -154,12 +167,20 @@ impl LargeOcrJobs {
 
     pub(crate) fn status(&self) -> LargeOcrStatus {
         let job = {
-            let active = self.inner.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            active.as_ref().map(|job| job.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+            let mut active = self.inner.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let shown = active.as_ref().map(|job| job.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone());
+            // Another window has taken up, finished or discarded the job paused here.
+            let gone = shown.as_ref().zip(active.as_ref()).is_some_and(|(status, job)| !status.running && status.progress.state == JobState::Paused
+                && job.kept.load(Ordering::Acquire) && (job_lock::held(&job.directory) || !has_saved_job(&job.directory)));
+            if gone { *active = None; None } else { shown }
         };
         let job = job.or_else(|| {
             let mut cached = self.inner.interrupted.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            cached.get_or_insert_with(|| self.interrupted_job().map(|(directory, manifest)| interrupted_status(&directory, &manifest))).clone()
+            if cached.as_ref().is_some_and(|(directory, _)| job_lock::held(directory) || !has_saved_job(directory)) { *cached = None; }
+            if cached.is_none() {
+                *cached = self.interrupted_job().map(|(directory, manifest)| { let status = interrupted_status(&directory, &manifest); (directory, status) });
+            }
+            cached.as_ref().map(|(_, status)| status.clone())
         });
         LargeOcrStatus {
             available: self.inner.available, reason: (!self.inner.available).then(|| UNAVAILABLE.into()),
@@ -169,8 +190,27 @@ impl LargeOcrJobs {
 
     fn forget_interrupted(&self) { *self.inner.interrupted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None; }
 
+    /// The first saved job that no window holds.
     fn interrupted_job(&self) -> Option<(PathBuf, JobManifest)> {
-        unfinished_jobs(&self.inner.root).into_iter().next()
+        unfinished_jobs(&self.inner.root).into_iter().find(|(directory, _)| !job_lock::held(directory))
+    }
+
+    /// The folder of the job an action names. The panel sends the id of the
+    /// job it shows, so no action can fall on another one.
+    fn job_directory(&self, job: &str) -> Result<PathBuf, String> {
+        if !is_job_folder_name(job) { return Err(NO_SAVED_JOB.into()); }
+        Ok(self.inner.root.join(job))
+    }
+
+    /// Takes the saved job `job` for this window, before anything of it is
+    /// changed.
+    fn claim(&self, job: &str) -> Result<(PathBuf, JobManifest, File), String> {
+        let directory = self.job_directory(job)?;
+        if !has_saved_job(&directory) { return Err(NO_SAVED_JOB.into()); }
+        let held = job_lock::take(&directory).map_err(|_| IN_USE)?;
+        // Read now that no other window can change it.
+        let manifest = crate::searchable_pdf_stream::read_manifest(&directory).map_err(|_| NO_SAVED_JOB)?;
+        Ok((directory, manifest, held))
     }
 
     fn running(&self) -> bool {
@@ -197,14 +237,17 @@ impl LargeOcrJobs {
             destination: destination.to_string_lossy().into_owned(), dpi: crate::ocr::OCR_DPI, language: "eng".into(),
             engine_identity: option_env!("PDF_WORKSTATION_OCR_ENGINE_SHA256").unwrap_or("unknown").into(),
         };
-        self.launch(self.inner.root.join(name), JobStart::New(manifest.clone()), &manifest, document_id, revision, source, false)
+        let directory = self.inner.root.join(name);
+        // Held before the folder exists, so no window's clean-up finds it half made.
+        let held = job_lock::take(&directory).map_err(|error| format!("Could not create the OCR work folder: {error}"))?;
+        self.launch(directory, held, JobStart::New(manifest.clone()), &manifest, document_id, revision, source, false)
     }
 
     /// Resumes the saved job if the open document is the one it was started
     /// from. `in_parts` lets it continue into further files at the size cap.
-    pub(crate) fn resume(&self, document_id: u64, revision: u64, source: OcrJobSource, in_parts: bool) -> Result<LargeOcrStatus, String> {
+    pub(crate) fn resume(&self, job: &str, document_id: u64, revision: u64, source: OcrJobSource, in_parts: bool) -> Result<LargeOcrStatus, String> {
         if self.running() { return Err("OCR is already running.".into()); }
-        let (directory, manifest) = self.interrupted_job().ok_or("There is no saved OCR progress to resume.")?;
+        let (directory, manifest, held) = self.claim(job)?;
         let destination = Path::new(&manifest.destination);
         let app_data = self.inner.root.parent().unwrap_or(&self.inner.root);
         let checked = if in_parts || crate::large_ocr_parts::has_parts(&directory) { validate_destination_folder(destination, app_data) } else { validate_destination(destination, app_data) };
@@ -212,18 +255,18 @@ impl LargeOcrJobs {
         if manifest.source_identity != source.identity || manifest.page_count != source.page_count {
             return Err("The document has changed since OCR started, so the saved progress can't be used.".into());
         }
-        self.launch(directory, JobStart::Resume, &manifest, document_id, revision, source, in_parts)
+        self.launch(directory, held, JobStart::Resume, &manifest, document_id, revision, source, in_parts)
     }
 
     /// "Save in parts": a running job continues into further files when it
     /// reaches the size cap; a paused job resumes that way (it needs the
     /// source document unless every page is already done).
-    pub(crate) fn save_in_parts(&self, document: Option<(u64, u64, OcrJobSource)>) -> Result<LargeOcrStatus, String> {
+    pub(crate) fn save_in_parts(&self, id: &str, document: Option<(u64, u64, OcrJobSource)>) -> Result<LargeOcrStatus, String> {
         {
             let active = self.inner.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(job) = active.as_ref() {
                 let mut status = job.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if status.running {
+                if status.running && status.job == id {
                     job.control.save_in_parts();
                     status.progress.in_parts = true;
                     status.progress.size_warning = false;
@@ -234,56 +277,60 @@ impl LargeOcrJobs {
             }
         }
         let (document_id, revision, source) = document.ok_or("Open the document this OCR job was started from, then choose Save in parts again.")?;
-        self.resume(document_id, revision, source, true)
+        self.resume(id, document_id, revision, source, true)
     }
 
     /// Changes where the saved job will be published, then resumes it. When
     /// every page is already done the source document is not needed.
-    pub(crate) fn relocate(&self, destination: PathBuf, document: Option<(u64, u64, OcrJobSource)>) -> Result<LargeOcrStatus, String> {
+    pub(crate) fn relocate(&self, job: &str, destination: PathBuf, document: Option<(u64, u64, OcrJobSource)>) -> Result<LargeOcrStatus, String> {
         if self.running() { return Err("OCR is already running.".into()); }
-        let (directory, manifest) = self.interrupted_job().ok_or("There is no saved OCR progress to resume.")?;
+        let (directory, manifest, held) = self.claim(job)?;
         let app_data = self.inner.root.parent().unwrap_or(&self.inner.root);
         let (manifest, document_id, revision, source) = prepare_relocation(app_data, &directory, &manifest, &destination, document)?;
         let in_parts = crate::large_ocr_parts::has_parts(&directory);
-        self.launch(directory, JobStart::Resume, &manifest, document_id, revision, source, in_parts)
+        self.launch(directory, held, JobStart::Resume, &manifest, document_id, revision, source, in_parts)
     }
 
     pub(crate) fn is_running(&self) -> bool { self.running() }
 
     /// The saved job's destination, for the Save elsewhere dialog.
-    pub(crate) fn saved_destination(&self) -> Option<PathBuf> { self.interrupted_job().map(|(_, manifest)| PathBuf::from(manifest.destination)) }
+    pub(crate) fn saved_destination(&self, job: &str) -> Option<PathBuf> {
+        let manifest = crate::searchable_pdf_stream::read_manifest(&self.job_directory(job).ok()?).ok()?;
+        Some(PathBuf::from(manifest.destination))
+    }
 
     pub(crate) fn pause(&self) {
         let active = self.inner.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(job) = active.as_ref() { job.control.pause(); }
     }
 
-    /// Cancels a running job, or discards saved progress. The source is never
+    /// Cancels the job `id` if it runs here, or discards its saved progress;
+    /// never any other job. The source is never
     /// touched. When some parts are already saved under their final names,
     /// discarding the rest leaves an incomplete set, so it is refused unless
     /// the user confirmed with those files named (`keep_saved_parts`); the
     /// saved parts themselves are never deleted.
-    pub(crate) fn cancel(&self, keep_saved_parts: bool) -> Result<(), String> {
-        let directory = {
+    pub(crate) fn cancel(&self, id: &str, keep_saved_parts: bool) -> Result<(), String> {
+        let directory = self.job_directory(id)?;
+        {
             let active = self.inner.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            active.as_ref().map(|job| job.directory.clone())
-        }.or_else(|| self.interrupted_job().map(|(directory, _)| directory));
-        if let Some(directory) = directory { refuse_incomplete_set(&directory, keep_saved_parts)?; }
+            if let Some(job) = active.as_ref().filter(|job| job.directory == directory) {
+                if job.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).running {
+                    refuse_incomplete_set(&directory, keep_saved_parts)?;
+                    job.control.cancel();
+                    return Ok(());
+                }
+            }
+        }
+        // Already saved, cancelled or discarded: nothing is left to do.
+        if !directory.is_dir() { return Ok(()); }
+        let _lock = job_lock::take(&directory).map_err(|_| IN_USE)?;
+        refuse_incomplete_set(&directory, keep_saved_parts)?;
+        discard(&directory);
+        if has_saved_job(&directory) { return Err("The saved OCR progress could not be discarded. Try again.".into()); }
         self.forget_interrupted();
         let mut active = self.inner.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(job) = active.as_ref() {
-            let running = job.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).running;
-            job.control.cancel();
-            if !running {
-                discard(&job.directory);
-                *active = None;
-            }
-            return Ok(());
-        }
-        drop(active);
-        if let Some((directory, _)) = self.interrupted_job() {
-            if directory.parent() == Some(self.inner.root.as_path()) { discard(&directory); }
-        }
+        if active.as_ref().is_some_and(|job| job.directory == directory) { *active = None; }
         Ok(())
     }
 
@@ -298,7 +345,7 @@ impl LargeOcrJobs {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn launch(&self, directory: PathBuf, start: JobStart, manifest: &JobManifest, document_id: u64, revision: u64, source: OcrJobSource, in_parts: bool) -> Result<LargeOcrStatus, String> {
+    fn launch(&self, directory: PathBuf, held: File, start: JobStart, manifest: &JobManifest, document_id: u64, revision: u64, source: OcrJobSource, in_parts: bool) -> Result<LargeOcrStatus, String> {
         let control = JobControl::default();
         if in_parts { control.save_in_parts(); }
         let operation = Arc::new(OcrOperation::try_begin(control.cancellation()).map_err(|error| match error {
@@ -328,17 +375,22 @@ impl LargeOcrJobs {
         let progress: crate::large_ocr_job::ProgressSink = Arc::new(move |progress: &JobProgress| {
             sink_status.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).progress = progress.clone();
         });
+        let kept = Arc::new(AtomicBool::new(false));
+        let thread_kept = kept.clone();
         let thread_status = status.clone();
         let thread_control = control.clone();
         let thread_directory = directory.clone();
         {
             let mut active = self.inner.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            *active = Some(ActiveJob { directory: directory.clone(), control: control.clone(), status: status.clone() });
+            *active = Some(ActiveJob { directory: directory.clone(), control: control.clone(), status: status.clone(), kept: kept.clone() });
         }
         self.forget_interrupted();
         let spawned = std::thread::Builder::new().name("ocr-job".into()).spawn(move || {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_job(settings, page_source, recognizer, thread_control, progress)));
             drop(operation);
+            thread_kept.store(has_saved_job(&thread_directory), Ordering::Release);
+            // Let go before the panel says the run has ended.
+            drop(held);
             apply_outcome(&thread_status, outcome, &thread_directory);
         });
         if let Err(error) = spawned {
@@ -545,6 +597,83 @@ mod tests {
         assert!(newer.exists(), "a newer app's job is kept");
         assert!(locked.exists(), "a description that cannot be read right now is kept");
         assert!(foreign.exists(), "only job-named folders are touched");
+    }
+
+    /// The first window is stood in for by holding the job's lock, which is
+    /// all another process sees of it; dropping it is what Windows does when
+    /// that process ends.
+    #[test]
+    fn a_job_that_another_window_holds_is_left_alone_until_it_is_free() {
+        use crate::searchable_pdf_stream::{PartialWriter, PUBLISH_TEMP_MARKER};
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("ocr-jobs");
+        let directory = root.join("a".repeat(24));
+        std::fs::create_dir_all(&root).unwrap();
+        // As an earlier version left it: no lock file.
+        let manifest = crate::searchable_pdf_stream::tests::manifest(2, &folder.path().join("copy.pdf"));
+        let mut writer = PartialWriter::create(&directory, manifest).unwrap();
+        writer.append(&crate::searchable_pdf_stream::tests::synthetic_page(0)).unwrap();
+        writer.checkpoint().unwrap();
+        drop(writer);
+        let leftover = folder.path().join(".tmpOLD1");
+        std::fs::write(&leftover, b"partial copy").unwrap();
+        std::fs::write(directory.join(PUBLISH_TEMP_MARKER), leftover.to_string_lossy().as_bytes()).unwrap();
+        let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
+        let window = || LargeOcrJobs::new(service.clone(), folder.path().join("no-engine"), root.clone());
+
+        let first = job_lock::take(&directory).unwrap();
+        let second = window();
+        assert!(leftover.exists(), "the clean-up at start does not touch a held job");
+        assert!(second.status().job.is_none() && second.saved_destination(&"b".repeat(24)).is_none(), "a held job is not listed");
+        let source = OcrJobSource { page_count: 2, page_sizes: vec![(612.0, 792.0); 2], identity: "00".into(), suggested_name: String::new(), source_name: "s.pdf".into() };
+        let id = "a".repeat(24);
+        assert_eq!(second.resume(&id, 1, 1, source.clone(), false).err().as_deref(), Some(IN_USE));
+        assert_eq!(second.cancel(&id, true).err().as_deref(), Some(IN_USE));
+        assert!(has_saved_job(&directory), "discard leaves a held job");
+        drop(first);
+        assert!(!root.join(format!("{}.lock", "a".repeat(24))).exists(), "the lock goes with its holder");
+
+        let listed = second.status().job.expect("free again");
+        assert_eq!((listed.progress.pages_done, listed.interrupted), (1, true));
+        // Listed here, then taken up by the first window.
+        let first = job_lock::take(&directory).unwrap();
+        assert_eq!(second.resume(&id, 1, 1, source, false).err().as_deref(), Some(IN_USE));
+        assert_eq!(second.relocate(&id, folder.path().join("other.pdf"), None).err().as_deref(), Some(IN_USE));
+        assert_eq!(second.cancel(&id, true).err().as_deref(), Some(IN_USE));
+        assert!(has_saved_job(&directory) && leftover.exists());
+        assert!(second.status().job.is_none());
+        drop(first);
+
+        let third = window();
+        assert!(!leftover.exists(), "a free job is cleaned at the next start");
+        assert!(third.status().job.is_some());
+        third.cancel(&id, false).unwrap();
+        assert!(!directory.exists() && third.status().job.is_none());
+    }
+
+    /// Cancel pressed just as this window's job was saved: another window's
+    /// paused job, free to take, must stay.
+    #[test]
+    fn cancel_never_falls_on_another_job_than_the_one_named() {
+        use crate::searchable_pdf_stream::PartialWriter;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("ocr-jobs");
+        std::fs::create_dir_all(&root).unwrap();
+        let (mine, other) = ("a".repeat(24), "b".repeat(24));
+        let manifest = crate::searchable_pdf_stream::tests::manifest(2, &folder.path().join("copy.pdf"));
+        drop(PartialWriter::create(&root.join(&other), manifest).unwrap());
+        let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
+        let jobs = LargeOcrJobs::new(service, folder.path().join("no-engine"), root.clone());
+        let saved = LargeOcrJobStatus {
+            job: mine.clone(), source_name: "s.pdf".into(), destination: "E:/x.pdf".into(), running: false,
+            progress: JobProgress { state: JobState::Published, pages_done: 2, page_count: 2, workers: 1, issues: 0, bytes_written: 0, projected_bytes: None, size_warning: false, seconds_left: None, in_parts: false, part: 1 },
+            pause_reason: None, report: Vec::new(), interrupted: false, parts: Vec::new(),
+        };
+        *jobs.inner.active.lock().unwrap() = Some(ActiveJob { directory: root.join(&mine), control: JobControl::default(), status: Arc::new(Mutex::new(saved)), kept: Arc::default() });
+        jobs.cancel(&mine, false).unwrap();
+        assert!(has_saved_job(&root.join(&other)), "the other window's job stays");
+        assert!(jobs.status().job.is_some_and(|job| job.progress.state == JobState::Published), "and this one still says saved");
+        assert!(jobs.cancel("../ocr-jobs", false).is_err());
     }
 
     #[test]

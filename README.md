@@ -24,7 +24,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Pages sidebar (source build): renders only nearby rows, with keyboard navigation.
 - Page labels (source build): PDF page labels beside physical page numbers. [Guide](docs/tools/page-labels.md)
 - Attachments (source build): list files stored in a PDF and save them one at a time; never opened or previewed. [Guide](docs/tools/attachments.md)
-- Bookmarks (source build): up to 1,000 nested bookmarks with destination zoom; add, rename, delete, move, indent and outdent save into a new copy (not in recovery points; no installed-app check); scroll and zoom feel in the running app unverified.
+- Bookmarks (source build): up to 1,000 nested bookmarks with destination zoom; add, rename, delete, move, indent and outdent save into a new copy (kept for crash recovery; no installed-app check); scroll and zoom feel in the running app unverified.
 - Passwords (in 0.3.1): open, retry or cancel; passwords aren't saved and encrypted PDFs stay read-only until Document properties > Security > "Unlock with owner password..." accepts the owner password (source build only; that action is not installed-app verified). Open, retry and cancel were verified in the signed installed app on controlled fixtures.
 - Document properties (source build): Ctrl+D shows metadata, sizes, permissions and signature count; signatures aren't validated.
 
@@ -128,12 +128,88 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Merged master (`fe303b5`) into the searchable redaction branch (SM2; source build).
 - Redacted copies: tilt is measured without the boxes, pages over 5 degrees get no text, sideways lines count; OCR accepts pages without text (SM2 R2; source build).
 - Merged `sm0/integration-k` into the searchable redaction branch (SM2; source build).
 - Searchable redacted copies leave out every line that a box touches; this replaces the rule for widely spaced words (SM2 R2; source build).
 - Searchable redacted copies also leave out pieces of widely spaced words beside a box, and the app and guide state the limit that remains (SM2 R2 review fixes; source build).
 - Merged `sm0/integration-h` into the searchable redaction branch (SM2; source build).
 - Redacted copies can be made searchable again by OCR of the blacked pictures; words near a mark are left out, and boxes that something continues past are listed (SM2 R2; source build).
+2026-12-26: Cancel, Resume, Save in parts and Save elsewhere of a large OCR job act only on the job they were pressed for (source build).
+2026-12-26: The list of unfinished searchable copies is read again when the window gets the focus, and a copy finished elsewhere is no longer called damaged (source build).
+2026-12-26: A large OCR job (picture copy) running in one window can no longer be resumed, discarded or cleaned up from another (source build).
+2026-12-26: A searchable-copy status query that fails at start no longer raises an alert when no copy is known (source build).
+- Two source checks know the new searchable-copy code: no process start is hidden, and redaction draws as before (SM0; tests only).
+- The test of cancelling a comparison no longer times its own preparation; Cancel itself was not slow (SM5; tests only).
+- Two checks of searchable copies that need real files or a lot of memory are listed as run by hand (SM0).
+- The folders that separate windows leave behind are removed at the next normal start (SM1; source build).
+- A PDF opened while the app's window hangs now appears in a second window instead of an empty one (SM1; source build).
+- Searchable copy: the kept list can be brought back, Discard asks first, a fault shows as paused, every page without text is named (SM4; source build).
+- Searchable copy: a stopped PDF engine never counts against a page; other word rules re-read pages; an already saved copy finishes (SM4; source build).
+- Searchable copy: the privacy text now says what is not encrypted, what a crash can leave, and that a paused copy is no backup (SM4; source build).
+- Searchable copy: tried in a debug source build on 60 made-up pages: pause, close, continue, save, search, cancel (SM4; docs).
+- Searchable copy: unreadable pages no longer block a job, light tight covers drop the word, the copy takes its folder's permissions (SM4; source build).
+- Searchable copy: guide, privacy text and features list (SM4; docs; source build only).
+- Searchable copy: the lockdown test also covers a copy made this way: its actions are kept and none runs in the app's engine (SM4; tests only).
+- Make searchable copy (keep pages): menu item, dialog, progress panel and the list of unfinished copies (SM4; source build, app not run).
+- Searchable copy: kept work that cannot be read for a moment is kept and can be tried again, not called damaged (SM4; source build).
+- Load guard: the searchable copy's exception is now four exact lines (SM4; tests only).
+- Searchable copy: a word under a cover in the tone of its ink or background is left out (SM4; source build).
+- Searchable copy: a finished copy another program holds pauses the job instead of deleting it (SM4; source build).
+- Searchable copy: a failing OCR engine pauses the job, and its failures are tried again on resume (SM4; source build).
+- Searchable copy: a half copy left by a crash goes at the next start and at resume; clean-up runs at every start (SM4; source build).
+- Searchable copy: the kept document and words are encrypted for the Windows user (SM4; source build).
+- Searchable copy (not in the app yet): pause and cancel stop the OCR engine on the page it is reading; tried with the real engine (SM4; source build).
+- Searchable copy: tests that an owner-unlocked or scrambled-attachment document gets no job folder (SM4; source build; tests only).
+- Searchable copy (not in the app yet): the finished copy must open within the opening limits, and low memory pauses the job (SM4; source build).
+- Merged the opening limits, Fill & Sign and opening from Windows into the searchable-copy branch; its own reads use the limits for admitted files (SM4; source build).
+- Searchable copy (not in the app yet): the resumable job that reads, adds the text, checks the copy and names it without replacing a file (SM4; source build).
+- Searchable copy (not in the app yet): review fixes. Page order is checked against the page tree, check 2 is stricter, and the writer holds about half as much memory (SM4; source build).
+- Searchable copy on the original pages, slice 3: only words the reader can see and the page lacks are chosen; the text of each page is compared (SM4; source build; not in the app yet).
+- Searchable copy on the original pages, slice 2: the text is appended to an unchanged copy and every added byte is checked (SM4; source build; not in the app yet).
+- Searchable copy on the original pages, slice 1: the invisible text can be placed on a page without changing how it looks (SM4; source build; not in the app yet).
+- A test recovers bookmark, label, comment and Fill & Sign edits together on a tagged PDF and saves with the tags unchanged (SM3; test only).
+- The "Open with" installer check accepts any default PDF app and proves that it stays the same (SM1; scripts only; not yet run on GitHub).
+- The eight new crash recovery tests for bookmarks and page labels run in the automatic check, each alone (SM0).
+- A test restores a Fill & Sign mark on a tagged PDF from its recovery record and saves it with the tags unchanged (SM5; test and comment only).
+- Merge: comments on tagged PDFs with the limits when opening PDFs; a tagged copy that cannot be read back for lack of memory says so (SM5; source build).
+- Merge: comments on tagged PDFs with Fill & Sign and deleting after reopening; the check on tagged copies allows the deletions (SM5; source build).
+- The check for tagged PDFs goes through an annotation list that several pages share only once (SM5; source build).
+- PDFs with accessibility tags can now be commented on; new comments are not tagged, and the Comments panel says so (SM5; source build).
+- Checking the copy of a very large tagged PDF takes about a third less time and memory (SM5; source build).
+- A copy of a tagged PDF is checked to keep its accessibility tags before it is written; commenting on tagged PDFs is still off (SM5; source build).
+- Merge: opening limits, opening PDFs from Windows and the Compare fix, with the crash recovery of bookmark and page-label edits (SM3; source build).
+- Merge: Fill & Sign with the crash recovery of bookmark and page-label edits; one record holds and restores all of them together (SM3; source build).
+- After a restore, Organize pages knows at once that page-label edits are pending; more tests for restored bookmarks and labels (SM3; source build).
+- Panel notes, the recovery-point notice and the guides now say that bookmark and page-label edits are kept for crash recovery, and that typed text is stored plain (SM3; source build).
+- Bookmark and page-label edits are kept for crash recovery like page edits; panel texts and guides still say otherwise until the next slice (SM3; source build).
+- Tests now hold the exact bytes of crash-recovery versions 4 and 5, taken from the code before version 7 (SM3; tests only).
+- The crash-recovery file has a format for edited bookmarks and page labels (version 7); the app does not write or read it yet (SM3; source build).
+- Every integration test program builds again, and the CI and capability script tests match the merged code (SM5; tests and scripts only).
+- The list of third-party notices matches the packages of the merged branches again (SM0).
+- Text read for a comparison is let go of at its end, also when the PDF engine's queue is full (SM5; source build).
+- A finished comparison is no longer lost when the PDF engine is busy with an open or a save (SM5; source build).
+- Compare tests no longer fail when the PC is busy; the time limits in the app are unchanged (SM5; tests only).
+- Editing bookmarks and page labels also asks again after a refusal for low memory (SM5; source build).
+- Fill & Sign asks again after a refusal for low memory, instead of staying refused until the PDF is opened again (SM5; source build).
+- When memory runs out after OCR, the message now always says that the OCR result was not kept (SM5; source build).
+- Merge: Fill & Sign and the lighter Compare files, together with the memory, time and depth limits when opening PDFs (SM5; source build).
+- A searchable copy checks memory before OCR starts, and says so when memory runs out after it; the limit messages were seen in a running debug build (SM5; source build).
+- Low memory is named as the reason in forms, page labels and attachments, and a new copy that cannot be read back for lack of memory is not written (SM5; source build).
+- Unlocked copies and the newest shape, text box and tab changes are read within the memory, time and depth limits too, with the newer messages for unreadable PDFs (SM5; source build).
+- A release no longer accepts a security notice check from an earlier attempt or from more than a day ago (SM5; workflow files, not yet run on GitHub).
+- Opening a PDF now has memory, time and depth limits, through a changed copy of lopdf kept in `src-tauri/vendor` (SM5; source build).
+- Five Rust packages updated to fix published security notices; a new weekly check reports such notices and holds a release until they are dealt with (SM5; source build).
+- The installer check waits for the real end of an uninstall (SM1; not run yet).
+- PDFs from Windows that could not be opened stay listed until the message is dismissed (SM1; source build).
+- A workflow checks install, update and uninstall of the "Open with" entries on a GitHub machine; not run yet (SM1).
+- A later start opens its PDFs itself when the first window never came up (SM1; source build).
+- The installer adds the app to "Open with" for PDFs without becoming the default; not yet proven on a real install (SM1; source build).
+- A PDF from Windows opens in one tab only, waits for every tool in use, and leaves errors on screen (SM1; source build).
+- A second start opens its PDFs in the window that is already open, or in its own when that one does not answer (SM1; source build; not in the installer yet).
+- The app opens PDFs given to it at the start, one tab each, and says which ones wait or failed (SM1; source build; not in the installer yet).
+- Tests only: two script checks follow the interface source after the Fill & Sign and autofill merge (SM0).
+- Compare says that text typed with Fill & Sign is compared, and a file with unsaved comments or marks needs less memory too (SM3; source build).
 - Comparing encrypted files that open without a password also needs less memory (SM1; source build).
 - Moving a text box with the arrow keys no longer scrolls the page between two moves (SM1; source build).
 - Compare says that comments, text boxes and other marks added on top of a page are not compared (SM1; source build).
