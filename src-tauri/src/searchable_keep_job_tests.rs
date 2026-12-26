@@ -506,6 +506,26 @@ fn the_app_runs_one_job_and_lists_what_it_keeps() {
     assert!(broken.status().kept.is_empty() && broken.status().job.is_none());
 }
 
+/// K19: the copy keeps the document's scripts and actions, and opening it in the app still runs none of them.
+#[test]
+fn a_copy_of_a_hostile_file_keeps_its_actions_and_runs_none() {
+    use crate::comments::lockdown_tests::{hostile_actions_pdf, LOCKDOWN_CHILD, LOCKDOWN_COPY, LOCKDOWN_NAME};
+    let folder = tempfile::tempdir().unwrap();
+    let marker = folder.path().join("launched.txt");
+    let fixture = Fixture::new(&hostile_actions_pdf(&marker));
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &nothing);
+    let Ended::Saved { pages } = ended else { panic!("{ended:?}") };
+    assert_eq!(pages[0].added, 1, "{pages:?}");
+    let copy = lopdf::Document::load(fixture.destination()).unwrap();
+    let catalog = copy.catalog().unwrap();
+    assert!(catalog.has(b"OpenAction") && catalog.has(b"AA") && catalog.has(b"Names"), "the document's actions are kept");
+    let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", LOCKDOWN_NAME, "--nocapture", "--test-threads=1"])
+        .env(LOCKDOWN_CHILD, "1").env(LOCKDOWN_COPY[0], fixture.destination()).env(LOCKDOWN_COPY[1], &marker)).unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("annotation-lockdown-ok"), "child failed:\n{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}
+
 #[test]
 fn a_job_too_large_stops_while_pages_are_read() {
     let record = |text: String| Record { page: 0, words: vec![([0; 4], text)], covered: 0, under_mark: 0, already_there: 0, alone: None };

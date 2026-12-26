@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: lockdown test (SM4; tests only).
+  - A hostile file goes through a searchable copy; the copy keeps its actions, and the form-handle lockdown check runs on the copy.
+
 - Make searchable copy that keeps the pages (SM4; source build; the built app was not run; wording is a draft for approval).
   - New menu item. The dialog says what stays in the copy, that scripts and open actions are kept, and what is stored while the job runs.
   - A panel shows progress with Pause and Cancel, the result, and every unfinished copy with its name, age, Continue and Discard.
