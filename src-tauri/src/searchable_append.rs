@@ -87,7 +87,9 @@ fn assemble(base: Vec<u8>, document: Document, objects: BTreeMap<ObjectId, Objec
     Ok(update)
 }
 
-fn failed_to_write(error: impl std::fmt::Display) -> String { format!("The searchable copy could not be written: {error}") }
+/// How every message for a failed write begins.
+pub(crate) const WRITE_FAILED: &str = "The searchable copy could not be written";
+fn failed_to_write(error: impl std::fmt::Display) -> String { format!("{WRITE_FAILED}: {error}") }
 
 /// Writes `base` and its update to a new file and flushes it, without holding the result in memory. The same base
 /// and words give the same bytes. Nothing is created when there is nothing to add.
@@ -115,20 +117,21 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|error| format!("The searchable copy could not be written: {error}"))
 }
 
-/// A finished file held open so that no program can change it, with the bytes read from it (K20). It can still be
-/// renamed, which is how it gets its name.
-pub(crate) struct Sealed { _file: File, pub bytes: Vec<u8> }
+/// A finished file held open so that no program can change, rename or replace it, with the bytes read from it (K20).
+/// It gets its name by a rename through this same handle, so the file named is the file checked.
+pub(crate) struct Sealed { pub file: File, pub bytes: crate::editor::SourceBytes }
 
 pub(crate) fn seal(path: &Path) -> Result<Sealed, String> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 1;
-    const FILE_SHARE_DELETE: u32 = 4;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const DELETE: u32 = 0x0001_0000;
     let failed = |error: std::io::Error| format!("The searchable copy could not be read back: {error}");
     // Refused while another program has it open for writing.
-    let mut file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path).map_err(failed)?;
+    let mut file = OpenOptions::new().read(true).access_mode(GENERIC_READ | DELETE).share_mode(FILE_SHARE_READ).open(path).map_err(failed)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(failed)?;
-    Ok(Sealed { _file: file, bytes })
+    Ok(Sealed { file, bytes: bytes.into() })
 }
 
 pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] { Sha256::digest(bytes).into() }
@@ -156,4 +159,4 @@ fn same_page_count(bytes: &[u8], pages: usize) -> Result<(), String> {
 
 #[cfg(test)]
 #[path = "searchable_append_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -309,11 +309,11 @@ fn a_sealed_copy_cannot_be_written_and_an_open_writer_cannot_be_sealed() {
     drop(writer);
     let sealed = seal(&path).unwrap();
     assert!(OpenOptions::new().write(true).open(&path).is_err());
-    std::fs::rename(&path, folder.path().join("copy.pdf")).unwrap();
+    assert!(std::fs::rename(&path, folder.path().join("copy.pdf")).is_err(), "another program cannot move it away and put a file in its place");
     assert_eq!(sealed.bytes, b"bytes");
 }
 
-fn restricted(permissions: Permissions) -> Vec<u8> {
+pub(crate) fn restricted(permissions: Permissions) -> Vec<u8> {
     let mut document = rich();
     let state = EncryptionState::try_from(EncryptionVersion::V2 { document: &document, owner_password: "owner", user_password: "", key_length: 128, permissions }).unwrap();
     document.encrypt(&state).unwrap();

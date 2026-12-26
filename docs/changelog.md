@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy that keeps the original pages: the job behind it (SM4; source build; no command or dialog starts it yet).
+  - **Kept job:** its own folder in local app data with a lock, the document as it was when the job began, and a journal of pages read. A paused or killed job resumes to the same bytes; one not finished is kept 7 days.
+  - **Checks before the copy gets its name:** every page compared as the Viewer and as printed, the text compared word for word, and the copy opened again. A page that would look different gets no text and is named; any other difference saves nothing.
+  - **Naming:** never over an existing file; on another drive through a temporary file beside the destination that is read back first.
+  - **Reading under annotations:** covers that only show in print, and redaction marks reaching outside their rectangle, now hide words.
+  - **Tested:** with a stand-in recognizer, killed child processes and 1,000 small pages. One 200 MiB document peaked near 1.0 GiB (test process). Not run in the app, with the OCR engine, or on real files as a job.
+
 - Searchable copy that keeps the original pages: fixes from the code review and the SM7 review of slices 1 and 2 (SM4; source build; nothing in the app uses it yet).
   - **Page order:** a file whose pages the two PDF readers could number differently is refused before anything is written.
   - **Check 2:** no unaccounted trailer key, stream key or number of the cross-reference stream is accepted.

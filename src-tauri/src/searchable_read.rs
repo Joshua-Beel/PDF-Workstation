@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use lopdf::{content::Content, Document, Object, ObjectId};
 
 use crate::editor::{inherited_at, CropBox};
-use crate::pdf_engine::{EngineDocument, InProcessDocument, PageFrame, PageTarget, RenderMode};
+use crate::pdf_engine::{EngineDocument, PageFrame, PageTarget, RenderMode};
 use crate::searchable_layer::{page_frame, LeftOut, PageWords};
 use crate::searchable_pdf::{SearchableWord, FONT_NAME};
 use crate::text_geometry::PlacedCharacter;
@@ -30,7 +30,7 @@ const LIGHTEST_TINT_PERCENT: u32 = 55;
 const PLACE_TOLERANCE: f32 = 0.005;
 
 /// Why a page gets no recognised text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Alone {
     AlreadySearchable,
     /// What the page draws with could not be read, so it is not known whether this app made it searchable.
@@ -45,6 +45,10 @@ pub(crate) enum Alone {
     Render,
     /// Refused by the writer of the text layer.
     Layer(LeftOut),
+    /// Recognition failed on it twice.
+    Recognition,
+    /// With the text on it, the copy did not look or read as the document does.
+    Changed,
 }
 
 /// Left, top, right, bottom.
@@ -60,6 +64,8 @@ pub(crate) struct Survey {
     pub picture: Vec<u8>,
     /// The page as it is shown, with annotations and form values.
     shown: Vec<u8>,
+    /// The content alone and the whole page as they print, where the page has annotations.
+    printed: Option<(Vec<u8>, Vec<u8>)>,
     existing: Vec<Area>,
     marks: Vec<Area>,
 }
@@ -79,7 +85,7 @@ pub(crate) struct Reading {
 
 /// Reads every page of `base`, has `recognize` read those that can take text, and keeps the words that may be added.
 /// `base` and `shown` are the same bytes, read by lopdf and by PDFium.
-pub(crate) fn read_document(base: &Document, shown: &InProcessDocument<'_>, mut recognize: impl FnMut(usize, &Survey) -> Result<Vec<SearchableWord>, String>) -> Result<Reading, String> {
+pub(crate) fn read_document(base: &Document, shown: &impl EngineDocument, mut recognize: impl FnMut(usize, &Survey) -> Result<Vec<SearchableWord>, String>) -> Result<Reading, String> {
     let pages = crate::searchable_layer::pages_in_order(base)?;
     if pages.len() != shown.page_count() { return Err(crate::searchable_layer::ENGINES_DISAGREE.into()); }
     let mut reading = Reading { words: Vec::new(), report: Vec::with_capacity(pages.len()) };
@@ -105,21 +111,38 @@ pub(crate) fn note_left_out(report: &mut [PageReport], left_out: &[(usize, LeftO
     }
 }
 
-pub(crate) fn survey_page(base: &Document, id: ObjectId, shown: &InProcessDocument<'_>, page: usize) -> Result<Survey, Alone> {
+pub(crate) fn survey_page(base: &Document, id: ObjectId, shown: &impl EngineDocument, page: usize) -> Result<Survey, Alone> {
     survey_limited(base, id, shown, page, MAX_EXISTING_CHARACTERS)
 }
 
-fn survey_limited(base: &Document, id: ObjectId, shown: &InProcessDocument<'_>, page: usize, limit: usize) -> Result<Survey, Alone> {
+fn survey_limited(base: &Document, id: ObjectId, shown: &impl EngineDocument, page: usize, limit: usize) -> Result<Survey, Alone> {
+    survey_facts(&page_facts(base, id)?, shown, page, limit)
+}
+
+/// What is kept of a parsed page, so that the parsed document can be dropped before pages are read.
+#[derive(Clone, Debug)]
+pub(crate) struct PageFacts { frame: PageFrame, marks: Vec<CropBox>, annotated: bool, pub unit: f32 }
+
+pub(crate) fn page_facts(base: &Document, id: ObjectId) -> Result<PageFacts, Alone> {
     if uses_invisible_font(base, id).map_err(|()| Alone::Resources)? { return Err(Alone::AlreadySearchable); }
     let frame = page_frame(base, id).map_err(|_| Alone::Geometry)?;
+    let marks = mark_boxes(base, id).map_err(|()| Alone::Marks)?;
+    let annotated = base.get_dictionary(id).map_err(|_| Alone::Geometry)?.has(b"Annots");
+    Ok(PageFacts { frame, marks, annotated, unit: user_unit(base, id) })
+}
+
+/// The page's `/UserUnit`, the size of its unit in points.
+pub(crate) fn user_unit(base: &Document, id: ObjectId) -> f32 {
+    base.get_dictionary(id).ok().and_then(|page| page.get(b"UserUnit").ok()).and_then(|unit| base.dereference(unit).ok()).and_then(|(_, unit)| unit.as_float().ok()).filter(|unit| unit.is_finite() && *unit > 0.0).unwrap_or(1.0)
+}
+
+pub(crate) fn survey_facts(facts: &PageFacts, shown: &impl EngineDocument, page: usize, limit: usize) -> Result<Survey, Alone> {
     let size = shown.source_page_size(page).map_err(|_| Alone::Geometry)?;
     let (wide, high) = (f64::from(size.0), f64::from(size.1));
-    let mark_boxes = mark_boxes(base, id).map_err(|()| Alone::Marks)?;
-    let marks = mark_boxes.into_iter().map(|rect| shown_area(&frame, rect, wide, high)).collect::<Result<Vec<_>, _>>().map_err(|_| Alone::Marks)?;
+    let marks = facts.marks.iter().map(|rect| shown_area(&facts.frame, *rect, wide, high)).collect::<Result<Vec<_>, _>>().map_err(|_| Alone::Marks)?;
 
     // PDFium's size leaves out /UserUnit, and reading must be at 150 DPI of the real page.
-    let unit = base.get_dictionary(id).ok().and_then(|page| page.get(b"UserUnit").ok()).and_then(|unit| base.dereference(unit).ok()).and_then(|(_, unit)| unit.as_float().ok()).filter(|unit| unit.is_finite() && *unit > 0.0).unwrap_or(1.0);
-    let (raster, _) = crate::ocr::raster_dimensions_fitting(size.0 * unit, size.1 * unit).map_err(|_| Alone::TooLarge)?;
+    let (raster, _) = crate::ocr::raster_dimensions_fitting(size.0 * facts.unit, size.1 * facts.unit).map_err(|_| Alone::TooLarge)?;
 
     let existing = shown.placed_characters(page, limit).map_err(|_| Alone::TextUnreadable)?.ok_or(Alone::TooMuchText)?;
     let existing = existing.into_iter().filter(|character| !is_layout(character.code)).map(|character| {
@@ -127,11 +150,15 @@ fn survey_limited(base: &Document, id: ObjectId, shown: &InProcessDocument<'_>, 
         Ok([left * wide, top * high, right * wide, bottom * high])
     }).collect::<Result<Vec<_>, Alone>>()?;
 
-    let mut picture = vec![0; raster.bgra_bytes];
-    shown.render_content_into(page, raster.width, raster.height, &mut picture).map_err(|_| Alone::Render)?;
-    let mut over = vec![0; raster.bgra_bytes];
-    shown.render_bgra_into(PageTarget::Source(page), RenderMode::Viewer, raster.width, raster.height, &mut over).map_err(|_| Alone::Render)?;
-    Ok(Survey { size, width: raster.width, height: raster.height, picture, shown: over, existing, marks })
+    let draw = |mode: RenderMode| -> Result<Vec<u8>, Alone> {
+        let mut pixels = vec![0; raster.bgra_bytes];
+        shown.render_bgra_into(PageTarget::Source(page), mode, raster.width, raster.height, &mut pixels).map_err(|_| Alone::Render)?;
+        Ok(pixels)
+    };
+    let picture = draw(RenderMode::Content)?;
+    let over = draw(RenderMode::Viewer)?;
+    let printed = if facts.annotated { Some((draw(RenderMode::PrintContent)?, draw(RenderMode::Print)?)) } else { None };
+    Ok(Survey { size, width: raster.width, height: raster.height, picture, shown: over, printed, existing, marks })
 }
 
 impl Survey {
@@ -140,7 +167,9 @@ impl Survey {
         let mut kept = Kept { words: Vec::with_capacity(recognized.len()), covered: 0, under_mark: 0, already_there: 0 };
         for word in recognized {
             let area = [word.x, word.y, word.x + word.width, word.y + word.height];
-            if self.marks.iter().any(|mark| meets(area, *mark)) { kept.under_mark += 1; }
+            // One word off the page would have the writer leave the whole page out.
+            if area[0] < 0.0 || area[1] < 0.0 || area[2] > f64::from(self.size.0) || area[3] > f64::from(self.size.1) { kept.covered += 1; }
+            else if self.marks.iter().any(|mark| meets(area, *mark)) { kept.under_mark += 1; }
             else if self.covered(area) { kept.covered += 1; }
             else if self.existing.iter().any(|character| already_has(area, *character)) { kept.already_there += 1; }
             else { kept.words.push(word); }
@@ -158,11 +187,12 @@ impl Survey {
         // A box outside the picture cannot be looked at.
         if columns.is_empty() || rows.is_empty() { return true; }
         let lightness = |bgr: &[u8]| (114 * u32::from(bgr[0]) + 587 * u32::from(bgr[1]) + 299 * u32::from(bgr[2])) / 1000;
-        rows.into_iter().any(|row| columns.clone().any(|column| {
+        let pairs = std::iter::once((&self.picture, &self.shown)).chain(self.printed.as_ref().map(|(content, whole)| (content, whole)));
+        pairs.into_iter().any(|(content, whole)| rows.clone().any(|row| columns.clone().any(|column| {
             let at = (row as usize * self.width as usize + column as usize) * 4;
-            let (under, over) = (&self.picture[at..at + 3], &self.shown[at..at + 3]);
+            let (under, over) = (&content[at..at + 3], &whole[at..at + 3]);
             under != over && ((0..3).any(|channel| over[channel] > under[channel].saturating_add(4)) || lightness(over) + 8 < lightness(under) * LIGHTEST_TINT_PERCENT / 100)
-        }))
+        })))
     }
 }
 
@@ -245,7 +275,17 @@ fn mark_boxes(document: &Document, page: ObjectId) -> Result<Vec<CropBox>, ()> {
         let Object::Array(rect) = value(document, annotation.get(b"Rect").map_err(|_| ())?)? else { return Err(()) };
         let rect = rect.iter().map(|number| value(document, number)?.as_float().map_err(|_| ())).collect::<Result<Vec<_>, _>>()?;
         let [a, b, c, d] = rect[..] else { return Err(()) };
-        boxes.push(CropBox { left: a.min(c), bottom: b.min(d), right: a.max(c), top: b.max(d) });
+        let mut around = [a.min(c), b.min(d), a.max(c), b.max(d)];
+        // The areas a mark names can reach outside its /Rect.
+        if let Ok(points) = annotation.get(b"QuadPoints") {
+            let Object::Array(points) = value(document, points)? else { return Err(()) };
+            if points.len() % 2 != 0 { return Err(()); }
+            for point in points.chunks_exact(2) {
+                let (x, y) = (value(document, &point[0])?.as_float().map_err(|_| ())?, value(document, &point[1])?.as_float().map_err(|_| ())?);
+                around = [around[0].min(x), around[1].min(y), around[2].max(x), around[3].max(y)];
+            }
+        }
+        boxes.push(CropBox { left: around[0], bottom: around[1], right: around[2], top: around[3] });
     }
     Ok(boxes)
 }
@@ -294,7 +334,7 @@ fn units(code: u32) -> impl Iterator<Item = u32> {
 
 /// Check 4 (K25) for one page: `output` holds every character of `base` with its box, and besides them exactly the
 /// characters of `words`, each inside a word that has it. Order is not compared: adding text can change it.
-fn text_is_base_plus(base: &[PlacedCharacter], output: &[PlacedCharacter], size: (f32, f32), words: &[SearchableWord]) -> bool {
+pub(crate) fn text_is_base_plus(base: &[PlacedCharacter], output: &[PlacedCharacter], size: (f32, f32), words: &[SearchableWord]) -> bool {
     let key = |unit: u32, character: &PlacedCharacter| (unit, character.bounds.map(|bounds| bounds.map(f32::to_bits)));
     let mut waiting = BTreeMap::new();
     for character in base.iter().filter(|character| !is_layout(character.code)) {
@@ -323,13 +363,13 @@ fn text_is_base_plus(base: &[PlacedCharacter], output: &[PlacedCharacter], size:
 }
 
 /// The pages of `output` whose text is not that of `base` plus their `words`. Every page is compared.
-pub(crate) fn pages_with_other_text(base: &InProcessDocument<'_>, output: &InProcessDocument<'_>, words: &[PageWords]) -> Result<Vec<usize>, String> {
+pub(crate) fn pages_with_other_text(base: &impl EngineDocument, output: &impl EngineDocument, words: &[PageWords]) -> Result<Vec<usize>, String> {
     if base.page_count() != output.page_count() { return Err(crate::searchable_append_check::NOT_EXPECTED.into()); }
     let mut wrong = Vec::new();
     for page in 0..base.page_count() {
         let added = words.iter().find(|entry| entry.page == page).map_or(&[][..], |entry| &entry.words);
-        let read = |document: &InProcessDocument<'_>| document.placed_characters(page, MAX_CHECKED_CHARACTERS).ok().flatten();
-        let same = match (read(base), read(output), base.source_page_size(page)) {
+        let read = (base.placed_characters(page, MAX_CHECKED_CHARACTERS).ok().flatten(), output.placed_characters(page, MAX_CHECKED_CHARACTERS).ok().flatten());
+        let same = match (read.0, read.1, base.source_page_size(page)) {
             (Some(before), Some(after), Ok(size)) => text_is_base_plus(&before, &after, size, added),
             _ => false,
         };

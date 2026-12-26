@@ -32,7 +32,7 @@ pub(crate) const TOO_MUCH: &str = "The text to add is over the limit for one sea
 pub(crate) struct PageWords { pub page: usize, pub words: Vec<SearchableWord> }
 
 /// Why a page is left as it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum LeftOut { Contents, Resources, Box, Rotation, Words }
 
 /// One page of the update.

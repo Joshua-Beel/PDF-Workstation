@@ -50,9 +50,9 @@ impl PageSource for InProcessSource {
     }
 }
 
-struct TesseractRecognizer {
-    runner: OcrProcessRunner,
-    operation: Arc<OcrOperation>,
+pub(crate) struct TesseractRecognizer {
+    pub(crate) runner: OcrProcessRunner,
+    pub(crate) operation: Arc<OcrOperation>,
 }
 
 impl PageRecognizer for TesseractRecognizer {

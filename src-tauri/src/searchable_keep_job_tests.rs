@@ -1,0 +1,363 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use lopdf::{dictionary, Object, Permissions};
+
+use super::*;
+use crate::ocr_preprocess::Skew;
+use crate::ocr_process::OcrCancellation;
+use crate::searchable_layer::tests::{bytes_of, document_of};
+
+const ENGINE: &str = "test engine 1";
+const INK: &str = "0 g 104 676 8 12 re f 118 676 8 12 re f 132 676 8 12 re f 146 676 8 12 re f";
+/// One word at (100, 100) of a 612 x 792 page, in the pixels of its 150 DPI picture.
+const WORD_ROW: &str = "5\t1\t1\t1\t1\t1\t209\t209\t160\t40\t95\tQopal";
+
+/// Reads `Qopal` on every page, or fails on all of them.
+struct Reads { fails: bool, calls: AtomicUsize }
+
+impl Reads {
+    fn new() -> Self { Self { fails: false, calls: AtomicUsize::new(0) } }
+}
+
+impl PageRecognizer for Reads {
+    fn recognize_tsv(&self, p6: &[u8], _: &OcrCancellation) -> Result<(String, Skew), PageError> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        if self.fails { return Err(PageError::Page(crate::searchable_pdf_stream::PageIssue::EngineStopped, "stopped".into())); }
+        let mut parts = p6.split(|byte| byte.is_ascii_whitespace()).skip(1).map(|part| std::str::from_utf8(part).unwrap());
+        let (width, height) = (parts.next().unwrap(), parts.next().unwrap());
+        let rows = [
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext".to_owned(),
+            format!("1\t1\t0\t0\t0\t0\t0\t0\t{width}\t{height}\t-1\t"),
+            "2\t1\t1\t0\t0\t0\t209\t209\t160\t40\t-1\t".into(),
+            "3\t1\t1\t1\t0\t0\t209\t209\t160\t40\t-1\t".into(),
+            "4\t1\t1\t1\t1\t0\t209\t209\t160\t40\t-1\t".into(),
+            WORD_ROW.into(),
+        ];
+        Ok((rows.join("\n") + "\n", Skew::NONE))
+    }
+}
+
+fn service() -> PdfService { PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll")) }
+
+fn scan(pages: usize) -> Vec<u8> { bytes_of(document_of(&vec![(INK, vec![]); pages])) }
+
+struct Fixture { folder: tempfile::TempDir, service: PdfService, id: u64, revision: u64 }
+
+impl Fixture {
+    fn new(source: &[u8]) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("scan.pdf");
+        std::fs::write(&path, source).unwrap();
+        let service = service();
+        let opened = tauri::async_runtime::block_on(service.open(path)).unwrap();
+        let request = opened.ocr_request(0);
+        Self { folder, service, id: request.document_id, revision: request.revision }
+    }
+    fn root(&self) -> PathBuf { self.folder.path().join("data").join(ROOT_NAME) }
+    fn destination(&self) -> PathBuf { self.folder.path().join("copy.pdf") }
+    fn start(&self) -> Job { start(&self.service, &self.root(), self.id, self.revision, &self.destination(), ENGINE).unwrap() }
+    fn run(&self, job: Job, recognizer: &Reads, control: &JobControl, at: &dyn Fn(Stage, &mut Vec<u8>)) -> Ended {
+        run(job, &Run { service: &self.service, recognizer, control, workers: 2, progress: &|_| {}, at })
+    }
+    fn folders(&self) -> usize { job_folders(&self.root()).len() }
+    fn text(&self, page: u16) -> String {
+        let opened = tauri::async_runtime::block_on(self.service.open(self.destination())).unwrap();
+        let request = opened.ocr_request(0);
+        let text = tauri::async_runtime::block_on(self.service.text(request.document_id, page, request.revision)).unwrap();
+        tauri::async_runtime::block_on(self.service.close(request.document_id)).unwrap();
+        text
+    }
+}
+
+fn nothing(_: Stage, _: &mut Vec<u8>) {}
+
+#[test]
+fn a_job_saves_a_checked_copy_and_leaves_no_folder() {
+    let fixture = Fixture::new(&scan(3));
+    let job = fixture.start();
+    let base = job.base.to_vec();
+    assert_eq!(std::fs::read(job.folder.join(BASE)).unwrap(), base);
+    // The base cannot be changed while the job holds it.
+    assert!(OpenOptions::new().write(true).open(job.folder.join(BASE)).is_err());
+    let ended = fixture.run(job, &Reads::new(), &JobControl::default(), &nothing);
+    let Ended::Saved { pages } = ended else { panic!("{ended:?}") };
+    assert_eq!(pages.iter().map(|page| page.added).collect::<Vec<_>>(), [1, 1, 1], "{pages:?}");
+    let saved = std::fs::read(fixture.destination()).unwrap();
+    assert!(saved.len() > base.len() && saved.starts_with(&base));
+    assert!(fixture.text(2).contains("Qopal"));
+    assert_eq!(fixture.folders(), 0);
+}
+
+/// Run in a child process that ends itself at the `SM4_KEEP_STOP`th stage it reaches.
+const KILL_ROOT: &str = "SM4_KEEP_ROOT";
+const KILL_AT: &str = "SM4_KEEP_STOP";
+const KILL_NAME: &str = "searchable_keep_job::tests::a_job_killed_again_and_again_gives_the_same_bytes";
+const KILLED: i32 = 77;
+
+#[test]
+fn a_job_killed_again_and_again_gives_the_same_bytes() {
+    if let Some(root) = std::env::var_os(KILL_ROOT) {
+        let root = PathBuf::from(root);
+        let (service, stop) = (service(), std::env::var(KILL_AT).unwrap().parse::<usize>().unwrap());
+        let id = list(&root)[0].id.clone();
+        let reached = AtomicUsize::new(0);
+        let job = resume(&root, &id, ENGINE, None).unwrap();
+        let ended = run(job, &Run { service: &service, recognizer: &Reads::new(), control: &JobControl::default(), workers: 2, progress: &|_| {}, at: &|_, _| {
+            if reached.fetch_add(1, Ordering::AcqRel) + 1 == stop { std::process::exit(KILLED); }
+        } });
+        assert!(matches!(ended, Ended::Saved { .. }), "{ended:?}");
+        return;
+    }
+    let fixture = Fixture::new(&scan(6));
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &nothing);
+    assert!(matches!(ended, Ended::Saved { .. }), "{ended:?}");
+    let whole = std::fs::read(fixture.destination()).unwrap();
+    std::fs::remove_file(fixture.destination()).unwrap();
+
+    let job = fixture.start();
+    let folder = job.folder.clone();
+    assert!(list(&fixture.root()).is_empty(), "a running job is not listed");
+    drop(job);
+    let mut kills = 0;
+    // Stops after one page, between pages, at the written copy, while comparing and just before the name.
+    for stop in [1, 3, 2, 3, 5, 9, 2, 100].into_iter() {
+        let listed = list(&fixture.root());
+        assert_eq!((listed.len(), listed[0].source_name.as_deref()), (1, Some("scan.pdf")));
+        let status = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", KILL_NAME, "--nocapture", "--test-threads=1"]).env(KILL_ROOT, fixture.root()).env(KILL_AT, stop.to_string())).unwrap();
+        if status.status.success() { break; }
+        assert_eq!(status.status.code(), Some(KILLED), "{}", String::from_utf8_lossy(&status.stdout));
+        kills += 1;
+        // A line cut short by the kill is cut off.
+        let mut journal = OpenOptions::new().append(true).open(folder.join(JOURNAL)).unwrap();
+        journal.write_all(b"half a li").unwrap();
+    }
+    assert!(kills >= 4, "{kills}");
+    assert!(std::fs::read(fixture.destination()).unwrap() == whole, "not the same bytes");
+    assert_eq!(fixture.folders(), 0);
+}
+
+#[test]
+fn a_page_that_looks_different_with_its_text_gets_none() {
+    let fixture = Fixture::new(&scan(3));
+    let comparisons = AtomicUsize::new(0);
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &|stage, pixels| {
+        // Only the first round: rewritten without the page's text, it must look as the document does.
+        if stage == Stage::Compare(1) && comparisons.fetch_add(1, Ordering::AcqRel) < 2 { pixels[0] ^= 1; }
+    });
+    let Ended::Saved { pages } = ended else { panic!("{ended:?}") };
+    assert_eq!((pages[0].added, pages[1].added, pages[1].alone, pages[2].added), (1, 0, Some(Alone::Changed), 1), "{pages:?}");
+    assert!(fixture.text(0).contains("Qopal") && !fixture.text(1).contains("Qopal"));
+    // Every check ran again on the rewritten copy, where the page was compared as an untouched one.
+    assert_eq!(comparisons.load(Ordering::Acquire), 4);
+}
+
+#[test]
+fn nothing_is_saved_when_no_page_keeps_text_or_an_untouched_page_differs() {
+    let fixture = Fixture::new(&scan(2));
+    let spoil_all = |stage: Stage, pixels: &mut Vec<u8>| if matches!(stage, Stage::Compare(_)) { pixels[0] ^= 1; };
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &spoil_all);
+    let Ended::Failed { reason, pages } = ended else { panic!("{ended:?}") };
+    assert_eq!(reason, NO_TEXT);
+    assert!(pages.iter().all(|page| page.alone == Some(Alone::Changed)), "{pages:?}");
+    assert!(!fixture.destination().exists());
+    assert_eq!(fixture.folders(), 0);
+
+    let failing = Reads { fails: true, calls: AtomicUsize::new(0) };
+    let ended = fixture.run(fixture.start(), &failing, &JobControl::default(), &nothing);
+    let Ended::Failed { reason, pages } = ended else { panic!("{ended:?}") };
+    assert_eq!((reason.as_str(), failing.calls.load(Ordering::Acquire)), (NO_TEXT, 4));
+    assert!(pages.iter().all(|page| page.alone == Some(Alone::Recognition)));
+
+    // Page 2 loses its text to the first difference; untouched, a difference on it is not forgiven.
+    let second = AtomicUsize::new(0);
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &|stage, pixels| {
+        if stage == Stage::Compare(1) && second.fetch_add(1, Ordering::AcqRel) != 1 { pixels[0] ^= 1; }
+    });
+    let Ended::Failed { reason, .. } = ended else { panic!("{ended:?}") };
+    assert_eq!(reason, crate::searchable_append_check::NOT_EXPECTED);
+    assert_eq!(fixture.folders(), 0);
+}
+
+#[test]
+fn pause_keeps_the_job_and_cancel_removes_it_at_every_stage() {
+    let fixture = Fixture::new(&scan(2));
+    for stage in [Stage::Read(0), Stage::Written, Stage::Checked, Stage::Compare(0), Stage::Publish] {
+        for cancel in [false, true] {
+            let control = JobControl::default();
+            let ended = fixture.run(fixture.start(), &Reads::new(), &control, &|reached, _| {
+                if reached == stage { if cancel { control.cancel() } else { control.pause() } }
+            });
+            assert!(!fixture.destination().exists(), "{stage:?} {cancel}");
+            if cancel {
+                assert!(matches!(ended, Ended::Cancelled(None)), "{stage:?}: {ended:?}");
+                assert_eq!(fixture.folders(), 0);
+            } else {
+                assert!(matches!(ended, Ended::Paused(_)), "{stage:?}: {ended:?}");
+                let id = list(&fixture.root())[0].id.clone();
+                assert!(!fixture.root().join(&id).join(OUTPUT).exists(), "a paused job keeps no output");
+                discard(&fixture.root(), &id).unwrap();
+                assert_eq!(fixture.folders(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_existing_file_is_never_replaced() {
+    let fixture = Fixture::new(&scan(1));
+    let destination = fixture.destination();
+    // It appears while the job runs.
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &|stage, _| if stage == Stage::Publish { std::fs::write(&destination, b"mine").unwrap(); });
+    assert!(matches!(&ended, Ended::Paused(reason) if reason == EXISTS), "{ended:?}");
+    assert_eq!(std::fs::read(&destination).unwrap(), b"mine");
+    let id = list(&fixture.root())[0].id.clone();
+    assert!(resume(&fixture.root(), &id, ENGINE, Some(destination.as_path())).err().unwrap() == EXISTS);
+    let other = fixture.folder.path().join("other.pdf");
+    let job = resume(&fixture.root(), &id, ENGINE, Some(other.as_path())).unwrap();
+    assert!(matches!(fixture.run(job, &Reads::new(), &JobControl::default(), &nothing), Ended::Saved { .. }));
+    assert!(other.exists());
+}
+
+#[test]
+fn the_copy_for_another_drive_is_named_only_after_it_reads_back() {
+    let fixture = Fixture::new(&scan(1));
+    let part = fixture.folder.path().join("copy.part");
+    std::fs::write(&part, b"checked bytes").unwrap();
+    let sealed = crate::searchable_append::seal(&part).unwrap();
+    // While sealed, the file can be neither replaced nor moved.
+    assert!(std::fs::rename(&part, fixture.folder.path().join("moved")).is_err());
+    assert!(OpenOptions::new().write(true).open(&part).is_err());
+    let control = JobControl::default();
+    let reads = Reads::new();
+    let run = Run { service: &fixture.service, recognizer: &reads, control: &control, workers: 1, progress: &|_| {}, at: &nothing };
+    let destination = fixture.destination();
+    assert!(copy_then_name(&run, fixture.folder.path(), &sealed, &destination).is_ok());
+    assert_eq!(std::fs::read(&destination).unwrap(), b"checked bytes");
+    assert!(copy_then_name(&run, fixture.folder.path(), &sealed, &destination).is_err());
+    let temporaries = std::fs::read_dir(fixture.folder.path()).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(".tmp")).count();
+    assert_eq!(temporaries, 0);
+}
+
+#[test]
+fn clean_up_takes_only_what_no_running_or_recent_job_needs() {
+    let fixture = Fixture::new(&scan(1));
+    let root = fixture.root();
+    let running = fixture.start();
+    let paused = fixture.start();
+    let paused_folder = paused.folder.clone();
+    let paused_id = paused.id.clone();
+    drop(paused);
+    // A job cut short before its manifest goes at once.
+    let unfinished = root.join("0123456789abcdef01234567");
+    std::fs::create_dir(&unfinished).unwrap();
+    std::fs::write(unfinished.join(BASE), b"document").unwrap();
+    sweep(&root);
+    assert!(!unfinished.exists() && running.folder.exists() && paused_folder.exists());
+    assert!(discard(&root, &running.id).is_err());
+    assert!(resume(&root, &running.id, ENGINE, None).is_err());
+
+    assert!(resume(&root, &paused_id, "another engine", None).err().unwrap().contains("another OCR engine"));
+    let base = std::fs::read(paused_folder.join(BASE)).unwrap();
+    let mut changed = base.clone();
+    changed[9] ^= 1;
+    std::fs::write(paused_folder.join(BASE), &changed).unwrap();
+    assert_eq!(resume(&root, &paused_id, ENGINE, None).err().unwrap(), DAMAGED);
+    std::fs::write(paused_folder.join(BASE), &base).unwrap();
+    drop(resume(&root, &paused_id, ENGINE, None).unwrap());
+
+    let age = |folder: &Path, by: Duration| for name in [BASE, MANIFEST] {
+        OpenOptions::new().write(true).open(folder.join(name)).unwrap().set_modified(SystemTime::now() - by).unwrap();
+    };
+    age(&paused_folder, KEPT_FOR - Duration::from_secs(3600));
+    sweep(&root);
+    assert!(paused_folder.exists());
+    std::fs::write(paused_folder.join(MANIFEST), br#"{"format":2}"#).unwrap();
+    let listed = list(&root);
+    assert_eq!((listed.len(), listed[0].source_name.clone()), (1, None), "a job of another version can only be discarded");
+    age(&paused_folder, KEPT_FOR + Duration::from_secs(3600));
+    sweep(&root);
+    assert!(!paused_folder.exists());
+}
+
+#[test]
+fn a_refused_document_gets_no_job_folder() {
+    let fixture = Fixture::new(&scan(1));
+    let refused = |fixture: &Fixture, revision: u64, destination: PathBuf| {
+        let reason = start(&fixture.service, &fixture.root(), fixture.id, revision, &destination, ENGINE).err().unwrap();
+        assert!(!fixture.root().exists(), "{reason}");
+        reason
+    };
+    assert!(refused(&fixture, fixture.revision + 1, fixture.destination()).contains("changed"));
+    assert_eq!(refused(&fixture, fixture.revision, fixture.folder.path().join("scan.pdf")), EXISTS);
+    assert!(refused(&fixture, fixture.revision, fixture.folder.path().join("copy.txt")).contains(".pdf"));
+    std::fs::create_dir(fixture.folder.path().join("data")).unwrap();
+    assert!(refused(&fixture, fixture.revision, fixture.folder.path().join("data").join("copy.pdf")).contains("data folder"));
+
+    let mut certified = document_of(&[(INK, vec![])]);
+    certified.catalog_mut().unwrap().set("Perms", Object::Dictionary(dictionary! {}));
+    let certified = Fixture::new(&bytes_of(certified));
+    assert!(refused(&certified, certified.revision, certified.destination()).contains("Signed"));
+    for permissions in [Permissions::PRINTABLE, Permissions::all()] {
+        let restricted = Fixture::new(&crate::searchable_append::tests::restricted(permissions));
+        assert_eq!(refused(&restricted, restricted.revision, restricted.destination()), crate::searchable_append::PROTECTED);
+    }
+    for (source, name) in crate::faithful_load::tests::view_only_files() {
+        let view_only = Fixture::new(&source);
+        let reason = refused(&view_only, view_only.revision, view_only.destination());
+        assert!(!reason.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_job_too_large_stops_while_pages_are_read() {
+    let record = |text: String| Record { page: 0, words: vec![([0; 4], text)], covered: 0, under_mark: 0, already_there: 0, alone: None };
+    let many: String = (0..MAX_DISTINCT_CHARACTERS as u32 + 1).filter_map(|code| char::from_u32(0x4E00 + code)).collect();
+    assert!(matches!(Added::default().count(&record(many), 0), Err(Stop::Refuse(reason)) if reason == TOO_MANY_CHARACTERS));
+    assert!(matches!(Added::default().count(&record("a".into()), MAX_STREAM_OUTPUT_BYTES), Err(Stop::Refuse(reason)) if reason == TOO_LARGE));
+    assert!(Added::default().count(&record("a".into()), 1000).is_ok());
+    assert_eq!(check_space(&std::env::temp_dir(), u64::MAX - SPARE_DISK).unwrap_err(), NO_SPACE);
+}
+
+#[test]
+fn a_thousand_pages_go_through_one_job() {
+    let fixture = Fixture::new(&scan(1000));
+    let started = std::time::Instant::now();
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &nothing);
+    let Ended::Saved { pages } = ended else { panic!("{ended:?}") };
+    println!("1,000 pages: {} seconds", started.elapsed().as_secs());
+    assert_eq!(pages.iter().map(|page| page.added).sum::<usize>(), 1000);
+    assert!(fixture.text(999).contains("Qopal"));
+}
+
+#[repr(C)]
+struct MemoryCounters { size: u32, faults: u32, peak_working_set: usize, working_set: usize, peak_paged: usize, paged: usize, peak_non_paged: usize, non_paged: usize, pagefile: usize, peak_pagefile: usize }
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentProcess() -> isize;
+    fn K32GetProcessMemoryInfo(process: isize, counters: *mut MemoryCounters, size: u32) -> i32;
+}
+
+/// The most memory this process has had committed.
+fn peak_bytes() -> usize {
+    let mut counters: MemoryCounters = unsafe { std::mem::zeroed() };
+    counters.size = std::mem::size_of::<MemoryCounters>() as u32;
+    assert!(unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.size) } != 0);
+    counters.peak_pagefile
+}
+
+/// Run alone: what a job over a large document adds to the process.
+#[test]
+#[ignore = "a measurement"]
+fn memory_of_a_job_over_a_large_document() {
+    const PADDING: usize = 200 * 1024 * 1024;
+    let mut document = document_of(&[(INK, vec![])]);
+    let padding = document.add_object(lopdf::Stream::new(dictionary! {}, vec![b'x'; PADDING]).with_compression(false));
+    document.catalog_mut().unwrap().set("Padding", padding);
+    let fixture = Fixture::new(&bytes_of(document));
+    let before = peak_bytes();
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &nothing);
+    assert!(matches!(ended, Ended::Saved { .. }), "{ended:?}");
+    println!("document {} MiB, peak before the job {} MiB, after {} MiB", PADDING >> 20, before >> 20, peak_bytes() >> 20);
+}
