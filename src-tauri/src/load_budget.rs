@@ -325,6 +325,32 @@ pub(crate) fn limited<T: Send>(bytes: &[u8], purpose: Purpose, work: impl FnOnce
     })
 }
 
+/// Debug builds only, like the setting it needs (`data_dirs.rs`): with `PDF_WORKSTATION_TEST_DATA_DIR` set, the file
+/// `load-limits.txt` in that folder makes the limits stricter, never looser. It is read at each load, so a refusal can
+/// be seen in the running app, and seen to end, without filling the computer's memory.
+#[cfg(all(debug_assertions, not(test)))]
+fn stricter(mut limits: Limits) -> Limits {
+    let Some(folder) = std::env::var_os("PDF_WORKSTATION_TEST_DATA_DIR").map(std::path::PathBuf::from).filter(|folder| folder.is_absolute()) else { return limits };
+    let Ok(text) = std::fs::read_to_string(folder.join("load-limits.txt")) else { return limits };
+    for (name, value) in text.lines().filter_map(|line| line.split_once('=')) {
+        let Ok(value) = value.trim().parse::<usize>() else { continue };
+        limits.step = 1;
+        match name.trim() {
+            "memory-mib" => limits.memory = limits.memory.map(|memory| memory.min(value.saturating_mul(MIB))),
+            "seconds" => limits.time = limits.time.map(|time| time.min(Duration::from_secs(value as u64))),
+            "reserve-mib" => limits.reserve = limits.reserve.max(value.saturating_mul(MIB)),
+            "reserve-mib-once-open" if limits.memory.is_none() => limits.reserve = limits.reserve.max(value.saturating_mul(MIB)),
+            _ => {}
+        }
+    }
+    limits
+}
+
+/// Whether there is memory to read a document this size right now, for a caller about to start long work that ends in a load.
+pub(crate) fn memory_for(bytes: &[u8]) -> Result<(), LoadFailure> {
+    in_pool(bytes, Purpose::Admitted, |limits, _| Watch::new(limits, false).spend(bytes.len()).map_err(|code| Refusal::Stopped(Stop::from_code(code))))
+}
+
 fn in_pool<T>(bytes: &[u8], purpose: Purpose, work: impl FnOnce(Limits, &rayon::ThreadPool) -> Result<T, Refusal>) -> Result<T, LoadFailure> {
     let pool = pool().ok_or_else(|| LoadFailure::Limit(Stop::LowMemory.message(purpose)))?;
     let limits = Limits::of(purpose);
@@ -332,6 +358,8 @@ fn in_pool<T>(bytes: &[u8], purpose: Purpose, work: impl FnOnce(Limits, &rayon::
     let limits = lowered::apply(bytes, limits);
     #[cfg(not(test))]
     let _ = bytes;
+    #[cfg(all(debug_assertions, not(test)))]
+    let limits = stricter(limits);
     work(limits, pool).map_err(|failure| match failure {
         Refusal::Stopped(stop) => LoadFailure::Limit(stop.message(purpose)),
         Refusal::Parse(message) => LoadFailure::Parse(message),

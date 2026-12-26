@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Too little memory for a copy, and the limit messages in the running app (SM5; branch `sm5/limits-join`). Source build; the installed app was not run.
+  - **OCR:** a searchable copy asks for the memory to read the PDF before OCR starts. If memory runs out later, the message adds that the OCR result was not kept. Keeping it for a second try is left for later.
+  - **New tests:** Save a copy and a filled form, refused for low memory, write nothing, leave a file at the target and the unsaved edits as they were, and work again afterwards. A refused searchable copy writes nothing. PDFs made from images and copies with a replaced image or text follow the same order in the code but have no such test.
+  - **Test setting, debug builds only:** with `PDF_WORKSTATION_TEST_DATA_DIR` set, `load-limits.txt` in that folder makes the memory, time and reserve limits stricter, never looser. It is not compiled into a release build.
+  - **Seen in a debug build** with its own data folder and synthetic files: an ordinary PDF and one of 2,000 pages and 241 MB open; each limit shows its message and opens nothing; a copy of a rotated page is refused for low memory and saved once the setting is gone; the notice about stored edits shows, and is gone after closing and opening the PDF again. The OCR message was not seen in the app.
+  - **Results:** tested together with the merge above.
+
 - Low memory is named as the reason, and does not last (SM5; branch `sm5/limits-join`, review notes). Source build and tests only; the installed app was not run.
   - **Forms:** when memory runs out during the second read of a form, the message says so. It said before that objects could not be loaded within the form-loading limits.
   - **Page labels and Attachments:** a limit is named instead of a general error, and is not remembered: asking again reads the PDF again. Before, only closing and reopening the PDF helped.

@@ -550,6 +550,8 @@ impl PdfService {
                             let (session, info) = sessions.get(&id).ok_or("Document is closed")?;
                             let document = documents.get(&id).ok_or("Document is closed")?;
                             let page_count = checked_searchable_ocr_request(session, document, revision)?;
+                            // Before minutes of OCR, since the finished copy is only written when it can be read back.
+                            crate::load_budget::memory_for(&session.source).map_err(|error| error.to_string())?;
                             let source = PathBuf::from(&info.path);
                             let stem = source.file_stem().filter(|stem| !stem.is_empty()).unwrap_or_default().to_string_lossy();
                             Ok(SearchableOcrPreflight { suggested_name: format!("{}-searchable.pdf", if stem.is_empty() { "document" } else { &stem }), page_count })
@@ -570,6 +572,8 @@ impl PdfService {
                             let original = documents.get(&id).ok_or("Document is closed")?;
                             let page_count = checked_searchable_ocr_request(session, original, revision)?;
                             if page_count != prepared.pages.len() || prepared.expected_characters.len() != page_count { return Err("Searchable OCR output no longer matches the source document.".into()); }
+                            // Read before the file is written: when there is too little memory, nothing is written, instead of a tab that stays view-only.
+                            let parsed = crate::pdf_load::load_for_admitted(&prepared.bytes).map_err(|error| format!("{error} The OCR result was not kept, so OCR has to run again."))?;
                             crate::searchable_pdf::verify_searchable_pdf(&prepared.bytes, &prepared.pages)?;
                             ensure_active()?;
                             let engine = pdfium.as_ref().map_err(Clone::clone)?;
@@ -601,8 +605,6 @@ impl PdfService {
                             ensure_active()?;
                             if reply.is_closed() { return Err("OCR was cancelled.".into()); }
                             ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit)?;
-                            // Read before the file is written: when there is too little memory, nothing is written, instead of a tab that stays view-only.
-                            let parsed = crate::pdf_load::load_for_admitted(&prepared.bytes)?;
                             publish_searchable_file(&path, &prepared.bytes, prepared.deadline, &prepared.cancellation, None, None)?;
                             let pages = check.page_sizes()?;
                             let new_id = next_id; next_id += 1;
@@ -3173,6 +3175,51 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         println!("Forms hardening service fill: 256 fields over 16 pages in {elapsed:?}");
         for id in [info.id, output.document.id] { call(&service, |reply| Request::Close(id, reply)).unwrap(); }
+    }
+    /// Too little memory for a copy leaves the tab, its unsaved edits and what is at the target as they were.
+    #[test]
+    fn a_copy_refused_for_low_memory_changes_nothing() {
+        use crate::load_budget::lowered::no_memory_left;
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")); let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll")); let folder = tempfile::tempdir().unwrap();
+        let open = |name: &str, bytes: &[u8]| { let path = folder.path().join(name); std::fs::write(&path, bytes).unwrap(); call(&service, |reply| Request::Open(path, reply)).unwrap() };
+        let existing = folder.path().join("existing.pdf"); std::fs::write(&existing, b"keep existing").unwrap();
+        let refused = |result: Result<SavedCopy, String>, path: &std::path::Path| {
+            let error = result.err().unwrap();
+            assert!(error.contains("Close other files or programs, then try again.") && error.ends_with("Nothing was changed."), "{error}");
+            assert_eq!(path.exists().then(|| std::fs::read(path).unwrap()), (path == existing).then(|| b"keep existing".to_vec()));
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_none_or(|extension| extension != "pdf")).count(), 0, "nothing temporary is left");
+        };
+
+        // Save a Copy of a tab with unsaved edits: the source cannot be read again.
+        let source = [std::fs::read(root.join("resources/welcome.pdf")).unwrap(), b"% refused copy\n".to_vec()].concat();
+        let tab = open("edited.pdf", &source);
+        let tab = call(&service, |reply| Request::Edit(tab.id, PageEdit::Rotate { pages: vec![0], clockwise: true }, reply)).unwrap();
+        let before = folder.path().join("before.pdf"); call(&service, |reply| Request::Save(tab.id, None, before.clone(), reply)).unwrap();
+        let short = no_memory_left(&source);
+        for path in [folder.path().join("new.pdf"), existing.clone()] { refused(call(&service, |reply| Request::Save(tab.id, None, path.clone(), reply)), &path); }
+        drop(short);
+
+        // A filled copy cannot be read back, while the other tab has its edits.
+        let form_source = [include_bytes!("../tests/fixtures/reportlab-plain-fields.pdf").as_slice(), b"% refused copy\n"].concat();
+        let form = open("form.pdf", &form_source);
+        let field = call(&service, |reply| Request::FormFields(form.id, 0, reply)).unwrap().fields[0].field_id.clone();
+        let fill = |path: &std::path::Path| call(&service, |reply| Request::FillFormCopy(form.id, form.revision, vec![crate::forms::FieldValue::Text { field_id: field.clone(), value: "Kept".into() }], path.to_path_buf(), reply));
+        let filled = folder.path().join("filled.pdf"); let first = fill(&filled).unwrap(); let filled = std::fs::read(filled).unwrap();
+        call(&service, |reply| Request::Close(first.document.id, reply)).unwrap();
+        let short = no_memory_left(&filled);
+        for path in [folder.path().join("new.pdf"), existing.clone()] { refused(fill(&path), &path); }
+        drop(short);
+        let again = folder.path().join("filled-again.pdf"); let second = fill(&again).unwrap();
+        assert_eq!(std::fs::read(&again).unwrap(), filled, "the refused copy was this one, and the tab still makes it");
+
+        // The edits are all still there, and so are Undo and Redo.
+        let undone = call(&service, |reply| Request::Edit(tab.id, PageEdit::Undo, reply)).unwrap();
+        assert!(!undone.dirty && !undone.can_undo && undone.revision == tab.revision + 1, "a refused copy is no edit");
+        assert!(call(&service, |reply| Request::Edit(tab.id, PageEdit::Redo, reply)).unwrap().dirty);
+        let after = folder.path().join("after.pdf"); call(&service, |reply| Request::Save(tab.id, None, after.clone(), reply)).unwrap();
+        assert_eq!(std::fs::read(after).unwrap(), std::fs::read(before).unwrap());
+        for id in [tab.id, form.id, second.document.id] { call(&service, |reply| Request::Close(id, reply)).unwrap(); }
+        assert_eq!((std::fs::read(folder.path().join("edited.pdf")).unwrap(), std::fs::read(folder.path().join("form.pdf")).unwrap()), (source, form_source));
     }
     #[test]
     fn forms_copy_guards_receiver_ownership_accepted_session_and_hidden_widgets() {
@@ -7271,6 +7318,17 @@ mod tests {
         let preflight = call(&service, |reply| Request::PreflightSearchableOcr(source.id, source.revision, reply)).unwrap();
         assert_eq!(preflight.page_count, 1);
         let output_path = folder.path().join("searchable.pdf");
+        // Too little memory: said before OCR starts, or after it with nothing written.
+        let short = crate::load_budget::lowered::no_memory_left(&bytes);
+        assert!(call(&service, |reply| Request::PreflightSearchableOcr(source.id, source.revision, reply)).err().unwrap().ends_with("then try again. Nothing was changed."));
+        let refused = crate::searchable_ocr_job::PreparedSearchableOcr {
+            bytes: bytes.clone(), pages: vec![page.clone()], expected_characters: vec!["Hello".into()],
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            cancellation: crate::ocr_process::OcrCancellation::default(),
+        };
+        assert!(call(&service, |reply| Request::PublishSearchableOcr(source.id, source.revision, output_path.clone(), refused, reply)).err().unwrap().ends_with("Nothing was changed. The OCR result was not kept, so OCR has to run again."));
+        assert!(!output_path.exists());
+        drop(short);
         let prepared = crate::searchable_ocr_job::PreparedSearchableOcr {
             bytes: bytes.clone(), pages: vec![page.clone()], expected_characters: vec!["Hello".into()],
             deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
