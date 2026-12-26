@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A PDF opened while the app's window hangs now appears in a second window instead of an empty one (SM1; source build).
 - The "Open with" installer check accepts any default PDF app and proves that it stays the same (SM1; scripts only; not yet run on GitHub).
 - Every integration test program builds again, and the CI and capability script tests match the merged code (SM5; tests and scripts only).
 - The list of third-party notices matches the packages of the merged branches again (SM0).
