@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { displayKeyId, parsePublicKey } from './verify-updater-signature.mjs';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const workflow = readFileSync('.github/workflows/updater-secret-check.yml', 'utf8').replace(/\r\n/g, '\n');
 const releaseWorkflow = readFileSync('.github/workflows/release.yml', 'utf8').replace(/\r\n/g, '\n');
@@ -124,7 +125,7 @@ describe('updater secret check script with throwaway keys', () => {
     const keyPath = join(root, name);
     const args = [tauriCli, 'signer', 'generate', '--ci', '-w', keyPath];
     if (password) args.push('-p', password);
-    const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: SPAWN_HANG_MS, stdio: ['ignore', 'pipe', 'pipe'] });
     expect(result.status).toBe(0);
     const pub = readFileSync(`${keyPath}.pub`, 'utf8').trim();
     const pinPath = join(root, `${name}-pin.json`);
@@ -139,7 +140,7 @@ describe('updater secret check script with throwaway keys', () => {
     delete env.TAURI_SIGNING_PRIVATE_KEY_PATH;
     if (key !== undefined) env.TAURI_SIGNING_PRIVATE_KEY = key;
     env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = password;
-    return spawnSync(process.execPath, ['scripts/updater-secret-check.mjs', workDir, pinPath], { encoding: 'utf8', timeout: 60_000, env });
+    return spawnSync(process.execPath, ['scripts/updater-secret-check.mjs', workDir, pinPath], { encoding: 'utf8', timeout: SPAWN_HANG_MS, env });
   }
 
   function expectNoSecretOutput(result: ReturnType<typeof check>, key: string) {
@@ -156,7 +157,7 @@ describe('updater secret check script with throwaway keys', () => {
     const protectedOne = generate('protected.key', throwawayPassword);
     ({ key: plainKey, pinPath: plainPin, keyId: plainKeyId } = plain);
     ({ key: protectedKey, pinPath: protectedPin, keyId: protectedKeyId } = protectedOne);
-  }, 120_000);
+  });
 
   afterAll(() => {
     if (root) rmSync(root, { recursive: true, force: true });
@@ -169,7 +170,7 @@ describe('updater secret check script with throwaway keys', () => {
     expect(result.stdout).toBe(`UPDATER_SECRET_CHECK=pass key=${plainKeyId} reason=verified\n`);
     expectNoSecretOutput(result, plainKey);
     expect(existsSync(workDir)).toBe(false);
-  }, 60_000);
+  });
 
   it('passes for a password-protected key with its password', () => {
     const workDir = join(root, 'work-protected');
@@ -178,7 +179,7 @@ describe('updater secret check script with throwaway keys', () => {
     expect(result.stdout).toBe(`UPDATER_SECRET_CHECK=pass key=${protectedKeyId} reason=verified\n`);
     expectNoSecretOutput(result, protectedKey);
     expect(existsSync(workDir)).toBe(false);
-  }, 60_000);
+  });
 
   it('fails without printing anything secret when the password is wrong or empty', () => {
     for (const password of ['', 'not-the-password']) {
@@ -189,7 +190,7 @@ describe('updater secret check script with throwaway keys', () => {
       expectNoSecretOutput(result, protectedKey);
       expect(existsSync(workDir)).toBe(false);
     }
-  }, 60_000);
+  });
 
   it('fails when the stored key is not the pinned release key', () => {
     const workDir = join(root, 'work-wrong-key');
@@ -198,7 +199,7 @@ describe('updater secret check script with throwaway keys', () => {
     expect(result.stdout).toBe(`UPDATER_SECRET_CHECK=fail key=${protectedKeyId} reason=signed-with-other-key\n`);
     expectNoSecretOutput(result, plainKey);
     expect(existsSync(workDir)).toBe(false);
-  }, 60_000);
+  });
 
   it('fails when the key secret is missing', () => {
     const workDir = join(root, 'work-missing');
@@ -206,7 +207,7 @@ describe('updater secret check script with throwaway keys', () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toBe(`UPDATER_SECRET_CHECK=fail key=${plainKeyId} reason=signing-key-secret-missing\n`);
     expect(existsSync(workDir)).toBe(false);
-  }, 60_000);
+  });
 
   it('refuses a work folder that already exists and leaves it alone', () => {
     const workDir = join(root, 'work-existing');
@@ -216,7 +217,7 @@ describe('updater secret check script with throwaway keys', () => {
     expect(result.status).toBe(1);
     expect(result.stdout).toBe(`UPDATER_SECRET_CHECK=fail key=${plainKeyId} reason=work-dir-not-fresh\n`);
     expect(readFileSync(join(workDir, 'keep.txt'), 'utf8')).toBe('keep');
-  }, 60_000);
+  });
 
   it('verifies against releaseSigningPublicKey from the repository pin file', () => {
     const pin = JSON.parse(readFileSync('scripts/updater-signing-key.json', 'utf8'));

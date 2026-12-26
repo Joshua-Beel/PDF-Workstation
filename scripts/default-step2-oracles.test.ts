@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 function runWithFunctions(file: string, names: string[], body: string) {
   const root = join(testRunRoot(), `step2-oracles-${randomUUID()}`);
@@ -19,7 +20,7 @@ function runWithFunctions(file: string, names: string[], body: string) {
       body,
       "Write-Output 'PASS'",
     ].join('\n'), 'utf8');
-    return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', script], { encoding: 'utf8', timeout: 60_000 });
+    return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', script], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -37,7 +38,7 @@ describe('default Step 2 oracles', () => {
     ].join('\n'));
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 90_000);
+  });
 
   it('reports the last observed value when a recovery oracle times out, and passes the caller variables through', () => {
     const result = runWithFunctions('verify-default-recovery.ps1', ['Wait-RecoveryOracle'], [
@@ -49,7 +50,7 @@ describe('default Step 2 oracles', () => {
     ].join('\n'));
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 90_000);
+  });
 
   it('uses the quarter-turn check for the Recovery B render and logs image-output diagnostics on a stable-file timeout', () => {
     const recovery = readFileSync('scripts/verify-default-recovery.ps1', 'utf8');
@@ -80,7 +81,7 @@ describe('default Step 2 oracles', () => {
     const result = runWithFunctions('installed-print-dialog.ps1', ['Set-BoundNativeSaveFileNameExact'], stubs);
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 90_000);
+  });
 
   it('waits for the application suggestion before typing, so a late SetFileName cannot win, and fails closed if it never appears', () => {
     const stubs = [
@@ -111,7 +112,7 @@ describe('default Step 2 oracles', () => {
     expect(result.stdout).toMatch(/NATIVE_SAVE_DIAG t=\d+ phase=suggestion-missing name=empty/);
     expect(result.stdout).toMatch(/NATIVE_SAVE_DIAG t=\d+ phase=suggestion-missing name=other:other\.pdf/);
     expect(result.stdout).not.toContain('proof');
-  }, 90_000);
+  });
 
   it('re-reads the filename immediately before pressing Save and refuses a replaced name', () => {
     const stubs = [
@@ -130,7 +131,7 @@ describe('default Step 2 oracles', () => {
     expect(result.stdout).toContain('PASS');
     expect(result.stdout).toContain('NATIVE_SAVE_DIAG phase=pre-click name=typed');
     expect(result.stdout).toContain('NATIVE_SAVE_DIAG phase=pre-click name=replaced');
-  }, 90_000);
+  });
 
   it('accepts the app suggestion where it is deterministic, types like a keyboard where a specific name is needed, and binds outputs to the app source', () => {
     const image = readFileSync('scripts/installed-image-page-tools.ps1', 'utf8');
@@ -191,7 +192,7 @@ describe('default Step 2 oracles', () => {
     expect(result.stdout).toMatch(/phase=accepted-suggestion name=suggested/);
     expect(result.stdout).toContain('NATIVE_SAVE_DIAG phase=pre-click name=suggested');
     expect(result.stdout).not.toMatch(/work|elsewhere/);
-  }, 90_000);
+  });
 
   it('types a filename as keyboard characters through the bounded native helper', () => {
     const source = readFileSync('scripts/installed-print-dialog.ps1', 'utf8');
@@ -229,7 +230,7 @@ describe('default Step 2 oracles', () => {
     expect(script.indexOf("Invoke-PdfiumFetchWithRetry -Kind 'metadata'")).toBeLessThan(script.indexOf('Assert-PdfiumReleaseMetadata $metadata'));
     expect(script).toContain("if((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash-cne$assetSha256){throw 'Pinned PDFium archive hash differs from its receipt.'}");
     expect(script).toContain("if($total-ne$assetBytes){throw 'Pinned PDFium download ended before its receipt.'}");
-  }, 90_000);
+  });
 
   it('navigates Recovery A with a real React click, because React 18 handles onBlur through focusout and ignores a synthetic blur event', () => {
     const recovery = readFileSync('scripts/verify-default-recovery.ps1', 'utf8');
@@ -295,7 +296,7 @@ describe('default Step 2 oracles', () => {
     expect(readFileSync('scripts/verify-default-expanded-page-tools.ps1', 'utf8')).toContain("Assert-StructuralPdfiumReceipt -Path $resources.Pdfium.FullName -Receipt $sets.Pdfium -Kind 'Final preserved PDFium'");
     expect(readFileSync('scripts/verify-signed-expanded-page-tools.ps1', 'utf8')).toContain("Assert-StructuralPdfiumReceipt -Path $resources.Pdfium.FullName -Receipt $receiptSets.Pdfium -Kind 'Final installed PDFium'");
     expect(readFileSync('scripts/verify-signed-ocr-upgrade.ps1', 'utf8')).toContain("@('target','bytes','sha256','unsignedBytes','unsignedSha256')");
-  }, 90_000);
+  });
 
   it('waits for the relaunched NSIS uninstaller to finish and names any state that remains', () => {
     const result = runWithFunctions('verify-default-expanded-page-tools.ps1', ['Get-OwnedStateRemaining', 'Wait-OwnedUninstallComplete', 'Invoke-OwnedCleanup', 'Assert-OwnedCleanupState', 'Assert-EmptyProcessFacts', 'Get-OwnProcessModulesUnder', 'Clear-OwnProcessModules'], [
@@ -326,7 +327,7 @@ describe('default Step 2 oracles', () => {
     const expanded = readFileSync('scripts/verify-default-expanded-page-tools.ps1', 'utf8');
     expect(expanded).toContain('else{Invoke-SilentUninstall $uninstaller};Wait-OwnedUninstallComplete -RegistryPath $RegistryPath -InstallRoot $InstallRoot -StateProvider $UninstallStateProvider}');
     expect(readFileSync('scripts/verify-default-comments-forms.ps1', 'utf8')).toContain("'Invoke-OwnedCleanup','Invoke-SilentUninstall','Wait-OwnedUninstallComplete','Get-OwnedStateRemaining',");
-  }, 90_000);
+  });
 
   it('lists what the uninstaller left in the install folder by relative name, kind, size and origin, with no absolute paths', () => {
     const result = runWithFunctions('verify-default-expanded-page-tools.ps1', ['ConvertTo-OwnedRelativeName', 'Get-OwnedInstallEntries', 'Save-OwnedInstallSnapshot', 'Write-OwnedInstallLeftoverDiagnostics', 'Get-OwnedStateRemaining', 'Wait-OwnedUninstallComplete'], [
@@ -360,7 +361,7 @@ describe('default Step 2 oracles', () => {
     expect(expanded).toContain('$resources=Assert-InstalledDefaultResources $installRoot $receipt $sets;Save-OwnedInstallSnapshot $installRoot');
     expect(readFileSync('scripts/verify-default-comments-forms.ps1', 'utf8')).toContain('$resources=Assert-InstalledDefaultResources $installRoot $receipt $sets;Save-OwnedInstallSnapshot $installRoot');
     expect(expanded).toContain("if($remaining-contains'install-folder'){try{if($LeftoverDiagnostics){&$LeftoverDiagnostics}else{Write-OwnedInstallLeftoverDiagnostics $InstallRoot}}");
-  }, 90_000);
+  });
 
   it('never lets the leftover diagnostics fail the run: snapshot failures, unreadable entries and huge trees degrade to bounded output', () => {
     const result = runWithFunctions('verify-default-expanded-page-tools.ps1', ['ConvertTo-OwnedRelativeName', 'Get-OwnedInstallEntries', 'Save-OwnedInstallSnapshot', 'Write-OwnedInstallLeftoverDiagnostics'], [
@@ -386,7 +387,7 @@ describe('default Step 2 oracles', () => {
     expect(result.stdout).toContain('OWNED_CLEANUP_DIAG phase=leftover kind=dir bytes=-1 origin=unknown name=resources/ocr');
     expect(result.stdout.match(/OWNED_CLEANUP_DIAG phase=enumeration-capped limit=10/g)?.length).toBe(1);
     expect(readFileSync('scripts/verify-default-expanded-page-tools.ps1', 'utf8')).toContain('[ValidateRange(1,100000)][int]$MaximumEntries=5000');
-  }, 90_000);
+  });
 
   it('releases the verifier\'s own PDFium proof module from the install folder before uninstalling, so the uninstaller can delete it', () => {
     const result = runWithFunctions('verify-default-expanded-page-tools.ps1', ['Get-OwnProcessModulesUnder', 'Clear-OwnProcessModules', 'Write-OwnedInstallLeftoverDiagnostics', 'Get-OwnedInstallEntries', 'ConvertTo-OwnedRelativeName'], [
@@ -419,7 +420,7 @@ describe('default Step 2 oracles', () => {
     for (const helper of ['scripts/installed-image-page-tools.ps1', 'scripts/installed-organizer-tools.ps1', 'scripts/installed-structural-page-tools.ps1', 'scripts/installed-print-dialog.ps1']) {
       expect(readFileSync(helper, 'utf8'), helper).toMatch(/LoadLibraryExW\(Path\.GetFullPath\(path\),\s*IntPtr\.Zero,\s*0x00000100\s*\|\s*0x00001000\)/);
     }
-  }, 120_000);
+  });
 
   it('releases own modules before running the uninstaller during owned cleanup', () => {
     const result = runWithFunctions('verify-default-expanded-page-tools.ps1', ['Invoke-OwnedCleanup', 'Get-OwnedStateRemaining', 'Wait-OwnedUninstallComplete'], [
@@ -437,7 +438,7 @@ describe('default Step 2 oracles', () => {
     ].join('\n'));
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 90_000);
+  });
 
   it('writes the settings sentinel under the exact name the organizer and structural helpers require', () => {
     const expanded = readFileSync('scripts/verify-default-expanded-page-tools.ps1', 'utf8');
@@ -478,5 +479,5 @@ describe('default Step 2 oracles', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 90_000);
+  });
 });

@@ -12,7 +12,7 @@ export type ShapeToolState = ReturnType<typeof useShapeTool>;
 
 /**
  * The shape tools' state (P2-10 8c, Joshua 168): rectangle, oval, line and arrow drawn by dragging; the app's own
- * shapes of this session move, restyle and delete through `update_shape` and `delete_shape`; other apps' shapes move
+ * shapes, saved ones included, move, restyle and delete through `update_shape` and `delete_shape`; other apps' shapes move
  * and restyle only, as far as the list offers it.
  */
 export function useShapeTool({ doc, busy, annotations, active, setActive, otherToolActive, selecting, loadError = '', mutate, report }: { doc: DocumentInfo | undefined; busy: boolean; annotations: DocumentAnnotations | null; active: boolean; setActive: (active: boolean) => void; otherToolActive: boolean; selecting: boolean; loadError?: string; mutate: Mutate; report: (message: string) => void }) {
@@ -67,6 +67,8 @@ export function useShapeTool({ doc, busy, annotations, active, setActive, otherT
     reason: !active || !doc || !annotations || supported ? null : `Drawing is unavailable. ${annotations.reason || 'This PDF has annotations or structure this build does not change.'}`,
     selectKey: (key: string) => { const found = find(key); if (found) select(found); },
     closeEditor: () => setSelectedKey(null),
+    /** Whether a shape moved with the keyboard still has to take focus back. */
+    refocusing: () => refocus.current !== null,
     move: (selection: ShapeSelection, dx: number, dy: number) => latest.current.mutate((document, currentPage) => {
       if (selection.type === 'other') return moveOtherShape(document.id, document.revision, selection.shape.page, selection.shape.object, dx, dy, currentPage);
       const input = updateInput(selection.shape, { dx, dy });

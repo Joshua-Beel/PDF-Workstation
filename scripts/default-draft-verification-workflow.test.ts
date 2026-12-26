@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const workflow = readFileSync('.github/workflows/default-draft-verification.yml', 'utf8');
 const verifier = readFileSync('scripts/verify-default-draft.ps1', 'utf8');
@@ -17,7 +18,7 @@ function runPowerShell(source: string) {
   const script = `${root}/run.ps1`;
   writeFileSync(script, source, 'utf8');
   try {
-    return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', script], { encoding: 'utf8', timeout: 30_000 });
+    return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', script], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -222,5 +223,5 @@ describe('default draft verification workflow', () => {
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 45_000);
+  });
 });

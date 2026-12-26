@@ -157,6 +157,7 @@ pub fn write(document: &mut Document, ranges: &[Range]) -> Result<(), String> {
 }
 
 impl LabelEdits {
+    pub fn version(&self) -> u64 { self.version }
     pub fn loaded(&self) -> bool { self.baseline.is_some() }
     pub fn load(&mut self, result: Result<Vec<Range>, String>, page_count: usize) {
         if let Ok(ranges) = &result { self.current = ranges.clone(); }

@@ -12,7 +12,7 @@ const KEYS: [&[u8]; 14] = [b"Type", b"Subtype", b"Rect", b"InkList", b"BS", b"C"
 
 /// A direct number, integer or real. PDF does not tell 98 from 98.0, so either form is the same value; the
 /// comparisons below are on the f32 bits.
-fn number(value: &Object) -> Option<f32> {
+pub(crate) fn number(value: &Object) -> Option<f32> {
     match value { Object::Integer(value) => { let float = *value as f32; (float as i64 == *value).then_some(float) } Object::Real(value) => Some(*value), _ => None }
 }
 fn numbers(value: &Object, count: Option<usize>) -> Option<Vec<f32>> {
@@ -20,9 +20,9 @@ fn numbers(value: &Object, count: Option<usize>) -> Option<Vec<f32>> {
     if count.is_some_and(|count| values.len() != count) { return None; }
     values.iter().map(number).collect()
 }
-fn exact_keys(dict: &Dictionary, keys: &[&[u8]]) -> bool { dict.len() == keys.len() && keys.iter().all(|key| dict.has(key)) }
-fn is_name(dict: &Dictionary, key: &[u8], expected: &[u8]) -> bool { matches!(dict.get(key), Ok(Object::Name(name)) if name.as_slice() == expected) }
-fn text<'a>(dict: &'a Dictionary, key: &[u8]) -> Option<&'a str> {
+pub(crate) fn exact_keys(dict: &Dictionary, keys: &[&[u8]]) -> bool { dict.len() == keys.len() && keys.iter().all(|key| dict.has(key)) }
+pub(crate) fn is_name(dict: &Dictionary, key: &[u8], expected: &[u8]) -> bool { matches!(dict.get(key), Ok(Object::Name(name)) if name.as_slice() == expected) }
+pub(crate) fn text<'a>(dict: &'a Dictionary, key: &[u8]) -> Option<&'a str> {
     match dict.get(key) { Ok(Object::String(bytes, _)) => std::str::from_utf8(bytes).ok(), _ => None }
 }
 /// The points of a direct `/InkList`: direct arrays of direct numbers only, as `ink_list` writes them.
@@ -49,6 +49,15 @@ pub(crate) fn same(left: &Object, right: &Object) -> bool {
         (Object::Dictionary(left), Object::Dictionary(right)) => left.len() == right.len() && left.iter().all(|(key, value)| right.get(key).is_ok_and(|other| same(value, other))),
         _ => false,
     }
+}
+
+/// Whether the stream `appearance` is exactly `form` and `content`: `/Length`, which saving adds, is its only extra key,
+/// and it must be direct and correct. No `/Filter`: the generators write none.
+pub(crate) fn stream_is(document: &Document, appearance: ObjectId, form: &Dictionary, content: &[u8]) -> bool {
+    let Ok(Object::Stream(stream)) = document.get_object(appearance) else { return false };
+    let length_ok = match stream.dict.get(b"Length") { Err(_) => true, Ok(Object::Integer(length)) => usize::try_from(*length).ok() == Some(stream.content.len()), Ok(_) => false };
+    let extra = usize::from(stream.dict.has(b"Length"));
+    length_ok && stream.dict.len() == form.len() + extra && form.iter().all(|(key, value)| stream.dict.get(key).is_ok_and(|other| same(value, other))) && stream.content == content
 }
 
 const FOREIGN: &str = "The drawing is not in the app's own format.";
@@ -85,12 +94,8 @@ pub(crate) fn app_ink(page_id: ObjectId, annotation: &Dictionary) -> Result<(App
 /// (code review P3-2 on `4064010`). `ink_appearance` and the annotation's key order are an ownership contract
 /// (SM7 standing rule): changing either turns older saved drawings foreign.
 pub(crate) fn appearance_matches(document: &Document, drawing: &AppDrawing, appearance: ObjectId) -> Result<(), String> {
-    let Ok(Object::Stream(stream)) = document.get_object(appearance) else { return Err(FOREIGN.into()) };
     let ink = &drawing.ink;
     let (form, content) = ink_appearance(&ink.strokes, ink.width, &ink.color, ink.opacity, InkBlend::Normal, ink_bounds(&ink.strokes, ink.width)).map_err(|_| FOREIGN)?;
-    let length_ok = match stream.dict.get(b"Length") { Err(_) => true, Ok(Object::Integer(length)) => usize::try_from(*length).ok() == Some(stream.content.len()), Ok(_) => false };
-    let extra = usize::from(stream.dict.has(b"Length"));
-    if !length_ok || stream.dict.len() != form.len() + extra || !form.iter().all(|(key, value)| stream.dict.get(key).is_ok_and(|other| same(value, other))) { return Err(FOREIGN.into()); }
-    if stream.content != content { return Err(FOREIGN.into()); }
+    if !stream_is(document, appearance, &form, &content) { return Err(FOREIGN.into()); }
     Ok(())
 }

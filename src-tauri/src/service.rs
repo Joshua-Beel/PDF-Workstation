@@ -1,4 +1,4 @@
-use std::{collections::{HashMap, HashSet, VecDeque}, io::Write, path::PathBuf, sync::{Arc, Mutex, mpsc, OnceLock}};
+use std::{collections::{HashMap, VecDeque}, io::Write, path::PathBuf, sync::{Arc, Mutex, mpsc, OnceLock}};
 use crate::pdf_engine::{EngineDocument, PageSize, PageTarget, PdfEngine, ProbeError, RenderError, RenderMode, TextError};
 type Engine = crate::pdf_helper::SelectedEngine;
 type EngineDoc<'a> = <Engine as PdfEngine>::Document<'a>;
@@ -16,18 +16,26 @@ pub struct CropInsets { pub top: f64, pub right: f64, pub bottom: f64, pub left:
 #[derive(Clone, Copy, Deserialize)]
 pub struct CombineSource { pub id: u64, pub revision: u64 }
 enum CommentMutation { Create(u16, CropRect, String), Update(String, String), Delete(String), CreateHighlight(u16, CropRect, Option<String>), CreateTextHighlight(u16, usize, usize, Option<String>), UpdateHighlight(String, Option<String>), DeleteHighlight(String), CreateDrawing(u16, crate::drawing_input::DrawingStrokes, crate::drawing_input::DrawingStyleInput), DeleteDrawing(String), MoveDrawing(String, f64, f64), RestyleDrawing(String, crate::drawing_input::DrawingStyleInput), CreateShape(u16, crate::shape_input::ShapeInput), UpdateShape(String, crate::shape_input::ShapeInput), DeleteShape(String), MoveOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, f64, f64), RestyleOtherShape(u16, crate::annotation_shape_survey::AnnotationRef, crate::shape_input::ShapeStyleInput), CreateTextBox(u16, crate::freetext_input::TextBoxInput), UpdateTextBox(String, crate::freetext_input::TextBoxInput), DeleteTextBox(String), MoveOtherTextBox(u16, crate::annotation_shape_survey::AnnotationRef, f64, f64), EditOtherTextBox(u16, crate::annotation_shape_survey::AnnotationRef, crate::freetext_input::TextBoxEditInput),
-    /// A mark in an upright box given as shares of the page as shown, and the removal of one. No app command sends these yet.
-    #[allow(dead_code)]
-    PlaceMark { page: u16, x: f64, y: f64, width: f64, height: f64, colour: [f32; 3], kind: crate::fill_items::FillKind },
-    #[allow(dead_code)]
-    DeleteMark(String) }
+    /// Fill & Sign: text, ticks and signatures placed on a page. They need no annotation support from the file.
+    PlaceMark(u16, crate::fill_input::NewMark), ChangeMark(String, crate::fill_input::MarkChange), DeleteMark(String) }
+impl CommentMutation { fn is_mark(&self) -> bool { matches!(self, Self::PlaceMark(..) | Self::ChangeMark(..) | Self::DeleteMark(_)) } }
 
 #[derive(Clone, Serialize)]
 #[cfg_attr(test, derive(Debug))]
 pub struct DocumentInfo { pub(crate) id: u64, name: String, path: String, pub(crate) pages: Vec<PageSize>, pub(crate) revision: u64, dirty: bool, can_undo: bool, can_redo: bool,
     /// After a text or colour edit of a text box: whether its text is cut by the box (SM7 W20). Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
-    text_overflow: Option<bool> }
+    text_overflow: Option<bool>,
+    /// Whether unsaved bookmark or page-label edits, which crash recovery does not hold, are at stake. Absent when none are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outside_recovery: Option<OutsideRecovery>,
+    /// Rises with every bookmark and page-label edit, which do not raise `revision`, so an older reply is known. Absent before the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    overlay_version: Option<u64> }
+/// `Only`: nothing else is unsaved. `Also`: there are page edits too, and crash recovery holds those.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutsideRecovery { Only, Also }
 impl DocumentInfo {
     #[cfg(all(test, windows))]
     pub(crate) fn ocr_request(&self, page: u16) -> crate::ocr::OcrPageRequest {
@@ -62,7 +70,7 @@ const STALE_SPLIT: &str = "Document changed. Start splitting again.";
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum OpenResult {
-    Opened { document: DocumentInfo, recovery: Option<RecoveryOffer>, blocked: Option<RecoveryBlocked>, notice: Option<&'static str> },
+    Opened { document: DocumentInfo, recovery: Option<RecoveryOffer>, blocked: Option<RecoveryBlocked>, notice: Option<&'static str>, view_only: Option<String> },
     PasswordRequired { request_id: u64, name: String, incorrect: bool },
 }
 pub struct PrintSnapshotInfo { pub token: u64, pub pages: usize, pub name: String, cleanup: RequestSender }
@@ -173,6 +181,7 @@ enum Request {
     TextGeometry(u64, u16, u64, Reply<crate::text_geometry::PageTextGeometry>),
     CompareSource(CombineSource, Reply<crate::compare::Source>),
     ComparePage(CombineSource, u16, Reply<crate::compare::PageRead>),
+    CompareEnd(u64),
     Bookmarks(u64, u64, Reply<BookmarkList>),
     BookmarkEdit(u64, u64, Option<(u64, crate::outline_edit::BookmarkOp)>, Reply<BookmarkEditResult>),
     PageLabels(u64, u64, Reply<crate::page_labels::DocumentPageLabels>),
@@ -208,6 +217,9 @@ enum Request {
     DurableResetCrops(u64, Vec<u16>, u64, u32, Reply<DocumentInfo>),
     Comments(u64, u64, Reply<crate::comments::CommentList>),
     Annotations(u64, u64, Reply<crate::comments::AnnotationList>),
+    /// The marks placed on the document; with `true`, also why it cannot take any.
+    Marks(u64, u64, bool, Reply<crate::fill_input::MarkList>),
+    MarkCheck(u64, u64, Reply<crate::fill_input::MarkCheck>),
     OtherTextBox(u64, u64, u16, crate::annotation_shape_survey::AnnotationRef, Reply<crate::freetext_input::TextBoxValues>),
     Comment(u64, u64, CommentMutation, Reply<DocumentInfo>),
     DurableComment(u64, u64, CommentMutation, u32, Reply<DocumentInfo>),
@@ -535,7 +547,7 @@ impl PdfService {
                             finished.publish()?;
                             let path = &finished.destination;
                             let new_id = next_id; next_id += 1;
-                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
+                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
                             sessions.insert(new_id, (copy, info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(check));
                             Ok(SavedCopy { path: info.path.clone(), document: info })
@@ -604,7 +616,7 @@ impl PdfService {
                             publish_searchable_file(&path, &prepared.bytes, prepared.deadline, &prepared.cancellation, None, None)?;
                             let pages = check.page_sizes()?;
                             let new_id = next_id; next_id += 1;
-                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
+                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
                             sessions.insert(new_id, (EditSession::new(prepared.bytes, info.pages.len()), info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(check));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -678,6 +690,7 @@ impl PdfService {
                             let document = documents.get(&id).ok_or("Document is closed")?;
                             if session.revision != revision { return Err("Document changed. Start searchable OCR again.".into()); }
                             session.unlocked_job_guard()?;
+                            session.marks_job_guard()?;
                             if !document.is_unprotected() { return Err("Searchable OCR of encrypted or restricted PDFs is not supported in this build.".into()); }
                             session.page_image_export_guard()?;
                             session.overlay_guard()?;
@@ -707,6 +720,7 @@ impl PdfService {
                             let original = documents.get(&request.document_id).ok_or("Document is closed")?;
                             if session.revision != request.revision { return Err("Document changed. Start OCR again.".into()); }
                             session.unlocked_job_guard()?;
+                            session.marks_job_guard()?;
                             if !original.is_unprotected() { return Err("OCR of encrypted or restricted PDFs is not supported in this build.".into()); }
                             session.page_image_export_guard()?;
                             text_extraction_permission(session, &**original)?;
@@ -749,7 +763,7 @@ impl PdfService {
                             };
                             let pages = document.page_sizes()?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
                             // S0: a record this build cannot read no longer stops the PDF opening. It opens with no
                             // offer and every edit refused (SM7 J12); the record is left untouched.
                             let mut blocked = None;
@@ -782,12 +796,14 @@ impl PdfService {
                                     StoredRecovery::Unreadable(kind) => { blocked = Some(kind); Ok(None) }
                                 }
                             }).unwrap_or_else(|_: String| { notice = Some(crate::recovery_owner::UNCHECKED_NOTICE); None }));
+                            // Said on opening, so no work is put into an edit that will be refused.
+                            let view_only = session.view_only_reason().filter(|_| notice.is_none()).map(str::to_owned);
                             sessions.insert(id, (session, info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             let offer = recovery.as_ref().map(|record| RecoveryOffer { revision: record.revision, current_page: record.current_page });
                             if let Some(record) = recovery { recovery_offers.insert(id, record); }
                             if let Some(kind) = blocked { recovery_blocked.insert(id, kind); }
-                            Ok(OpenResult::Opened { document: info, recovery: offer, blocked: blocked.map(RecoveryBlocked::from), notice })
+                            Ok(OpenResult::Opened { document: info, recovery: offer, blocked: blocked.map(RecoveryBlocked::from), notice, view_only })
                         })();
                         if !matches!(&result, Ok(OpenResult::PasswordRequired { .. })) { pending.remove(&request_id); }
                         let result = result.map(|value| {
@@ -834,7 +850,7 @@ impl PdfService {
                             let document = engine.load_shared(&bytes, None).map_err(|e| format!("Unable to open PDF: {e}"))?;
                             let pages = document.page_sizes()?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
                             sessions.insert(id, (EditSession::opened(bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document)); Ok(info)
                         })();
@@ -885,7 +901,7 @@ impl PdfService {
                             restore_recovery_session(&mut session, &record)?;
                             session.export(None)?;
                             let id = next_id; next_id += 1;
-                            let original = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
+                            let original = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
                             let info = current_info(&session, &original, &document)?;
                             sessions.insert(id, (session, original));
                             documents.insert(id, std::rc::Rc::new(document));
@@ -1177,13 +1193,16 @@ impl PdfService {
                         let result = comparison_session(&sessions, documents.get(&source.id).map(|document| &**document), source).map(|session| crate::compare::Source { pages: session.plan.len(), unsaved: session.dirty() });
                         let _ = reply.send(result);
                     }
+                    Request::CompareEnd(id) => { if let Some(document) = documents.get(&id) { document.end_comparison(); } }
                     Request::ComparePage(source, page, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
-                            let document = documents.get(&source.id).map(|document| &**document);
-                            let session = comparison_session(&sessions, document, source)?;
+                            let original = documents.get(&source.id).ok_or("Document is closed")?;
+                            let session = comparison_session(&sessions, Some(&**original), source)?;
                             let spec = session.plan.get(usize::from(page)).ok_or("Page is out of range")?;
-                            Ok(match document.ok_or("Document is closed")?.comparable_text(PageTarget::Planned(spec)) {
+                            // The document the page is drawn from: text typed with Fill & Sign is in no other.
+                            let document = note_document(pdfium.as_ref().map_err(Clone::clone)?, original, session, &mut note_documents, source.id)?;
+                            Ok(match document.comparable_text(PageTarget::Planned(spec)) {
                                 Ok(page) if page.text.len() > MAX_READ_TEXT_BYTES => crate::compare::PageRead::TooLong,
                                 Ok(page) => crate::compare::PageRead::Text(page),
                                 Err(_) => crate::compare::PageRead::Unreadable,
@@ -1397,6 +1416,27 @@ impl PdfService {
                         })();
                         let _ = reply.send(result);
                     }
+                    Request::Marks(id, revision, check, reply) => {
+                        if reply.is_closed() { continue; }
+                        let result = (|| {
+                            let session = &sessions.get(&id).ok_or("Document is closed")?.0;
+                            if session.revision != revision { return Err("Document changed. Refresh the marks.".into()); }
+                            let document = documents.get(&id).ok_or("Document is closed")?;
+                            let marks = session.plan.iter().enumerate().filter(|(_, spec)| !spec.fills.is_empty())
+                                .flat_map(|(page, spec)| crate::fill_input::listed(crate::pdf_engine::planned_frame(&**document, spec).ok().as_ref(), page, spec)).collect();
+                            Ok(crate::fill_input::MarkList { document_id: id, revision, reason: if check { session.fill_reason().map(str::to_owned) } else { None }, unprotected: session.owner_unlocked(), marks })
+                        })();
+                        let _ = reply.send(result);
+                    }
+                    Request::MarkCheck(id, revision, reply) => {
+                        if reply.is_closed() { continue; }
+                        let result = (|| {
+                            let session = &sessions.get(&id).ok_or("Document is closed")?.0;
+                            if session.revision != revision { return Err("Document changed. Refresh the marks.".into()); }
+                            Ok(crate::fill_input::MarkCheck { marks: session.plan.iter().map(|spec| spec.fills.len()).sum(), notices: session.fill_notices()?.into_iter().map(Into::into).collect() })
+                        })();
+                        let _ = reply.send(result);
+                    }
                     Request::OtherTextBox(id, revision, page, object, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
@@ -1418,7 +1458,7 @@ impl PdfService {
                             ensure_recovery_owner(recovery_root.as_deref(),&mut recovery_sessions,&recovery_heads,&recovery_locked,&recovery_discarded,&mut recovery_claims,&mut recovery_floors,id,session)?;
                             let snapshot = session.snapshot();
                             if session.revision != revision { return Err("Document changed. Refresh comments.".into()); }
-                            if let Some(reason) = session.comments_reason() { return Err(reason.to_owned()); }
+                            if let Some(reason) = session.comments_reason().filter(|_| !mutation.is_mark()) { return Err(reason.to_owned()); }
                             let document = documents.get(&id).ok_or("Document is closed")?;
                             let mut text_overflow = None;
                             let next = match mutation {
@@ -1522,10 +1562,15 @@ impl PdfService {
                                     text_overflow = overflow;
                                     next
                                 }
-                                CommentMutation::PlaceMark { page, x, y, width, height, colour, kind } => {
+                                CommentMutation::PlaceMark(page, mark) => {
                                     let spec = session.plan.get(usize::from(page)).ok_or("Page is out of range")?;
-                                    let (rect, turns) = crate::fill_items::place(&crate::pdf_engine::planned_frame(&**document, spec)?, x, y, width, height)?;
-                                    session.proposed_fill(usize::from(page), rect, turns, colour, kind)?
+                                    let (rect, turns) = mark.placed(&crate::pdf_engine::planned_frame(&**document, spec)?)?;
+                                    session.proposed_fill(usize::from(page), rect, turns, mark.colour, mark.kind)?
+                                }
+                                CommentMutation::ChangeMark(mark_id, change) => {
+                                    let (page, current) = session.fill(&mark_id)?;
+                                    let changed = change.applied(&crate::pdf_engine::planned_frame(&**document, &session.plan[page])?, current)?;
+                                    session.proposed_fill_update(&mark_id, |item| *item = changed)?
                                 }
                                 CommentMutation::DeleteMark(mark_id) => session.proposed_fill_delete(&mark_id)?,
                             };
@@ -1613,7 +1658,7 @@ impl PdfService {
                             ensure_copy_capacity(&sessions, bytes.len(), document_limit)?;
                             write_new_file(&path, &bytes)?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
                             sessions.insert(id, (EditSession::new(bytes, info.pages.len()), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1669,7 +1714,7 @@ impl PdfService {
                             };
                             let (document, pages) = prepared.ok_or("New copy output was not validated")?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
                             sessions.insert(id, (EditSession::new(bytes, info.pages.len()), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1697,7 +1742,7 @@ impl PdfService {
                             })?;
                             let (document, pages) = prepared_document.ok_or("Created PDF output was not validated")?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
                             sessions.insert(id, (EditSession::new(prepared.bytes, 1), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1721,7 +1766,7 @@ impl PdfService {
                             ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit)?;
                             write_new_file(&path, &prepared.bytes)?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
                             sessions.insert(id, (EditSession::new(prepared.bytes, info.pages.len()), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1766,7 +1811,7 @@ impl PdfService {
                             write_new_file(&path, &output_bytes)?;
                             let pages = output.page_sizes()?;
                             let new_id = next_id; next_id += 1;
-                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None };
+                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
                             sessions.insert(new_id, (EditSession::new(output_bytes, info.pages.len()), info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(output));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1783,7 +1828,7 @@ impl PdfService {
                             session.attachments.copy_guard()?;let bytes=crate::text_edit::replace_text_run(&session.source,u32::from(page)+1,&replacement)?;let engine=pdfium.as_ref().map_err(Clone::clone)?;let output=engine.load_from_vec(bytes.clone(),None).map_err(|e|format!("Text replacement output could not be opened: {e}"))?;
                             let after_target=crate::text_edit::inspect_text_run(&bytes,u32::from(page)+1)?;let after=text_replacement_geometry(&output,id,revision,page,after_target)?;if after.target.text!=replacement{return Err("Text replacement extraction does not match the requested text.".into())}
                             verify_text_pixels(original,&output,page,&current.bounds,&after.bounds)?;
-                            if reply.is_closed(){return Err("Text replacement was canceled.".into())} ensure_copy_capacity(&sessions, bytes.len(), document_limit)?; write_new_file(&path,&bytes)?;let pages=output.page_sizes()?;let new_id=next_id;next_id+=1;let info=DocumentInfo{id:new_id,name:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),pages,revision:0,dirty:false,can_undo:false,can_redo: false, text_overflow: None };sessions.insert(new_id,(EditSession::new(bytes,info.pages.len()),info.clone()));documents.insert(new_id,std::rc::Rc::new(output));Ok(SavedCopy{path:path.to_string_lossy().into_owned(),document:info})
+                            if reply.is_closed(){return Err("Text replacement was canceled.".into())} ensure_copy_capacity(&sessions, bytes.len(), document_limit)?; write_new_file(&path,&bytes)?;let pages=output.page_sizes()?;let new_id=next_id;next_id+=1;let info=DocumentInfo{id:new_id,name:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),pages,revision:0,dirty:false,can_undo:false,can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };sessions.insert(new_id,(EditSession::new(bytes,info.pages.len()),info.clone()));documents.insert(new_id,std::rc::Rc::new(output));Ok(SavedCopy{path:path.to_string_lossy().into_owned(),document:info})
                         })();let result=result.map(|saved|{let saved_id=saved.document.id;ReplyLease::new(saved,UnclaimedReply::Document(saved_id),resource_cleanup.clone())});if let Err(Ok(saved))=reply.send(result){documents.remove(&saved.document.id);sessions.remove(&saved.document.id);}
                     }
                     Request::Save(id, pages, path, reply) => {
@@ -1796,6 +1841,7 @@ impl PdfService {
                             let expected = pages.as_ref().map_or(session.plan.len(), |p| p.iter().collect::<std::collections::HashSet<_>>().len());
                             if check.page_count() != expected { return Err("Output page count validation failed.".into()); }
                             write_new_file(&path, &bytes)?;
+                            if pages.is_none() { session.mark_overlay_copied(); }
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: current_info(session, original, documents.get(&id).ok_or("Document is closed")?)? })
                         })();
                         let _ = reply.send(result);
@@ -1870,6 +1916,8 @@ impl PdfService {
     pub(crate) async fn compare_source(&self, source: CombineSource) -> Result<crate::compare::Source, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::CompareSource(source, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
+    /// Lets go of what reading `id` for a comparison kept. Nothing to do when it is closed.
+    pub(crate) fn end_comparison(&self, id: u64) { let _ = self.sender.send(Request::CompareEnd(id)); }
     pub(crate) async fn compare_page(&self, source: CombineSource, page: u16) -> Result<crate::compare::PageRead, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::ComparePage(source, page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
@@ -2094,6 +2142,18 @@ impl PdfService {
     pub async fn edit_other_text_box(&self, id: u64, revision: u64, page: u16, object: crate::annotation_shape_survey::AnnotationRef, edit: crate::freetext_input::TextBoxEditInput, current_page: u32) -> Result<DocumentInfo, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, CommentMutation::EditOtherTextBox(page, object, edit), current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
+    pub async fn place_mark(&self, id: u64, revision: u64, page: u16, mark: crate::fill_input::NewMark, current_page: u32) -> Result<DocumentInfo, String> { self.change_marks(id, revision, CommentMutation::PlaceMark(page, mark), current_page).await }
+    pub async fn update_mark(&self, id: u64, revision: u64, mark_id: String, change: crate::fill_input::MarkChange, current_page: u32) -> Result<DocumentInfo, String> { self.change_marks(id, revision, CommentMutation::ChangeMark(mark_id, change), current_page).await }
+    pub async fn delete_mark(&self, id: u64, revision: u64, mark_id: String, current_page: u32) -> Result<DocumentInfo, String> { self.change_marks(id, revision, CommentMutation::DeleteMark(mark_id), current_page).await }
+    async fn change_marks(&self, id: u64, revision: u64, mutation: CommentMutation, current_page: u32) -> Result<DocumentInfo, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::DurableComment(id, revision, mutation, current_page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn marks(&self, id: u64, revision: u64, check: bool) -> Result<crate::fill_input::MarkList, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::Marks(id, revision, check, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    pub async fn check_marks(&self, id: u64, revision: u64) -> Result<crate::fill_input::MarkCheck, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::MarkCheck(id, revision, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
     pub async fn other_text_box(&self, id: u64, revision: u64, page: u16, object: crate::annotation_shape_survey::AnnotationRef) -> Result<crate::freetext_input::TextBoxValues, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::OtherTextBox(id, revision, page, object, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
@@ -2290,7 +2350,7 @@ pub(crate) fn recovery_record(session: &EditSession, source: crate::recovery_jou
             Ok(crate::recovery_journal::RecoveryAnnotation { id: note.id.clone(), kind, rect: recovery_rect(note.rect), contents: note.contents.clone(), quads: note.quads.as_deref().unwrap_or(&[]).iter().copied().map(recovery_rect).collect(), created: note.created.clone(), modified: note.modified.clone() })
         }).collect::<Result<Vec<_>, String>>()?;
         let drawings = page.drawings.iter().map(recovery_drawing).collect();
-        let deleted = crate::recovery_absence::missing(session, page.source, |id| page.notes.iter().any(|note| note.id == id) || page.drawings.iter().any(|drawing| drawing.id == id)).map(str::to_owned).collect();
+        let deleted = crate::recovery_absence::missing(session, page.source, |id| page.notes.iter().any(|note| note.id == id) || page.drawings.iter().any(|drawing| drawing.id == id) || page.shapes.iter().any(|shape| shape.id == id) || page.text_boxes.iter().any(|text_box| text_box.id == id)).map(str::to_owned).collect();
         // S3 (P2-10 8b): app shapes and shape patches, one for one.
         let shapes = page.shapes.iter().map(crate::annotation_shape_plan::journal::shape).collect();
         let patches = page.shape_patches.iter().map(crate::annotation_shape_plan::journal::patch).collect();
@@ -2408,7 +2468,7 @@ pub(crate) fn restore_recovery_session(session: &mut EditSession, record: &crate
     // Patches to other apps' drawings wait for P2-7c (SM7 J6); such a record refuses the whole restore and stays on
     // disk; it is never ignored.
     if !crate::recovery_store::restorable_here(record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
-    // SM7 N5: a saved note or drawing the record does not list is dropped only when the user deleted it.
+    // SM7 N5, R8: a saved note, drawing or shape the record does not list is dropped only when the user deleted it.
     if crate::recovery_absence::unexplained(session, record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
     let mut marks = crate::fill_journal::restored(record.edit_state.marks.as_ref())?;
     let plan = record.edit_state.pages.iter().map(|page| {
@@ -2657,7 +2717,7 @@ fn current_info(session: &EditSession, original: &DocumentInfo, document: &Engin
         let size = &original.pages[spec.source];
         Ok(if spec.turns % 2 == 0 { size.clone() } else { PageSize { width: size.height, height: size.width } })
     }).collect::<Result<_, String>>()?;
-    info.revision = session.revision; info.dirty = session.unsaved(); info.can_undo = session.can_undo(); info.can_redo = session.can_redo(); Ok(info)
+    info.revision = session.revision; info.dirty = session.unsaved(); info.outside_recovery = session.overlay_at_risk().then(|| if session.dirty() { OutsideRecovery::Also } else { OutsideRecovery::Only }); info.overlay_version = Some(session.overlay_version()).filter(|version| *version > 0); info.can_undo = session.can_undo(); info.can_redo = session.can_redo(); Ok(info)
 }
 
 #[cfg(test)]
@@ -2694,6 +2754,7 @@ mod fill_service_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use image::ImageDecoder;
     // Print admission is a process-wide four-job resource; isolate only its tests, not the PDF worker or the full suite.
     static PRINT_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2709,7 +2770,7 @@ mod tests {
     macro_rules! accepted_reply_values {
         ($($value:ty),* $(,)?) => { $(impl TestReplyValue for $value { type Accepted = Self; fn accept(self) -> Self { self } })* };
     }
-    accepted_reply_values!((), crate::freetext_input::TextBoxValues, Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, crate::redaction_job::RedactionPlan, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields);
+    accepted_reply_values!((), crate::fill_input::MarkList, crate::fill_input::MarkCheck, crate::freetext_input::TextBoxValues, Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, crate::redaction_job::RedactionPlan, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields);
     fn call<T: TestReplyValue>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) -> Result<T::Accepted, String> {
         let (tx, rx) = oneshot::channel(); service.sender.send(request(tx)).unwrap(); rx.blocking_recv().unwrap().map(TestReplyValue::accept)
     }
@@ -6535,7 +6596,7 @@ mod tests {
         let other=recovery.join(format!("{}.smacrec","ab".repeat(32)));
         {use std::io::Write;let mut file=std::fs::File::create(&other).unwrap();file.write_all(b"SMACREC\0").unwrap();file.write_all(&(crate::recovery_journal::NEWEST_VERSION+1).to_le_bytes()).unwrap();file.set_len(33*1024*1024).unwrap();}
         let opened=call(&service,|reply|Request::BeginOpen(source_path.clone(),reply)).unwrap().accept();
-        let document=match opened{OpenResult::Opened{document,recovery:None,blocked:None,notice:None}=>document,_=>panic!("no record of its own: opens normally")};
+        let document=match opened{OpenResult::Opened{document,recovery:None,blocked:None,notice:None,view_only:None}=>document,_=>panic!("no record of its own: opens normally")};
         assert!(call(&service,|reply|Request::SetAsideRecovery(document.id,reply)).err().unwrap().contains("no crash-recovery data"));
         assert_eq!(call(&service,|reply|Request::Edit(document.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).err().unwrap(),crate::recovery_store::STORAGE_BLOCKED_NOTICE);
         assert!(!record_path.exists(),"nothing was journaled");
@@ -6602,8 +6663,6 @@ mod tests {
     /// deleted, in either order, restores from the recovery journal and saves.
     #[test]
     fn a_changed_reopened_shape_with_a_deleted_page_restores_from_the_journal(){
-        use crate::annotation_shape_patch::ShapeStyle;
-        use crate::annotation_shape_plan::PatchChange;
         use crate::recovery_journal::{decode_recovery,encode_recovery};
         let mut document=lopdf::Document::with_version("1.7");let root=document.new_object_id();
         let kids:Vec<lopdf::Object>=(0..3).map(|_|lopdf::Object::Reference(document.add_object(lopdf::dictionary!{"Type"=>"Page","Parent"=>root,"MediaBox"=>vec![0.into(),0.into(),612.into(),792.into()]}))).collect();
@@ -6612,13 +6671,11 @@ mod tests {
         let mut blank=Vec::new();document.save_to(&mut blank).unwrap();
         let mut first=EditSession::new(blank,3);let next=first.proposed_shape(0,crate::annotation_shapes::tests::square()).unwrap();first.commit_comments(next);
         let source=first.export(None).unwrap();let identity=recovery_source_identity(&source).unwrap();
-        let saved=lopdf::Document::load_mem(&source).unwrap();
-        let object=crate::comments::page_annots(&saved,saved.get_pages()[&1]).unwrap().unwrap().1[0].as_reference().unwrap();
-        let restyle=||PatchChange::Style(ShapeStyle{stroke:Some(vec![0.0,1.0,0.0]),..ShapeStyle::default()});
-        for (change,delete_first) in [(PatchChange::Move(5.0,-10.0),false),(PatchChange::Move(5.0,-10.0),true),(restyle(),false),(restyle(),true)]{
+        for (change,delete_first) in [("move",false),("move",true),("restyle",false),("restyle",true),("delete",false),("delete",true)]{
             let mut session=EditSession::new(source.clone(),3);
             if delete_first{session.apply(PageEdit::Delete{pages:vec![1]}).unwrap();}
-            let next=session.proposed_shape_patch(0,object,change.clone()).unwrap();session.commit_comments(next);
+            let mut shape=session.plan[0].shapes[0].clone();
+            let next=match change{"delete"=>session.proposed_shape_delete(&shape.id),"move"=>{shape.shape.rect=CropBox{left:105.0,bottom:90.0,right:205.0,top:150.0};session.proposed_shape_update(&shape.id,shape.shape)}_=>{shape.shape.stroke=vec![0.0,1.0,0.0];session.proposed_shape_update(&shape.id,shape.shape)}}.unwrap();session.commit_comments(next);
             if !delete_first{session.apply(PageEdit::Delete{pages:vec![1]}).unwrap();}
             let record=recovery_record(&session,identity,1,0,3).unwrap();
             let decoded=decode_recovery(&encode_recovery(&record).unwrap(),identity,None,0).unwrap();
@@ -6945,6 +7002,25 @@ mod tests {
         assert_eq!(render(restored.document.id),kept,"render after restore equals render before the crash");
         call(&service,|reply|Request::Close(restored.document.id,reply)).unwrap();
         assert_eq!(std::fs::read(&source_path).unwrap(),source);
+        // SM7 delete-after-reopen R5, R8: a shape saved in the file is listed as the app's, deleted durably by UUID, rolled
+        // back when the journal fails, and still deleted after a crash and a restore.
+        let mut first=EditSession::new(source,1);let next=first.proposed_shape(0,crate::annotation_shapes::tests::square()).unwrap();first.commit_comments(next);
+        let saved=first.export(None).unwrap();let saved_path=folder.path().join("saved.pdf");std::fs::write(&saved_path,&saved).unwrap();let identity=recovery_source_identity(&saved).unwrap();
+        let opened=call(&service,|reply|Request::Open(saved_path.clone(),reply)).unwrap();assert!(!opened.dirty);let shown=render(opened.id);
+        let list=call(&service,|reply|Request::Annotations(opened.id,opened.revision,reply)).unwrap();assert_eq!((list.shapes.len(),list.view_only.len()),(1,1));let saved_id=list.shapes[0].id.clone();
+        std::fs::write(&saved_path,b"changed").unwrap();
+        assert!(call(&service,|reply|Request::DurableComment(opened.id,opened.revision,CommentMutation::DeleteShape(saved_id.clone()),0,reply)).is_err());
+        std::fs::write(&saved_path,&saved).unwrap();
+        assert_eq!(render(opened.id),shown);assert_eq!(call(&service,|reply|Request::Annotations(opened.id,opened.revision,reply)).unwrap().shapes.len(),1,"rolled back");
+        let deleted=call(&service,|reply|Request::DurableComment(opened.id,opened.revision,CommentMutation::DeleteShape(saved_id.clone()),0,reply)).unwrap();assert!(deleted.dirty);
+        let gone=render(deleted.id);assert_ne!(gone,shown);
+        let record=crate::recovery_store::read_recovery(&recovery,identity,None,deleted.revision).unwrap().unwrap();assert_eq!(record.edit_state.pages[0].deleted,vec![saved_id.clone()]);
+        call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),saved_path.clone(),tx)).unwrap();let restored=rx.blocking_recv().unwrap().unwrap().unwrap().accept();
+        assert_eq!(render(restored.document.id),gone,"still deleted after the restore, and the same render");
+        assert!(call(&service,|reply|Request::Annotations(restored.document.id,restored.document.revision,reply)).unwrap().shapes.is_empty());
+        call(&service,|reply|Request::Close(restored.document.id,reply)).unwrap();
+        assert_eq!(std::fs::read(&saved_path).unwrap(),saved);
     }
 
     /// P2-8 wiring (SM7 W5, W14, W18): app text boxes and text box patches map into a version 5 record and back one for
@@ -7039,6 +7115,17 @@ mod tests {
         assert_eq!(render(shrunk.id),live);assert_eq!(journal(shrunk.revision),page);
         let deleted=mutate(&shrunk,CommentMutation::DeleteTextBox(text_box_id)).unwrap();assert!(journal(deleted.revision).text_boxes.is_empty());assert_ne!(render(deleted.id),live);
         call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();assert_eq!(std::fs::read(&source_path).unwrap(),source);
+        // W12: a text box saved in the file is listed as the app's, deleted durably by UUID, and still deleted after a
+        // crash and a restore.
+        let mut first=crate::editor::EditSession::new(source,1);let next=first.proposed_text_box(0,crate::annotation_freetext_plan::tests::plain("Saved box")).unwrap();first.commit_comments(next);
+        let saved=first.export(None).unwrap();let saved_path=folder.path().join("saved.pdf");std::fs::write(&saved_path,&saved).unwrap();
+        let opened=call(&service,|reply|Request::Open(saved_path.clone(),reply)).unwrap();assert!(!opened.dirty);let shown=render(opened.id);
+        let list=call(&service,|reply|Request::Annotations(opened.id,opened.revision,reply)).unwrap();assert_eq!((list.text_boxes.len(),list.view_only.len()),(1,1));
+        let deleted=mutate(&opened,CommentMutation::DeleteTextBox(list.text_boxes[0].id.clone())).unwrap();let gone=render(deleted.id);assert_ne!(gone,shown);
+        call(&service,|reply|Request::Close(deleted.id,reply)).unwrap();
+        let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),saved_path.clone(),tx)).unwrap();let restored=rx.blocking_recv().unwrap().unwrap().unwrap().accept().document;
+        assert_eq!(render(restored.id),gone,"still deleted after the restore, and the same render");
+        call(&service,|reply|Request::Close(restored.id,reply)).unwrap();assert_eq!(std::fs::read(&saved_path).unwrap(),saved);
     }
 
     /// SM7 S17: through the worker, each document-level refusal refuses every shape command with the commenting

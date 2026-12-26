@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 it('runs the isolated process and integration storage probes through the bounded receipt gate', () => {
   const helper = readFileSync('scripts/run-native-recovery-gates.ps1', 'utf8');
@@ -22,11 +23,11 @@ it('rejects a zero-test Cargo success receipt before accepting a required recove
   try {
     const fakeCargo = join(root, 'cargo.cmd');
     writeFileSync(fakeCargo, '@echo off\r\necho test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\r\nexit /b 0\r\n', 'utf8');
-    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-native-recovery-gates.ps1', '-CargoPath', fakeCargo], { encoding: 'utf8', timeout: 50_000 });
+    const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-native-recovery-gates.ps1', '-CargoPath', fakeCargo], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.error).toBeUndefined();
     expect(result.status).not.toBe(0);
     expect(`${result.stdout}\n${result.stderr}`).toContain('did not produce one exact passing receipt');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-}, 60_000);
+});

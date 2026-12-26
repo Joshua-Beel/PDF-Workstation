@@ -137,7 +137,7 @@ export default function BookmarksPanel({ document, page = 0, go, close, onDocume
       </div>
       {form && <form aria-label={form.kind === 'add' ? 'New bookmark' : 'Rename bookmark'} onSubmit={submit} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); closeForm(form.kind === 'add' ? 'Add bookmark at current page' : 'Rename bookmark'); } }}>
         <label>{form.kind === 'add' ? `New bookmark title (page ${page + 1})` : 'Bookmark title'}
-          <input autoFocus type="text" maxLength={512} value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} />
+          <input autoComplete="off" autoFocus type="text" maxLength={512} value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} />
         </label>
         <div className={s.actions}><button type="submit" disabled={busy}>{form.kind === 'add' ? 'Add bookmark' : 'Rename'}</button><button type="button" onClick={() => closeForm(form.kind === 'add' ? 'Add bookmark at current page' : 'Rename bookmark')}>Cancel</button></div>
       </form>}

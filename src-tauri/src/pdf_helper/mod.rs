@@ -283,4 +283,9 @@ impl EngineDocument for SelectedDocument<'_> {
     fn retry(&self) {
         dispatch!(self, document => document.retry())
     }
+    /// Nothing for the helper process, which only debug builds can use: it loads without the second document, so it keeps
+    /// the data of every page it read until the document closes. That has to change before the helper is used in a release.
+    fn end_comparison(&self) {
+        dispatch!(self, document => document.end_comparison())
+    }
 }

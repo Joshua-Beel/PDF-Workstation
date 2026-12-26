@@ -7,6 +7,7 @@
 
 use std::alloc::{GlobalAlloc, Layout};
 use std::ffi::{OsStr, OsString};
+use std::os::windows::io::OwnedHandle;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -109,11 +110,19 @@ fn render(document: &RemoteDocument<'_>) -> Vec<u8> {
     pixels
 }
 
-fn process_is_alive(pid: u32) -> bool {
+/// A handle that stays with this process: while it is open, Windows gives the id to no other.
+fn open_process(pid: u32) -> Option<OwnedHandle> {
     let access = PROCESS_ACCESS_RIGHTS(PROCESS_QUERY_LIMITED_INFORMATION.0 | 0x0010_0000);
-    let Ok(process) = (unsafe { OpenProcess(access, false, pid) }) else { return false };
-    let handle = unsafe { owned_handle(process) };
-    (unsafe { WaitForSingleObject(as_windows_handle(&handle), 0) }) == WAIT_TIMEOUT
+    let process = unsafe { OpenProcess(access, false, pid) }.ok()?;
+    Some(unsafe { owned_handle(process) })
+}
+
+fn still_running(process: &OwnedHandle) -> bool {
+    (unsafe { WaitForSingleObject(as_windows_handle(process), 0) }) == WAIT_TIMEOUT
+}
+
+fn process_is_alive(pid: u32) -> bool {
+    open_process(pid).is_some_and(|process| still_running(&process))
 }
 
 fn assert_gone_within(pid: u32, limit: Duration) -> Duration {
@@ -427,7 +436,8 @@ fn t14_malformed_replies_end_the_helper_and_fail_only_that_request() {
     assert!(!text(&bystander) && !png(&bystander), "the probes succeed on a well-behaved helper");
     for (misreply, probe) in cases {
         let document = engine.load_from_vec(welcome(), None).unwrap();
-        let pid = engine.stats().process_id.unwrap();
+        let helper = open_process(engine.stats().process_id.unwrap()).unwrap();
+        assert!(still_running(&helper));
         assert_eq!(document.inject(Fault::Misreply(misreply), LONG), Ok(1));
         assert!(probe(&document), "{misreply:?} was accepted");
         let failure = engine.stats().last_failure.unwrap();
@@ -435,7 +445,7 @@ fn t14_malformed_replies_end_the_helper_and_fail_only_that_request() {
             Misreply::TruncatedThenExit => assert!(matches!(failure, HelperFailure::Exited(_) | HelperFailure::Malformed(_)), "{failure:?}"),
             _ => assert!(matches!(failure, HelperFailure::Malformed(_)), "{misreply:?}: {failure:?}"),
         }
-        assert!(!process_is_alive(pid), "{misreply:?}: the helper was kept");
+        assert!(!still_running(&helper), "{misreply:?}: the helper was kept ({:?})", engine.stats().last_reap_error);
         assert!(document.is_suspect());
         assert_eq!(render(&bystander), before, "{misreply:?}: the bystander recovers");
     }

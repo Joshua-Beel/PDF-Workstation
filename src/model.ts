@@ -1,5 +1,7 @@
 export type PageSize = { width: number; height: number };
-export type DocumentInfo = { id: number; name: string; path: string; pages: PageSize[]; revision: number; dirty: boolean; can_undo: boolean; can_redo: boolean; /** After a text or colour edit of a text box: whether the box cuts its text. */ text_overflow?: boolean };
+export type DocumentInfo = { id: number; name: string; path: string; pages: PageSize[]; revision: number; dirty: boolean; can_undo: boolean; can_redo: boolean; /** After a text or colour edit of a text box: whether the box cuts its text. */ text_overflow?: boolean; /** Unsaved bookmark or page-label edits, which crash recovery does not hold: the only unsaved edits, or beside page edits. */ outside_recovery?: 'only' | 'also'; /** Rises with every bookmark and page-label edit, which do not raise `revision`. */ overlay_version?: number };
+/** Whether `next` is an older reply about the same page plan than `current`. */
+export const olderReply = (next: DocumentInfo, current: DocumentInfo) => next.id === current.id && next.revision === current.revision && (next.overlay_version ?? 0) < (current.overlay_version ?? 0);
 export type PageEdit = { kind: 'rotate'; pages: number[]; clockwise: boolean } | { kind: 'delete'; pages: number[] } | { kind: 'move'; from: number; to: number } | { kind: 'move_pages'; pages: number[]; before: number } | { kind: 'undo' | 'redo' };
 export function parsePageRange(text: string, count: number): number[] {
   const pages = new Set<number>();
@@ -71,7 +73,7 @@ export function visiblePages(offsets: number[], pages: PageSize[], scale: number
 export const toolGroups = [
   { name: 'Create & edit', tools: ['Create a PDF', 'Combine files', 'Organize pages', 'Edit a PDF', 'Export a PDF', 'Scan & OCR', 'Rich media'] },
   { name: 'Review', tools: ['Comment', 'Add a stamp', 'Compare files', 'Measure', 'Export package', 'Comment round-trip'] },
-  { name: 'Forms & signatures', tools: ['Fill forms', 'Prepare a form', 'Use a certificate'] },
+  { name: 'Forms & signatures', tools: ['Fill forms', 'Fill & Sign', 'Prepare a form', 'Use a certificate'] },
   { name: 'Protect & standardize', tools: ['Protect a PDF', 'Redact a PDF', 'PDF standards', 'Compress a PDF', 'Print preview', 'Prepare for accessibility'] },
   { name: 'Customize', tools: ['Create custom tool', 'Use guided actions', 'Add search index'] }
 ];

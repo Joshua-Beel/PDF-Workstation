@@ -47,9 +47,27 @@ it('names a saved arrow as an arrow in the list and the dialog, without calling 
   const saved = annotations();
   vi.mocked(documentAnnotations).mockResolvedValue({ ...saved, viewOnly: [{ ...saved.viewOnly![0], shape: { ...saved.viewOnly![0].shape!, arrow: true } }] });
   const ui = await comments();
-  expect(JSON.stringify(ui.toJSON())).toContain('This annotation came with the file, from another app or an earlier session.');
+  expect(JSON.stringify(ui.toJSON())).toContain('This annotation came with the file. A shape with an Edit button');
   await act(async () => labelled(ui, 'Edit arrow on page 1').props.onClick());
   expect(ui.root.findByProps({ id: 'shape-title' }).children.join('')).toBe('Arrow on page 1');
+  act(() => ui.unmount());
+});
+
+it('says why a shape something else refers to cannot be deleted, and offers no delete for it', async () => {
+  const saved = annotations(); const held = { code: 'held', text: 'Another comment or part of this PDF refers to this shape, so it cannot be deleted here.' };
+  vi.mocked(documentAnnotations).mockResolvedValue({ ...saved, viewOnly: [{ ...saved.viewOnly![0], shape: { ...saved.viewOnly![0].shape!, held } }] });
+  const ui = await comments();
+  expect(JSON.stringify(ui.toJSON())).toContain(held.text);
+  await act(async () => labelled(ui, 'Edit line on page 1').props.onClick());
+  expect(JSON.stringify(ui.root.findByType('dialog').findAllByType('p').map(item => item.children.join('')))).toContain(held.text);
+  expect(named(ui, 'Delete shape')).toBeUndefined();
+  act(() => ui.unmount());
+});
+
+it('lists a shape the app wrote by its name, without claiming who made it', async () => {
+  const ui = await comments();
+  const list = JSON.stringify(ui.root.findByProps({ 'aria-label': 'Shapes' }).findAllByType('span').map(item => item.children.join('')));
+  expect(list).toBe('["Shape"]');
   act(() => ui.unmount());
 });
 

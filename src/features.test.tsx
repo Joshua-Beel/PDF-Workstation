@@ -1,7 +1,7 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
-import { buildSummary, features, toolWorks, workingSummary, workingTools } from './features';
+import { buildSummary, features, toolPlanned, toolWorks, workingSummary, workingTools } from './features';
 import { toolGroups } from './model';
 
 vi.mock('./bridge', () => ({ native: false, openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), editPages: vi.fn(), saveCopy: vi.fn(), createPdfFromImage: vi.fn(), documentPageLabels: vi.fn() }));
@@ -28,7 +28,7 @@ it('names only real All tools entries', () => {
   expect(toolWorks('Scan & OCR', false)).toBe(false);
   expect(toolWorks('Scan & OCR', true)).toBe(true);
   expect(toolWorks('Edit a PDF', true)).toBe(false);
-  expect(workingTools(true)).toMatch(/Fill forms \(supported fields only\), raster redaction and OCR$/);
+  expect(workingTools(true)).toMatch(/Fill forms \(supported fields only\), Fill & Sign, raster redaction and OCR$/);
   expect(workingSummary(true)).not.toContain('not available');
 });
 
@@ -46,8 +46,20 @@ it('shows the same list on the home page, All tools, the help button and About t
   expect(banner()).toBe(buildSummary(false));
   await press('All tools');
   expect(text()).toContain(workingSummary(false));
+  const planned = toolGroups.flatMap(group => group.tools).filter(toolPlanned);
+  expect(planned).toContain('Edit a PDF');
+  expect(planned).not.toContain('Scan & OCR');
   for (const tool of toolGroups.flatMap(group => group.tools)) {
-    const card = ui!.root.findAll(node => node.type === 'div' && typeof node.props.className === 'string' && node.children.length === 2 && node.findAllByType('button').length === 1 && node.findByType('button').findAllByType('span').some(span => span.children.includes(tool === 'Export a PDF' ? 'Export page as image' : tool)))[0];
-    expect(card.children[1], tool).toHaveProperty(['children', 0], toolWorks(tool, false) ? 'Available' : 'Not available yet');
+    const buttons = ui!.root.findAllByType('button').filter(button => button.findAllByType('span').some(span => span.children.includes(tool === 'Export a PDF' ? 'Export page as image' : tool)));
+    expect(buttons.length, tool).toBe(planned.includes(tool) ? 0 : 1);
   }
+  const list = ui!.root.findByProps({ 'aria-labelledby': 'planned-tools' });
+  expect(list.type).toBe('ul');
+  expect(list.findAllByType('li').map(item => item.children.join(''))).toEqual(planned);
+  expect(list.findAll(node => node.type === 'button' || node.props.tabIndex !== undefined)).toEqual([]);
+  expect(ui!.root.findByProps({ id: 'planned-tools' }).children).toEqual(['Planned']);
+  expect(ui!.root.findAllByType('h2').map(heading => heading.children.join(''))).not.toContain('Customize');
+  await act(async () => ui!.root.findByProps({ 'aria-label': 'Search tools' }).props.onChange({ target: { value: 'measure' } }));
+  expect(ui!.root.findAllByType('li').map(item => item.children.join(''))).toEqual(['Measure']);
+  expect(ui!.root.findAllByType('h2').map(heading => heading.children.join(''))).toEqual(['Planned']);
 });
