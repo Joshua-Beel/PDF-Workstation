@@ -174,10 +174,11 @@ const COVERED: [&str; 5] = ["HOLLOWAY", "Montgomery", "1,250,000.00", "Hollingsw
 const BEFORE: [&str; 5] = ["The deed from ", "Paid to ", "Record title of ", "It is agreed by ", "County clerk: "];
 const AFTER: [&str; 5] = [" to the State of Texas and Oklahoma", " and wife, of Logan County", " on or by the due date in May", " as lessee under this agreement", " or his heirs, all of it"];
 
+/// Letters below 6 points can be too small on the picture to show the tilt.
 fn prose(name: String, font: &'static str, size: f64, spacing: f64, degrees: f64, noise: bool) -> Page {
     let shift = (size as usize + spacing as usize) % 5;
     let rows = (0..10).map(|row| vec![(Some(60.0), BEFORE[row % 5].to_owned(), false), (None, COVERED[(row * 3 + row / 5 + shift) % 5].to_owned(), true), (None, AFTER[(row * 2 + row / 5) % 5].to_owned(), false)]).collect();
-    Page { name, font, size, spacing, degrees, noise, rows, pitch: (size * 2.6).max(20.0), rules: String::new(), first_cut: 0, thin: false, may_be_unclear: false, second_box: None }
+    Page { name, font, size, spacing, degrees, noise, rows, pitch: (size * 2.6).max(20.0), rules: String::new(), first_cut: 0, thin: false, may_be_unclear: size < 6.0, second_box: None }
 }
 
 const FONTS: [&str; 3] = ["Helvetica", "Times-Roman", "Courier"];
