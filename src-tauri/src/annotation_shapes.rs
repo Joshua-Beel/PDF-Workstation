@@ -326,10 +326,6 @@ pub fn new_shape(document: &mut Document, page_id: ObjectId, id: &str, shape: &S
 /// An app shape checked and built but not yet in a document: the annotation without `/P` and `/AP`, and its
 /// appearance form and content.
 pub(crate) struct PreparedShape { annotation: Dictionary, form: Dictionary, content: Vec<u8> }
-impl PreparedShape {
-    /// The annotation (without `/P` and `/AP`), the appearance form and its content, to compare a saved shape with.
-    pub(crate) fn into_parts(self) -> (Dictionary, Dictionary, Vec<u8>) { (self.annotation, self.form, self.content) }
-}
 
 /// Every check of an app shape and its appearance, done before anything is added to a document (the `2414cbc` rule).
 /// A Line, Polygon or PolyLine gets the smallest `/Rect` that holds what is drawn. Acrobat-style keys: `/Subj`, a
@@ -345,6 +341,13 @@ pub(crate) fn prepare_shape(id: &str, shape: &Shape, created: Option<&str>, modi
     let mut shape = shape.clone();
     shape.rect = fitted_rect(&shape)?;
     let (form, content) = shape_appearance(&shape)?;
+    Ok(PreparedShape { annotation: shape_annotation(id, &shape, created, modified), form, content })
+}
+
+/// The annotation of an app shape whose `/Rect` is already fitted, without `/P` and `/AP`. With `shape_appearance` it
+/// is an ownership contract (SM7 R12): `annotation_shape_owned` takes a saved shape for the app's own only when it is
+/// exactly this, so changing either turns shapes in older files into another app's.
+pub(crate) fn shape_annotation(id: &str, shape: &Shape, created: Option<&str>, modified: Option<&str>) -> Dictionary {
     let rect = shape.rect;
     let mut border = dictionary! { "Type" => "Border", "W" => Object::Real(shape.width), "S" => if shape.dash.is_some() { "D" } else { "S" } };
     if let Some(dash) = &shape.dash { border.set("D", reals(dash)); }
@@ -353,7 +356,7 @@ pub(crate) fn prepare_shape(id: &str, shape: &Shape, created: Option<&str>, modi
         "Rect" => vec![Object::Real(rect.left), Object::Real(rect.bottom), Object::Real(rect.right), Object::Real(rect.top)],
         "BS" => border, "C" => reals(&shape.stroke), "CA" => Object::Real(shape.opacity),
         "NM" => Object::String(id.as_bytes().to_vec(), StringFormat::Literal), "F" => 4, "P" => Object::Null, "AP" => Object::Null,
-        "Subj" => Object::String(subject(&shape).as_bytes().to_vec(), StringFormat::Literal) };
+        "Subj" => Object::String(subject(shape).as_bytes().to_vec(), StringFormat::Literal) };
     if !shape.interior.is_empty() { annotation.set("IC", reals(&shape.interior)); }
     if shape.inset != [0.0; 4] { annotation.set("RD", reals(&shape.inset)); }
     match shape.kind {
@@ -364,29 +367,17 @@ pub(crate) fn prepare_shape(id: &str, shape: &Shape, created: Option<&str>, modi
     if shape.kind.has_endings() && shape.endings != [LineEnding::None; 2] { annotation.set("LE", Object::Array(shape.endings.iter().map(|ending| Object::Name(ending.name().as_bytes().to_vec())).collect())); }
     if let Some(created) = created { annotation.set("CreationDate", Object::String(created.as_bytes().to_vec(), StringFormat::Literal)); }
     if let Some(modified) = modified { annotation.set("M", Object::String(modified.as_bytes().to_vec(), StringFormat::Literal)); }
-    Ok(PreparedShape { annotation, form, content })
+    annotation
 }
 
 /// Adds a prepared shape to `document` on `page_id` (its appearance first, then the annotation); it cannot fail.
 /// `set` keeps each key's place.
 pub(crate) fn add_shape(document: &mut Document, page_id: ObjectId, prepared: PreparedShape) -> ObjectId {
-    let annotation = with_appearance(document, page_id, prepared);
-    document.add_object(annotation)
-}
-
-/// `add_shape` over the annotation at `id`, which keeps its place in `/Annots`.
-pub(crate) fn replace_shape(document: &mut Document, page_id: ObjectId, id: ObjectId, prepared: PreparedShape) {
-    let annotation = with_appearance(document, page_id, prepared);
-    document.objects.insert(id, annotation);
-}
-
-/// Adds the appearance and returns the annotation that names it.
-fn with_appearance(document: &mut Document, page_id: ObjectId, prepared: PreparedShape) -> Object {
     let PreparedShape { mut annotation, form, content } = prepared;
     let appearance = document.add_object(Stream::new(form, content));
     annotation.set("P", page_id);
     annotation.set("AP", dictionary! { "N" => appearance });
-    Object::Dictionary(annotation)
+    document.add_object(annotation)
 }
 
 #[cfg(test)]

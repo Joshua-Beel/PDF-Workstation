@@ -172,8 +172,8 @@ fn comments_on_a_shell_survive_saving_and_leave_the_form_alone() {
 
         let mut session = EditSession::new(session.export(None).unwrap(), 6);
         assert_eq!(session.comments_reason(), None);
-        assert_eq!((session.plan[0].notes.len(), session.plan[0].drawings.len()), (2, 1));
-        assert_eq!(session.view_only_annotations().unwrap().pages[0].len(), 1, "the saved shape");
+        assert_eq!((session.plan[0].notes.len(), session.plan[0].drawings.len(), session.plan[0].shapes.len()), (2, 1, 1));
+        assert!(session.view_only_annotations().unwrap().pages[0].is_empty(), "the saved shape is the app's own");
         let (note, highlight, ink) = (session.plan[0].notes[0].id.clone(), session.plan[0].notes[1].id.clone(), session.plan[0].drawings[0].id.clone());
         let next = session.proposed_comment(None, Some(&note), Some("Edited")); commit(&mut session, next);
         let next = session.proposed_highlight(None, Some(&highlight), Some("Edited"), false); commit(&mut session, next);

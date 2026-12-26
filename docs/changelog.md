@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Merge of `sm0/integration-k` (`09b03e6`: Fill & Sign, Compare memory, deleting saved shapes and text boxes) into `sm5/tagged-comments` (SM5; source build).
+  - **Deleting after reopening:** the check on a copy of a tagged PDF now compares the app's shapes and text boxes with those in the source. Before, deleting the last saved one on a page would have been refused, because the check did not expect that page to change.
+  - **Stricter:** the check had an exception for the app's own saved shapes, which used to be changed as if they were another app's. They are now changed as the app's own, so the exception is gone.
+  - **Tagged later:** a shape or text box of this app that another program tagged, or that a tag refers to, is kept and cannot be deleted, like a note or drawing. When a tag refers to it, the list says so with the existing sentence.
+  - **Fill & Sign** works on tagged PDFs, as before the merge. Its additions are not tagged and the copy is checked. The guide now says so; the bar shows no note.
+  - **Tried in a debug build** on two synthetic tagged PDFs, one with an empty form: a note, an area highlight, a rectangle, a text box and a Fill & Sign tick were added and a copy saved. After reopening, the first four were deleted from the Comments panel and saved again. A separate reader (PyMuPDF) found the tags and the other program's tagged shape and text box unchanged in every copy. On a third file, a text box whose look is linked to the tags was refused with its own sentence and could still be moved.
+  - Native tests (576, release build) pass for the check, comments, recovery, forms, Fill & Sign, bookmarks, page labels, splitting, combining and comparing; so do 79 interface tests and the type check. Two merged tests that expected a tagged PDF to refuse deleting now leave that case out. The full suites were not run, and the installed app was not tried.
+
 - Tagged PDFs: fixes from the reviews of `2890beb` (SM5; branch `sm5/tagged-comments`; source build).
   - **Bounded work:** pages can share one annotation list. The look-up of what the tags refer to, and the check on a copy, now go through such a list once instead of once per page, and its entries count towards the limit of 10,000,000 values. A test with 2,002 pages, 2,000 of them sharing 5,000 entries, checks the work done on both paths.
   - The check now also hashes on the thread it runs on, so it finishes if Windows cannot start more threads.
@@ -37,6 +45,183 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **At the limits (release build):** a file with 999,900 tag objects saved in 11.6 s and one with 10,000,000 values in 14.0 s; the test process peaked at 2.0 GB.
   - **Not covered:** form filling and removing an owner password write their copies another way and do not run this check. Text and image replacement refuse tagged files.
   - The new tests comment on tagged files through a switch that exists only in test builds. Native tests for the check, shapes, bookmarks, marks, split, recovery and object numbers pass.
+- Compare files and Fill & Sign: two gaps from joining them (SM3; branch `sm3/compare-join-fix`; source build).
+  - **Wording:** the panel and the guide still said that marks are never compared. They now say that text typed with Fill & Sign, typed signatures included, is compared by its words, and that comments, text boxes, ticks, crosses, dots and drawn or picture signatures are not.
+  - **Memory:** a file with unsaved comments, text boxes or marks was read through the document used for display, which then kept the data of every page. It now uses the short-lived document as well, which is closed when the comparison ends, is cancelled or fails. The memory was not measured for such a file.
+  - **Not affected:** print, OCR and page pictures load the same marked document. Only its source buffer is held differently, and only the comparison uses that.
+  - **Results:** 30 native comparison tests, one at a time, with a new one for a file with unsaved marks; the separate probe that prints, recognizes, redacts, exports and compares a marked page; 30 interface tests in 4 files; `npx tsc --noEmit` clean. Not tried in the running app; the full suites were not run.
+
+- Comparing encrypted files that open without a password also needs less memory (SM1; branch `sm1/compare-memory-2`; source build). Every encrypted file was read through the open document, because opening it a second time can need the password and the password is not kept. A file that only restricts what is allowed opens without one, so it now uses the short-lived document too, also when it was opened with the owner password. Whether text may be extracted is still decided by the open document, before every page.
+  - A file that asks for a password on opening still keeps the data of every page that was read, until it is closed. It is tried once for each comparison, then read directly.
+  - What it would take for those: keep the password in memory while the file is open, and clear it on close. Today the app drops it after opening; only the unused helper process path keeps it. That is a security decision. A decrypted copy in memory would double the size of the file and hold its content unprotected.
+  - Tested with 128-bit RC4: no user password, with and without the owner password, and a user password, with both passwords. Also with extraction forbidden and the owner password, in RC4 and AES-256: every page gives the same text as the file without encryption.
+  - Measured in the code review on synthetic files of 300 pages and 120 MiB, each compared with a copy of itself, peak of the whole process: 501 MiB instead of 1,388 MiB for a restricted file (AES-128), 530 MiB instead of 1,347 MiB without encryption. Opening both files alone takes 501 and 529 MiB, so the comparison no longer raises the peak. The time is the same.
+  - Tests also cover an unread character after the first page, and a page with unread characters in unknown places next to a change on another page.
+
+- Arrow keys keep moving a text box (SM1; branch `sm1/compare-memory-2`; source build; interface only), as for shapes: the document no longer takes the focus while a moved text box is waiting for it. Tested with the simulated page view.
+
+- Compare says exactly what it covers (SM1; branch `sm1/compare-memory`; source build). The panel said that unsaved edits are included, but a text box is not page text, so its words were not compared.
+  - The panel, the result line, the guide, the feature list and the README now say: the text of the pages is compared, with unsaved page changes; comments, text boxes and other marks added on top are not. The wording is a proposal.
+  - A new test compares a page with the same page plus a text box, once saved in the file and once added and not saved. Both give no differences, which confirms that text boxes are left out.
+
+- Compare: only differences near an unread character are uncertain (SM1; branch `sm1/compare-memory`; source build). One character that the file does not explain, often a bullet, made every difference on its page uncertain.
+  - A difference is now uncertain when such a character is within five words of it, in either file, also over a page break. When PDFium only says that something on the page has no known meaning, the place is not known, and every difference on that page or within five words of it stays uncertain.
+  - The page is still listed as not read reliably. While there is such a page in either file, the result never says that there are no differences. It says that some characters could not be read, so there can be differences that are not shown. The wording is a proposal.
+
+- Comparing long files needs much less memory (SM1; branch `sm1/compare-memory`; source build). PDFium keeps fonts and other data of every page it has loaded until the document closes. The comparison loaded every page of both open documents, and all of it stayed in memory afterwards. Measured on one real 344-page file of 43 MiB: 4.8 GiB for the whole comparison. Opening the file, the text of the pages and the comparison itself were not the cause.
+  - The text is now read through a second, short-lived PDFium document over the same bytes. It is opened anew after every 8 pages and closed when the comparison ends. Nothing is copied, and the document on screen is not loaded page by page any more. With PDFium alone, reading that file this way took 189 MiB instead of 2.5 GiB for one copy, and opening it anew took 0.06 seconds in all.
+  - The whole comparison of that file, debug build: peak 349 MiB instead of 5,031 MiB, in 24 seconds instead of 22 on a busy computer. A second one (130 pages, 37 MiB): 454 MiB instead of 2,475 MiB. Eleven real files, each compared with a copy of itself: no differences, and the same pages not read reliably as before.
+  - When opening a file anew takes longer than reading its pages, each turn reads twice as many pages as before.
+  - A file with a password is still read through the open document, because its password is not kept.
+  - Tests: the text of 60 pages, also turned and cropped, is the same both ways. Find and scrolling through every page of such a file still keep its page data until it is closed.
+
+- Arrow keys keep moving a shape (SM1; branch `sm1/compare-memory`; source build; interface only). After a shape was moved with an arrow key, the document took the focus until the page was drawn again, so the next arrow key could scroll it. The document no longer takes the focus while a shape is waiting for it. A drawing moved with an arrow key does not get the focus back yet. Tested with the simulated page view, not in the running app.
+
+- Compare files: the result says that the place of text is not compared (SM3; branch `sm3/fill-sign-join`; source build).
+  - **Why:** Fill & Sign text that moved on its page, such as an X now in another box, gives no difference, and the guide said that it would. The sentence comes right after the number of differences, whenever text was compared. Moves are not detected: that needs the position of every word.
+  - **Refused text:** Compare now waits while refused text is still on the page, like Combine and Save. It used to say that unsaved edits were included, without that text.
+  - **Correction to the entry below:** the old text in WebView2's autofill table was typed in Fill & Sign's own page text and signature fields, which have no name or id.
+  - **Results:** interface tests 317 of 317 in 42 related files; `npx tsc --noEmit` clean. No native code changed, so no native tests were run. Not tried in the running app.
+
+- Fill & Sign: fixes after the two reviews, and the points left open by the merges (SM3; branch `sm3/fill-sign-join`; source build).
+  - **Hidden additions:** Combine, Insert pages and Replace pages now ask, as Save already did, when something added is hidden by a crop or covered. The question names the file. Replace does not ask about pages that are replaced. These three and Split also wait while refused text is still on the page, which they would have left out.
+  - **Compare files:** typed Fill & Sign text is now compared. Before, the panel said that unsaved edits were included while it read the page without that text. Ticks, drawings and pictures are not compared.
+  - **Tall signatures:** a drawn signature or a picture is at most half as high as the chosen width. A single upright stroke used to fill 90% of the page height.
+  - **Place on page:** a typed signature is centred, and text and dates start near the left edge, so longer ones fit.
+  - **After a drag:** Enter opens the addition at once.
+  - **Typed text on disk:** the spelling check and autofill are off for the three Fill & Sign fields. A typed line, a typed signature and an edited one were entered in the app, which was then closed normally; none of the three strings was in any of the 325 files of its data and WebView2 folders, as UTF-8 or UTF-16. The search did find text typed with an earlier source build in WebView2's autofill table. **Turning autofill off does not remove what was stored before.**
+  - **Recovery:** additions and deletions of saved shapes and text boxes share record version 6 and are recovered together. Source builds of `sm3/fill-sign-wiring` do not know those deletions. A tab with only Fill & Sign additions has no "No crash recovery" mark; an owner-unlocked file has it.
+  - **Left as it is:** very fine lines in a large picture get fainter when it is made smaller. The guide says so.
+  - **Tried in the app** (debug source build, generated files): the crop warning on Save and Combine with both answers, Compare with typed text, large-document OCR refused with its reason, an owner-unlocked file, Select as the start tool, and Enter after a drag. Not tried: OCR of a page (no OCR engine here), printing, a screen reader, the installed app, other PDF programs.
+  - **Results:** interface tests 587 of 587 in 85 related files; `npx tsc --noEmit` clean. A new rendered test places and then moves a typed line and a drawn signature at every page rotation and quarter turn, with and without a crop: 64 cases, all where they were asked for and upright. Native tests for the touched areas passed; four Compare tests stopped with "The PDF engine is busy" in a loaded parallel run, and all 23 passed one at a time. All 37 separate probes passed before the last fixes (tall signatures, Place on page); the seven for Fill & Sign passed again after them, now with combined, inserted and replaced copies. The full suites were not run.
+
+- Second merge of `sm3/no-autofill` into `sm3/fill-sign-join`, for the warning in "About this build" (SM3; source build). Conflicts in the README and the command list in `main.rs` only; both sides kept. The new field test still fails on this commit alone.
+
+- Merge of `sm3/no-autofill` into `sm3/fill-sign-join` (SM3; source build). Conflicts in the README and this file only; both sides kept. The new field test fails on this commit alone: two Fill & Sign fields get their attribute in the next one.
+
+- Merge of `sm0/integration-j` into `sm3/fill-sign-join` (SM3; source build). Seven files conflicted: this file, the README, `docs/features.md`, `App.tsx`, `Viewer.tsx`, `editor.rs` and `main.rs`. Both sides are kept. Two test files got a stand-in for the check for additions that saving now makes.
+  - **Results:** interface tests 418 of 418 in 61 related files and `npx tsc --noEmit` clean, run with the first tests of the later fixes in place. The native results are in the entry for those fixes. The full suites were not run.
+
+- Fill & Sign tool: text, a date, ticks, crosses, dots, and a picture of a signature on a page (SM3; branch `sm3/fill-sign-wiring`; source build).
+  - **Placing:** choose a kind in the bar and click a page, or use Place on page from the keyboard. Text and dates are typed on the page first and follow the text box rules for Escape, clicks elsewhere, leaving the tool, unsaved work and refusals.
+  - **Pending:** a new addition has a dashed outline until the native side has taken it, and the app stays busy, so saving, printing and closing wait. If it is refused, it disappears and the reason is shown.
+  - **Changing:** until a copy is saved, each addition can be dragged, moved with the arrow keys, resized, recoloured, edited and deleted. The focus goes to what was added or moved.
+  - **Signature:** typed, drawn, or from a PNG or JPEG. The window, the bar and the edit window always say that it is a picture and does not prove who signed. It is not stored for the next session.
+  - **Before saving:** Save a copy, Extract and Split ask first when a crop hides an addition or a form field or comment may cover it. After saving, the notice says that the additions are fixed in the copy.
+  - **While text is typed:** saving, printing, page image export, OCR, redaction, changing the tab, dropping a file, updating and closing each wait. A refused text can be discarded with Ctrl+W.
+  - **Text:** the build summary now says that certificate signatures are not implemented. New guide: [Fill & Sign](tools/fill-and-sign.md).
+  - **Cost of an edit, measured** (release build, 3-page file, best of 4): adding a tick took 18 ms with no signature or a drawn one, 0.14 s with one more 0.4 MB picture, and 2 s with four more 0.9 MB pictures (a 5.5 MB recovery record). A rotation, which writes the same record, took 0.35 s in that last case, so sealing is not the main cost and is not cached. The pictures were noise, the worst case for size.
+  - **Running app:** source build, generated files: placed every kind; moved by drag and arrow keys, resized, deleted, undone and redone; refusals for text that does not fit, other alphabets, an encrypted PDF and filling a form that has additions; the covered warning; a saved copy read back with other tools; additions restored after the app was stopped. Two fixes made after that trial, the focus after a drag and a separate name for each target, are covered by tests only. Not tried: the installed app, other PDF programs, printing, OCR, the crop warning, owner-unlocked files, a screen reader.
+  - **Results:** interface tests 343 of 343 in 47 related files, after a wider run of 509 in 69 files whose one failure (a missing mock) is fixed; type check clean; all 16 deliberate breaks of the guards caught. The full suites were not run.
+
+- Fill & Sign is wired in the back end: commands, checks and the signature picture reader (SM3; branch `sm3/fill-sign-wiring`; source build). The interface has no tool yet and the running app was not exercised.
+  - **Commands:** `document_marks`, `check_marks`, `place_mark`, `update_mark`, `delete_mark`, and `choose_signature_picture`, `signature_picture_preview`, `forget_signature_picture`. Every value from the window is checked in Rust, and unknown fields are refused. Text gets a box of the size it needs; a line that does not fit on the page is refused.
+  - **Refusals before anything is placed:** `document_marks` says why a PDF cannot take marks: signed or certified, encrypted, an XFA form, PDF/A, or a file that opens for viewing only. A refused mark leaves the edits and the revision as they were. After an owner unlock marks are allowed, and the answer says that the copy is unprotected.
+  - **Warnings before saving:** `check_marks` lists marks that a crop hides wholly or partly, and marks that a form field or annotation touches and may cover.
+  - **Large-document OCR** does not start or resume while the document has marks, because its page images stay in app data after the app closes and would show them.
+  - **Signature pictures:** one PNG or JPEG of at most 10 MB, a single still picture, scaled down to at most 1,200 pixels a side. Only its pixels are kept: no file name, path or metadata, and errors name none. One picture is held in memory at a time. The held picture is not written to disk; once placed, it is kept in the encrypted recovery record like other marks.
+  - **Recovery:** a picture from a recovery record is compressed again, so bytes from the record never reach a saved file.
+  - **Tests:** new unit tests cover input limits, boxes and changes on turned pages, and picture limits and metadata. Three new service probes place, change, check and undo marks through the commands; try signed, encrypted and unlocked files; and run saving, printing, page images, OCR, redaction and the page tools with marks. `scripts/run-ignored-probes.ps1` and its contract test now hold 36.
+  - **Cost:** not measured yet. Every edit still seals all marks again for the recovery record; `time_of_a_whole_edit_with_signatures` measures it and is run by hand in a release build.
+  - **Results:** 286 targeted native tests, all 36 ignored probes each run alone, the probe-list contract tests (20), and `npx tsc --noEmit` clean. The full suites were not run.
+
+- Typed text is no longer kept by the web view (SM3; source build).
+  - **Settings:** general autofill is off for the configured window (`generalAutofillEnabled`), and general autofill and password autosave are off in every web view as it is created. Text and password fields also set `autocomplete="off"`.
+  - **Seen before the change:** in a debug build with a new test profile, made-up text from a named form field added for the check was stored in the profile's `Web Data` file. Made-up text typed into the search field and the PDF password prompt was not found anywhere in the profile.
+  - **If it fails:** "About this build" adds a warning; no document details are included. The failure path has not been triggered in the app.
+  - **Fill forms pick lists** (debug app, generated forms): an editable field's list opens and a mouse click sets the value. Choosing with the keyboard could not be scripted, with autofill on or off, so it still needs a check by hand. A fixed choice field accepts a choice by mouse and by the arrow keys.
+  - **Existing profiles:** turning the settings off stops new saving and suggestions; it does not remove anything already stored. Removing it would take a separate step (clearing the profile's general autofill data). Nothing is deleted by this change.
+
+- Merge of `sm0/integration-i` into `sm3/delete-after-reopen` (SM3; source build). Conflicts in the README and this file only; both sides kept.
+  - **Results:** 283 targeted native tests, `--test recovery_store` 34, 321 interface tests in 40 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
+- Review follow-up on delete-after-reopen and the "No crash recovery" mark (SM3; source build).
+  - **A copy that leaves a bookmark out:** when a page is deleted, a full copy has no bookmark to it, but Undo in the tab would bring the bookmark back. Such a copy no longer ends the mark (SM7 T1).
+  - **Replies out of order:** a bookmark or label edit made while a copy is written could have its reply overtaken by the copy's, which would hide the mark. Replies now carry a count of these edits, and the window ignores an older one (SM7 T2).
+  - **Crash-recovery version unchanged:** source builds without delete-after-reopen misread the new version 4 and 5 records (deleted shapes and text boxes return, others double). Accepted, because only unreleased source builds do so and no release ships without this change; the released 0.3.1 refuses these records. Do not run older source builds on the same recovery folder.
+  - **Test repaired:** the closed table of shape messages knows the changed "This shape keeps its rectangle" refusal.
+  - **Tests:** 255 targeted native tests, 55 interface tests and `npx tsc --noEmit` pass; the full suites and the running app were not run.
+
+- Three refusal texts are true in the narrow cases SM7 found (D1 to D3 of the delete-after-reopen review; SM3; source build; draft wording).
+  - **Deleting or extracting pages:** also names annotations that something else in the PDF refers to or shares, not only links and other apps' annotations.
+  - **A line too wide for a shape that keeps its rectangle:** says "This shape", because it can be the app's own.
+  - **Too many saved items to edit:** counts comments too, as the limit does. The guide says the same.
+  - **Tests:** a saved shape that the catalog refers to, for the first two; the wording of the third. 87 targeted native tests and `--test recovery_store` pass; the full suites were not run. No rule changed.
+
+- A tab with unsaved bookmark or page-label edits shows that crash recovery does not hold them (SM3; source build).
+  - **Only such edits:** the tab has the existing "No crash recovery" mark. **Page edits as well:** the mark says "No crash recovery for bookmark and page-label edits" (draft wording), because the page edits are covered. It follows page edits, Undo and Redo.
+  - **After Save a Copy** of the whole document the mark goes. The tab still counts as unsaved, as after any copy. The next bookmark, label or page edit brings the mark back, because that copy may lack it. Saving selected pages does not clear it.
+  - **Earlier exception:** such a tab was left unmarked after a failed close, because the mark looked like a failure there. The mark is now shown from the first edit, so that reason is gone; still no failure notice is added.
+  - **Tests:** native tests through bookmark edits, page edits, Undo, Redo and both kinds of copy; App tests for both marks. 81 targeted native tests, `--test recovery_store`, 54 interface tests and `npx tsc --noEmit` pass; the full suites were not run. The running app was not exercised.
+
+- Merge of `sm0/integration-h` into `sm3/delete-after-reopen`, with the interface for saved text boxes (SM3; source build).
+  - **Text boxes:** a saved text box that is still the app's opens in the same window as a new one, with text size and **Delete text box**. The list no longer says that other annotations come "from another app or an earlier session".
+  - **Cannot be deleted:** when a reply or another part of the file refers to a text box, the Comments list and the window say so, as for shapes (draft wording).
+  - **Empty forms:** a shape and a text box saved in a PDF with an empty form can be deleted and given back by Undo, and the form is saved as it was. Tests that used an empty form as a refused one now use a form with a field.
+  - **Tried in the running app** (debug build, synthetic files, one PDF with an empty form): add a text box and a rectangle, save, reopen, delete each, undo and redo, end the app without saving, reopen and keep the recovered deletions, save, and undo them. The saved copy held neither object. In a file with replies to both, neither could be deleted and both reasons were shown.
+  - **Results:** 427 targeted native tests (one asserted the old behaviour and was changed and rerun), `--test recovery_store` 34, the journal tests 32, all 33 ignored probes each run alone, 117 interface tests, and `npx tsc --noEmit` clean. The full suites were not run.
+
+- The app's own text boxes stay editable and can be deleted after a saved copy is reopened (SM3; source build). Back end only: SM7's condition W12, with the rules of the entry below. The text box tool is on `sm3/freetext-ui`, and the running app was not exercised.
+  - **Whose box it is:** a saved text box is the app's only when it is exactly what the app writes for the values read back from it. Anything else, a box that another program moved included, stays another app's and is never deleted. `text_box_annotation`, `freetext_appearance` and the `/DA` form are now part of the same contract as the shapes' generators.
+  - **Limits:** drawings, shapes and text boxes share 1,000 annotations, 2,097,152 points and 1 MiB of text, counted before any text is laid out. Past them the document cannot be commented on.
+  - **Pages:** the app's saved text boxes no longer block deleting or extracting pages; other apps' boxes and links still do.
+  - **Crash recovery:** the record names each deleted saved text box. One left out without being named, or a patch to a box that is now the app's, refuses the whole restore and keeps the record.
+  - **When joined with `sm3/freetext-ui`:** its guide says that a saved text box counts as another app's, and its list says "from another app or an earlier session". Both must change, and the list should show the new `held` reason for text boxes.
+  - **Tests:** every Latin standard font, turn and alignment through save and reopen; one deviation at a time for every key; a reply, a shared appearance and a double listing; order of other entries; Undo before and after Save a Copy; each limit and one over; refused documents; recovery.
+  - **Results:** 416 targeted native tests, `--test recovery_store` 34, the journal tests 32, all 33 ignored probes each run alone, 38 interface tests, and `npx tsc --noEmit` clean. The full suites were not run.
+
+- The app's own shapes stay editable and can be deleted after a saved copy is reopened (SM3; source build). SM7 ruling on deleting after a reopen, conditions R1 to R12. The running app was not exercised.
+  - **Whose shape it is:** a saved shape is the app's only when it is, key for key and byte for byte, what the app writes for the values read back from it. There is no marker or signature, so a copy that is exact in every byte counts as the app's. Any other shape is another app's: it is never deleted, and it is moved or restyled as before. Shapes, drawings and notes now share one check for listing, unique IDs, references, and the limits of 1,000 annotations and 2,097,152 points.
+  - **Contract:** `shape_annotation`, `shape_appearance`, the subjects, `fitted_rect` and the number format decide this. A change to what any of them writes makes every shape saved before it another app's, so it needs a note here.
+  - **Editing:** saved shapes are moved, restyled and deleted by ID like new ones, one Undo step each. A changed one keeps its place, ID and creation date. A deleted one and its appearance are not in the saved copy. The older way of rewriting one of the app's own shapes through a patch is gone.
+  - **Replies and other references:** a shape that a reply, a group or another part of the file refers to cannot be deleted, nothing is removed from it, and the list says why (draft wording).
+  - **Crash recovery:** the record names each deleted saved shape. A record that leaves one out without naming it, or that holds a patch to a shape that is now the app's, is refused whole and kept. The notice for older records mentions shapes too.
+  - **Comments list:** "Your shape" is now "Shape", because an exact copy cannot be told apart, and the note above other annotations no longer guesses where they came from (draft wording).
+  - **Tests:** each kind, plain and styled, through save, reopen, delete and save; one deviation at a time for every key and value; forgeries; sixteen kinds of sharing or reference; order of other entries; Undo before and after Save a Copy; each limit and one over; refused documents; recovery with released and current records.
+  - **Results:** 403 targeted native tests, `--test recovery_store` 34, three service probes each run alone, 44 interface tests, and `npx tsc --noEmit` clean. The full suites were not run.
+
+- Review fixes for the trial fixes, after joining `sm0/integration-i` (SM3; branch `sm3/trial-2-fixes`; source build).
+  - A view-only reason shows with its own PDF only; it stayed in the message bar over the next one.
+  - A security method that cannot be read is named as such, not as a damaged structure. A failed owner unlock says the unlock failed, not that the file cannot be edited.
+  - Restore says nothing is "available to restore": data set aside earlier still exists.
+  - A test now covers the text-access change on its way through the viewer.
+  - Automated tests only, not tried again in the running app.
+
+- Fixes from a second trial of the running app (SM3; branch `sm3/trial-2-fixes`; source build).
+  - After an owner-password unlock, on-page text and search highlights are asked for again. They stayed "unavailable" until the page was drawn anew. The permission check itself is unchanged: the backend answers for the document the tab holds.
+  - "Restore manual recovery point" now says when the chosen PDF has nothing to restore. It did nothing.
+  - A file whose structure cannot be read is explained in plain words instead of the parser's message. Text selection stays off for it, because the copy permission cannot be checked.
+  - A view-only PDF now says so as it opens, unless the recovery notice already does.
+  - The "another open tab owns recovery" messages say that identical copies count as the same PDF.
+  - Tried in the running app (debug source build, synthetic files).
+  - Not changed: Undo after "Keep recovered edits" removes them all at once, and the crowded layout of a small window.
+
+- Script tests no longer fail on short hang limits on a busy PC (SM1; branch `sm4/test-time-limits`; tests only).
+  - **Shared limits:** `scripts/test-limits.ts` gives each PowerShell start 3 minutes and each script test or hook 10 minutes. No product script and no assertion changed.
+  - **Outer waits loosened:** the structural proof that should succeed (5 to 60 s), the two process receipts in the orphan launch test (5 to 60 s), and the fake-provider print dialog waits in one test (2 to 30 s).
+  - **Left as they were, because the short time is what is tested or bounds it:** kill deadlines and stopwatch checks in the image page tools, structural proof, app launch, signed OCR upgrade, draft verification, default step 2 and print dialog tests.
+  - **PowerShell starts:** not reduced. Each start is its own test case or its own script run, so sharing one would join cases.
+  - **Measured, full run with 3 workers:** before 589 s with 22 failures, after 795 s with 2 failures (both outer waits above; those files then passed alone, 57/57). Times depend on what else the PC is doing.
+
+- Starred files survive the 50-file limit, and an unsaved history clear says so (SM1; branch `sm1/decided-ux`; source build; interface only).
+  - **Limit:** older code kept the newest 50, starred or not. Now only files without a star make room. When stars fill the list, the newest other file is still listed, so the list can then exceed 50.
+  - **Failed save:** if clearing cannot be saved, the message says the removed files will be listed again, not that the change lasts for this session.
+  - **Checks:** automated tests only, not tried in the running app.
+  - **Test fix:** the reading-tools script test still expected the text layer rule from before the text box tool, and failed after the merge.
+
+- Select tool at start, a Planned group, and a safer Clear file history (SM1; branch `sm1/decided-ux`; source build; interface only).
+  - **Start tool:** the app now starts with Select. All preferences are saved together, so a stored Hand from before this change was usually just the old default; it is ignored once and every other preference is kept. A Hand chosen from now on is remembered.
+  - **Planned:** tools that are not built are plain text under a Planned heading on the All tools page and in the side panel, not buttons. OCR in a build without it is not listed as planned.
+  - **Clear file history:** asks first, removes only files without a star, and is disabled when there are none.
+  - **Move to page:** no change. The number already was where the first selected page lands; a test now checks every position.
+  - **Tried in the debug build:** an old stored Hand starts as Select, a Hand chosen afterwards survives a restart, the Planned lists, and the Clear file history question by Escape, Cancel and confirm. No screen reader was used; the accessibility tree was read. **Not tried:** an installed build. The installed persistence check (`scripts/installed-persistence.ps1`) now unstars the sample, cancels the question once and then confirms it; it has not been run whole against any build (only its answer-the-question step, in the debug build) and no longer fits 0.3.1.
+
+- PDF helper reaping, after one failure of test `t14` ("the helper was kept") under very heavy load (SM3; branch `sm3/helper-reap`; source build).
+  - `discard` records why ending the job and waiting for the helper failed (`last_reap_error` in the supervisor's counters). It dropped the error.
+  - `t14` opens a handle to the helper while it is alive and asserts on that handle. It reopened the process by id, which Windows may have given to another process. The assertion is as strict as before.
+  - The cause of the one failure is not known: a slow exit, a failed termination and a reused id are all possible in the code. The log of that run shows the failure but no times.
+- The installed reading check follows the text box tool (SM0; test only): page text can be selected when no text box is being placed or typed.
+
 - **Review fixes for the text box tool (SM3; source build)**, on top of the merge of `sm3/text-and-marks`.
   - **Reload:** F5, Ctrl+R and Ctrl+Shift+R are stopped before the app starts and everywhere in it (`src/reloadKeys.ts`). They reloaded the page and dropped typed text and drawings without a question. The page's right-click menu has the same Refresh entry, so it now opens only on a text field or on selected text.
   - **Comment on:** only the outline of a text box takes a press, as for shapes, so notes and highlights on it can be reached and a new note can be placed there. With the text box tool the whole box still does.

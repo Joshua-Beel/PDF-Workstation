@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 function runPwshFile(source: string, env: NodeJS.ProcessEnv = process.env) {
   const root = `${testRunRoot()}/in-app-update-test-${randomUUID()}`;
@@ -10,7 +11,7 @@ function runPwshFile(source: string, env: NodeJS.ProcessEnv = process.env) {
   const path = `${root}/run.ps1`;
   writeFileSync(path, source, 'utf8');
   try {
-    return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout: 60_000, env });
+    return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], { encoding: 'utf8', timeout: SPAWN_HANG_MS, env });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -41,7 +42,7 @@ function verifierHarness(names: string[], body: string, preamble = '') {
   `;
 }
 
-describe('published in-app update verification infrastructure', { timeout: 60_000 }, () => {
+describe('published in-app update verification infrastructure', () => {
   it('normalizes LF and Windows CRLF before exact workflow block assertions', () => {
     expect(normalizeNewlines('permissions:\n  contents: read')).toBe('permissions:\n  contents: read');
     expect(normalizeNewlines('permissions:\r\n  contents: read\r\n')).toBe('permissions:\n  contents: read\n');
@@ -292,7 +293,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
     mkdirSync(root, { recursive: true });
     try {
       writeFileSync(`${root}/expected.txt`, expected, 'utf8');
-      const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: 30_000, env: { ...process.env, EXPECTED_CONFIRMATION_PATH: `${root}/expected.txt` } });
+      const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: SPAWN_HANG_MS, env: { ...process.env, EXPECTED_CONFIRMATION_PATH: `${root}/expected.txt` } });
       expect(result.status, result.stderr || result.stdout).toBe(0);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -327,7 +328,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
         if((Test-ShellWindowPresent)-isnot[bool]){throw 'Live shell probe did not return a boolean.'}
       `,
     );
-    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: 30_000 });
+    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
@@ -362,7 +363,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
       $message='';try{Invoke-BoundedProcess -Path $cmd -Arguments @('/d','/c','if defined IN_APP_ENV_SENTINEL (exit 3) else (exit 0)') -TimeoutMilliseconds 20000}catch{$message=$_.Exception.Message}
       if($message-cne'Bounded process failed with exit code 3.'){throw 'The control run did not inherit the sentinel, so the minimal-environment check proves nothing.'}
     `, '. ./scripts/installed-app-launch.ps1');
-    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: 30_000 });
+    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
@@ -394,7 +395,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
       if($message-cne'Updater setup processes did not exit before the post-update check: count=1, names=PDF Workstation-0.3.1-installer.exe.'){throw ('Remaining setup process was not reported exactly: '+$message)}
       if($message.Contains('Users')){throw 'Remaining setup diagnostic leaked a path.'}
     `);
-    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: 30_000 });
+    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
@@ -416,7 +417,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
         if(-not$message.Contains('start process')){throw ('The driver start failure was replaced by a cleanup error: '+$message)}
       } finally { Remove-Item -LiteralPath $profileDir -Recurse -Force -ErrorAction SilentlyContinue }
     `, '. ./scripts/installed-app-launch.ps1');
-    const started = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', startFailure], { encoding: 'utf8', timeout: 30_000 });
+    const started = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', startFailure], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(started.status, started.stderr || started.stdout).toBe(0);
     const source = verifierHarness(['Assert-WebDriverSessionStopped'], String.raw`
       function New-Outcome($root,$app='all-exited'){[pscustomobject]@{rootOutcome=$root;application=$app;tauriDriver='absent';edgeDriver='all-exited';webview='all-exited';ocrEngine='absent';other='absent'}}
@@ -426,7 +427,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
         if(-not$message.StartsWith('WebDriver session cleanup was incomplete: root=')){throw 'Incomplete cleanup was accepted.'}
       }
     `);
-    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: 30_000 });
+    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
@@ -461,7 +462,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
         if(-not$message.StartsWith('Windows Firewall is not enforcing on this runner')-or-not$message.Contains($case.expect)){throw ('Firewall precheck did not fail closed: '+$case.expect+' got '+$message)}
       }
     `;
-    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: 30_000 });
+    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
@@ -526,7 +527,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
       `,
       '. ./scripts/installed-publisher-ui.ps1',
     );
-    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: 30_000 });
+    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
@@ -639,7 +640,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
         if($leaks.Count){throw ($path+' leaks WaitForExit output: '+($leaks-join'; '))}
       }
     `;
-    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: 30_000 });
+    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 
@@ -689,7 +690,7 @@ public sealed class InAppRecordingHandler : HttpMessageHandler {
         if((Get-Failure $noTs)-cne'Installed application publisher signature facts are incomplete: hasTimestamp.'){throw 'Missing timestamp was not named.'}
       `,
     );
-    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: 20_000 });
+    const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', source], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     expect(result.status, result.stderr || result.stdout).toBe(0);
   });
 });

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const defaultWorkflows = [
   '.github/workflows/default-draft-verification.yml',
@@ -14,7 +15,7 @@ const defaultWorkflows = [
 ];
 
 function analyse(extraEntries: string[] = [], workflows = defaultWorkflows) {
-  const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', 'scripts/verifier-reachability.ps1', '-Workflows', workflows.join(','), '-ExtraEntries', extraEntries.join(',')], { encoding: 'utf8', timeout: 120_000 });
+  const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', 'scripts/verifier-reachability.ps1', '-Workflows', workflows.join(','), '-ExtraEntries', extraEntries.join(',')], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
   const lines = result.stdout.split(/\r?\n/);
   return { result, problems: lines.filter(line => line.startsWith('PROBLEM ')), entries: lines.find(line => line.startsWith('ENTRIES ')) ?? '' };
 }
@@ -39,7 +40,7 @@ describe('installed-app verifier reachability', () => {
     for (const script of ['verify-default-draft.ps1', 'verify-default-expanded-page-tools.ps1', 'verify-default-comments-forms.ps1', 'verify-default-recovery.ps1', 'assert-updater-signing-key.ps1', 'setup-installed-app-webdriver.ps1', 'prepare-default-draft-pdfium.ps1', 'verify-default-artifact.ps1', 'assert-signed-artifact-metadata.ps1']) {
       expect(entries).toContain(script);
     }
-  }, 150_000);
+  });
 
   it('reports a helper that an imported helper calls but nobody imports (negative control)', () => {
     const source = readFileSync('scripts/verify-default-expanded-page-tools.ps1', 'utf8');
@@ -50,7 +51,7 @@ describe('installed-app verifier reachability', () => {
       expect(result.status, result.stderr).toBe(0);
       expect(problems.join('\n')).toMatch(/cannot resolve Convert-RegistryFilePath, called by Get-InstallFacts in verify-signed-ocr-upgrade\.ps1/);
     });
-  }, 150_000);
+  });
 
   it('counts functions nested inside an imported helper, and still reports a missing helper of the artifact extraction (negative control)', () => {
     const source = readFileSync('scripts/verify-default-artifact.ps1', 'utf8');
@@ -66,7 +67,7 @@ describe('installed-app verifier reachability', () => {
       expect(problems.join(' | ')).toMatch(/cannot resolve Invoke-BoundedSevenZip, called by (Get-SevenZipVersionFact|Expand-DefaultInstaller)/);
       expect(problems.join(' | ')).not.toContain('Complete-Entry');
     });
-  }, 150_000);
+  });
 
   it('reports a GetNewClosure() callback that calls script functions (negative control)', () => {
     const control = [
@@ -79,7 +80,7 @@ describe('installed-app verifier reachability', () => {
       expect(problems.join('\n')).toContain(`${name}:2 GetNewClosure() scriptblock calls script functions`);
       expect(problems.join('\n')).toContain('Wait-ImagePageWebDriverOracle');
     });
-  }, 150_000);
+  });
 
   it('reproduces why GetNewClosure() breaks under the hosted runner invocation while a plain callback works', () => {
     const root = join(testRunRoot(), `closure-scope-${randomUUID()}`);
@@ -98,14 +99,14 @@ describe('installed-app verifier reachability', () => {
         'Use-Plain "plain"',
       ].join('\n'), 'utf8');
       writeFileSync(join(root, 'runner.ps1'), `& '${join(process.cwd(), root, 'entry.ps1').replaceAll("'", "''")}'`, 'utf8');
-      const runner = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', `. '${join(process.cwd(), root, 'runner.ps1').replaceAll("'", "''")}'`], { encoding: 'utf8', timeout: 60_000 });
+      const runner = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', `. '${join(process.cwd(), root, 'runner.ps1').replaceAll("'", "''")}'`], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
       expect(runner.status, runner.stderr).toBe(0);
       expect(runner.stdout).toContain('closure failed');
       expect(runner.stdout).toContain('plain inner');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 90_000);
+  });
 
   it('clicks only the toolbar Open control, because a fresh profile also shows an empty-state Open button', () => {
     const app = readFileSync('src/App.tsx', 'utf8');

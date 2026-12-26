@@ -85,6 +85,16 @@ describe('on-page text layer', () => {
     act(() => ui.unmount());
   });
 
+  it('asks again after an owner unlock, and leaves the answer to the backend', async () => {
+    vi.mocked(pageTextGeometry).mockRejectedValueOnce('This PDF does not allow text and graphics extraction.').mockResolvedValue(geometry());
+    const ui = await mount({ textAccess: 0 });
+    expect(ui.root.findByProps({ role: 'status' }).children.join('')).toContain('does not allow');
+    await act(async () => ui.update(<TextLayer id={7} page={2} revision={4} enabled imageReady pageWidth={400} pageHeight={500} textAccess={1} />));
+    expect(pageTextGeometry).toHaveBeenCalledTimes(2);
+    expect(ui.root.findAllByProps({ role: 'status' })).toHaveLength(0);
+    expect(ui.root.findByProps({ 'data-testid': 'text-layer' })).toBeTruthy();
+  });
+
   it('ignores stale geometry after a page changes', async () => {
     let resolveOld!: (value: PageTextGeometry) => void;
     const old = new Promise<PageTextGeometry>(resolve => { resolveOld = resolve; });

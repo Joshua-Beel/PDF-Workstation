@@ -122,26 +122,33 @@ fn tags_excuse_no_other_refusal() {
     }
 }
 
-/// Condition 10: a note or drawing of the app's that was tagged later, or that a tag refers to, is another app's. It is
-/// kept as it is and cannot be changed or deleted.
+/// Condition 10: an annotation of the app's that was tagged later, or that a tag refers to, is another app's. It is
+/// kept as it is and cannot be deleted, or changed as the app's own. One a tag refers to is marked, so the list says why.
 #[test]
-fn a_note_or_drawing_that_was_tagged_later_is_kept_and_not_editable() {
+fn an_app_annotation_that_was_tagged_later_is_kept_and_not_the_apps() {
     let (source, parts) = tagged(ShapeKind::Square, |_, _| {});
     let mut session = EditSession::new(source, 2);
-    note(&mut session, &parts); drawing(&mut session, &parts);
-    let (note_id, drawing_id) = (session.plan[0].notes[0].id.clone(), session.plan[1].drawings[0].id.clone());
+    note(&mut session, &parts); drawing(&mut session, &parts); shape(&mut session, &parts); text_box(&mut session, &parts);
+    let ids = [("note", session.plan[0].notes[0].id.clone()), ("drawing", session.plan[1].drawings[0].id.clone()), ("shape", session.plan[0].shapes[0].id.clone()), ("text box", session.plan[0].text_boxes[0].id.clone())];
     let saved = session.export(None).unwrap();
     let document = load(&saved);
-    let find = |subtype: &[u8]| document.objects.iter().find(|(_, value)| value.as_dict().is_ok_and(|dict| dict.get(b"Subtype").and_then(Object::as_name).is_ok_and(|name| name == subtype))).map(|(id, _)| *id).unwrap();
-    for (kind, object) in [("note", find(b"Text")), ("drawing", find(b"Ink"))] {
+    let listed = |session: &EditSession, wanted: &str| session.plan.iter().any(|spec| spec.notes.iter().map(|note| &note.id).chain(spec.drawings.iter().map(|drawing| &drawing.id)).chain(spec.shapes.iter().map(|shape| &shape.id)).chain(spec.text_boxes.iter().map(|text_box| &text_box.id)).any(|id| id == wanted));
+    for (kind, id) in &ids {
+        let object = document.objects.iter().find(|(_, value)| value.as_dict().is_ok_and(|dict| dict.get(b"NM").and_then(Object::as_str).is_ok_and(|name| name == id.as_bytes()))).map(|(id, _)| *id).unwrap();
         for how in ["a tag number", "a tag"] {
             let mut document = document.clone();
             if how == "a tag" { let shape = parts.shape; put(&mut document, parts.figure, "K", vec![dictionary! { "Type" => "OBJR", "Obj" => shape }.into(), dictionary! { "Type" => "OBJR", "Obj" => object }.into()]); } else { put(&mut document, object, "StructParent", 9); }
+            assert_eq!(crate::comments::read_owned(&document).unwrap().held.contains(&object), how == "a tag" && *kind != "note", "{kind}, {how}: held");
             let kept = format!("{:?}", document.get_object(object).unwrap());
             let mut session = EditSession::new(bytes(document), 2);
             assert_eq!(session.comments_reason(), None);
-            assert_eq!((session.plan[0].notes.len(), session.plan[1].drawings.len()), (usize::from(kind != "note"), usize::from(kind != "drawing")), "{kind}, {how}");
-            let refused = if kind == "note" { [session.proposed_comment(None, Some(&note_id), Some("x")), session.proposed_comment(None, Some(&note_id), None)] } else { [session.proposed_drawing_change(&drawing_id, |ink| Ok(ink.clone())), session.proposed_drawing_delete(&drawing_id)] };
+            for (other, id) in &ids { assert_eq!(listed(&session, id), other != kind, "{kind}, {how}: {other}"); }
+            let refused = match *kind {
+                "note" => [session.proposed_comment(None, Some(id), Some("x")), session.proposed_comment(None, Some(id), None)],
+                "drawing" => [session.proposed_drawing_change(id, |ink| Ok(ink.clone())), session.proposed_drawing_delete(id)],
+                "shape" => [session.proposed_shape_update(id, square()), session.proposed_shape_delete(id)],
+                _ => [session.proposed_text_box_update(id, plain("x")), session.proposed_text_box_delete(id)],
+            };
             assert!(refused.iter().all(Result::is_err), "{kind}, {how}: {refused:?}");
             for page in [0, 1] { let next = session.proposed_comment(Some((page, NOTE)), None, Some("Beside it")); commit(&mut session, next); }
             assert_eq!(format!("{:?}", load(&session.export(None).unwrap()).get_object(object).unwrap()), kept, "{kind}, {how}");

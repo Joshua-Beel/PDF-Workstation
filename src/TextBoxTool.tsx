@@ -25,7 +25,7 @@ const APP_KEYS = new Set(['o', 'f', 'p', 'd', 's', 'w', 'tab']);
  * the box and its options, which only adds the box and is swallowed. So saving, closing, OCR, and changing the tab
  * or page always act on a document that has the text. A refused box stays on screen with the reason. A box of another
  * document is kept until that document is shown again; closing the window or its tab asks first. A blank box is
- * dropped. The app's own boxes of this session can be edited, moved and deleted; other apps' boxes as far as the
+ * dropped. The app's own boxes, saved ones included, can be edited, moved and deleted; other apps' boxes as far as the
  * list offers it.
  */
 export function useTextBoxTool({ doc, busy, annotations, active, setActive, otherToolActive, selecting, loadError = '', mutate, report, notify, lost, locked, openDocuments }: { doc: DocumentInfo | undefined; busy: boolean; annotations: DocumentAnnotations | null; active: boolean; setActive: (active: boolean) => void; otherToolActive: boolean; selecting: boolean; loadError?: string; mutate: Mutate; report: (message: string) => void; notify: (message: string) => void; lost: (message: string) => void; locked: ReadonlySet<number>; openDocuments: DocumentInfo[] }) {
@@ -156,6 +156,8 @@ export function useTextBoxTool({ doc, busy, annotations, active, setActive, othe
     },
     selectKey: (key: string) => { const found = find(key); if (found) select(found); },
     closeEditor: () => setSelectedKey(null),
+    /** Whether a text box moved with the keyboard still has to take focus back. */
+    refocusing: () => refocus.current !== null,
     move: shift,
     values: (box: OtherTextBox) => doc ? otherTextBox(doc.id, doc.revision, box.page, box.object) : Promise.reject(new Error('The document is closed.')),
     revision: doc?.revision,

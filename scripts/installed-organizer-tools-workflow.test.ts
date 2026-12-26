@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const installed = readFileSync('scripts/installed-organizer-tools.ps1', 'utf8');
 
 function runPowerShell(script: string) {
   return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    cwd: process.cwd(), encoding: 'utf8', timeout: 30_000,
+    cwd: process.cwd(), encoding: 'utf8', timeout: SPAWN_HANG_MS,
   });
 }
 

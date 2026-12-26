@@ -1,5 +1,5 @@
 //! Shapes in the editing plan (SM3 P2-10 slice 8b; SM7 wiring ruling `sm7-ruling-annot-p2-10-wiring`, S7 to S18):
-//! the app's own shapes made in this session (`AppShape`), the net patch to another app's shape (`ShapePatch`),
+//! the app's own shapes, saved ones included (`AppShape`), the net patch to another app's shape (`ShapePatch`),
 //! their plan checks, and the replay `annotation_write::write` runs.
 //!
 //! - S7, S8: a foreign dictionary is changed only by `replay`, which checks the target first (`check_target`: in that
@@ -12,7 +12,6 @@
 //! - S16: app shapes count with notes, highlights and drawings toward the 1,000 app objects and their vertices toward
 //!   the 2,097,152-point document total; patches are capped at the journal's 4,096.
 use crate::annotation_model::{add_document_points, is_uuid, valid_pdf_date};
-use crate::annotation_shape_owned::ExactShape;
 use crate::annotation_shape_patch::{move_foreign_shape, read_foreign_shape, restyle_foreign_shape, ForeignShape, ShapeStyle};
 use crate::annotation_shape_survey::{addressable, ReferenceCounts, ShapeAccess, NOT_ON_PAGE};
 use crate::annotation_shapes::{fitted_rect, validate_shape, LineEnding, Shape, ShapeKind, MAX_SHAPE_COORDINATE, MAX_SHAPE_WIDTH};
@@ -164,14 +163,11 @@ pub(crate) fn check_target(document: &Document, page_id: ObjectId, patch: &Shape
 
 /// Replays one net patch on `document` (S8, S13): `check_target`, then the move when the delta is not zero, then the
 /// restyle when any style value is set, each with `patch.modified` as `now`. The caller discards the document on an
-/// error, so a refusal never leaves a partial result.
-///
-/// `own` is the target when it was one of the app's own shapes exactly as loaded (SM7 M1): it is written again in the
-/// app's form (M4) instead, with a `/Rect` that follows the new line, since it holds nothing of another program's.
-pub(crate) fn replay(document: &mut Document, page_id: ObjectId, patch: &ShapePatch, targets: &PatchTargets, own: Option<&ExactShape>) -> Result<(), String> {
+/// error, so a refusal never leaves a partial result. One of the app's own shapes is never a target: it is changed in
+/// the plan, by UUID.
+pub(crate) fn replay(document: &mut Document, page_id: ObjectId, patch: &ShapePatch, targets: &PatchTargets) -> Result<(), String> {
     validate_shape_patch(patch)?;
     check_target(document, page_id, patch, targets)?;
-    if let Some(own) = own { return crate::annotation_shape_owned::rewrite(document, page_id, own, patch); }
     if patch.moves() { move_foreign_shape(document, patch.object, patch.dx, patch.dy, &patch.modified)?; }
     if patch.restyles() {
         if let Some(reason) = document.get_dictionary(patch.object).ok().and_then(|annotation| targets.look_refusal(document, annotation)) { return Err(reason.into()); }

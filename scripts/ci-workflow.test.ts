@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { scratchParent } from './test-scratch';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8').replace(/\r\n?/g, '\n');
 
@@ -172,6 +173,7 @@ describe('pinned Rust toolchain', () => {
 const notProbes: string[] = [
   ...under('service::recovery_restart_tests', 'restart_child_a_persists_without_close', 'restart_child_b_keeps_and_undoes', 'restart_child_c_observes_tombstone', 'restart_child_marks_are_placed', 'restart_child_marks_are_restored'),
   ...under('fill_speed_tests', 'time_to_place_marks'),
+  ...under('service::fill_service_tests', 'time_of_a_whole_edit_with_signatures'),
   ...under('service::structural_refs_tests', 'timing_move_and_delete_on_a_large_file'),
   ...under('service::tests', 'worker_backlog_probe_measures_close_release_and_live_reply_retention', 'export_controlled_cross_viewer_outputs', 'engine_render_timing_probe'),
   ...under('pdf_helper::tests', 't15_real_files_open_and_render_identically', 't16_helper_performance_budget', 'sm5_t12_idle_probe'),
@@ -212,7 +214,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
   const listed = listedProbes();
 
   it('lists the recovery, shape, drawing and unwired probes, each a full test path, once', () => {
-    expect(listed.length).toBe(33);
+    expect(listed.length).toBe(37);
     expect(new Set(listed).size).toBe(listed.length);
     for (const name of [
       'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',
@@ -331,7 +333,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
       return path;
     };
     const run = (cargo: string, only: string) => {
-      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-ignored-probes.ps1', '-CargoPath', cargo, '-Only', only], { encoding: 'utf8', timeout: 25_000 });
+      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-ignored-probes.ps1', '-CargoPath', cargo, '-Only', only], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
       expect(result.error).toBeUndefined();
       return { status: result.status, text: `${result.stdout}\n${result.stderr}`.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s*\|\s*/g, ' ').replace(/\s+/g, ' ') };
     };
@@ -356,7 +358,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 120_000);
+  });
 });
 
 const aloneReason = 'must run alone because PDFium binding is process-global';

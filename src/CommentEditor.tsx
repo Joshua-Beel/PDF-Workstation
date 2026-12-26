@@ -48,7 +48,7 @@ export default function CommentEditor({ draft, busy, save, remove, close }: { dr
   const noun = type === 'note' ? 'Comment' : type === 'text-highlight' ? 'Text highlight' : type === 'area-highlight' ? 'Area highlight' : 'Highlight';
   return <dialog ref={dialog} className={s.dialog} aria-labelledby="comment-title" onCancel={event => { event.preventDefault(); if (!working) close(); }}>
     <h2 id="comment-title">{draft.kind === 'edit' ? `${noun} on page ${page + 1}` : `New ${noun.toLowerCase()} on page ${page + 1}`}</h2>
-    <label>{required ? 'Comment' : 'Description (optional)'}<textarea aria-label={required ? 'Comment text' : 'Highlight description'} autoFocus value={contents} disabled={working} maxLength={MAX_COMMENT_BYTES} onChange={event => { setContents(event.target.value); setError(''); }} /></label>
+    <label>{required ? 'Comment' : 'Description (optional)'}<textarea autoComplete="off" aria-label={required ? 'Comment text' : 'Highlight description'} autoFocus value={contents} disabled={working} maxLength={MAX_COMMENT_BYTES} onChange={event => { setContents(event.target.value); setError(''); }} /></label>
     <p>{new TextEncoder().encode(contents).byteLength.toLocaleString()} of {MAX_COMMENT_BYTES.toLocaleString()} bytes</p>
     {error && <p role="alert">{error}</p>}
     {working && <p role="status">Saving comment…</p>}

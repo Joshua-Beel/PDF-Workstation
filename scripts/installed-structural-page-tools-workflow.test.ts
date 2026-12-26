@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const source = readFileSync('scripts/installed-structural-page-tools.ps1', 'utf8');
 
@@ -11,7 +12,7 @@ function runPowerShell(sourceText: string) {
   const path = join(root, 'run.ps1');
   try {
     writeFileSync(path, sourceText, 'utf8');
-    return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], { cwd: process.cwd(), encoding: 'utf8', timeout: 30_000 });
+    return spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path], { cwd: process.cwd(), encoding: 'utf8', timeout: SPAWN_HANG_MS });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -144,7 +145,7 @@ describe('installed structural page-tools verifier', () => {
 param([string]$PdfiumPath,[string]$PdfPath,[int]$ExpectedPages,[string]$OutputPath)
 $hashes=[string[]](1..$ExpectedPages|ForEach-Object{$_.ToString('X64')});$record=[ordered]@{pages=$ExpectedPages;widthPoints=[double[]](1..$ExpectedPages|ForEach-Object{612});heightPoints=[double[]](1..$ExpectedPages|ForEach-Object{792});pageFingerprintSha256=$hashes};[IO.File]::WriteAllText($OutputPath,($record|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
 '@;[IO.File]::WriteAllText($success,$successSource,[Text.UTF8Encoding]::new($false))
-      $proof=Get-StructuralPdfiumProof -PdfiumPath $pdfium -PdfPath $pdf -ExpectedPages 2 -ProofPath (Join-Path $root 'success.json') -Deadline ([datetime]::UtcNow.AddSeconds(5)) -HelperPath $success
+      $proof=Get-StructuralPdfiumProof -PdfiumPath $pdfium -PdfPath $pdf -ExpectedPages 2 -ProofPath (Join-Path $root 'success.json') -Deadline ([datetime]::UtcNow.AddSeconds(60)) -HelperPath $success
       if($proof.Pages-ne2-or@($proof.PageFingerprintSha256).Count-ne2-or$proof.WidthPoints[0]-ne612-or$proof.HeightPoints[1]-ne792){throw 'Bounded proof child result changed.'}
       $stall=Join-Path $root 'stall-helper.ps1';$stallSource=@'
 param([string]$PdfiumPath,[string]$PdfPath,[int]$ExpectedPages,[string]$OutputPath)
@@ -155,5 +156,5 @@ Start-Sleep -Seconds 30
       if(-not$rejected-or$watch.ElapsedMilliseconds-gt7000){throw 'Stalled structural PDFium proof was not killed within its bounded deadline.'}
     `);
     expect(result.status, result.stderr || result.stdout).toBe(0);
-  }, 15_000);
+  });
 });

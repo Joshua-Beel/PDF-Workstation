@@ -138,24 +138,41 @@ fn every_planned_change_saves_on_a_tagged_file_and_keeps_the_tags() {
     }
 }
 
-/// The app's own saved annotations on a tagged file can be changed again: they are written as new objects.
+/// The app's own saved annotations on a tagged file can be changed and deleted after it is reopened, one at a time and
+/// all together. What is deleted is gone from the copy, and the tags and the other app's shape and text box stay.
 #[test]
 fn saved_app_annotations_change_again_on_a_tagged_file() {
+    use crate::annotation_freetext_plan::tests::plain;
+    type Change = fn(&EditSession, &[String; 4]) -> Result<Vec<PageSpec>, String>;
     let (source, parts) = tagged(ShapeKind::Square, |_, _| {});
     let mut session = EditSession::new(source, 2);
-    note(&mut session, &parts); drawing(&mut session, &parts); shape(&mut session, &parts);
+    note(&mut session, &parts); drawing(&mut session, &parts); shape(&mut session, &parts); text_box(&mut session, &parts);
     let source = session.export(None).unwrap();
-    let saved = load(&source);
-    let own = entries(&saved, get(&saved, parts.pages[0])).iter().filter_map(|entry| entry.as_reference().ok()).find(|id| *id != parts.shape && get(&saved, *id).get(b"Subtype").unwrap().as_name().unwrap() == b"Square").unwrap();
-    let id = EditSession::new(source.clone(), 2).plan[0].notes[0].id.clone();
-    for change in [PatchChange::Move(3.0, 4.0), red()] {
-        let mut session = EditSession::new(source.clone(), 2);
-        let plan = session.proposed_shape_patch(0, own, change.clone()).unwrap(); session.commit_comments(plan);
-        session.export(None).unwrap_or_else(|error| panic!("{change:?}: {error}"));
-        let plan = session.proposed_comment(None, Some(&id), Some("changed")).unwrap(); session.commit_comments(plan);
-        session.export(None).unwrap_or_else(|error| panic!("{change:?} and a note: {error}"));
-        let plan = session.proposed_comment(None, Some(&id), None).unwrap(); session.commit_comments(plan);
-        session.export(None).unwrap_or_else(|error| panic!("{change:?} and a deleted note: {error}"));
+    let before = load(&source);
+    let opened = EditSession::new(source.clone(), 2);
+    let ids = [opened.plan[0].notes[0].id.clone(), opened.plan[1].drawings[0].id.clone(), opened.plan[0].shapes[0].id.clone(), opened.plan[0].text_boxes[0].id.clone()];
+    let named = |document: &Document, id: &str| document.objects.values().filter(|value| value.as_dict().is_ok_and(|dict| dict.get(b"NM").and_then(Object::as_str).is_ok_and(|name| name == id.as_bytes()))).count();
+    let changes: [Change; 4] = [
+        |session, ids| session.proposed_comment(None, Some(&ids[0]), Some("changed")),
+        |session, ids| session.proposed_drawing_change(&ids[1], |ink| { let mut ink = ink.clone(); ink.width = 4.0; Ok(ink) }),
+        |session, ids| session.proposed_shape_update(&ids[2], crate::annotation_shapes::Shape { width: 5.0, ..crate::annotation_shapes::tests::square() }),
+        |session, ids| session.proposed_text_box_update(&ids[3], plain("Changed")),
+    ];
+    let deletes: [Change; 4] = [
+        |session, ids| session.proposed_comment(None, Some(&ids[0]), None), |session, ids| session.proposed_drawing_delete(&ids[1]),
+        |session, ids| session.proposed_shape_delete(&ids[2]), |session, ids| session.proposed_text_box_delete(&ids[3]),
+    ];
+    for (label, commands, left) in [("change", &changes, 1), ("delete", &deletes, 0)] {
+        for wanted in [&[0][..], &[1], &[2], &[3], &[0, 1, 2, 3]] {
+            let mut session = EditSession::new(source.clone(), 2);
+            for index in wanted { let plan = commands[*index](&session, &ids).unwrap(); session.commit_comments(plan); }
+            let after = load(&session.export(None).unwrap_or_else(|error| panic!("{label} {wanted:?}: {error}")));
+            for (index, id) in ids.iter().enumerate() { assert_eq!(named(&after, id), if wanted.contains(&index) { left } else { 1 }, "{label} {wanted:?}: {index}"); }
+            for id in [parts.tree, parts.figure, parts.parents, parts.shape, parts.text_box] { assert_eq!(object(&after, id), object(&before, id), "{label} {wanted:?}"); }
+            // A mark placed with Fill & Sign goes into the same copy.
+            mark(&mut session, &parts);
+            session.export(None).unwrap_or_else(|error| panic!("{label} {wanted:?} and a mark: {error}"));
+        }
     }
 }
 

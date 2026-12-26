@@ -2,10 +2,10 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import Viewer from './Viewer';
-import { combineDocuments, openDocument } from './bridge';
+import { checkMarks, combineDocuments, documentMarks, openDocument } from './bridge';
 import type { DocumentInfo } from './model';
 
-vi.mock('./bridge', () => ({ native: false, openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), editPages: vi.fn(), saveCopy: vi.fn(), splitDocument: vi.fn(), cropPage: vi.fn(), cropPages: vi.fn(), combineDocuments: vi.fn(), createPdfFromImage: vi.fn(), documentPageLabels: vi.fn() }));
+vi.mock('./bridge', () => ({ native: false, documentMarks: vi.fn(async () => ({ marks: [] })), checkMarks: vi.fn(), openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), editPages: vi.fn(), saveCopy: vi.fn(), splitDocument: vi.fn(), cropPage: vi.fn(), cropPages: vi.fn(), combineDocuments: vi.fn(), createPdfFromImage: vi.fn(), documentPageLabels: vi.fn() }));
 vi.mock('./Viewer', () => ({ default: () => <div>Viewer</div> }));
 const document = (id: number, revision: number): DocumentInfo => ({ id, name: `file-${id}.pdf`, path: `C:/file-${id}.pdf`, pages: Array.from({ length: id + 1 }, () => ({ width: 612, height: 792 })), revision, dirty: true, can_undo: true, can_redo: false });
 beforeEach(() => { vi.clearAllMocks(); const storage = new Map(); vi.stubGlobal('window', { localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) }, addEventListener: vi.fn(), removeEventListener: vi.fn() }); });
@@ -25,5 +25,29 @@ it('combines the selected current revisions into a clean active tab without chan
   expect(combineDocuments).toHaveBeenCalledWith({ id: 1, revision: 4 }, { id: 2, revision: 7 });
   expect(ui.root.findByType(Viewer).props.document).toMatchObject({ id: 3, dirty: false, revision: 0 });
   for (const name of ['file-1.pdf', 'file-2.pdf']) expect(ui.root.findAllByType('span').some(item => item.children.includes(name) && item.children.includes(' *'))).toBe(true);
+  act(() => ui.unmount());
+});
+
+const marked = (byDocument: Record<number, { page: number; kind: string }[]>) => {
+  vi.mocked(documentMarks).mockImplementation(async id => ({ marks: (byDocument[id] ?? []).map(({ page }) => ({ page })) }) as never);
+  vi.mocked(checkMarks).mockImplementation(async id => ({ marks: 1, notices: (byDocument[id] ?? []).map(notice => ({ ...notice, id: 'mark' })) }) as never);
+};
+const press = (ui: ReactTestRenderer, name: string) => act(async () => { void ui.root.findAllByType('button').find(item => item.children.join('') === name)!.props.onClick(); });
+
+it('asks first when either PDF has something added that a crop hides, and names the file', async () => {
+  vi.mocked(combineDocuments).mockResolvedValue(null); marked({ 1: [{ page: 1, kind: 'covered' }], 2: [{ page: 0, kind: 'hidden' }] });
+  let ui!: ReactTestRenderer; act(() => { ui = create(<App />); });
+  await open(ui, document(1, 4)); await open(ui, document(2, 7));
+  if (!ui.root.findAllByProps({ title: 'Combine files' }).length) act(() => ui.root.findAllByType('button').find(item => item.children.includes('All tools'))!.props.onClick());
+  for (const [answer, calls] of [['Cancel', 0], ['Save anyway', 1]] as const) {
+    act(() => ui.root.findByProps({ title: 'Combine files' }).props.onClick());
+    await press(ui, 'Combine PDFs');
+    const message = JSON.stringify(ui.toJSON());
+    for (const part of ['file-1.pdf: On page 2, something you added touches', 'file-2.pdf: On page 1, something you added is outside the cropped area.']) expect(message).toContain(part);
+    expect(combineDocuments).not.toHaveBeenCalled();
+    const question = ui.root.findAllByType('dialog').find(item => JSON.stringify(item.findAllByType('button').map(button => button.children)).includes('Save anyway'))!;
+    await act(async () => question.findAllByType('button').find(item => item.children.join('') === answer)!.props.onClick());
+    expect(combineDocuments).toHaveBeenCalledTimes(calls);
+  }
   act(() => ui.unmount());
 });

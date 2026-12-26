@@ -362,7 +362,7 @@ pub struct RecoveryPage {
     pub crop: Option<RecoveryRect>,
     #[serde(deserialize_with = "annotations_seq")]
     pub annotations: Vec<RecoveryAnnotation>,
-    /// The IDs of saved notes and drawings on this source page that the user deleted, in source order; omitted when
+    /// The IDs of saved notes, drawings and shapes on this source page that the user deleted, in source order; omitted when
     /// empty. Restore treats any other saved annotation missing from the page as unexplained and refuses, so the
     /// record says what its writer knew (SM7 R8). 0.3.x refuses the version it needs (3 and up).
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "deleted_seq")]
@@ -423,7 +423,7 @@ pub fn valid_annotation_date(value: &str) -> bool {
     (1..=9999).contains(&year) && (1..=days).contains(&day) && field(8..10) <= 23 && field(10..12) <= 59 && field(12..14) <= 59
 }
 
-/// The lowest version that can hold `state`: `MARKS_VERSION` when it holds marks, whatever else it holds; 5 when any page
+/// The lowest version that can hold `state`: `MARKS_VERSION` when it holds marks, whatever else it holds, deleted saved items too; 5 when any page
 /// holds a text box or a text box patch; 4 when any page holds a drawing, shape or patch; 3 when any
 /// annotation carries dates or a UUID ID (0.3.x reads only numbered IDs, SM7 M-1 on 684b33e) or a page names
 /// deleted annotations, so 0.3.x refuses the record instead of losing that; 2 otherwise, which

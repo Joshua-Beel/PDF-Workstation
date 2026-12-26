@@ -223,14 +223,14 @@ impl Kept {
 
 /// What the plan does to one page. The page is taken apart field by field, so a new kind of edit does not compile
 /// until what it may change in a tagged file is decided here.
-struct PageEdits<'a> { source: usize, turns: i32, crop: Option<CropBox>, annotated: bool, marked: bool, shapes: &'a [ShapePatch], text_boxes: &'a [TextBoxPatch] }
+struct PageEdits<'a> { turns: i32, crop: Option<CropBox>, annotated: bool, marked: bool, shapes: &'a [ShapePatch], text_boxes: &'a [TextBoxPatch] }
 
 impl<'a> PageEdits<'a> {
     /// `owned` are the app's saved annotations, or `None` when the plan changes no annotation.
     fn of(spec: &'a PageSpec, owned: Option<&crate::comments::Owned>) -> Self {
         let PageSpec { source, turns, crop, notes, drawings, shapes, shape_patches, text_boxes, text_patches, fills } = spec;
-        let annotated = owned.is_some_and(|owned| *notes != owned.notes[*source] || *drawings != owned.drawings[*source] || !shapes.is_empty() || !shape_patches.is_empty() || !text_boxes.is_empty() || !text_patches.is_empty());
-        Self { source: *source, turns: *turns, crop: *crop, annotated, marked: !fills.is_empty(), shapes: shape_patches, text_boxes: text_patches }
+        let annotated = owned.is_some_and(|owned| *notes != owned.notes[*source] || *drawings != owned.drawings[*source] || *shapes != owned.shapes[*source] || !shape_patches.is_empty() || *text_boxes != owned.text_boxes[*source] || !text_patches.is_empty());
+        Self { turns: *turns, crop: *crop, annotated, marked: !fills.is_empty(), shapes: shape_patches, text_boxes: text_patches }
     }
 }
 
@@ -295,7 +295,6 @@ impl Expected {
         let edits: Vec<PageEdits> = planned.plan.iter().map(|spec| PageEdits::of(spec, owned.as_ref())).collect();
         let patches: HashMap<ObjectId, &ShapePatch> = edits.iter().flat_map(|page| page.shapes).map(|patch| (patch.object, patch)).collect();
         let text_patches: HashMap<ObjectId, &TextBoxPatch> = edits.iter().flat_map(|page| page.text_boxes).map(|patch| (patch.object, patch)).collect();
-        let exact = if patches.is_empty() { HashMap::new() } else { crate::annotation_shape_owned::exact_app_shapes(source).map_err(|_| Fault::Changed("annotations"))?.shapes };
 
         let page_ids: HashSet<ObjectId> = pages.iter().copied().collect();
         let mut annotations: Vec<ObjectId> = Vec::new();
@@ -356,14 +355,11 @@ impl Expected {
             }
             let Some(patch) = patches.get(&id) else { walk.value(before)?; whole.push((id, digest(before, &[]))); continue };
             let Object::Dictionary(before) = before else { return Err(Fault::Changed("patched shape")) };
-            let own = exact.contains_key(&id);
             let mut free: Vec<&'static [u8]> = vec![b"M"];
-            // An app shape as saved is written again in full, so its rectangle and look may both change.
-            if patch.moves() || own { free.extend([b"Rect".as_slice(), b"L", b"Vertices"]); }
-            if patch.restyles() || own { free.extend([b"C".as_slice(), b"IC", b"LE", b"BS", b"AP", b"AS"]); }
-            if own { free.push(b"RD"); }
+            if patch.moves() { free.extend([b"Rect".as_slice(), b"L", b"Vertices"]); }
+            if patch.restyles() { free.extend([b"C".as_slice(), b"IC", b"LE", b"BS", b"AP", b"AS"]); }
             walk.dictionary(before, &free)?;
-            if patch.restyles() && !own {
+            if patch.restyles() {
                 if let Ok((_, Object::Dictionary(style))) = source.dereference(value(before, b"BS")) { walk.dictionary(style, &[b"W"])?; }
                 borders.push((id, border(source, before)));
             }

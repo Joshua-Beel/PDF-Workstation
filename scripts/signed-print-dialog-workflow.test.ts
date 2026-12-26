@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { REV_NEW, REV_OLD, guarded, importFunctions, preamble, runBlocks, runPwsh, signedInputsSnippet } from './signed-check-test-support';
+import './test-limits';
 
 describe('manual signed print dialog workflow', () => {
   it('is manual, hosted, bounded, read-only, and preflights before downloads or installation', () => {
@@ -56,7 +57,7 @@ describe('manual signed print dialog workflow', () => {
     const drifted = run(REV_OLD);
     expect(drifted.status).toBe(1);
     expect(drifted.stderr).toContain('Workflow printing source does not match the signed application:');
-  }, 60_000);
+  });
 
   it('reuses trusted installer and WebDriver primitives and uploads only sanitized JSON', () => {
     const verifier = readFileSync('scripts/verify-signed-print-dialog.ps1', 'utf8');

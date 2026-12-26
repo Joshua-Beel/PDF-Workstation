@@ -87,12 +87,13 @@ const SearchHighlights = memo(function SearchHighlights({ geometry, indexes, pag
   </div>;
 });
 
-function TextLayer({ id, page, revision, imageReady, enabled, pageWidth, pageHeight, search, onTextSelection }: { id: number; page: number; revision: number; imageReady: boolean; enabled: boolean; pageWidth: number; pageHeight: number; search?: SearchHighlightQuery; onTextSelection?: (selection: TextHighlightSelection | null, source: TextHighlightSelectionSource) => void }) {
+function TextLayer({ id, page, revision, textAccess = 0, imageReady, enabled, pageWidth, pageHeight, search, onTextSelection }: { textAccess?: number; id: number; page: number; revision: number; imageReady: boolean; enabled: boolean; pageWidth: number; pageHeight: number; search?: SearchHighlightQuery; onTextSelection?: (selection: TextHighlightSelection | null, source: TextHighlightSelectionSource) => void }) {
   const request = `${id}:${page}:${revision}`;
   const [state, setState] = useState<State>({ request: '', kind: 'loading' });
   const layer = useRef<HTMLDivElement>(null);
   const sentSelection = useRef(false);
   const needsGeometry = enabled || Boolean(search);
+  // `textAccess` changes on an owner unlock, which changes what the backend allows but not the revision.
   useEffect(() => {
     if (!needsGeometry || !imageReady) return;
     let disposed = false;
@@ -103,7 +104,7 @@ function TextLayer({ id, page, revision, imageReady, enabled, pageWidth, pageHei
       setState(problem ? { request, kind: 'fallback', message: problem, suggestPageText: true } : { request, kind: 'ready', geometry });
     }).catch(error => { if (!disposed) setState({ request, kind: 'fallback', message: String(error), suggestPageText: false }); });
     return () => { disposed = true; };
-  }, [id, imageReady, needsGeometry, page, request, revision]);
+  }, [id, imageReady, needsGeometry, page, request, revision, textAccess]);
 
   useEffect(() => {
     const element = layer.current;

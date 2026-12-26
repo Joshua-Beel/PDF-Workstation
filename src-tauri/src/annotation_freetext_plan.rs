@@ -10,7 +10,8 @@
 //! - W5: a redraw also holds the SHA-256 and the length of the source text, as the strict read decoded it.
 //! - W7: text boxes count with notes, highlights, drawings and shapes toward the 1,000 app objects; new text counts
 //!   toward the 1 MiB of annotation text; and all redrawn text in other apps' boxes is held to 1 MiB of its own.
-//! - W12: once saved and opened again, an app text box is read as another app's: it can be edited but not deleted.
+//! - W12: once saved and opened again, a text box that is still exactly as the app wrote it (`annotation_freetext_owned`)
+//!   is the app's again, and is edited and deleted by UUID. Any other text box in the file is another app's.
 use crate::annotation_freetext::{default_appearance_string, freetext_appearance, validate_freetext, DaFont, DefaultAppearance, FreeText, Rotation, StandardFont, MAX_FREETEXT_CHARS};
 use crate::annotation_freetext_patch::{freetext_lock_refusal, move_only, patch_foreign_freetext, pdfdoc_bytes, read_foreign_freetext, ForeignFreeText, FreeTextChange, FreeTextStyle};
 use crate::annotation_model::{is_uuid, valid_pdf_date, MAX_TEXT_BYTES, MAX_TOTAL_BYTES};
@@ -120,13 +121,12 @@ pub(crate) struct PreparedTextBox { annotation: Dictionary, form: Dictionary, co
 fn literal(text: &str) -> Object { Object::String(text.as_bytes().to_vec(), StringFormat::Literal) }
 fn reals(values: &[f32]) -> Object { Object::Array(values.iter().map(|value| Object::Real(*value)).collect()) }
 
-/// Every check of an app text box and its appearance, done before anything is added to a document. The keys are
-/// exactly W10's: no `/RC`, `/DS`, `/IT`, `/CL`, `/BE`, `/RD`, `/Border`, `/Popup` or `/T`, `/C` only for a fill, and
-/// `/Rotate` only when the box is turned. `/AcroForm` and `/DR` are never made or changed.
-pub(crate) fn prepare_freetext(text_box: &AppTextBox) -> Result<PreparedTextBox, String> {
-    validate_app_text_box(text_box)?;
+/// The annotation of an app text box, with `/P` and `/AP` null (`add_text_box` fills them). The keys are exactly W10's: no `/RC`, `/DS`, `/IT`, `/CL`, `/BE`, `/RD`, `/Border`, `/Popup` or `/T`, `/C` only for a fill, and
+/// `/Rotate` only when the box is turned. `/AcroForm` and `/DR` are never made or changed. Saved text boxes are
+/// recognised by comparing them with this and with `freetext_appearance` (SM7 delete-after-reopen R12): any change to
+/// what either writes makes every text box saved before it another app's.
+pub(crate) fn text_box_annotation(text_box: &AppTextBox) -> Result<Dictionary, String> {
     let freetext = &text_box.freetext;
-    let appearance = freetext_appearance(freetext)?;
     let da = default_appearance_string(&DefaultAppearance { font: freetext.font, size: freetext.size, colour: freetext.text_colour.clone() })?;
     let rect = freetext.rect;
     let mut annotation = dictionary! { "Type" => "Annot", "Subtype" => "FreeText", "Rect" => reals(&[rect.left, rect.bottom, rect.right, rect.top]),
@@ -135,7 +135,14 @@ pub(crate) fn prepare_freetext(text_box: &AppTextBox) -> Result<PreparedTextBox,
     if !freetext.fill.is_empty() { annotation.set("C", reals(&freetext.fill)); }
     if freetext.rotation != Rotation::R0 { annotation.set("Rotate", freetext.rotation.degrees()); }
     for (key, value) in [("NM", literal(&text_box.id)), ("F", 4.into()), ("P", Object::Null), ("AP", Object::Null), ("Subj", literal(SUBJECT)), ("CreationDate", literal(&text_box.created)), ("M", literal(&text_box.modified))] { annotation.set(key, value); }
-    Ok(PreparedTextBox { annotation, form: appearance.form, content: appearance.content })
+    Ok(annotation)
+}
+
+/// Every check of an app text box and its appearance, done before anything is added to a document.
+pub(crate) fn prepare_freetext(text_box: &AppTextBox) -> Result<PreparedTextBox, String> {
+    validate_app_text_box(text_box)?;
+    let appearance = freetext_appearance(&text_box.freetext)?;
+    Ok(PreparedTextBox { annotation: text_box_annotation(text_box)?, form: appearance.form, content: appearance.content })
 }
 
 /// Adds a prepared text box to `document` on `page_id`: its appearance, then the annotation. It cannot fail.

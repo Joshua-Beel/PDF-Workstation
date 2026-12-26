@@ -329,7 +329,7 @@ fn shared_and_inherited_objects_are_never_changed() {
     assert!(document.get_dictionary(pages[0]).unwrap().get(b"Resources").unwrap().as_dict().unwrap().get(b"XObject").unwrap().as_dict().unwrap().has(b"PdfWorkstationMarks2"));
 }
 
-/// A-3 and A-10: a form, a tagged file, page labels and threads, none of which take comments, take marks, and what
+/// A-3 and A-10: a form, a tagged file with threads, and page labels, none of which take comments, take marks, and what
 /// makes them special is the same afterwards.
 #[test]
 fn forms_tags_and_labels_take_marks_and_stay_the_same() {
@@ -643,6 +643,41 @@ fn marks_render_where_they_were_placed_and_change_nothing_else() {
         } }
     }
     assert_eq!(checked, 64);
+    // Typed and drawn marks, placed and then moved as the window asks for it: the ink is where it was asked for and
+    // upright. An L has ink along its left and lower edges and none in its upper right.
+    let mut placed = 0;
+    for rotate in [0, 90, 180, 270] {
+        let (mut document, pages) = two_pages(|document| document.add_object(Stream::new(Dictionary::new(), Vec::new())).into());
+        for page in pages { let page = document.get_dictionary_mut(page).unwrap(); page.set("Rotate", rotate); page.set("MediaBox", vec![10.into(), 20.into(), 310.into(), 420.into()]); }
+        let source = bytes(&mut document);
+        for turns in 0..4 { for crop in [None, Some(CropBox { left: 40.0, bottom: 70.0, right: 250.0, top: 400.0 })] { for value in [
+            serde_json::json!({ "x": 0.3, "y": 0.2, "colour": [0, 0, 0], "kind": { "text": { "text": "L", "size": 80 } } }),
+            serde_json::json!({ "x": 0.3, "y": 0.2, "width": 0.3, "height": 0.25, "colour": [0, 0, 0], "kind": { "signatureDrawing": { "width": 4, "strokes": [[[0.05, 0.05], [0.05, 0.95], [0.95, 0.95]]] } } }),
+        ] {
+            let case = format!("rotate {rotate} turns {turns} crop {crop:?} {value}");
+            let mut session = EditSession::new(source.clone(), 2); session.plan[0].turns = turns; session.plan[0].crop = crop;
+            let frame: PageFrame = planned_frame(&engine.load_from_vec(source.clone(), None).unwrap(), &session.plan[0]).unwrap();
+            let before = render(&source, &session.plan[0], RenderMode::Viewer);
+            let upright = |plan: &[PageSpec], session: &EditSession, x: f64, y: f64| {
+                let after = render(&session.note_source(plan).unwrap().unwrap(), &plan[0], RenderMode::Viewer);
+                let ink: Vec<(usize, usize)> = (0..SIDE * SIDE).filter(|index| before[index * 4].abs_diff(after[index * 4]) > 96).map(|index| (index % SIDE, index / SIDE)).collect();
+                let shown = crate::fill_input::listed(Some(&frame), 0, &plan[0]).remove(0).rect.unwrap();
+                assert!((shown.x - x).abs() < 1e-3 && (shown.y - y).abs() < 1e-3, "{case}: listed at {}, {}", shown.x, shown.y);
+                let (left, right, top, bottom) = (ink.iter().map(|at| at.0).min().unwrap(), ink.iter().map(|at| at.0).max().unwrap(), ink.iter().map(|at| at.1).min().unwrap(), ink.iter().map(|at| at.1).max().unwrap());
+                let (side, edge) = (SIDE as f64, 2.0);
+                assert!(left as f64 >= shown.x * side - edge && right as f64 <= (shown.x + shown.width) * side + edge && top as f64 >= shown.y * side - edge && bottom as f64 <= (shown.y + shown.height) * side + edge, "{case}: ink outside its box");
+                let share = |across: std::ops::Range<f64>, down: std::ops::Range<f64>| { let (width, height) = ((right - left) as f64, (bottom - top) as f64); ink.iter().filter(|(x, y)| across.contains(&((x - left) as f64 / width)) && down.contains(&((y - top) as f64 / height))).count() };
+                assert!(share(0.0..0.3, 0.1..0.6) > 20 && share(0.5..1.01, 0.8..1.01) > 20 && share(0.5..1.01, 0.0..0.6) == 0, "{case}: not upright");
+            };
+            let new = serde_json::from_value::<crate::fill_input::MarkInput>(value.clone()).unwrap().resolve(&Default::default()).unwrap();
+            let (rect, item_turns) = new.placed(&frame).unwrap();
+            let next = session.proposed_fill(0, rect, item_turns, new.colour, new.kind).unwrap(); upright(&next, &session, 0.3, 0.2); session.commit_comments(next);
+            let change: crate::fill_input::MarkChange = serde_json::from_value(serde_json::json!({ "x": 0.1, "y": 0.45 })).unwrap();
+            let mut moved = session.plan.clone(); let current = moved[0].fills[0].clone(); moved[0].fills[0] = change.applied(&frame, &current).unwrap();
+            upright(&moved, &session, 0.1, 0.45); placed += 1;
+        } } }
+    }
+    assert_eq!(placed, 64);
     // Text, marks and strokes leave ink, all of it inside their own box, on a form drawn with its fields.
     let source = manifest("tests/fixtures/reportlab-mixed-fields.pdf");
     let count = Document::load_mem(&source).unwrap().get_pages().len();

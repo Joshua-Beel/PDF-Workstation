@@ -211,7 +211,8 @@ fn signed_encrypted_and_hostile_documents_are_not_editable_and_say_why() {
 fn label_only_edits_are_not_recovery_points_can_be_discarded_and_block_combining() {
     let service = service(); let folder = tempfile::tempdir().unwrap();
     let info = plain(&service, folder.path(), "discard.pdf");
-    let (_, expected) = defined(&service, &info);
+    let (labelled, expected) = defined(&service, &info);
+    assert_eq!(labelled.document.outside_recovery, Some(OutsideRecovery::Only));
     let root = folder.path().join("recovery");
     let error = direct(&service, |reply| Request::CheckpointRecovery(root, info.id, info.revision, 0, reply)).err().unwrap();
     assert!(error.contains("Page-label edits are not included in recovery points"), "{error}");
