@@ -246,7 +246,7 @@ fn large_text_above_or_below_a_mark_keeps_a_larger_distance() {
 #[test]
 fn the_box_that_is_written_counts_as_well_as_the_box_that_was_read() {
     // A dash clear of the mark by itself, on a line whose band reaches down to it.
-    let answer = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n1\t1\t0\t0\t0\t0\t0\t0\t300\t300\t-1\t\n2\t1\t1\t0\t0\t0\t50\t60\t200\t38\t-1\t\n3\t1\t1\t1\t0\t0\t50\t60\t200\t38\t-1\t\n4\t1\t1\t1\t1\t0\t50\t60\t200\t38\t-1\t\n5\t1\t1\t1\t1\t1\t110\t70\t20\t4\t90\t-\n5\t1\t1\t1\t1\t2\t240\t62\t10\t30\t90\tx\n";
+    let answer = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n1\t1\t0\t0\t0\t0\t0\t0\t300\t300\t-1\t\n2\t1\t1\t0\t0\t0\t50\t60\t200\t37\t-1\t\n3\t1\t1\t1\t0\t0\t50\t60\t200\t37\t-1\t\n4\t1\t1\t1\t1\t0\t50\t60\t200\t37\t-1\t\n5\t1\t1\t1\t1\t1\t110\t70\t20\t4\t90\t-\n5\t1\t1\t1\t1\t2\t240\t62\t10\t30\t90\tx\n";
     let page = blacked(300, 300, vec![rect(100.0, 100.0, 60.0, 12.0)], &[]);
     let text = page_text(&page, fake(move |_, _, _| Ok(answer.into())).as_ref()).unwrap();
     assert_eq!((text.words().iter().map(|word| word.text.as_str()).collect::<Vec<_>>(), text.left_out()), (vec!["x"], 1));
@@ -302,8 +302,8 @@ fn text_that_runs_up_the_page_is_dropped_above_and_below_a_mark() {
 fn a_line_is_dropped_whole_also_when_only_another_word_of_it_reaches_the_mark() {
     // "Q" reaches down to the mark; the other words of the line stop above it. The line's own band is too short here.
     let page = blacked(1_200, 300, vec![rect(400.0, 100.0, 60.0, 20.0)], &[]);
-    let words: &[_] = &[(20, 80, 60, 12, "early"), (600, 80, 20, 24, "Q"), (800, 80, 60, 12, "late")];
-    let answer = |width, height, _: &[u8]| Ok(one_line(width, height, 80, 12, &[(20, 80, 60, 12, "early"), (600, 80, 20, 24, "Q"), (800, 80, 60, 12, "late")]));
+    let words: &[_] = &[(20, 80, 60, 10, "early"), (600, 80, 20, 24, "Q"), (800, 80, 60, 10, "late")];
+    let answer = |width, height, _: &[u8]| Ok(one_line(width, height, 80, 10, &[(20, 80, 60, 10, "early"), (600, 80, 20, 24, "Q"), (800, 80, 60, 10, "late")]));
     let text = page_text(&page, fake(answer).as_ref()).unwrap();
     assert_eq!((text.words().len(), text.left_out()), (0, 3));
     // As lines of their own, the two short ones are clear.
@@ -312,21 +312,21 @@ fn a_line_is_dropped_whole_also_when_only_another_word_of_it_reaches_the_mark() 
 
 #[test]
 fn the_far_part_of_a_line_that_is_tilted_too_little_to_be_straightened_is_dropped() {
-    // Under 1 degree the engine reads the page as it is. 660 pixels on, a line is up to 11.5 pixels higher or lower.
+    // Under 1 degree the engine reads the page as it is. 660 pixels on, a line is up to 11.5 pixels higher or lower, and 2 more by rounding.
     let page = blacked(1_200, 300, vec![rect(100.0, 100.0, 60.0, 20.0)], &[]);
-    assert_eq!(kept(&page, &[(760, 131, 60, 20, "below"), (760, 69, 60, 20, "above")]), (Vec::new(), 2));
-    assert_eq!(kept(&page, &[(760, 132, 60, 20, "below"), (760, 68, 60, 20, "above"), (180, 126, 60, 20, "close")]).1, 0);
+    assert_eq!(kept(&page, &[(760, 133, 60, 20, "below"), (760, 67, 60, 20, "above")]), (Vec::new(), 2));
+    assert_eq!(kept(&page, &[(760, 134, 60, 20, "below"), (760, 66, 60, 20, "above"), (180, 126, 60, 20, "close")]).1, 0);
     // A thin mark as long as the line can touch it at its far end only.
     let long = blacked(1_200, 300, vec![rect(100.0, 100.0, 600.0, 4.0)], &[]);
-    assert_eq!(kept(&long, &[(110, 113, 60, 20, "below")]).1, 1);
-    assert_eq!(kept(&long, &[(110, 114, 60, 20, "below")]).1, 0);
+    assert_eq!(kept(&long, &[(110, 115, 60, 20, "below")]).1, 1);
+    assert_eq!(kept(&long, &[(110, 116, 60, 20, "below")]).1, 0);
 }
 
 #[test]
 fn the_height_of_a_line_is_followed_to_the_far_end_of_a_mark() {
-    // From 100 to 700 across, with a line's piece from 110 to 170: 530 pixels to the far end, 9.25 at 1 degree and 27.8 at 3.
+    // From 100 to 700 across, with a line's piece from 110 to 170: 530 pixels to the far end, 9.25 at 1 degree and 27.8 at 3, and 2 by rounding.
     let mark = [100.0, 100.0, 700.0, 104.0];
-    for (drift, reach) in [(1.0, 9.0), (3.0, 27.0)] {
+    for (drift, reach) in [(1.0, 11.0), (3.0, 29.0)] {
         for (top, bottom) in [(104.0 + reach, 140.0), (60.0, 100.0 - reach)] {
             assert!(level_with([110.0, top, 170.0, bottom], mark, drift), "{drift}: {top} to {bottom}");
             assert!(level_with([630.0, top, 690.0, bottom], mark, drift), "{drift}: {top} to {bottom}, from the other end");

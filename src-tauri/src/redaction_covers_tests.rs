@@ -73,8 +73,8 @@ fn run(name: &str, pages: &[Page]) {
     for (page, pictures) in pages.iter().zip(pictures.chunks_exact_mut(2)) { cover(page, pictures, engine.as_ref(), &mut random, &mut count); }
     println!("{name}: {} of {} places to cover had text before; {} covers, {} pages refused, {} not read because of their tilt, {} pieces; lost {} of {} words on marked lines and {} of {} on other lines", count.read, count.words, count.covers, count.refused, count.unclear, count.pieces.len(), count.on_marked_lines[0], count.on_marked_lines[1], count.on_other_lines[0], count.on_other_lines[1]);
     assert!(count.covers > 0 && count.read * 4 > count.words && count.on_marked_lines[1] > 0 && count.on_other_lines[1] > 0);
-    assert_eq!(count.refused, 0);
     assert!(count.pieces.is_empty(), "{:#?}", count.pieces);
+    assert_eq!(count.refused, 0);
 }
 
 fn cover(page: &Page, pictures: &mut [(u32, u32, Vec<u8>)], engine: &dyn Recognizer, random: &mut Random, count: &mut Count) {

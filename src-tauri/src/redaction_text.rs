@@ -179,11 +179,14 @@ fn touches(line: [f64; 4], mark: [f64; 4], drift: f64) -> bool {
     level_with(line, mark, drift) || (line[3] - line[1] > line[2] - line[0] && level_with(turned(line), turned(mark), drift))
 }
 
+/// How far the edge of a box or of a line can be off after rounding and straightening, in pixels.
+const ROUNDED: f64 = 2.0;
+
 /// A line can still be tilted by `drift` degrees, which moves its far parts up or down. The covered word can lie at the
 /// far end of a long mark.
 fn level_with([left, top, right, bottom]: [f64; 4], mark: [f64; 4], drift: f64) -> bool {
     let apart = (left - mark[0]).max(mark[2] - right).max(0.0);
-    let drift = apart * drift.to_radians().tan();
+    let drift = apart * drift.to_radians().tan() + ROUNDED;
     top <= mark[3] + drift && bottom >= mark[1] - drift
 }
 
