@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+## 2026-12-26 — No alert about searchable copies nobody asked about
+
+The panel asks for unfinished searchable copies when the app starts. When that query failed, an alert and a Close
+button showed even for someone who had never made such a copy, and nine tests of the main window, which give no
+such query, failed on the second alert. A failed query now says something only while a job or a kept copy is already
+shown; a failed action still does.
+
+Tested: the SearchableKeep and App unit tests. The app was not run.
+
 - The test of cancelling a comparison failed twice in CI, once with 2.2 seconds, over its limit of 2 (SM5; branch `sm5/compare-cancel-timing`; tests only, the app behaves as before).
   - **Cause:** the time also covered the test's own splitting of two texts of a million words, each as one page. That takes 1.4 seconds in a debug build on this PC, and it does not look at Cancel. The shared PDF worker has no part in it. That it takes longer on a busy CI machine is inferred, not measured.
   - **Cancel in the app:** no step is that long. The longest time between two looks at Cancel was 0.3 seconds in a release build and 0.9 in a debug build, for one page at the limit of 1 MiB of text. Measured with the comparison's own code and eight kinds of extreme text, outside the app.
