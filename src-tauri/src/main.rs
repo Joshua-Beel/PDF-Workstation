@@ -103,6 +103,12 @@ mod searchable_pdf_stream;
 #[allow(dead_code)]
 mod searchable_layer;
 #[cfg(windows)]
+#[allow(dead_code)]
+mod searchable_append;
+#[cfg(windows)]
+#[allow(dead_code)]
+mod searchable_append_check;
+#[cfg(windows)]
 mod large_ocr_job;
 #[cfg(windows)]
 mod large_ocr_parts;

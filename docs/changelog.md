@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy that keeps the original pages, slice 2: the appended copy and its first two checks (SM4; source build; nothing in the app uses it yet).
+  - **What it does:** the document is exported as Save a Copy would write it, unsaved edits included, and the text is added as one incremental update with the same kind of cross-reference. Owner-unlocked, encrypted or restricted, signed and certified documents are refused before anything is written.
+  - **Checks on the finished file, held closed to other writers:** it begins with the exported bytes (by hash); every later byte is an allowed object, the cross-reference section or the trailer, read by a separate reader; a page differs only in its content list and resources; the added content holds only invisible text; it reopens with the same pages.
+  - **Not built yet:** covered text, mark areas, pages that already have text, the comparison of pixels and text per page, the job folder, publishing under a name and the dialog.
+  - **Tests:** 5 new and the real-file run below, with table, object-stream and updated sources holding an outline, labels, a link, a comment, a form field, a tag tree and an attachment, and 20 kinds of tampering on each. All 11 tests of both slices pass. 106 tests around the changed shared code pass at slice 1.
+  - **Over real files (read only, counts only):** 156 tried in ten minutes; 154 made a checked copy and 2 over 100 MiB were not tried. 1,152 made-up words on 288 pages: all 576 viewer and print renders unchanged and every word extracted. The full suites and the running app were not run.
+
 - Searchable copy that keeps the original pages, slice 1: placement (SM4; source build; nothing in the app uses it yet).
   - **What it does:** for pages with recognised words it plans one text stream, listed before the page's own, one resources object (shared by pages whose resources were the same) with one added invisible font, and the page dictionary with those two entries replaced. No source object is changed.
   - **Left alone:** a page whose content list, resources, boxes or rotation cannot be read with certainty. Repeated page objects, a page count or size that differs from PDFium's, or too much added data refuse the whole job.
