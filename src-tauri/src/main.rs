@@ -621,6 +621,9 @@ fn main() {
         {
             let commands = ocr_commands::OcrCommands::new(service.clone(), app.path().resource_dir()?);
             let large_ocr = large_ocr_commands::LargeOcrJobs::new(service.clone(), app.path().resource_dir()?, data_dirs::app_data_dir(app.handle())?.join("ocr-jobs"));
+            // Kept searchable copies: what is finished with, expired or left by a crash goes at every start.
+            let kept = data_dirs::app_local_data_dir(app.handle())?.join(searchable_keep_job::ROOT_NAME);
+            std::thread::spawn(move || searchable_keep_job::sweep(&kept));
             let close_commands = commands.clone();
             let close_large_ocr = large_ocr.clone();
             if let Some(window) = app.get_webview_window("main") {

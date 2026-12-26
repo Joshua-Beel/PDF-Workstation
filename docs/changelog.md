@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: files left by a crash (SM4; source build).
+  - Resume and startup clean-up remove the noted temporary file beside the destination; the note stays while the file may still be there.
+  - Clean-up is started with the app, from local app data, and holds a job's lock while it cleans. The app start was not exercised.
+
 - Searchable copy: paused work is encrypted (SM4; source build).
   - The kept base and every journal line are protected with Windows data protection, as crash-recovery marks are.
   - A test checks that a paused job's folder holds neither the document nor its words in readable form.

@@ -212,11 +212,26 @@ fn read_base(file: &mut File, job: &str, length: u64) -> Option<Vec<u8>> {
     }
 }
 
+/// Removes the temporary file beside a destination that a cut-off copy may have left, and then the note of it.
+/// `false` when it may still be there, also when its folder cannot be reached: the note is then kept.
+fn remove_temporary(folder: &Path) -> bool {
+    let marker = folder.join(PUBLISH_TEMP_MARKER);
+    let Ok(noted) = std::fs::read_to_string(&marker) else { return !marker.exists() };
+    crate::redaction_job::remove_publish_temp(folder);
+    let noted = PathBuf::from(noted);
+    let gone = noted.parent().is_some_and(Path::is_dir) && !noted.is_file();
+    gone && std::fs::remove_file(&marker).is_ok()
+}
+
 /// Removes a job folder, the manifest first: a folder without one is never offered again and goes at the next
 /// start. A virus scanner may hold a new file for a moment, so it tries for about a second. `false` if something
 /// is left.
 fn remove_job(folder: &Path) -> bool {
-    crate::redaction_job::remove_publish_temp(folder);
+    if !remove_temporary(folder) {
+        // The note of the file beside the destination stays for the next start; nothing of the document does.
+        for name in [MANIFEST, BASE, JOURNAL, OUTPUT] { let _ = std::fs::remove_file(folder.join(name)); }
+        return false;
+    }
     for _ in 0..20 {
         let _ = std::fs::remove_file(folder.join(MANIFEST));
         match std::fs::remove_dir_all(folder) {
@@ -257,11 +272,19 @@ fn job_folders(root: &Path) -> Vec<(String, PathBuf)> {
     }).collect()
 }
 
-/// Startup clean-up. A folder whose lock is held belongs to a running job and is not touched. Of the others, one
-/// without a manifest goes at once, and any other after [`KEPT_FOR`].
+/// Startup clean-up, to be run at every start. A folder whose lock is held belongs to a running job and is not
+/// touched; the lock is held while another is cleaned, so that no window resumes it meanwhile. One without a
+/// manifest goes at once, and any other after [`KEPT_FOR`]. From a job that stays, a copy that a crash left, here or
+/// beside its destination, goes now.
 pub(crate) fn sweep(root: &Path) {
     for (_, folder) in job_folders(root) {
-        if !running(&folder) && (!folder.join(MANIFEST).exists() || idle(&folder) > KEPT_FOR) { remove_job(&folder); }
+        let Ok(_lock) = lock(&folder.with_extension("lock")) else { continue };
+        if !folder.join(MANIFEST).exists() || idle(&folder) > KEPT_FOR {
+            remove_job(&folder);
+        } else {
+            let _ = std::fs::remove_file(folder.join(OUTPUT));
+            remove_temporary(&folder);
+        }
     }
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.flatten() {
@@ -333,6 +356,9 @@ pub(crate) fn resume(root: &Path, id: &str, engine: &str, destination: Option<&P
     let folder = root.join(id);
     if !folder.is_dir() { return Err(DAMAGED.into()); }
     let held = lock(&folder.with_extension("lock")).map_err(|_| "That searchable copy is being made now.".to_owned())?;
+    // What a cut-off run left goes before anything new is noted.
+    let _ = std::fs::remove_file(folder.join(OUTPUT));
+    remove_temporary(&folder);
     let mut manifest = read_manifest(&folder).ok_or(DAMAGED)?;
     if manifest.engine != engine { return Err("This searchable copy was started with another OCR engine. Discard it and start again.".into()); }
     let mut file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(folder.join(BASE)).map_err(|_| DAMAGED)?;
@@ -617,6 +643,8 @@ fn copy_then_name(run: &Run<'_>, folder: &Path, sealed: &Sealed, destination: &P
     let parent = destination.parent().ok_or_else(|| Stop::Pause(NOT_SAVED.into()))?;
     let unique = format!("{:?}|{}", SystemTime::now(), std::process::id());
     let temporary = parent.join(format!(".tmp{}", &hex(&sha256(unique.as_bytes()))[..6]));
+    // One note at a time: an earlier temporary file is gone before its name is forgotten.
+    if !remove_temporary(folder) { return Err(Stop::Pause("A temporary file from an earlier try is still beside the chosen file, or its folder cannot be reached. Nothing was saved.".into())); }
     std::fs::write(folder.join(PUBLISH_TEMP_MARKER), temporary.as_os_str().as_encoded_bytes()).map_err(failed)?;
     let mut file = OpenOptions::new().read(true).write(true).create_new(true).access_mode(GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0).share_mode(FILE_SHARE_READ.0).open(&temporary).map_err(failed)?;
     let named = (|| {

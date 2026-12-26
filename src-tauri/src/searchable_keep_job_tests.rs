@@ -376,6 +376,43 @@ fn a_base_of_several_pieces_is_read_back() {
     assert!(read("two", base.len() as u64).is_none() && read("one", base.len() as u64 - 1).is_none());
 }
 
+/// A crash while the copy goes to another drive leaves a temporary file beside it and the note of its name.
+#[test]
+fn a_temporary_file_left_by_a_crash_goes_at_the_next_start_and_at_resume() {
+    let fixture = Fixture::new(&scan(1));
+    let root = fixture.root();
+    let job = fixture.start();
+    let (id, folder) = (job.id.clone(), job.folder.clone());
+    drop(job);
+    let temporary = fixture.folder.path().join(".tmpA1b2C3");
+    let leave = || {
+        std::fs::write(&temporary, b"a whole copy").unwrap();
+        std::fs::write(folder.join(OUTPUT), b"a whole copy").unwrap();
+        std::fs::write(folder.join(PUBLISH_TEMP_MARKER), temporary.as_os_str().as_encoded_bytes()).unwrap();
+    };
+    leave();
+    sweep(&root);
+    assert!(folder.exists() && !temporary.exists() && !folder.join(OUTPUT).exists() && !folder.join(PUBLISH_TEMP_MARKER).exists());
+    leave();
+    let job = resume(&root, &id, ENGINE, None).unwrap();
+    assert!(!temporary.exists() && !folder.join(OUTPUT).exists());
+    assert!(matches!(fixture.run(job, &Reads::new(), &JobControl::default(), &nothing), Ended::Saved { .. }));
+
+    std::fs::remove_file(fixture.destination()).unwrap();
+    // While its folder cannot be reached the note stays, and nothing of the document with it.
+    let job = fixture.start();
+    let folder = job.folder.clone();
+    drop(job);
+    let away = fixture.folder.path().join("away").join(".tmpA1b2C3");
+    std::fs::write(folder.join(PUBLISH_TEMP_MARKER), away.as_os_str().as_encoded_bytes()).unwrap();
+    assert!(discard(&root, &folder.file_name().unwrap().to_string_lossy()).is_err());
+    assert!(!folder.join(BASE).exists() && folder.join(PUBLISH_TEMP_MARKER).exists());
+    std::fs::create_dir(away.parent().unwrap()).unwrap();
+    std::fs::write(&away, b"a whole copy").unwrap();
+    sweep(&root);
+    assert!(!away.exists() && !folder.exists());
+}
+
 #[test]
 fn a_job_too_large_stops_while_pages_are_read() {
     let record = |text: String| Record { page: 0, words: vec![([0; 4], text)], covered: 0, under_mark: 0, already_there: 0, alone: None };

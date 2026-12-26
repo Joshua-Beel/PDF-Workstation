@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Searchable copy: a half copy left by a crash goes at the next start and at resume; clean-up runs at every start (SM4; source build).
 - Searchable copy: the kept document and words are encrypted for the Windows user (SM4; source build).
 - Searchable copy (not in the app yet): pause and cancel stop the OCR engine on the page it is reading; tried with the real engine (SM4; source build).
 - Searchable copy: tests that an owner-unlocked or scrambled-attachment document gets no job folder (SM4; source build; tests only).
