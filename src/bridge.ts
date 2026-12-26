@@ -143,9 +143,13 @@ export type ComparisonProgress = { comparing: boolean; pagesDone: number; pageCo
 export const compareDocuments = (old: { id: number; revision: number }, next: { id: number; revision: number }) => invoke<TextComparison>('compare_documents', { old, new: next });
 export const comparisonProgress = () => invoke<ComparisonProgress | null>('comparison_progress');
 export const cancelComparison = () => invoke<void>('cancel_comparison');
-export const combineDocuments = (first: { id: number; revision: number }, second: { id: number; revision: number }) => invoke<SavedCopy | null>('combine_documents', { first, second });
-export const insertPagesCopy = (target: { id: number; revision: number }, donor: { id: number; revision: number }, at: number) => invoke<SavedCopy | null>('insert_pages_copy', { target, donor, at });
-export const replacePagesCopy = (target: { id: number; revision: number }, donor: { id: number; revision: number }, start: number, count: number) => invoke<SavedCopy | null>('replace_pages_copy', { target, donor, start, count });
+/** What one of the two files loses: `question` is asked before saving, `note` is told after it. */
+export type Losses = { question: string[]; note: string[] };
+export type AcceptedLosses = [string[], string[]];
+export const copyLosses = (first: { id: number; revision: number }, second: { id: number; revision: number }, replaced: [number, number] | null) => invoke<[Losses, Losses]>('copy_losses', { first, second, replaced });
+export const combineDocuments = (first: { id: number; revision: number }, second: { id: number; revision: number }, accepted: AcceptedLosses) => invoke<SavedCopy | null>('combine_documents', { first, second, accepted });
+export const insertPagesCopy = (target: { id: number; revision: number }, donor: { id: number; revision: number }, at: number, accepted: AcceptedLosses) => invoke<SavedCopy | null>('insert_pages_copy', { target, donor, at, accepted });
+export const replacePagesCopy = (target: { id: number; revision: number }, donor: { id: number; revision: number }, start: number, count: number, accepted: AcceptedLosses) => invoke<SavedCopy | null>('replace_pages_copy', { target, donor, start, count, accepted });
 export type CommentRect = { x: number; y: number; width: number; height: number };
 export type CommentNote = { id: string; page: number; rect: CommentRect | null; contents: string };
 export type DocumentComments = { documentId: number; revision: number; status: 'supported' | 'unsupported'; reason: string | null; notes: CommentNote[] };

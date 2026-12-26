@@ -225,11 +225,11 @@ enum Request {
     DurableComment(u64, u64, CommentMutation, u32, Reply<DocumentInfo>),
     Save(u64, Option<Vec<usize>>, PathBuf, Reply<SavedCopy>),
     Split(u64, u64, usize, PathBuf, Reply<crate::split::SplitOutput>),
-    CheckCombine(CombineSource, CombineSource, Reply<()>),
+    CheckCombine(CombineSource, CombineSource, Reply<crate::combine::CopyLosses>),
     Combine(CombineSource, CombineSource, PathBuf, Reply<ReplyLease<SavedCopy>>),
-    CheckInsertion(CombineSource, CombineSource, usize, Reply<()>),
+    CheckInsertion(CombineSource, CombineSource, usize, Reply<crate::combine::CopyLosses>),
     InsertPages(CombineSource, CombineSource, usize, PathBuf, Reply<ReplyLease<SavedCopy>>),
-    CheckReplacement(CombineSource, CombineSource, usize, usize, Reply<()>),
+    CheckReplacement(CombineSource, CombineSource, usize, usize, Reply<crate::combine::CopyLosses>),
     ReplacePages(CombineSource, CombineSource, usize, usize, PathBuf, Reply<ReplyLease<SavedCopy>>),
     CreateCopy(CombineSource, CombineSource, CopyOperation, PathBuf, Reply<ReplyLease<SavedCopy>>),
 }
@@ -1665,17 +1665,17 @@ impl PdfService {
                     }
                     Request::CheckCombine(first, second, reply) => {
                         if reply.is_closed() { continue; }
-                        let result = combine_sessions(&sessions, first, second).and_then(|(first, second)| crate::combine::validate_sources(first, second).map(|_| ()));
+                        let result = combine_sessions(&sessions, first, second).and_then(|(first, second)| crate::combine::validate_sources(first, second).and_then(|_| crate::combine::losses(first, second, None)));
                         let _ = reply.send(result);
                     }
                     Request::CheckInsertion(target, donor, at, reply) => {
                         if reply.is_closed() { continue; }
-                        let result = insertion_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::validate_insertion(target, donor, at).map(|_| ()));
+                        let result = insertion_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::validate_insertion(target, donor, at).and_then(|_| crate::combine::losses(target, donor, None)));
                         let _ = reply.send(result);
                     }
                     Request::CheckReplacement(target, donor, start, count, reply) => {
                         if reply.is_closed() { continue; }
-                        let result = replacement_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::validate_replacement(target, donor, start, count).map(|_| ()));
+                        let result = replacement_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::validate_replacement(target, donor, start, count).and_then(|_| crate::combine::losses(target, donor, Some((start, count)))));
                         let _ = reply.send(result);
                     }
                     Request::Combine(..) | Request::InsertPages(..) | Request::ReplacePages(..) => unreachable!(),
@@ -2186,19 +2186,19 @@ impl PdfService {
     pub async fn split(&self, id: u64, revision: u64, pages_per_file: usize, folder: PathBuf) -> Result<crate::split::SplitOutput, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::Split(id, revision, pages_per_file, folder, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
-    pub async fn check_combine(&self, first: CombineSource, second: CombineSource) -> Result<(), String> {
+    pub async fn check_combine(&self, first: CombineSource, second: CombineSource) -> Result<crate::combine::CopyLosses, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::CheckCombine(first, second, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     pub async fn combine(&self, first: CombineSource, second: CombineSource, path: PathBuf) -> Result<SavedCopy, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::Combine(first, second, path, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?.map(ReplyLease::accept)
     }
-    pub async fn check_insertion(&self, target: CombineSource, donor: CombineSource, at: usize) -> Result<(), String> {
+    pub async fn check_insertion(&self, target: CombineSource, donor: CombineSource, at: usize) -> Result<crate::combine::CopyLosses, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::CheckInsertion(target, donor, at, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     pub async fn insert_pages_copy(&self, target: CombineSource, donor: CombineSource, at: usize, path: PathBuf) -> Result<SavedCopy, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::InsertPages(target, donor, at, path, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?.map(ReplyLease::accept)
     }
-    pub async fn check_replacement(&self, target: CombineSource, donor: CombineSource, start: usize, count: usize) -> Result<(), String> {
+    pub async fn check_replacement(&self, target: CombineSource, donor: CombineSource, start: usize, count: usize) -> Result<crate::combine::CopyLosses, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::CheckReplacement(target, donor, start, count, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     pub async fn replace_pages_copy(&self, target: CombineSource, donor: CombineSource, start: usize, count: usize, path: PathBuf) -> Result<SavedCopy, String> {
@@ -2773,7 +2773,7 @@ mod tests {
     macro_rules! accepted_reply_values {
         ($($value:ty),* $(,)?) => { $(impl TestReplyValue for $value { type Accepted = Self; fn accept(self) -> Self { self } })* };
     }
-    accepted_reply_values!((), crate::fill_input::MarkList, crate::fill_input::MarkCheck, crate::freetext_input::TextBoxValues, Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, crate::redaction_job::RedactionPlan, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields);
+    accepted_reply_values!((), crate::fill_input::MarkList, crate::fill_input::MarkCheck, crate::freetext_input::TextBoxValues, Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, crate::redaction_job::RedactionPlan, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields, crate::combine::CopyLosses);
     fn call<T: TestReplyValue>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) -> Result<T::Accepted, String> {
         let (tx, rx) = oneshot::channel(); service.sender.send(request(tx)).unwrap(); rx.blocking_recv().unwrap().map(TestReplyValue::accept)
     }

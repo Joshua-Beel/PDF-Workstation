@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Undo2, Redo2 } from 'lucide-react';
 import { ArrowDownToLine, ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleHelp, Combine, File, FileCheck2, FileDiff, FileImage, FileOutput, FilePenLine, FilePlus2, Files, FolderOpen, Hand, Highlighter, Home, LayoutGrid, List, Maximize, Menu, MessageSquare, Minimize2, Minus, MoreHorizontal, MousePointer2, PanelLeftClose, Pencil, Plus, Printer, RotateCw, Save, ScanLine, Search, Shapes, ShieldCheck, Signature, SlidersHorizontal, Star, Sun, TextCursorInput, Type, X, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
-import { closeDocument, cancelPasswordRequest, engineStarted, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
+import { closeDocument, cancelPasswordRequest, engineStarted, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, copyLosses, type AcceptedLosses, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
 import { checkMarks, discardRecovery, documentMarks, setAsideRecovery, showQuarantineFolder, type MarkNotice, type RecoveryBlocked } from './bridge';
 import { recoveryCommittedReopenRequired } from './recoveryErrors';
 import { clampPage, olderReply, toolGroups, type DocumentInfo, type PageEdit } from './model';
@@ -692,15 +692,27 @@ export default function App() {
     return { marked, message: marked ? markWarnings((await checkMarks(document.id, document.revision)).notices.filter(notice => within(notice.page))) : '' };
   };
   const saveAnyway = async (message: string): Promise<boolean> => !message || await new Promise<boolean>(answer => setMarkWarning({ message, answer: save => { setMarkWarning(null); answer(save); } }));
-  /** The same question for a file made from two PDFs. `kept` leaves out pages of the first that do not go into it. */
-  const checkedSources = async (first: DocumentInfo, second: DocumentInfo, kept: (page: number) => boolean = () => true): Promise<boolean> => {
+  /**
+   * The same question for a file made from two PDFs, with what would be left out of it. `replaced` is the range of
+   * the first that does not go into it. Null when the person cancels; `notes` are told once the file is saved.
+   */
+  const checkedSources = async (first: DocumentInfo, second: DocumentInfo, replaced: [number, number] | null = null): Promise<{ accepted: AcceptedLosses; notes: string } | null> => {
+    const inNewFile = (page: number) => !replaced || page < replaced[0] || page >= replaced[0] + replaced[1];
+    // A source that cannot be listed is refused by the command itself, which also refuses a list not agreed to.
+    const listed = await Promise.resolve().then(() => copyLosses(first, second, replaced)).catch(() => null);
+    const losses = listed ?? [{ question: [], note: [] }, { question: [], note: [] }];
+    const names = first.name === second.name ? ['First file', 'Second file'] : [first.name, second.name];
     const messages: string[] = [];
-    for (const [document, within] of [[first, kept], [second, () => true]] as const) {
+    for (const [index, document, within] of [[0, first, inNewFile], [1, second, () => true]] as const) {
       const { message } = await marksIn(document, within);
       if (message) messages.push(`${document.name}: ${message}`);
+      if (losses[index].question.length) messages.push(`${names[index]}: ${losses[index].question.join(' ')}`);
     }
-    return saveAnyway(messages.join(' '));
+    if (!await saveAnyway(messages.join(' '))) return null;
+    const notes = losses.flatMap((loss, index) => loss.note.length ? [`${names[index]}: ${loss.note.join(' ')}`] : []).join(' ');
+    return { accepted: [losses[0].question, losses[1].question], notes };
   };
+  const tell = (notes: string) => { if (notes) setNotice(current => current ? `${current} ${notes}` : notes); };
   const save = async (pages?: number[]) => {
     if (!doc || busy || searchableOcrTarget || newCopyModalOpen || closingDocument.current !== null) return;
     if (textInTheWay()) return;
@@ -892,9 +904,10 @@ export default function App() {
     if (firstDocument.pages.length + secondDocument.pages.length > 4096) throw new Error('These PDFs exceed the 4,096-page combine limit.');
     setBusy(true); setError(''); setNotice('');
     try {
-      if (!await checkedSources(firstDocument, secondDocument)) return null;
-      const result = await combineDocuments(first, second);
-      if (result) opened(result.document, false);
+      const checked = await checkedSources(firstDocument, secondDocument);
+      if (!checked) return null;
+      const result = await combineDocuments(first, second, checked.accepted);
+      if (result) { opened(result.document, false); tell(checked.notes); }
       return result;
     } finally { setBusy(false); }
   };
@@ -910,9 +923,10 @@ export default function App() {
     if (targetDocument.pages.length + donorDocument.pages.length > 4096) throw new Error('These PDFs exceed the 4,096-page insert limit.');
     setBusy(true); setError(''); setNotice('');
     try {
-      if (!await checkedSources(targetDocument, donorDocument)) return null;
-      const result = await insertPagesCopy(target, donor, at);
-      if (result) opened(result.document, false);
+      const checked = await checkedSources(targetDocument, donorDocument);
+      if (!checked) return null;
+      const result = await insertPagesCopy(target, donor, at, checked.accepted);
+      if (result) { opened(result.document, false); tell(checked.notes); }
       return result;
     } finally { setBusy(false); }
   };
@@ -928,9 +942,10 @@ export default function App() {
     if (targetDocument.pages.length + donorDocument.pages.length > 4096) throw new Error('These input PDFs exceed the 4,096-page replace limit.');
     setBusy(true); setError(''); setNotice('');
     try {
-      if (!await checkedSources(targetDocument, donorDocument, page => page < start || page >= start + count)) return null;
-      const result = await replacePagesCopy(target, donor, start, count);
-      if (result) opened(result.document, false);
+      const checked = await checkedSources(targetDocument, donorDocument, [start, count]);
+      if (!checked) return null;
+      const result = await replacePagesCopy(target, donor, start, count, checked.accepted);
+      if (result) { opened(result.document, false); tell(checked.notes); }
       return result;
     } finally { setBusy(false); }
   };

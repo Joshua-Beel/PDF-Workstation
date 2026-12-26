@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Combine, Insert and Replace with ordinary PDFs, first part (SM3; branch `sm3/combine-real`; source build).
+  - **Now accepted:** a page tab order (`/Tabs` with R, C, S, A or W, kept), an empty comment list, stored page previews (`/Thumb`), other programs' private data (`/PieceInfo` on pages, the catalog and form drawings; `/ADBE_FillSignInfo`) and `/ITXT`. All but the tab order are left out of the new file.
+  - **Why left out:** such data need not match what the page shows now, so it could carry old or removed content into the new file.
+  - **Telling:** private data is asked about before the save dialog, in the same question as the hidden-mark warnings, with a page count and the tab's file name. Previews, `/ITXT` and an unknown tab order are noted after saving. The command takes the agreed lines, computes them again and saves nothing if they differ.
+  - **Unchanged:** every key not listed still refuses, as do signed and encrypted files, which are checked before anything is left out. The finished file is checked against the list before it is written.
+  - **Not tried:** the running app; the full test suites.
+
 - Compare files and Fill & Sign: two gaps from joining them (SM3; branch `sm3/compare-join-fix`; source build).
   - **Wording:** the panel and the guide still said that marks are never compared. They now say that text typed with Fill & Sign, typed signatures included, is compared by its words, and that comments, text boxes, ticks, crosses, dots and drawn or picture signatures are not.
   - **Memory:** a file with unsaved comments, text boxes or marks was read through the document used for display, which then kept the data of every page. It now uses the short-lived document as well, which is closed when the comparison ends, is cancelled or fails. The memory was not measured for such a file.

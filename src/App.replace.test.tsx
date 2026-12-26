@@ -5,7 +5,7 @@ import Viewer from './Viewer';
 import { checkMarks, documentMarks, openDocument, replacePagesCopy } from './bridge';
 import type { DocumentInfo } from './model';
 
-vi.mock('./bridge', () => ({ native: false, documentMarks: vi.fn(async () => ({ marks: [] })), checkMarks: vi.fn(), openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), editPages: vi.fn(), saveCopy: vi.fn(), splitDocument: vi.fn(), cropPage: vi.fn(), cropPages: vi.fn(), combineDocuments: vi.fn(), insertPagesCopy: vi.fn(), replacePagesCopy: vi.fn(), createPdfFromImage: vi.fn(), documentPageLabels: vi.fn() }));
+vi.mock('./bridge', () => ({ native: false, copyLosses: vi.fn(async () => [{ question: [], note: [] }, { question: [], note: [] }]), documentMarks: vi.fn(async () => ({ marks: [] })), checkMarks: vi.fn(), openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), editPages: vi.fn(), saveCopy: vi.fn(), splitDocument: vi.fn(), cropPage: vi.fn(), cropPages: vi.fn(), combineDocuments: vi.fn(), insertPagesCopy: vi.fn(), replacePagesCopy: vi.fn(), createPdfFromImage: vi.fn(), documentPageLabels: vi.fn() }));
 vi.mock('./Viewer', () => ({ default: () => <div>Viewer</div> }));
 vi.mock('./Organizer', () => ({ default: ({ replace }: { replace: (pages: number[]) => void }) => <><button onClick={() => replace([1, 2])}>Replace pages</button><button onClick={() => replace([0, 2])}>Replace noncontiguous</button></> }));
 const document = (id: number, revision: number): DocumentInfo => ({ id, name: `file-${id}.pdf`, path: `C:/file-${id}.pdf`, pages: Array.from({ length: id + 2 }, () => ({ width: 612, height: 792 })), revision, dirty: true, can_undo: true, can_redo: false });
@@ -24,7 +24,7 @@ it('replaces the selected current range in a clean active copy without changing 
   act(() => ui.root.findAllByType('button').find(item => item.children.join('') === 'Replace pages')!.props.onClick());
   expect(JSON.stringify(ui.toJSON())).toContain('pages 2–3');
   await act(async () => ui.root.findAllByType('button').find(item => item.children.join('') === 'Replace pages')!.props.onClick());
-  expect(replacePagesCopy).toHaveBeenCalledWith({ id: 1, revision: 4 }, { id: 2, revision: 7 }, 1, 2);
+  expect(replacePagesCopy).toHaveBeenCalledWith({ id: 1, revision: 4 }, { id: 2, revision: 7 }, 1, 2, [[], []]);
   expect(ui.root.findByType(Viewer).props.document).toMatchObject({ id: 3, dirty: false, revision: 0 });
   expect(ui.root.findByType(Viewer).props.document.pages).toHaveLength(5);
   for (const name of ['file-1.pdf', 'file-2.pdf']) expect(ui.root.findAllByType('span').some(item => item.children.includes(name) && item.children.includes(' *'))).toBe(true);
