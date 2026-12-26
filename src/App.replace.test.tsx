@@ -2,7 +2,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from './App';
 import Viewer from './Viewer';
-import { checkMarks, documentMarks, openDocument, replacePagesCopy } from './bridge';
+import { checkMarks, copyLosses, documentMarks, openDocument, replacePagesCopy } from './bridge';
 import type { DocumentInfo } from './model';
 
 vi.mock('./bridge', () => ({ native: false, copyLosses: vi.fn(async () => [{ question: [], note: [] }, { question: [], note: [] }]), documentMarks: vi.fn(async () => ({ marks: [] })), checkMarks: vi.fn(), openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), editPages: vi.fn(), saveCopy: vi.fn(), splitDocument: vi.fn(), cropPage: vi.fn(), cropPages: vi.fn(), combineDocuments: vi.fn(), insertPagesCopy: vi.fn(), replacePagesCopy: vi.fn(), createPdfFromImage: vi.fn(), documentPageLabels: vi.fn() }));
@@ -64,5 +64,21 @@ it.each([
     await press(ui, 'Save anyway');
   }
   expect(replacePagesCopy).toHaveBeenCalledOnce();
+  act(() => ui.unmount());
+});
+
+it('asks about what would be left out of the copy and sends what was agreed to', async () => {
+  vi.mocked(replacePagesCopy).mockResolvedValue(null);
+  vi.mocked(copyLosses).mockResolvedValue([{ question: ['Question about one.'], note: [] }, { question: ['Question about two.'], note: [] }]);
+  let ui!: ReactTestRenderer; act(() => { ui = create(<App />); });
+  await open(ui, document(1, 4)); await open(ui, document(2, 7));
+  act(() => ui.root.findAllByType('span').find(item => item.children.includes('file-1.pdf'))!.parent!.props.onClick());
+  if (!ui.root.findAllByProps({ title: 'Organize pages' }).length) act(() => ui.root.findAllByType('button').find(item => item.children.includes('All tools'))!.props.onClick());
+  act(() => ui.root.findByProps({ title: 'Organize pages' }).props.onClick());
+  await press(ui, 'Replace pages'); await press(ui, 'Replace pages');
+  for (const part of ['file-1.pdf: Question about one.', 'file-2.pdf: Question about two.']) expect(JSON.stringify(ui.toJSON())).toContain(part);
+  expect(replacePagesCopy).not.toHaveBeenCalled();
+  await press(ui, 'Save anyway');
+  expect(vi.mocked(replacePagesCopy).mock.calls[0].at(-1)).toEqual([['Question about one.'], ['Question about two.']]);
   act(() => ui.unmount());
 });

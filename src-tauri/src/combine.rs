@@ -2,12 +2,15 @@ use crate::editor::{write_new_file, EditSession};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
 use std::{collections::HashSet, path::Path};
 
+#[path = "combine_annots.rs"]
+mod annots;
+
 const MAX_PAGES: usize = 4_096;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 // The closed list (design A2, SM7 C-1 to C-6). A key in none of these lists refuses the file.
 const CATALOG_KEYS: &[&[u8]] = &[b"Type", b"Pages", b"Version", b"Metadata"];
 const TREE_KEYS: &[&[u8]] = &[b"Type", b"Parent", b"Kids", b"Count", b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
-const PAGE_KEYS: &[&[u8]] = &[b"Type", b"Parent", b"Resources", b"Contents", b"MediaBox", b"CropBox", b"Rotate", b"BleedBox", b"TrimBox", b"ArtBox", b"UserUnit", b"Group", b"Metadata", b"LastModified", b"Tabs"];
+const PAGE_KEYS: &[&[u8]] = &[b"Type", b"Parent", b"Resources", b"Contents", b"MediaBox", b"CropBox", b"Rotate", b"BleedBox", b"TrimBox", b"ArtBox", b"UserUnit", b"Group", b"Metadata", b"LastModified", b"Tabs", b"Annots"];
 // Another program's private data: dropped from both files and told (`strip`). It need not match what the page
 // shows now, so it could carry old content into the new file.
 const DROPPED_CATALOG_KEYS: &[&[u8]] = &[b"PieceInfo", b"ITXT", b"ADBE_FillSignInfo"];
@@ -44,10 +47,20 @@ pub struct Losses { pub question: Vec<String>, pub note: Vec<String> }
 /// First (or target) file, then second (or donor) file.
 pub type CopyLosses = [Losses; 2];
 
-#[derive(Default)]
-struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool, tag_claim: bool }
+#[derive(Default, PartialEq)]
+struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool, tag_claim: bool, form_shell: bool, links: usize, actions: usize, media: usize, redactions: usize }
 
 impl Found {
+    /// The lists from the untouched source and from the exported copy, as one: a count is the larger of the two,
+    /// since export may already have removed something.
+    fn merge(&mut self, other: Found) {
+        self.private_catalog |= other.private_catalog; self.private_pages.extend(other.private_pages);
+        self.previews |= other.previews; self.program_notes |= other.program_notes; self.tab_order |= other.tab_order;
+        self.tag_claim |= other.tag_claim; self.form_shell |= other.form_shell;
+        self.links = self.links.max(other.links); self.actions = self.actions.max(other.actions);
+        self.media = self.media.max(other.media); self.redactions = self.redactions.max(other.redactions);
+    }
+
     fn losses(&self) -> Losses {
         let mut losses = Losses::default();
         let pages = self.private_pages.len();
@@ -55,6 +68,16 @@ impl Found {
             let count = match pages { 0 => String::new(), 1 => " (1 page)".into(), pages => format!(" ({pages} pages)") };
             losses.question.push(format!("Data that other programs stored for their own use will not be in the new file{count}."));
         }
+        let mut ask = |count: usize, one: &str, many: &str| if count > 0 { losses.question.push(if count == 1 { format!("1 {one}") } else { format!("{count} {many}") }); };
+        ask(self.links, "link that leads to a page that will not be in the new file, or nowhere, will be removed.",
+            "links that lead to a page that will not be in the new file, or nowhere, will be removed.");
+        ask(self.actions, "link or action that this app does not carry over, such as one that runs a program or a script, will be removed.",
+            "links or actions that this app does not carry over, such as ones that run a program or a script, will be removed.");
+        ask(self.media, "comment or media item of a kind this app does not carry over will not be in the new file.",
+            "comments or media items of a kind this app does not carry over will not be in the new file.");
+        ask(self.redactions, "redaction mark has not been applied. The text under it is still in the file.",
+            "redaction marks have not been applied. The text under them is still in the file.");
+        if self.form_shell { losses.note.push("An empty form with no fields was left out.".into()); }
         if self.previews { losses.note.push("Stored page previews were left out.".into()); }
         if self.program_notes { losses.note.push("A note left by the program that made the file was left out.".into()); }
         if self.tab_order { losses.note.push("A tab order setting that could not be kept was left out.".into()); }
@@ -63,8 +86,14 @@ impl Found {
     }
 }
 
-fn is_form(document: &Document, object: &Object) -> bool {
-    object.as_stream().ok().and_then(|stream| stream.dict.get(b"Subtype").ok()).and_then(|value| document.dereference(value).ok()).and_then(|(_, value)| value.as_name().ok()) == Some(b"Form".as_slice())
+/// A stream of any kind that carries another program's private data (SM7 C-37): drawings, pictures and the rest.
+fn private_stream(object: &Object) -> bool {
+    object.as_stream().is_ok_and(|stream| stream.dict.has(b"PieceInfo"))
+}
+
+/// True when the key is there with something in it.
+fn holds(document: &Document, dictionary: &Dictionary, key: &[u8]) -> bool {
+    dictionary.get(key).ok().is_some_and(|value| !matches!(document.dereference(value), Ok((_, Object::Null)) | Err(_)))
 }
 
 /// The objects through which `marked` can be reached, `marked` included. `/Parent` is not followed.
@@ -105,26 +134,38 @@ fn refers_to(value: &Object, ids: &HashSet<ObjectId>) -> bool {
 fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) -> Result<(), String> {
     let root = document.trailer.get(b"Root").and_then(Object::as_reference).map_err(|error| error.to_string())?;
     let pages = document.get_pages().into_values().collect::<Vec<_>>();
-    let marked = document.objects.iter().filter(|(_, object)| is_form(document, object) && object.as_stream().is_ok_and(|stream| stream.dict.has(b"PieceInfo"))).map(|(id, _)| *id).collect::<Vec<_>>();
+    // A form with no fields, no widgets and no trace of either (SM7 forms ruling).
+    if crate::form_shell::is_empty_shell(document) {
+        document.get_dictionary_mut(root).map_err(|error| error.to_string())?.remove(b"AcroForm");
+        found.form_shell = true;
+    }
+    let marked = document.objects.iter().filter(|(_, object)| private_stream(object) && object.as_stream().is_ok_and(|stream| holds(document, &stream.dict, b"PieceInfo"))).map(|(id, _)| *id).collect::<Vec<_>>();
     if !marked.is_empty() {
         let reached = reaching(document, marked.clone());
         for (index, id) in pages.iter().enumerate() {
             let Some(number) = numbers.get(index).copied().flatten() else { continue };
-            if inherited(document, *id, b"Resources")?.is_some_and(|resources| refers_to(&resources, &reached)) { found.private_pages.insert(number); }
+            // A page uses a stream through its resources, its own entries or the appearance of a comment on it.
+            let drawn = inherited(document, *id, b"Resources")?.is_some_and(|resources| refers_to(&resources, &reached));
+            let commented = document.get_dictionary(*id).ok().and_then(|page| page.get(b"Annots").ok()).and_then(|list| document.dereference(list).ok()).and_then(|(_, list)| list.as_array().ok())
+                .is_some_and(|list| list.iter().any(|entry| document.dereference(entry).ok().and_then(|(_, comment)| comment.as_dict().ok()).and_then(|comment| comment.get(b"AP").ok()).is_some_and(|appearance| refers_to(appearance, &reached))));
+            let own = document.get_dictionary(*id).is_ok_and(|page| page.iter().any(|(key, value)| key != b"Parent" && key != b"Annots" && refers_to(value, &reached)));
+            if drawn || own || commented { found.private_pages.insert(number); }
         }
-        for id in marked {
-            if let Ok(Object::Stream(stream)) = document.get_object_mut(id) { stream.dict.remove(b"PieceInfo"); }
-        }
+        if document.catalog().ok().and_then(|catalog| catalog.get(b"Metadata").ok()).is_some_and(|value| refers_to(value, &reached)) { found.private_catalog = true; }
+    }
+    for object in document.objects.values_mut() {
+        if let Object::Stream(stream) = object { stream.dict.remove(b"PieceInfo"); }
     }
     let catalog = document.get_dictionary(root).map_err(|error| error.to_string())?;
     let untagged = !catalog.has(b"StructTreeRoot");
     let value = |value: &Object| document.dereference(value).ok().map(|(_, value)| value.clone());
     let empty_claim = untagged && catalog.get(b"MarkInfo").ok().and_then(value).is_some_and(|info| info.as_dict().is_ok_and(|info|
         info.iter().all(|(key, entry)| MARK_INFO_KEYS.contains(&key.as_slice()) && matches!(value(entry), Some(Object::Boolean(_))))));
+    let told = DROPPED_CATALOG_KEYS.iter().filter(|key| holds(document, catalog, key)).collect::<Vec<_>>();
     let catalog = document.get_dictionary_mut(root).map_err(|error| error.to_string())?;
     if empty_claim { catalog.remove(b"MarkInfo"); found.tag_claim = true; }
     for key in DROPPED_CATALOG_KEYS {
-        if catalog.remove(key).is_some() {
+        if catalog.remove(key).is_some() && told.contains(&key) {
             if *key == b"ITXT" { found.program_notes = true; } else { found.private_catalog = true; }
         }
     }
@@ -145,11 +186,12 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
         let empty_annots = node.get(b"Annots").ok().and_then(|value| document.dereference(value).ok()).is_some_and(|(_, value)| value.as_array().is_ok_and(|entries| entries.is_empty()));
         let bad_tabs = node.get(b"Tabs").ok().is_some_and(|value| !document.dereference(value).ok().and_then(|(_, value)| value.as_name().ok()).is_some_and(|name| TAB_ORDERS.contains(&name)));
         let no_tree_parents = untagged && node.get(b"StructParents").ok().and_then(|value| document.dereference(value).ok()).is_some_and(|(_, value)| value.as_i64().is_ok());
+        let told = DROPPED_PAGE_KEYS.iter().filter(|key| holds(document, node, key)).collect::<Vec<_>>();
         let node = document.get_dictionary_mut(id).map_err(|error| error.to_string())?;
         if no_tree_parents { node.remove(b"StructParents"); found.tag_claim |= number.is_some(); }
         if empty_annots { node.remove(b"Annots"); }
         if bad_tabs { node.remove(b"Tabs"); }
-        let dropped = DROPPED_PAGE_KEYS.iter().filter(|key| node.remove(key).is_some()).collect::<Vec<_>>();
+        let dropped = DROPPED_PAGE_KEYS.iter().filter(|key| node.remove(key).is_some() && told.contains(key)).collect::<Vec<_>>();
         if let Some(number) = number {
             found.tab_order |= bad_tabs;
             for key in dropped {
@@ -157,7 +199,7 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
             }
         }
     }
-    Ok(())
+    annots::sort(document, &pages, numbers, found)
 }
 
 /// The finished file holds only listed keys on its catalog, page tree and pages, and none of the dropped ones.
@@ -167,11 +209,18 @@ fn check_output(bytes: &[u8]) -> Result<(), String> {
     let only = |dictionary: &Dictionary, allowed: &[&[u8]]| dictionary.iter().all(|(key, _)| allowed.contains(&key.as_slice()));
     if !only(document.catalog().map_err(|error| error.to_string())?, CATALOG_KEYS) { return Err(LEFT.into()); }
     for object in document.objects.values() {
-        if is_form(&document, object) && object.as_stream().is_ok_and(|stream| stream.dict.has(b"PieceInfo")) { return Err(LEFT.into()); }
+        if private_stream(object) { return Err(LEFT.into()); }
         let Ok(dictionary) = object.as_dict() else { continue };
         let allowed = match dictionary.get(b"Type").and_then(Object::as_name) { Ok(b"Pages") => TREE_KEYS, Ok(b"Page") => PAGE_KEYS, _ => continue };
         if !only(dictionary, allowed) { return Err(LEFT.into()); }
     }
+    // Run again on the result, the same rules find nothing to take out. Redaction marks stay, so they do not count.
+    let mut copy = document.clone();
+    let mut found = Found::default();
+    let numbers = (0..copy.get_pages().len()).map(Some).collect::<Vec<_>>();
+    strip(&mut copy, &numbers, &mut found)?;
+    found.redactions = 0;
+    if found != Found::default() { return Err(LEFT.into()); }
     Ok(())
 }
 
@@ -246,6 +295,14 @@ fn opaque_graph<'a>(document: &'a Document, value: &'a Object, page_graph: &Hash
 
 /// The exported copy of one source, without what is dropped, and the list of that: from the untouched source and
 /// from the copy. `kept` says which pages of the copy go into the new file; refusals look at every page.
+/// The page-graph test, with the pointers to pages that `annots::sort` has checked out of its way.
+fn sorted_shape(document: &mut Document) -> Result<(), String> {
+    let saved = annots::hide_page_pointers(document);
+    let shape = supported_shape(document);
+    annots::restore(document, saved);
+    shape
+}
+
 fn checked_document(session: &EditSession, label: &str, kept: &dyn Fn(usize) -> bool) -> Result<(Document, Losses), String> {
     let failed = |error: String| format!("{label} PDF: {error}");
     let bytes = session.export(None).map_err(failed)?;
@@ -259,11 +316,13 @@ fn checked_document(session: &EditSession, label: &str, kept: &dyn Fn(usize) -> 
         if let Some(number) = numbers.get_mut(page.source) { *number = kept(index).then_some(index); }
     }
     strip(&mut original, &numbers, &mut found).map_err(failed)?;
-    supported_shape(&original).map_err(failed)?;
+    sorted_shape(&mut original).map_err(failed)?;
     let mut document = Document::load_mem(&bytes).map_err(|error| failed(error.to_string()))?;
     let numbers = (0..session.plan.len()).map(|index| kept(index).then_some(index)).collect::<Vec<_>>();
-    strip(&mut document, &numbers, &mut found).map_err(failed)?;
-    supported_shape(&document).map_err(failed)?;
+    let mut exported = Found::default();
+    strip(&mut document, &numbers, &mut exported).map_err(failed)?;
+    sorted_shape(&mut document).map_err(failed)?;
+    found.merge(exported);
     Ok((document, found.losses()))
 }
 
@@ -371,13 +430,32 @@ pub fn assemble_replacement(target: &EditSession, donor: &EditSession, start: us
     assemble_sequence(target, donor, CopyOperation::Replace { start, count })
 }
 
+/// No object of one file points into the other (SM7 C-34). `start` is the first number of the second file; `joined`
+/// are the new page tree and catalog, which may point into both.
+fn stays_apart(document: &Document, start: u32, joined: [ObjectId; 2]) -> Result<(), String> {
+    for (id, object) in document.objects.iter().filter(|(id, _)| !joined.contains(id)) {
+        let mut values = vec![object];
+        while let Some(value) = values.pop() {
+            match value {
+                Object::Reference(to) if !joined.contains(to) && (to.0 < start) != (id.0 < start) => return Err("The two files could not be kept apart. No output was written.".into()),
+                Object::Array(items) => values.extend(items),
+                Object::Dictionary(entries) => values.extend(entries.iter().map(|(_, value)| value)),
+                Object::Stream(stream) => values.extend(stream.dict.iter().map(|(_, value)| value)),
+                _ => (),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOperation) -> Result<Vec<u8>, String> {
     let count = match sequence {
         CopyOperation::Replace { start, count } => replacement_page_count(first, second, start, count)?,
         _ => page_count(first, second)?,
     };
     let labels = if matches!(sequence, CopyOperation::Combine) { ("First", "Second") } else { ("Target", "Donor") };
-    let mut first = checked_document(first, labels.0, &|_| true)?.0;
+    let kept = |index: usize| match sequence { CopyOperation::Replace { start, count } => index < start || index - start >= count, _ => true };
+    let mut first = checked_document(first, labels.0, &kept)?.0;
     let mut second = checked_document(second, labels.1, &|_| true)?.0;
     let version = version(&first)?.max(version(&second)?);
     let objects = first.objects.len().checked_add(second.objects.len()).ok_or("The combined object graph is too large.")?;
@@ -423,6 +501,7 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     removed.extend(output.objects.iter().filter(|(id, object)| **id != root && object.as_dict().ok().and_then(|dict| dict.get(b"Type").ok()).and_then(|value| value.as_name().ok()) == Some(b"Pages".as_slice())).map(|(id, _)| *id));
     crate::editor::remove_page_references(&mut output, removed);
     crate::pdf_load::prune_unreachable(&mut output);
+    stays_apart(&output, start, [root, catalog])?;
     let bytes = crate::object_numbers::save(&mut output, &numbers)?;
     output_size(bytes.len())?;
     check_output(&bytes)?;
@@ -567,7 +646,7 @@ mod tests {
     fn replace_invalid_ranges_removed_page_features_input_limits_and_publish_failures_reject() {
         let target = EditSession::new(sample(), 6); let donor = EditSession::new(sample(), 6);
         for (start,count) in [(0,0),(6,1),(5,2),(usize::MAX,1),(1,usize::MAX)] { assert!(validate_replacement(&target, &donor, start, count).unwrap_err().contains("range")); }
-        let mut unsupported = Document::load_mem(&sample()).unwrap(); let removed = unsupported.get_pages()[&3]; unsupported.get_dictionary_mut(removed).unwrap().set("Annots", vec![Object::Null]);
+        let mut unsupported = Document::load_mem(&sample()).unwrap(); let removed = unsupported.get_pages()[&3]; unsupported.get_dictionary_mut(removed).unwrap().set("Annots", dictionary! {});
         let mut bytes = Vec::new(); unsupported.save_to(&mut bytes).unwrap(); let unsupported = EditSession::new(bytes, 6);
         for (start,count) in [(2,1),(0,6)] { assert!(assemble_replacement(&unsupported, &donor, start, count).unwrap_err().contains("Annots"), "Removed pages must still satisfy full-input preservation guards"); }
         assert!(assemble_replacement(&target, &EditSession::new(b"not a PDF".to_vec(), 6), 0, 6).is_err());
@@ -707,7 +786,9 @@ mod tests {
         let private = document.add_object(form(dictionary! { "PieceInfo" => piece.clone() }));
         let shown = document.add_object(form(Dictionary::new()));
         let mut resources = inherited(&document, pages[&2], b"Resources").unwrap().unwrap().as_dict().unwrap().clone();
-        resources.set("XObject", dictionary! { "Fm0" => private, "Thumb" => shown });
+        let picture = document.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8, "PieceInfo" => piece.clone() }, vec![0]));
+        let untyped = document.add_object(Stream::new(dictionary! { "PieceInfo" => piece.clone() }, b"0 0 m 1 1 l S".to_vec()));
+        resources.set("XObject", dictionary! { "Fm0" => private, "Thumb" => shown, "Im0" => picture, "Fm1" => untyped });
         document.get_dictionary_mut(pages[&2]).unwrap().set("Resources", resources);
         let catalog = document.catalog_mut().unwrap();
         catalog.set("PieceInfo", piece); catalog.set("ADBE_FillSignInfo", dictionary! { "Private" => text() });
@@ -739,7 +820,7 @@ mod tests {
                 let drawn = pages.iter().filter_map(|id| output.get_dictionary(*id).unwrap().get(b"Resources").ok())
                     .filter_map(|resources| output.dereference(resources).ok()?.1.as_dict().ok()?.get(b"XObject").ok()?.as_dict().ok())
                     .find(|drawings| drawings.has(b"Thumb")).expect("a drawing named Thumb is still there");
-                assert!(is_form(&output, output.dereference(drawn.get(b"Thumb").unwrap()).unwrap().1));
+                assert_eq!(output.dereference(drawn.get(b"Thumb").unwrap()).unwrap().1.as_stream().unwrap().dict.get(b"Subtype").unwrap().as_name().unwrap(), b"Form");
             }
         }
         let [kept, other] = inspect(&private, &plain, CopyOperation::Combine).unwrap().1;
@@ -755,6 +836,35 @@ mod tests {
         let signed = session(signed);
         assert!(assemble(&plain, &signed).unwrap_err().contains("Signed"));
         assert!(inspect(&signed, &plain, CopyOperation::Combine).unwrap_err().contains("Signed"));
+    }
+
+    /// Review N5: inherited resources, a private drawing inside a clean one, deleted pages and empty values.
+    #[test]
+    fn private_data_is_found_through_inherited_resources_and_nesting_and_not_on_deleted_pages() {
+        let plain = session(Document::load_mem(&sample()).unwrap());
+        let mut document = Document::load_mem(&sample()).unwrap();
+        let pages = document.get_pages();
+        let drawing = |resources: Dictionary, extra: Dictionary| { let mut dict = dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 10.into(), 10.into()], "Resources" => resources }; dict.extend(&extra); Stream::new(dict, Vec::new()) };
+        let inner = document.add_object(drawing(Dictionary::new(), dictionary! { "PieceInfo" => dictionary! { "Private" => Object::string_literal(MARKER.to_vec()) } }));
+        let outer = document.add_object(drawing(dictionary! { "XObject" => dictionary! { "In" => inner } }, Dictionary::new()));
+        let mut resources = inherited(&document, pages[&1], b"Resources").unwrap().unwrap().as_dict().unwrap().clone();
+        resources.set("XObject", dictionary! { "Out" => outer });
+        let tree = document.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+        document.get_dictionary_mut(tree).unwrap().set("Resources", resources);
+        for id in pages.values() { document.get_dictionary_mut(*id).unwrap().remove(b"Resources"); }
+        let mut source = session(document);
+        let count = |source: &EditSession| inspect(source, &plain, CopyOperation::Combine).unwrap().1[0].question.clone();
+        assert_eq!(count(&source), [format!("{PRIVATE} (6 pages).")]);
+        assert!(!holds_marker(&assemble(&source, &plain).unwrap()));
+        assert_eq!(inspect(&source, &plain, CopyOperation::Replace { start: 0, count: 5 }).unwrap().1[0].question, [format!("{PRIVATE} (1 page).")]);
+        source.apply(PageEdit::Delete { pages: vec![1, 2] }).unwrap();
+        assert_eq!(count(&source), [format!("{PRIVATE} (4 pages).")]);
+        assert!(!holds_marker(&assemble(&source, &plain).unwrap()));
+        let mut empty = Document::load_mem(&sample()).unwrap();
+        let page = empty.get_pages()[&1];
+        empty.get_dictionary_mut(page).unwrap().set("PieceInfo", Object::Null);
+        empty.catalog_mut().unwrap().set("PieceInfo", Object::Null);
+        assert_eq!(count(&session(empty)), Vec::<String>::new());
     }
 
     #[test]
@@ -780,7 +890,7 @@ mod tests {
             let empty = with("Annots", Object::Array(Vec::new()), indirect);
             assert!(!first_page(&empty).has(b"Annots"));
             assert_eq!(inspect(&empty, &plain, CopyOperation::Combine).unwrap().1[0], Losses::default());
-            assert!(assemble(&with("Annots", Object::Array(vec![Object::Null]), indirect), &plain).unwrap_err().contains("Annots"));
+            assert!(!first_page(&with("Annots", Object::Array(vec![Object::Null]), indirect)).has(b"Annots"));
         }
     }
 
@@ -833,12 +943,12 @@ mod tests {
     #[test]
     fn combine_unknown_features_and_page_limits_fail_without_an_output() {
         let ordinary = EditSession::new(sample(), 6);
-        for (scope, key) in [("catalog", "ViewerPreferences"), ("catalog", "OCProperties"), ("catalog", "AcroForm"), ("catalog", "Outlines"), ("page", "Annots"), ("page", "AA"), ("page", "StructParents"), ("tree", "UnknownInherited")] {
+        for (scope, key) in [("catalog", "ViewerPreferences"), ("catalog", "OCProperties"), ("catalog", "AcroForm"), ("catalog", "Outlines"), ("page", "Annots"), ("page", "StructParents"), ("tree", "UnknownInherited")] {
             let mut document = Document::load_mem(&sample()).unwrap();
-            if scope == "catalog" { document.catalog_mut().unwrap().set(key, dictionary! {}); }
+            if scope == "catalog" { document.catalog_mut().unwrap().set(key, dictionary! { "XFA" => 1 }); }
             else {
                 let id = if scope == "page" { document.get_pages()[&1] } else { document.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap() };
-                document.get_dictionary_mut(id).unwrap().set(key, dictionary! {});
+                document.get_dictionary_mut(id).unwrap().set(key, dictionary! { "XFA" => 1 });
             }
             let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
             let unsupported = EditSession::new(bytes, 6);

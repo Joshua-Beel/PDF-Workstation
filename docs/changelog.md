@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Combine, Insert and Replace with ordinary PDFs, second part: comments, links and empty forms (SM3; branch `sm3/combine-real`; source build).
+  - **Comments:** text, shape, markup, stamp, ink, caret, popup, redaction and watermark annotations are carried over with their popups and replies. Other media and unknown types are left out. Attached files and form fields still refuse.
+  - **Links and actions:** only going to a page of the same file, `http`, `https` and `mailto` addresses, next, previous, first and last page, and another PDF named by a plain relative path are kept. Anything else is removed, as is a whole chain that holds it, and page and document actions that run by themselves. Links to replaced pages are removed.
+  - **Empty forms:** a form with no fields and no widgets is left out and noted after saving.
+  - **Telling:** removed links, actions and media and unapplied redaction marks are counted in the question before saving.
+  - **Private data (SM7 C-37):** `/PieceInfo` is now removed from every stream, pictures and untyped drawings included, under the same question. An empty value no longer brings up the question.
+  - **Tests and guide:** inherited and nested resources, deleted pages, and the question for Insert and Replace are covered; the Organize Pages guide says what is taken and what is left out.
+  - **Guards:** a popup, reply or other pointer to another page still refuses; the finished file is run through the same rules again and nothing may be left to remove; no object of one file may point into the other.
+
 - Combine, Insert and Replace: files that only claim to have tags, and the warning names (SM3; source build).
   - **Tags:** `/MarkInfo` with nothing but true or false settings, and a page's `/StructParents` number, are left out of a file whose catalog has no `/StructTreeRoot` key at all, and noted after saving. Any tag tree, even an empty or unreadable one, still refuses.
   - **Names:** when both files have the same name, the hidden-mark lines say "First file" and "Second file" too.
