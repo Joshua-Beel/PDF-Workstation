@@ -32,7 +32,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Page text (source build): view and copy the current page's embedded text.
 - On-page text selection (in 0.3.1): select supported embedded text directly on the page.
 - Search (in 0.3.1): Ctrl+F across embedded text, with case matching, one excerpt per matching page (up to 500 pages) and on-page highlights where text geometry is supported.
-- Compare files (source build, tried once with synthetic files): list the text differences between two open PDFs. Pictures, drawings, comments and form entries are not compared. [Guide](docs/tools/compare.md)
+- Compare files (source build, tried once with synthetic files): list the differences in page text between two open PDFs, including text typed with Fill & Sign. Comments, text boxes, other marks added on top, pictures, drawings, form entries and the place of text on a page are not compared. [Guide](docs/tools/compare.md)
 
 **[OCR](docs/features.md#ocr)** (in the 0.3.1 installer; installed use checked only on the packaged sample, including on the published installer, run 40672496983)
 - Current-page OCR: recognize one page into a copyable dialog with a local English engine; accuracy and real-document use unverified.
@@ -57,6 +57,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Draw (source build only; not in 0.3.1): freehand pen (**D**) saved as annotations.
 - Shapes (source build): rectangle, oval, line and arrow; tried once in the running app. [Guide](docs/tools/comments.md)
 - Text boxes (source build): click or drag, then type (**X**); Western European characters only. [Guide](docs/tools/comments.md)
+- Fill & Sign (source build): one line of text, a date, ticks, crosses, dots, or a picture of a signature on a page. It is not a digital signature. [Guide](docs/tools/fill-and-sign.md)
 - Fill forms (in 0.3.1; installed check: controlled fixtures): fill a strict subset of existing fields into a new copy. [Guide](docs/tools/forms.md)
 
 **[Workspace and privacy](docs/features.md#workspace-and-privacy)**
@@ -79,7 +80,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 
 ## What's still missing
 
-- Not ready yet: general image conversion, arbitrary text and image editing, OCR checked on real documents, signatures, form preparation, content-preserving redaction, replies, author identity, and foreign-annotation interchange.
+- Not ready yet: general image conversion, arbitrary text and image editing, OCR checked on real documents, certificate signatures, form preparation, content-preserving redaction, replies, author identity, and foreign-annotation interchange.
 - Saving always writes a new copy; some page operations are blocked on signed, form, tagged, bookmarked or annotated files ([Organize Pages guide](docs/tools/organize-pages.md)).
 - Printing is unverified on physical paper and non-Microsoft drivers; more real-document testing is needed.
 - Per-tool limits: [Known limits](docs/features.md#known-limits). Priorities: [Known gaps](docs/gaps.md) and the [development roadmap](docs/development-roadmap.md).
@@ -127,11 +128,51 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Merged the opening limits, Fill & Sign and opening from Windows into the searchable-copy branch; its own reads use the limits for admitted files (SM4; source build).
 - Searchable copy (not in the app yet): the resumable job that reads, adds the text, checks the copy and names it without replacing a file (SM4; source build).
 - Searchable copy (not in the app yet): review fixes. Page order is checked against the page tree, check 2 is stricter, and the writer holds about half as much memory (SM4; source build).
 - Searchable copy on the original pages, slice 3: only words the reader can see and the page lacks are chosen; the text of each page is compared (SM4; source build; not in the app yet).
 - Searchable copy on the original pages, slice 2: the text is appended to an unchanged copy and every added byte is checked (SM4; source build; not in the app yet).
 - Searchable copy on the original pages, slice 1: the invisible text can be placed on a page without changing how it looks (SM4; source build; not in the app yet).
+- The list of third-party notices matches the packages of the merged branches again (SM0).
+- Text read for a comparison is let go of at its end, also when the PDF engine's queue is full (SM5; source build).
+- A finished comparison is no longer lost when the PDF engine is busy with an open or a save (SM5; source build).
+- Compare tests no longer fail when the PC is busy; the time limits in the app are unchanged (SM5; tests only).
+- Editing bookmarks and page labels also asks again after a refusal for low memory (SM5; source build).
+- Fill & Sign asks again after a refusal for low memory, instead of staying refused until the PDF is opened again (SM5; source build).
+- When memory runs out after OCR, the message now always says that the OCR result was not kept (SM5; source build).
+- Merge: Fill & Sign and the lighter Compare files, together with the memory, time and depth limits when opening PDFs (SM5; source build).
+- A searchable copy checks memory before OCR starts, and says so when memory runs out after it; the limit messages were seen in a running debug build (SM5; source build).
+- Low memory is named as the reason in forms, page labels and attachments, and a new copy that cannot be read back for lack of memory is not written (SM5; source build).
+- Unlocked copies and the newest shape, text box and tab changes are read within the memory, time and depth limits too, with the newer messages for unreadable PDFs (SM5; source build).
+- A release no longer accepts a security notice check from an earlier attempt or from more than a day ago (SM5; workflow files, not yet run on GitHub).
+- Opening a PDF now has memory, time and depth limits, through a changed copy of lopdf kept in `src-tauri/vendor` (SM5; source build).
+- Five Rust packages updated to fix published security notices; a new weekly check reports such notices and holds a release until they are dealt with (SM5; source build).
+- The installer check waits for the real end of an uninstall (SM1; not run yet).
+- PDFs from Windows that could not be opened stay listed until the message is dismissed (SM1; source build).
+- A workflow checks install, update and uninstall of the "Open with" entries on a GitHub machine; not run yet (SM1).
+- A later start opens its PDFs itself when the first window never came up (SM1; source build).
+- The installer adds the app to "Open with" for PDFs without becoming the default; not yet proven on a real install (SM1; source build).
+- A PDF from Windows opens in one tab only, waits for every tool in use, and leaves errors on screen (SM1; source build).
+- A second start opens its PDFs in the window that is already open, or in its own when that one does not answer (SM1; source build; not in the installer yet).
+- The app opens PDFs given to it at the start, one tab each, and says which ones wait or failed (SM1; source build; not in the installer yet).
+- Tests only: two script checks follow the interface source after the Fill & Sign and autofill merge (SM0).
+- Compare says that text typed with Fill & Sign is compared, and a file with unsaved comments or marks needs less memory too (SM3; source build).
+- Comparing encrypted files that open without a password also needs less memory (SM1; source build).
+- Moving a text box with the arrow keys no longer scrolls the page between two moves (SM1; source build).
+- Compare says that comments, text boxes and other marks added on top of a page are not compared (SM1; source build).
+- Compare marks only differences near an unread character as uncertain, and never says "no differences" while there is one (SM1; source build).
+- Comparing long files needs much less memory, except for files that ask for a password, because pages are read through a short-lived second document (SM1; source build).
+- Moving a shape with the arrow keys no longer scrolls the page between two moves (SM1; source build).
+- Compare files says that the place of text on a page is not compared, and waits while refused text is unfinished (SM3; source build).
+- Fill & Sign: Combine, Insert and Replace ask about hidden additions; Compare reads typed text; tall signatures stay small; no spelling check on its fields (SM3; source build).
+- Merge: Fill & Sign with the warning in "About this build" when autofill stays on (SM3; source build).
+- "About this build" warns if autofill could not be switched off; Fill forms choice fields tried in a debug build (SM3; source build).
+- Merge: Fill & Sign with autofill and password saving switched off (SM3; source build).
+- Merge: Fill & Sign with Compare files, Select as the start tool, deleting saved shapes and text boxes, and the no-recovery tab mark (SM3; source build).
+- Fill & Sign tool: text, date, tick, cross, dot and a picture of a signature on a page; not a digital signature (SM3; source build).
+- Fill & Sign, back end only: commands to place, change and check text, ticks and signature pictures, with refusals and warnings; no controls yet (SM3; source build).
+- WebView2 autofill and password saving are now off, so typed text can't be kept that way (SM3; source build).
 - The mark for unsaved bookmark edits stays when a copy left such a bookmark out, or when replies arrive out of order (SM3; source build).
 - Three refusals about saved shapes and comments no longer blame other apps wrongly or leave comments out of a count (SM3; source build).
 - A tab with unsaved bookmark or page-label edits is marked as without crash recovery until a full copy is saved (SM3; source build).

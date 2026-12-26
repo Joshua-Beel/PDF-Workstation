@@ -45,6 +45,7 @@ describe('push and pull request CI workflow', () => {
       'run: npx tsc -b',
       'run: cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml',
       'run: node scripts/dependency-notices.mjs --check',
+      'run: node scripts/vendored-lopdf.mjs',
       'run: npm test -- --pool=threads --maxWorkers=1 --no-file-parallelism',
       'run: npm run build',
       'run: cargo test --locked --manifest-path src-tauri/Cargo.toml --bins --tests\n',
@@ -160,7 +161,7 @@ describe('pinned Rust toolchain', () => {
   it('installs one explicit toolchain version in every workflow that installs Rust', () => {
     const files = readdirSync('.github/workflows').filter((name) => /\.ya?ml$/.test(name));
     const installers = files.filter((name) => readFileSync(join('.github/workflows', name), 'utf8').includes('dtolnay/rust-toolchain@'));
-    expect(installers.sort()).toEqual(['ci.yml', 'ocr-signed-artifact.yml', 'release.yml', 'windows-validation.yml']);
+    expect(installers.sort()).toEqual(['ci.yml', 'dependency-audit.yml', 'ocr-signed-artifact.yml', 'open-with-installer-check.yml', 'release.yml', 'windows-validation.yml']);
     for (const name of installers) {
       const text = readFileSync(join('.github/workflows', name), 'utf8').replace(/\r\n?/g, '\n');
       expect(text.match(/dtolnay\/rust-toolchain@/g), name).toHaveLength(1);
@@ -173,6 +174,7 @@ describe('pinned Rust toolchain', () => {
 const notProbes: string[] = [
   ...under('service::recovery_restart_tests', 'restart_child_a_persists_without_close', 'restart_child_b_keeps_and_undoes', 'restart_child_c_observes_tombstone', 'restart_child_marks_are_placed', 'restart_child_marks_are_restored'),
   ...under('fill_speed_tests', 'time_to_place_marks'),
+  ...under('service::fill_service_tests', 'time_of_a_whole_edit_with_signatures'),
   ...under('service::structural_refs_tests', 'timing_move_and_delete_on_a_large_file'),
   ...under('service::tests', 'worker_backlog_probe_measures_close_release_and_live_reply_retention', 'export_controlled_cross_viewer_outputs', 'engine_render_timing_probe'),
   ...under('pdf_helper::tests', 't15_real_files_open_and_render_identically', 't16_helper_performance_budget', 'sm5_t12_idle_probe'),
@@ -212,7 +214,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
   const listed = listedProbes();
 
   it('lists the recovery, shape, drawing and unwired probes, each a full test path, once', () => {
-    expect(listed.length).toBe(33);
+    expect(listed.length).toBe(39);
     expect(new Set(listed).size).toBe(listed.length);
     for (const name of [
       'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',

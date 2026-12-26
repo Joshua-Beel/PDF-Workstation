@@ -5,8 +5,11 @@ use crate::editor::PageEdit;
 use crate::redaction_job::tests::{open_bytes, pdf, service};
 use crate::service::DocumentInfo;
 
-fn go(service: &PdfService, old: &DocumentInfo, new: &DocumentInfo) -> Result<Comparison, String> { go_with(service, old, new, Limits::default()) }
+fn go(service: &PdfService, old: &DocumentInfo, new: &DocumentInfo) -> Result<Comparison, String> { go_with(service, old, new, patient()) }
 fn go_with(service: &PdfService, old: &DocumentInfo, new: &DocumentInfo, limits: Limits) -> Result<Comparison, String> { run(service, at(old), at(new), limits, &Control::new()) }
+/// The app's limits, but with more time. All tests of this process share one worker, so in a full run every request waits
+/// behind those of other tests. These waits still end.
+fn patient() -> Limits { Limits { reading: Duration::from_secs(300), total: Duration::from_secs(360), ..Limits::default() } }
 fn at(document: &DocumentInfo) -> CombineSource { CombineSource { id: document.id, revision: document.revision } }
 
 /// One page for each text, one line of the page for each line of the text. `\ddd` in a line is a WinAnsi character.
@@ -220,6 +223,56 @@ fn a_character_without_meaning_is_never_a_hyphen_or_a_space() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Text boxes, saved by any app or added here and not yet saved, are not page text. The panel and the guide say so.
+#[test]
+fn text_boxes_saved_or_not_are_not_compared() {
+    let (service, folder) = (service(), tempfile::tempdir().unwrap());
+    let page = |entries: &str| vec![(format!("/MediaBox [0 0 600 800]{entries}"), "BT /F1 10 Tf 20 770 Td (Same words) Tj ET".to_owned())];
+    let drawn = "BT /F1 12 Tf 2 5 Td (Boxed) Tj ET";
+    let saved = pdf("", &page(" /Annots [6 0 R]"), &[
+        "<< /Type /Annot /Subtype /FreeText /Rect [50 600 200 630] /F 4 /DA (/F1 12 Tf 0 g) /Contents (Boxed) /AP << /N 7 0 R >> >>".to_owned(),
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 150 30] /Resources << /Font << /F1 3 0 R >> >> /Length {} >>\nstream\n{drawn}\nendstream", drawn.len()),
+    ]);
+    let old = open_bytes(&service, folder.path(), "old.pdf", &pdf("", &page(""), &[]));
+    let saved = open_bytes(&service, folder.path(), "saved.pdf", &saved);
+    let added = open_bytes(&service, folder.path(), "added.pdf", &pdf("", &page(""), &[]));
+    let text_box = serde_json::from_value(serde_json::json!({ "rect": { "x": 0.1, "y": 0.4, "width": 0.3, "height": 0.1 }, "text": "Boxed" })).unwrap();
+    let added = tauri::async_runtime::block_on(service.create_text_box(added.id, added.revision, 0, text_box, 0)).unwrap();
+    for (new, unsaved) in [(saved, false), (added, true)] {
+        let result = go(&service, &old, &new).unwrap();
+        assert_eq!((result.change_count, result.new.compared.len(), result.new.unsaved), (0, 1, unsaved));
+    }
+}
+
+/// Unsaved Fill & Sign text and typed signatures are compared, through a short-lived document over the marked bytes.
+/// It is closed when the comparison ends, is cancelled or fails, and the file as opened never gets one.
+#[test]
+fn a_file_with_unsaved_marks_is_read_through_a_short_lived_document() {
+    let (service, folder) = (service(), tempfile::tempdir().unwrap());
+    let old = open_bytes(&service, folder.path(), "old.pdf", &text_pdf(&["Same words", "Second page"]));
+    let mut new = open_bytes(&service, folder.path(), "new.pdf", &text_pdf(&["Same words", "Second page"]));
+    for (y, kind) in [(0.3, serde_json::json!({ "text": { "text": "Typed", "size": 12 } })), (0.5, serde_json::json!({ "signatureText": { "text": "Signed", "size": 24 } })), (0.7, serde_json::json!({ "tick": { "width": 1.5 } }))] {
+        let mut mark = serde_json::json!({ "x": 0.2, "y": y, "colour": [0, 0, 0], "kind": kind });
+        if y > 0.6 { mark["width"] = 0.05.into(); mark["height"] = 0.05.into(); }
+        let mark = serde_json::from_value::<crate::fill_input::MarkInput>(mark).unwrap().resolve(&Default::default()).unwrap();
+        new = tauri::async_runtime::block_on(service.place_mark(new.id, new.revision, 0, mark, 0)).unwrap();
+    }
+    let readers = || (service.comparison_readers(old.id).0, service.comparison_readers(new.id));
+    assert_eq!(readers(), (false, (false, false)));
+    let (used, control) = (std::cell::Cell::new(false), Control::new());
+    let result = run_steps(&service, at(&old), at(&new), patient(), &control, &|step| if step == Step::Read { used.set(readers() == (true, (false, true))); }).unwrap();
+    assert!(used.get(), "the marked document was read directly");
+    let added: String = result.changes.iter().map(|change| format!("{}{} ", change.old_text, change.new_text)).collect();
+    assert_eq!(added.split_whitespace().collect::<Vec<_>>(), ["Typed", "Signed"]);
+    assert_eq!(readers(), (false, (false, false)));
+    // Cancelled after reading.
+    let cancelled = run_steps(&service, at(&old), at(&new), patient(), &control, &|step| if step == Step::Read { assert_eq!(readers(), (true, (false, true))); control.cancel(); });
+    assert_eq!(cancelled.unwrap_err(), CANCELLED); assert_eq!(readers(), (false, (false, false)));
+    // Failed, because an edit made another document of the marks.
+    let failed = run_steps(&service, at(&old), at(&new), patient(), &Control::new(), &|step| if step == Step::Read { tauri::async_runtime::block_on(service.edit(new.id, PageEdit::Undo, 0)).unwrap(); });
+    assert!(failed.is_err()); assert_eq!(readers(), (false, (false, false)));
+}
+
 #[test]
 fn undecodable_characters_make_a_page_unreliable() {
     let (service, folder) = (service(), tempfile::tempdir().unwrap());
@@ -237,6 +290,64 @@ fn undecodable_characters_make_a_page_unreliable() {
     let mut stream = Stream::new(Source { pages: 2, unsaved: false });
     assert!(stream.add(PageRead::Unreadable, &mut keys, &Limits::default()) && !stream.add(PageRead::TooLong, &mut keys, &Limits::default()));
     assert_eq!((stream.side.unreadable, stream.side.over_limit), (vec![0], vec![1]));
+}
+
+#[test]
+fn only_a_change_near_an_unread_character_is_uncertain() {
+    let words = |from: usize, to: usize| (from..to).map(|n| format!("w{n}")).collect::<Vec<_>>().join(" ");
+    // The page has an unread character between w20 and w21, and one word of it changes.
+    let page = |changed: usize, unread: &str| format!("{} {unread} {}", words(0, 21), words(21, 60)).replace(&format!("w{changed} "), "other ");
+    let compare_page = |old: ComparableText, new: ComparableText| {
+        let mut keys = Keys::default();
+        let [old, new] = [old, new].map(|page| { let mut stream = Stream::new(Source { pages: 1, unsaved: false }); assert!(stream.add(PageRead::Text(page), &mut keys, &Limits::default())); stream });
+        compare(old, new, &keys, &Control::new(), Instant::now() + Duration::from_secs(60)).unwrap()
+    };
+    for unread in ["\u{fffd}", "7\u{fffd}5", "\u{e001}"] {
+        for (changed, uncertain) in [(2, false), (14, false), (16, true), (20, true), (21, true), (25, true), (27, false), (50, false)] {
+            let result = compare_page(plain(&page(999, unread)), plain(&page(changed, unread)));
+            assert_eq!((result.change_count, result.changes[0].uncertain), (1, uncertain), "{unread:?} {changed}");
+            // The page is never one of the compared pages, on either side.
+            assert_eq!((&result.old.unreliable, &result.new.unreliable, result.old.compared.len(), result.new.compared.len()), (&vec![0], &vec![0], 0, 0));
+        }
+        // An unread character in one file only counts for both sides of the change.
+        for (old, new) in [(unread, "word"), ("word", unread)] {
+            let result = compare_page(plain(&page(999, old)), plain(&page(999, new)));
+            assert!(result.change_count == 1 && result.changes[0].uncertain);
+        }
+    }
+    // When PDFium only says that something on the page has no known meaning, the place is unknown and every change counts.
+    let result = compare_page(ComparableText { reliable: false, ..plain(&page(999, "\u{fffd}")) }, plain(&page(50, "\u{fffd}")));
+    assert!(result.changes[0].uncertain);
+    let result = compare_page(ComparableText { reliable: false, ..plain(&page(999, "word")) }, plain(&page(50, "word")));
+    assert!(result.changes[0].uncertain);
+    // A change at the start of the next page is near an unread character at the end of this one.
+    let mut keys = Keys::default();
+    let [old, new] = ["next", "other"].map(|word| { let mut stream = Stream::new(Source { pages: 2, unsaved: false }); for text in ["one two \u{fffd}".to_owned(), format!("{word} three")] { assert!(stream.add(PageRead::Text(plain(&text)), &mut keys, &Limits::default())); } stream });
+    assert!(compare(old, new, &keys, &Control::new(), Instant::now() + Duration::from_secs(60)).unwrap().changes[0].uncertain);
+}
+
+/// The place of an unread character, and of a page with unknown places, counts through the whole file, not each page.
+#[test]
+fn an_unread_character_after_the_first_page_is_found_where_it_is() {
+    let page = |name: &str, changed: usize, unread: &str| (0..60).map(|n| match n { _ if n == changed => "other".to_owned(), 30 => unread.to_owned(), _ => format!("{name}{n}") }).collect::<Vec<_>>().join(" ");
+    let changed_on = |at: usize, changed: usize, unread: &str, reliable: bool| {
+        let mut keys = Keys::default();
+        let [old, new] = [usize::MAX, changed].map(|changed| {
+            let mut stream = Stream::new(Source { pages: 3, unsaved: false });
+            for (index, name) in ["a", "b", "c"].into_iter().enumerate() {
+                let text = page(name, if index == at { changed } else { usize::MAX }, if index == 1 { unread } else { "word" });
+                assert!(stream.add(PageRead::Text(ComparableText { text, reliable: reliable || index != 1 }), &mut keys, &Limits::default()));
+            }
+            stream
+        });
+        let result = compare(old, new, &keys, &Control::new(), Instant::now() + Duration::from_secs(60)).unwrap();
+        assert_eq!((result.change_count, &result.new.unreliable), (1, &vec![1]));
+        result.changes[0].uncertain
+    };
+    // On page 2: near the character, and far from it.
+    for (word, uncertain) in [(3, false), (24, false), (25, true), (31, true), (35, true), (36, false), (57, false)] { assert_eq!(changed_on(1, word, "\u{fffd}", true), uncertain, "{word}"); }
+    // With an unknown place: all of page 2, and five words of the pages before and after it.
+    for (at, word, uncertain) in [(1, 3, true), (1, 57, true), (0, 54, false), (0, 55, true), (2, 4, true), (2, 5, false)] { assert_eq!(changed_on(at, word, "word", false), uncertain, "{at} {word}"); }
 }
 
 #[test]
@@ -264,7 +375,7 @@ fn a_restricted_file_is_refused_as_old_and_as_new_before_any_page_is_read() {
     let closed = open_bytes(&service, folder.path(), "restricted.pdf", &restricted());
     for (old, new, name) in [(&closed, &open, "Old"), (&open, &closed, "New")] {
         let control = Control::new();
-        assert_eq!(run(&service, at(old), at(new), Limits::default(), &control).unwrap_err(), format!("{name} file: This PDF does not allow text and graphics extraction."));
+        assert_eq!(run(&service, at(old), at(new), patient(), &control).unwrap_err(), format!("{name} file: This PDF does not allow text and graphics extraction."));
         assert_eq!(control.progress(), Progress { comparing: false, pages_done: 0, page_count: 0 });
     }
     assert!(tauri::async_runtime::block_on(service.compare_page(at(&closed), 0)).is_err());
@@ -279,7 +390,7 @@ fn long_fixture(service: &PdfService) -> DocumentInfo {
 fn interrupted(service: &PdfService, old: CombineSource, new: CombineSource, act: impl FnOnce(&Control)) -> (Result<Comparison, String>, Duration) {
     let control = Control::new();
     std::thread::scope(|scope| {
-        let job = scope.spawn(|| run(service, old, new, Limits::default(), &control));
+        let job = scope.spawn(|| run(service, old, new, patient(), &control));
         while control.progress().pages_done == 0 && !job.is_finished() { std::thread::sleep(Duration::from_millis(1)); }
         act(&control);
         let acted = Instant::now();
@@ -314,7 +425,7 @@ fn an_edit_or_a_closed_file_after_the_last_page_discards_the_result() {
         let old = open_bytes(&service, folder.path(), &format!("{name}-old.pdf"), &text_pdf(&["One.", "Two."]));
         let new = open_bytes(&service, folder.path(), &format!("{name}-new.pdf"), &text_pdf(&["One.", "Two."]));
         let id = if edit_old { old.id } else { new.id };
-        let result = run_steps(&service, at(&old), at(&new), Limits::default(), &Control::new(), &|step| if step == at_step { tauri::async_runtime::block_on(service.edit(id, PageEdit::Delete { pages: vec![1] }, 0)).unwrap(); });
+        let result = run_steps(&service, at(&old), at(&new), patient(), &Control::new(), &|step| if step == at_step { tauri::async_runtime::block_on(service.edit(id, PageEdit::Delete { pages: vec![1] }, 0)).unwrap(); });
         assert!(result.unwrap_err().contains("Document changed"), "{name}");
     }
 }
@@ -322,13 +433,112 @@ fn an_edit_or_a_closed_file_after_the_last_page_discards_the_result() {
 // C1-3 and C1-4: limits, time and cancel.
 
 #[test]
+fn a_worker_that_never_answers_ends_the_wait() {
+    let started = Instant::now();
+    assert_eq!(wait(std::future::pending::<Result<(), String>>(), &Control::new(), Some(started + Duration::from_millis(50))), Ok(None));
+    assert!(started.elapsed() >= Duration::from_millis(50));
+}
+
+const ASKED: [CombineSource; 2] = [CombineSource { id: 1, revision: 3 }, CombineSource { id: 2, revision: 4 }];
+fn same(_: CombineSource) -> Result<Source, String> { Ok(Source { pages: 1, unsaved: false }) }
+
+#[test]
+fn the_last_check_waits_for_a_busy_worker() {
+    let (service, mut worker) = PdfService::without_worker(2);
+    // One place in the queue is taken, so there is no place for both questions until the worker goes on.
+    service.end_comparison(9);
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        let check = scope.spawn(|| unchanged(&service, ASKED, &Control::new()));
+        std::thread::sleep(Duration::from_secs(6));
+        assert!(!check.is_finished());
+        // Neither was queued alone: after the first request come both, once.
+        assert_eq!([(); 3].map(|()| worker.answer(same).map(|source| source.id)), [None, Some(1), Some(2)]);
+        assert_eq!(check.join().unwrap(), Ok(()));
+    });
+    assert!(started.elapsed() >= Duration::from_secs(6));
+}
+
+#[test]
+fn the_last_check_is_as_strict_as_before_and_ends_when_cancelled_or_when_the_worker_stops() {
+    // A change of either file, answered after a wait.
+    for (changed, name) in [(1, "Old"), (2, "New")] {
+        let (service, mut worker) = PdfService::without_worker(8);
+        std::thread::scope(|scope| {
+            let check = scope.spawn(|| unchanged(&service, ASKED, &Control::new()));
+            std::thread::sleep(Duration::from_millis(200));
+            for source in ASKED {
+                let answered = worker.answer(|asked| if asked.id == changed { Err("Document changed. Compare again.".into()) } else { same(asked) }).unwrap();
+                assert_eq!((answered.id, answered.revision), (source.id, source.revision));
+            }
+            assert_eq!(check.join().unwrap(), Err(format!("{name} file: Document changed. Compare again.")));
+        });
+    }
+    // Cancelled while the questions wait, and while the queue is full.
+    for places in [8, 0] {
+        let ((service, _worker), control) = (PdfService::without_worker(places), Control::new());
+        std::thread::scope(|scope| {
+            let check = scope.spawn(|| unchanged(&service, ASKED, &control));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!check.is_finished());
+            control.cancel();
+            assert_eq!(check.join().unwrap(), Err(CANCELLED.to_owned()));
+        });
+    }
+    // The worker stops while the questions wait, and before they are asked.
+    let (service, worker) = PdfService::without_worker(8);
+    std::thread::scope(|scope| {
+        let check = scope.spawn(|| unchanged(&service, ASKED, &Control::new()));
+        std::thread::sleep(Duration::from_millis(200));
+        drop(worker);
+        assert_eq!(check.join().unwrap(), Err(STOPPED.to_owned()));
+    });
+    assert_eq!(unchanged(&service, ASKED, &Control::new()), Err(STOPPED.to_owned()));
+}
+
+/// Long saves and opens that begin just before the last check, with the app's own limits.
+#[test]
+#[ignore = "keeps the shared PDF worker busy for more than 5 seconds: run it alone"]
+fn long_saves_and_opens_during_the_last_check_do_not_lose_the_result() {
+    let (service, folder) = (service(), tempfile::tempdir().unwrap());
+    let old = open_bytes(&service, folder.path(), "old.pdf", &text_pdf(&["Start one end."]));
+    let new = open_bytes(&service, folder.path(), "new.pdf", &text_pdf(&["Start two end."]));
+    let long = long_fixture(&service);
+    let compared = std::cell::Cell::new(Instant::now());
+    let result = std::thread::scope(|scope| {
+        let result = run_steps(&service, at(&old), at(&new), Limits::default(), &Control::new(), &|step| if step == Step::Compared {
+            for number in 0..12 {
+                let (service, long, path) = (&service, &long, folder.path().join(format!("copy-{number}.pdf")));
+                scope.spawn(move || { tauri::async_runtime::block_on(service.save_at(long.id, long.revision, None, path)).unwrap(); let opened = long_fixture(service); tauri::async_runtime::block_on(service.close(opened.id)).unwrap(); });
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            compared.set(Instant::now());
+        });
+        println!("the last check took {:?}", compared.get().elapsed());
+        result
+    });
+    assert_eq!(texts(&result.unwrap()), [("one", "two")]);
+}
+
+/// The tests here wait longer (`patient`); the app must not.
+#[test]
+fn the_app_keeps_its_own_time_limits() {
+    let limits = Limits::default();
+    assert_eq!([limits.reading, limits.total].map(|limit| limit.as_secs()), [90, 120]);
+}
+
+#[test]
 fn a_comparison_that_uses_all_its_time_still_shows_a_result() {
     let (service, folder) = (service(), tempfile::tempdir().unwrap());
     let old = open_bytes(&service, folder.path(), "old.pdf", &text_pdf(&["Start one two three four end."]));
     let new = open_bytes(&service, folder.path(), "new.pdf", &text_pdf(&["Start one 2 three 4 end."]));
-    let limits = Limits { total: Duration::from_secs(20), ..Limits::default() };
-    let started = Instant::now();
-    let result = run_steps(&service, at(&old), at(&new), limits, &Control::new(), &|step| if step == Step::Read { std::thread::sleep(limits.total.saturating_sub(started.elapsed()) + Duration::from_millis(50)); }).unwrap();
+    // Again with more time only when the worker was too busy for the reading to begin.
+    let result = [20, 120, 360].into_iter().find_map(|seconds| {
+        let (limits, started, read) = (Limits { total: Duration::from_secs(seconds), ..patient() }, Instant::now(), std::cell::Cell::new(false));
+        let result = run_steps(&service, at(&old), at(&new), limits, &Control::new(), &|step| if step == Step::Read { read.set(true); std::thread::sleep(limits.total.saturating_sub(started.elapsed()) + Duration::from_millis(50)); });
+        if !read.get() { assert!(result.unwrap_err().contains("engine is busy")); return None; }
+        Some(result.unwrap())
+    }).expect("the reading never began");
     assert!(result.coarse && result.limit.is_none());
     assert_eq!(texts(&result), [("two three four", "2 three 4")]);
 }
@@ -379,7 +589,7 @@ fn at_a_limit_the_pages_that_were_left_out_are_named() {
     let (service, folder) = (service(), tempfile::tempdir().unwrap());
     let old = open_bytes(&service, folder.path(), "old.pdf", &text_pdf(&["One two.", "Three four.", "Five six."]));
     let new = open_bytes(&service, folder.path(), "new.pdf", &text_pdf(&["One two.", "Three four.", "Five seven.", "Eight."]));
-    let limits = Limits::default();
+    let limits = patient();
     for (limits, reason) in [(Limits { pages: 2, ..limits }, LimitReached::Pages), (Limits { words: 5, ..limits }, LimitReached::Text), (Limits { characters: 25, ..limits }, LimitReached::Text)] {
         let result = go_with(&service, &old, &new, limits).unwrap();
         assert_eq!((result.limit, result.changes.len()), (Some(reason), 0));

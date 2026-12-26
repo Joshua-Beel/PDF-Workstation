@@ -12,6 +12,7 @@ $probes = @(
   'service::tests::normal_open_offers_active_recovery_and_explicit_choices_are_monotonic',
   'service::tests::keep_recovered_edits_never_serves_a_render_cached_during_the_offer',
   'service::tests::unreadable_recovery_opens_view_only_and_refuses_every_edit',
+  'service::tests::a_file_over_the_limits_still_gives_back_its_recovered_edits',
   'service::tests::unwired_version_4_content_refuses_restore_and_keeps_the_record',
   'service::tests::a_released_record_without_the_saved_notes_is_kept_and_can_be_set_aside',
   'service::tests::drawing_only_record_restores_and_renders_as_the_saved_drawing',
@@ -31,12 +32,17 @@ $probes = @(
   'service::recovery_tab_tests::recovery_data_that_cannot_be_offered_is_explained_and_the_pdf_still_opens',
   'service::recovery_tab_tests::a_tab_left_open_after_its_discard_keeps_its_pdf_and_can_always_be_discarded',
   'service::recovery_tab_tests::refused_recovery_data_is_blocked_or_set_aside_only_when_nobody_else_owns_it',
+  'service::recovery_tab_tests::too_little_memory_to_check_a_record_neither_offers_nor_condemns_it',
   'service::recovery_tab_tests::without_the_lifetime_lock_pdfs_open_and_edits_wait_until_it_is_held',
   'service::recovery_tab_tests::a_later_try_for_the_lifetime_lock_prunes_nothing_and_no_one_prunes_beside_it',
   'service::recovery_tab_tests::a_view_only_pdf_keeps_its_stored_edits_and_can_be_viewed_and_closed',
   'service::fill_service_tests::nothing_readable_of_a_signature_is_left_after_save_undo_discard_close_or_a_failure',
   'service::fill_service_tests::marks_and_text_boxes_are_recovered_together_after_every_edit',
+  'service::fill_service_tests::marks_and_deletions_of_saved_items_are_recovered_together',
   'service::fill_service_tests::marks_that_cannot_be_decrypted_open_the_pdf_view_only_with_a_notice',
+  'service::fill_service_tests::marks_are_placed_changed_and_checked_through_the_commands',
+  'service::fill_service_tests::protected_and_signed_files_refuse_marks_through_the_command',
+  'service::fill_service_tests::every_other_command_shows_the_marks_or_refuses',
   'recovery_store::process_tests::cross_process_lock_serializes_admission_and_generations'
 )
 

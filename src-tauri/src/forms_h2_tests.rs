@@ -14,7 +14,7 @@ fn assemble(parts: &[Part], size: u32) -> Vec<u8> {
     out.extend_from_slice(format!("trailer\n<</Size {size}/Root 1 0 R{xref_stream}>>\nstartxref\n{start}\n%%EOF\n").as_bytes()); out
 }
 fn base(extra: &str) -> Vec<Part> { vec![part(1, &format!("<</Type/Catalog/Pages 2 0 R{extra}>>")), part(2, "<</Type/Pages/Kids[3 0 R]/Count 1>>"), part(3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>")] }
-fn load(bytes: &[u8]) -> Document { Document::load_mem_with_options(bytes, LoadOptions::with_max_decompressed_size(MAX_TEXT)).unwrap() }
+fn load(bytes: &[u8]) -> Document { Document::load_mem_with_options(bytes, lopdf::LoadOptions::with_max_decompressed_size(MAX_TEXT)).unwrap() }
 fn check(bytes: &[u8]) -> Result<(), String> { check_faithful_load(&load(bytes), bytes) }
 fn with_object_stream(mut parts: Vec<Part>, new_body: &str) -> Vec<u8> {
     let old = "<</Marker(old)>>"; parts.push(part(4, &format!("<</Type/ObjStm/N 1/First 4/Length {}>>\nstream\n5 0 {old}\nendstream", 4 + old.len())));

@@ -19,11 +19,11 @@ pub(crate) const PROTECTED: &str = "Searchable OCR of encrypted or restricted PD
 pub(crate) const NO_TEXT: &str = "No page could take text, so no searchable copy was made. Nothing was written.";
 const NO_TABLE: &str = "This document's copy has no usable cross-reference table, so text cannot be added to it. Nothing was written.";
 
-/// Every read of this path's own PDF bytes, so that the limits for them are chosen in one place. When the new load
-/// limits are joined, `admitted` reads with the limits for bytes the app has already admitted.
+/// Every read of this path's own PDF bytes, so that the limits for them are chosen in one place: those for bytes
+/// the app has already admitted.
 pub(crate) mod read {
     pub(crate) fn admitted(bytes: &[u8]) -> Result<lopdf::Document, String> {
-        crate::pdf_load::load(bytes).map_err(|error| error.to_string())
+        crate::pdf_load::load_admitted(bytes).map_err(|error| error.to_string())
     }
 }
 

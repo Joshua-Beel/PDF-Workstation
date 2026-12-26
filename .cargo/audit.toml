@@ -1,0 +1,6 @@
+# Read by `cargo audit` (.github/workflows/dependency-audit.yml). A release needs a clean result.
+# List a notice here only when it cannot be fixed by an update, one per line, in this form:
+#   "RUSTSEC-2026-0000", # why it does not affect the app; review by 2026-12-31
+[advisories]
+ignore = [
+]

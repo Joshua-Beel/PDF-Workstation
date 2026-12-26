@@ -57,7 +57,7 @@ export default function RedactPanel({ document, draft, page, busy, change, go, a
       <div className={s.list} aria-label="Areas on this page">
         {!marks.length ? <p>No areas on this page.</p> : areaRows(page, marks, '')}
       </div>
-      {!!(marks.length || listed.length) && document.pages.length > 1 && <label>Repeat at the same position on pages<input value={range} placeholder="All pages, or 1-3, 5" onChange={event => setRange(event.target.value)} disabled={busy} /></label>}
+      {!!(marks.length || listed.length) && document.pages.length > 1 && <label>Repeat at the same position on pages<input autoComplete="off" value={range} placeholder="All pages, or 1-3, 5" onChange={event => setRange(event.target.value)} disabled={busy} /></label>}
       {rangeError && <p className={s.warning} role="alert">{rangeError}</p>}
       <h3>All marked pages</h3>
       {pages}{notes}

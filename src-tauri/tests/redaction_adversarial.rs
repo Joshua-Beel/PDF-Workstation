@@ -27,6 +27,9 @@
 //! `pdf_engine.rs` drifts from the flags, DPI or conversion copied here.
 
 #[allow(dead_code)]
+#[path = "../src/load_budget.rs"]
+#[allow(dead_code)]
+mod load_budget;
 #[path = "../src/page_image.rs"]
 mod page_image;
 #[allow(dead_code)]

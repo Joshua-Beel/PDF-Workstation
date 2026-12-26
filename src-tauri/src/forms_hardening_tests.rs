@@ -240,18 +240,30 @@ fn forms_hardening_objects_the_lenient_loader_would_drop_refuse_the_whole_form()
     let mut oversized = Vec::new();
     doc.save_with_options(&mut oversized, SaveOptions::builder().use_object_streams(true).use_xref_streams(true).max_objects_per_stream(before).build()).unwrap();
     assert!(Document::load_mem(&oversized).unwrap().objects.contains_key(&resources), "An unlimited load keeps the page resources");
-    let limited = Document::load_mem_with_options(&oversized, LoadOptions::with_max_decompressed_size(MAX_TEXT)).unwrap();
+    let limited = Document::load_mem_with_options(&oversized, lopdf::LoadOptions::with_max_decompressed_size(MAX_TEXT)).unwrap();
     assert!(!limited.objects.contains_key(&resources), "Fixture premise: the 1 MiB loader limit silently drops the oversized object stream");
     let reason = refuse(&oversized, 1, "object stream beyond the loader limit");
     assert!(reason.contains("could not be loaded"), "{reason}");
 
     let mut bytes = Document::load_mem(PLAIN).unwrap(); let mut info = Vec::new(); let info_object = bytes.add_object(dictionary! { "Producer" => Object::string_literal("Hardening fixture") }); bytes.trailer.set("Info", info_object); bytes.save_to(&mut info).unwrap();
     let header = format!("\n{} 0 obj", info_object.0).into_bytes(); let at = info.windows(header.len()).position(|window| window == header.as_slice()).unwrap(); info[at + header.len() - 1] = b'k';
-    let lenient = Document::load_mem_with_options(&info, LoadOptions::with_max_decompressed_size(MAX_TEXT)).unwrap();
+    let lenient = Document::load_mem_with_options(&info, lopdf::LoadOptions::with_max_decompressed_size(MAX_TEXT)).unwrap();
     let info_id = lenient.trailer.get(b"Info").unwrap().as_reference().unwrap();
     assert!(!lenient.objects.contains_key(&info_id), "Fixture premise: the lenient loader silently drops a malformed object");
     let reason = refuse(&info, 1, "malformed object the loader would drop");
     assert!(reason.contains("could not be loaded"), "{reason}");
+}
+
+#[test]
+fn forms_hardening_too_little_memory_for_the_second_read_is_said_as_such() {
+    let mut document = Document::load_mem(PLAIN).unwrap(); let mut bytes = Vec::new();
+    document.save_with_options(&mut bytes, SaveOptions::builder().use_object_streams(true).use_xref_streams(true).build()).unwrap();
+    bytes.extend_from_slice(b"% second read\n");
+    let loaded = load_as(&bytes, Purpose::Admitted, Parse::without_streams_over(MAX_TEXT)).unwrap_or_else(|_| panic!("the first read has memory"));
+    check_faithful_load(&loaded, &bytes).unwrap();
+    let _short = crate::load_budget::lowered::no_memory_left(&bytes);
+    let reason = check_faithful_load(&loaded, &bytes).unwrap_err();
+    assert!(reason.contains("Close other files or programs, then try again."), "{reason}");
 }
 
 #[test]
@@ -325,7 +337,7 @@ fn forms_hardening_probe_writes_load_fixtures() {
         let base = Document::load_mem(PLAIN).unwrap(); let first = base.max_id + 1;
         let objects = (0..streams).map(|index| { let mut content = format!("{:<16}", format!("{} 0", 800_000 + index)).into_bytes(); content.extend(b"null"); content.extend(std::iter::repeat_n(b' ', 1_000_000)); let mut stream = Stream::new(dictionary! {}, content); stream.compress().unwrap(); let mut body = format!("<< /Type /ObjStm /N 1 /First 16 /Filter /FlateDecode /Length {} >>\nstream\n", stream.content.len()).into_bytes(); body.extend(&stream.content); body.extend(b"\nendstream"); (first + index as u32, body) }).collect::<Vec<_>>();
         let bytes = append_update(PLAIN, &objects);
-        let started = Instant::now(); let loaded = Document::load_mem_with_options(&bytes, LoadOptions::with_max_decompressed_size(MAX_TEXT)).unwrap();
+        let started = Instant::now(); let loaded = Document::load_mem_with_options(&bytes, lopdf::LoadOptions::with_max_decompressed_size(MAX_TEXT)).unwrap();
         eprintln!("PROBE object_streams={streams} source_bytes={} decompressed_bytes~{} lopdf_load={:?} objects={}", bytes.len(), streams * 1_000_020, started.elapsed(), loaded.objects.len());
         std::fs::write(folder.join(format!("objstm-{streams}.pdf")), bytes).unwrap();
     }

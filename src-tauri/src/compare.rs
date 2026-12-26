@@ -21,14 +21,16 @@ use crate::pdf_engine::ComparableText;
 use crate::service::{CombineSource, PdfService};
 
 const CANCELLED: &str = "The comparison was cancelled.";
+const STOPPED: &str = "The PDF engine stopped, so the result could not be checked. Restart the app and compare again.";
 const MAX_CHANGES: usize = 1_000;
 const MAX_PASSAGE_CHARS: usize = 600;
 const CONTEXT_WORDS: usize = 5;
-
-/// For the last check of the documents. It is on top of the total time, so a result that took all of it is still shown.
-const LAST_CHECK: Duration = Duration::from_secs(5);
+/// A change is uncertain when a character that could not be read is this many words away or nearer: as far as the
+/// words that are shown around it.
+const UNREAD_WORDS: usize = CONTEXT_WORDS;
 
 /// Every bound on one comparison. The time for reading ends first, so that what was read can still be compared.
+/// The last check of the documents is not bounded: see `unchanged`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits { pub(crate) pages: usize, pub(crate) words: usize, pub(crate) characters: usize, pub(crate) reading: Duration, pub(crate) total: Duration }
 impl Default for Limits {
@@ -72,7 +74,7 @@ pub(crate) struct Change {
     pub(crate) old_text: String,
     pub(crate) new_text: String,
     pub(crate) after: String,
-    /// Pages that were not compared, or not reliably, may be the reason for this change.
+    /// Pages that were not compared, or characters near it that could not be read, may be the reason for this change.
     pub(crate) uncertain: bool,
 }
 
@@ -109,17 +111,18 @@ impl Control {
 struct Unpark(std::thread::Thread);
 impl Wake for Unpark { fn wake(self: Arc<Self>) { self.0.unpark(); } }
 
-/// Waits for an answer from the worker, which may be busy with something long. `None` when `until` passes first.
-fn wait<T>(answer: impl Future<Output = Result<T, String>>, control: &Control, until: Instant) -> Result<Option<T>, String> {
+/// Waits for an answer from the worker, which may be busy with something long. `None` when `until` passes first; without it, there is no
+/// limit.
+fn wait<T>(answer: impl Future<Output = Result<T, String>>, control: &Control, until: Option<Instant>) -> Result<Option<T>, String> {
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut context = Context::from_waker(&waker);
     let mut answer: Pin<Box<dyn Future<Output = Result<T, String>> + '_>> = Box::pin(answer);
     loop {
         control.check()?;
         if let Poll::Ready(result) = answer.as_mut().poll(&mut context) { return result.map(Some); }
-        let now = Instant::now();
-        if now >= until { return Ok(None); }
-        std::thread::park_timeout((until - now).min(Duration::from_millis(100)));
+        let left = until.map_or(Duration::MAX, |until| until.saturating_duration_since(Instant::now()));
+        if left.is_zero() { return Ok(None); }
+        std::thread::park_timeout(left.min(Duration::from_millis(100)));
     }
 }
 
@@ -209,7 +212,9 @@ struct Word { start: u32, end: u32, page: u32 }
 
 /// One file's words. `text` holds the pages that were read, within the character limit, and `joins` the word and the
 /// place in its key for each hyphen that was taken out at a line end, in order.
-struct Stream { side: Side, text: String, words: Vec<Word>, keys: Vec<u32>, joins: Vec<(u32, u32)>, characters: usize, next: usize, stopped: bool }
+struct Stream { side: Side, text: String, words: Vec<Word>, keys: Vec<u32>, joins: Vec<(u32, u32)>, characters: usize, next: usize, stopped: bool,
+    /// Words with a character that could not be read, and pages where PDFium does not say which characters those are.
+    unread: Vec<u32>, doubtful: Vec<u32> }
 
 #[derive(Default)]
 struct Keys { numbers: HashMap<Rc<str>, u32>, names: Vec<Rc<str>> }
@@ -222,7 +227,7 @@ impl Keys {
 }
 
 impl Stream {
-    fn new(source: Source) -> Self { Self { side: Side { page_count: source.pages, unsaved: source.unsaved, ..Side::default() }, text: String::new(), words: Vec::new(), keys: Vec::new(), joins: Vec::new(), characters: 0, next: 0, stopped: false } }
+    fn new(source: Source) -> Self { Self { side: Side { page_count: source.pages, unsaved: source.unsaved, ..Side::default() }, text: String::new(), words: Vec::new(), keys: Vec::new(), joins: Vec::new(), characters: 0, next: 0, stopped: false, unread: Vec::new(), doubtful: Vec::new() } }
     fn stop(&mut self) { self.stopped = true; self.side.over_limit.extend(self.next as u32..self.side.page_count as u32); self.next = self.side.page_count; }
     /// False when the page does not fit in the limits. A page is taken whole or not at all.
     fn add(&mut self, read: PageRead, keys: &mut Keys, limits: &Limits) -> bool {
@@ -235,8 +240,10 @@ impl Stream {
         self.next += 1;
         // A page with only characters that have no meaning is not a page without text.
         if words.is_empty() { if reliable { self.side.no_text.push(page); } else { self.side.unreliable.push(page); } return true; }
-        let reliable = reliable && !words.iter().any(|word| word.key.chars().any(is_undecodable));
-        if reliable { self.side.compared.push(page); } else { self.side.unreliable.push(page); }
+        if !reliable { self.doubtful.push(page); }
+        let known = self.unread.len();
+        self.unread.extend(words.iter().enumerate().filter(|(_, word)| word.key.chars().any(is_undecodable)).map(|(at, _)| (self.words.len() + at) as u32));
+        if reliable && self.unread.len() == known { self.side.compared.push(page); } else { self.side.unreliable.push(page); }
         let base = self.text.len();
         for PageWord { range, key, joins } in words {
             self.joins.extend(joins.into_iter().map(|at| (self.words.len() as u32, at)));
@@ -272,9 +279,11 @@ impl Stream {
         let to = self.words.get(range.end).map_or(self.side.page_count as u32, |word| word.page);
         [&self.side.no_text, &self.side.unreadable, &self.side.over_limit, &self.side.unreliable].iter().any(|pages| pages[pages.partition_point(|page| *page < from)..].first().is_some_and(|page| *page < to))
     }
+    /// Whether something that could not be read may be the reason for a change at `range`.
     fn unreliable(&self, range: &Range<usize>) -> bool {
-        let [first, last] = self.pages(range);
-        self.side.unreliable[self.side.unreliable.partition_point(|page| *page < first)..].first().is_some_and(|page| *page <= last)
+        let within = |sorted: &[u32], first: u32, last: u32| sorted[sorted.partition_point(|at| *at < first)..].first().is_some_and(|at| *at <= last);
+        let (first, last) = (range.start.saturating_sub(UNREAD_WORDS), (range.end + UNREAD_WORDS - 1).min(self.words.len() - 1));
+        within(&self.doubtful, self.words[first].page, self.words[last].page) || within(&self.unread, first as u32, last as u32)
     }
 }
 
@@ -305,19 +314,40 @@ pub(crate) fn run(service: &PdfService, old: CombineSource, new: CombineSource, 
     run_steps(service, old, new, limits, control, &|_| ())
 }
 
+fn name_file(name: &str, error: String) -> String { if error == CANCELLED { error } else { format!("{name} file: {error}") } }
+
+/// The last check: neither document changed or closed. The worker can be busy for long with opening or saving another
+/// file. The result is ready by then, so this waits for its turn, and ends early only when it is cancelled or the
+/// worker has stopped. Both questions are queued together, so a long wait does not come between them.
+fn unchanged(service: &PdfService, documents: [CombineSource; 2], control: &Control) -> Result<(), String> {
+    let answers = loop {
+        control.check()?;
+        match service.queue_compare_sources(documents) { Ok(Some(answers)) => break answers, Ok(None) => std::thread::sleep(Duration::from_millis(50)), Err(_) => return Err(STOPPED.into()) }
+    };
+    for (answer, name) in answers.into_iter().zip(["Old", "New"]) {
+        wait(async { answer.await.map_err(|_| STOPPED.to_owned()) }, control, None)?.ok_or(STOPPED)?.map_err(|error| name_file(name, error))?;
+    }
+    Ok(())
+}
+
+/// Ends the reading of both files however the comparison ends.
+struct Reading<'a>(&'a PdfService, [u64; 2]);
+impl Drop for Reading<'_> { fn drop(&mut self) { for id in self.1 { self.0.end_comparison(id); } } }
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Step { Read, Compared }
 
 /// `done` is called after each step. Only tests use it.
 fn run_steps(service: &PdfService, old: CombineSource, new: CombineSource, limits: Limits, control: &Control, done: &dyn Fn(Step)) -> Result<Comparison, String> {
     if old.id == new.id { return Err("Choose two different open PDFs to compare.".into()); }
+    let _reading = Reading(service, [old.id, new.id]);
     let started = Instant::now();
     let (read_until, until) = (started + limits.reading, started + limits.total);
-    let source = |document: CombineSource, name: &str, until: Instant| wait(service.compare_source(document), control, until)
+    let source = |document: CombineSource, name: &str| wait(service.compare_source(document), control, Some(until))
         .and_then(|source| source.ok_or_else(|| "The PDF engine is busy. Try the comparison again.".to_owned()))
-        .map_err(|error| if error == CANCELLED { error } else { format!("{name} file: {error}") });
+        .map_err(|error| name_file(name, error));
     // Both permissions are known before the first page of either file is read.
-    let mut streams = [Stream::new(source(old, "Old", until)?), Stream::new(source(new, "New", until)?)];
+    let mut streams = [Stream::new(source(old, "Old")?), Stream::new(source(new, "New")?)];
     let mut keys = Keys::default();
     let mut limit = None;
     let page_count = streams.iter().map(|stream| stream.side.page_count.min(limits.pages)).sum();
@@ -325,7 +355,7 @@ fn run_steps(service: &PdfService, old: CombineSource, new: CombineSource, limit
         for (stream, document) in streams.iter_mut().zip([old, new]) {
             if stream.next >= stream.side.page_count { continue; }
             if stream.next >= limits.pages { stream.stop(); limit.get_or_insert(LimitReached::Pages); continue; }
-            let read = if Instant::now() < read_until { wait(service.compare_page(document, stream.next as u16), control, read_until)? } else { None };
+            let read = if Instant::now() < read_until { wait(service.compare_page(document, stream.next as u16), control, Some(read_until))? } else { None };
             let Some(read) = read else { limit = Some(LimitReached::Time); break 'reading };
             if !stream.add(read, &mut keys, &limits) { limit.get_or_insert(LimitReached::Text); }
         }
@@ -338,9 +368,7 @@ fn run_steps(service: &PdfService, old: CombineSource, new: CombineSource, limit
     let mut result = compare(old_stream, new_stream, &keys, control, until)?;
     result.limit = limit;
     done(Step::Compared);
-    let last = Instant::now() + LAST_CHECK;
-    source(old, "Old", last)?;
-    source(new, "New", last)?;
+    unchanged(service, [old, new], control)?;
     Ok(result)
 }
 
@@ -360,7 +388,7 @@ fn compare(old: Stream, new: Stream, keys: &Keys, control: &Control, until: Inst
                 before: old.passage(edit.old.start.saturating_sub(CONTEXT_WORDS)..edit.old.start),
                 old_text: old.passage(edit.old.clone()), new_text: new.passage(edit.new.clone()),
                 after: old.passage(edit.old.end..(edit.old.end + CONTEXT_WORDS).min(old.words.len())),
-                uncertain: !edit.old.is_empty() && (new.has_gap(&edit.new) || old.unreliable(&edit.old)) || !edit.new.is_empty() && (old.has_gap(&edit.old) || new.unreliable(&edit.new)),
+                uncertain: !edit.old.is_empty() && new.has_gap(&edit.new) || !edit.new.is_empty() && old.has_gap(&edit.old) || old.unreliable(&edit.old) || new.unreliable(&edit.new),
             });
         }
     }

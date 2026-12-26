@@ -1,3 +1,6 @@
+#[path = "../src/load_budget.rs"]
+#[allow(dead_code)]
+mod load_budget;
 #[path = "../src/sanitization.rs"]
 mod sanitization;
 

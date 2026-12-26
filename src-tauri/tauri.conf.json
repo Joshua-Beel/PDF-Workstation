@@ -5,7 +5,7 @@
   "identifier": "local.pdfworkstation.desktop",
   "build": { "beforeDevCommand": "npm run dev", "devUrl": "http://localhost:1420", "beforeBuildCommand": "npm run build", "frontendDist": "../dist" },
   "app": {
-    "windows": [{ "title": "PDF Workstation", "width": 1440, "height": 940, "minWidth": 900, "minHeight": 600 }],
+    "windows": [{ "title": "PDF Workstation", "width": 1440, "height": 940, "minWidth": 900, "minHeight": 600, "generalAutofillEnabled": false }],
     "security": {
       "csp": "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost",
       "devCsp": "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost http://localhost:1420 ws://localhost:1420"
@@ -16,7 +16,7 @@
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
     "createUpdaterArtifacts": true,
-    "windows": { "nsis": { "installMode": "currentUser" }, "webviewInstallMode": { "type": "downloadBootstrapper" } },
+    "windows": { "nsis": { "installMode": "currentUser", "installerHooks": "installer/open-with.nsh" }, "webviewInstallMode": { "type": "downloadBootstrapper" } },
     "resources": ["resources/pdfium/bin/pdfium.dll", "resources/pdfium/VERSION", "resources/pdfium/args.gn", "resources/welcome.pdf", "resources/pdfium/LICENSE", "resources/pdfium/licenses/*", "resources/third-party-licenses/inventory.json", "resources/third-party-licenses/THIRD-PARTY-NOTICES.txt", "resources/third-party-sources/*"]
   },
   "plugins": {

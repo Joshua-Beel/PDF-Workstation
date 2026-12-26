@@ -27,7 +27,7 @@ it('compares the active PDF as New with the other as Old, at the revisions on sc
   await mount(undefined, { show });
   await press('Compare text');
   expect(compareDocuments).toHaveBeenCalledWith({ id: 1, revision: 1 }, { id: 2, revision: 2 });
-  for (const part of ['2 text differences found on 2 compared pages.', 'Changed', '$1,250', '$1,350', 'Added', 'may be the reason', 'Its unsaved edits are included.', 'Compared: 1–2.']) expect(text()).toContain(part);
+  for (const part of ['2 text differences found on 2 compared pages.', 'Changed', '$1,250', '$1,350', 'Added', 'may be the reason', 'Its unsaved page changes are included, and so is text typed with Fill & Sign, but not unsaved comments, text boxes, ticks, crosses, dots, or drawn or picture signatures.', 'Compares the text of the pages in two open PDFs, with unsaved page changes and text typed with Fill & Sign, typed signatures included. Comments, text boxes and other marks added on top, such as ticks, crosses, dots and drawn or picture signatures, are not compared.', 'Compared: 1–2.']) expect(text()).toContain(part);
   act(() => ui!.root.findByProps({ 'aria-label': 'Difference 1: show page 1 of the old file' }).props.onClick());
   act(() => ui!.root.findByProps({ 'aria-label': 'Difference 1: show page 2 of the new file' }).props.onClick());
   expect(show.mock.calls).toEqual([[1, 0], [2, 1]]);

@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Merge of `sm0/integration-l` into the searchable-copy branch (SM4; source build).
+  - The searchable copy reads with the load limits for a file the app has already opened.
+  - The test that no load goes around the limits now accepts the searchable copy's update writer (`IncrementalDocument::create_from`), and still refuses every way of loading there.
+
 - Searchable copy that keeps the original pages: the job behind it (SM4; source build; no command or dialog starts it yet).
   - **Kept job:** its own folder in local app data with a lock, the document as it was when the job began, and a journal of pages read. A paused or killed job resumes to the same bytes; one not finished is kept 7 days.
   - **Checks before the copy gets its name:** every page compared as the Viewer and as printed, the text compared word for word, and the copy opened again. A page that would look different gets no text and is named; any other difference saves nothing.
@@ -34,6 +38,217 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **What it does:** for pages with recognised words it plans one text stream, listed before the page's own, one resources object (shared by pages whose resources were the same) with one added invisible font, and the page dictionary with those two entries replaced. No source object is changed.
   - **Left alone:** a page whose content list, resources, boxes or rotation cannot be read with certainty. Repeated page objects, a page count or size that differs from PDFium's, or too much added data refuse the whole job.
   - **Tests:** 6 new. On 14 constructed pages (turned, cropped, `/UserUnit`, state left open, broken ends) every pixel is unchanged in the viewer and print renders and each word is within 0.5% of its box. The running app was not used.
+
+- The inventory of third-party notices was generated again after merging opening from Windows and the opening limits, which both changed `Cargo.toml` (SM0; `sm0/integration-l`). Only its checksum changed; no package was added.
+
+- The end of a comparison always reaches the PDF engine (SM5; branch `sm5/compare-test-load`; source build).
+  - With a full queue, for example when Cancel was pressed while the engine was busy, the request to let go of what was read was refused. The text then stayed in memory until the next comparison ended or the file was closed. It is now always accepted, like closing a file.
+  - The two questions of the last check are now queued together or not at all. Before, the first could take the only free place in a full queue again and again.
+  - The test of a comparison that uses all its time now tries again only when the engine was busy, not after any other error.
+  - Tests cover the full queue for both. They and the related comparison tests pass; not tried in the running app.
+
+- A finished comparison is no longer lost while the PDF engine is busy (SM5; branch `sm5/compare-test-load`; source build).
+  - **Before:** the check at the end, that neither file changed, gave up after 5 seconds. When another file was being opened or saved for longer, the finished result was discarded with "The PDF engine is busy. Try the comparison again."
+  - **Now:** the check waits for its turn without a limit, also when the queue of the engine is full. It ends early only on Cancel, or when the engine has stopped, which has its own message. That wording is a proposal: "The PDF engine stopped, so the result could not be checked. Restart the app and compare again."
+  - **As strict as before:** a changed or closed file still discards the result, with the same message. Both files are now asked about together, so a long wait does not come between the two questions.
+  - **Not covered:** an engine that hangs on one request looks the same as a busy one, so then the check waits until Cancel. The message about a busy engine remains for a comparison that cannot begin within 120 seconds.
+  - **Correction to the entry below:** the last check has no limit of its own any more, in the app or in the tests.
+  - **Results:** a new test, to be run alone, queues real saves and opens of a 1,500-page file just before the check. Before the fix the result was lost after 5 seconds; now it is shown after waiting 83 seconds. New tests cover a full queue, a change in either file, Cancel and a stopped engine. 368 related native tests pass beside four busy processes. Not tried in the running app; the full suites were not run.
+
+- Compare tests under load (SM5; branch `sm5/compare-test-load`; tests only, the app behaves as before).
+  - **Cause:** all tests of a run share one PDF worker, which handles one request at a time. At the end of a comparison both files are checked once more, for at most 5 seconds. In a loaded run that check waited up to 28 seconds behind the opening, saving, splitting and form copies of other tests; the longest single request took 29 seconds.
+  - **Change:** that limit is now part of the comparison's limits. The tests pass in longer ones (300 seconds for reading, 360 in total, 120 for the last check). The test of a comparison that uses all its time tries again with more time, only when the worker was too busy for the reading to begin. New tests hold the app to 90, 120 and 5 seconds, and check that a wait for a worker that never answers ends.
+  - **In the app:** the same message is possible in ordinary use. When a file is opened, saved or split just as a comparison ends, and that takes more than 5 seconds, the finished result is discarded. This is known from the code and not tried in the app; it is not changed here.
+  - **Results:** the same 364 related native tests, up to 40 at once, beside four busy processes for the first 65 seconds. With the old limit at least 8 comparison tests failed (that run was stopped early); now all 364 pass, 25 of them for the comparison. The full suites were not run.
+
+- Editing bookmarks and page labels does not remember a refusal for low memory either (SM5; branch `sm5/limits-join`, code review note). Source build and tests only; the installed app was not run.
+  - The entry below did this for Fill & Sign. An earlier entry said that page labels do not remember a limit; that was true for reading them, not for editing them. All three now use one shared check, and a lasting reason is still looked for once. A new test covers both.
+
+- Fill & Sign does not remember a refusal for low memory (SM5; branch `sm5/limits-join`, review note). Source build and tests only; the installed app was not run.
+  - **Fill & Sign:** the check whether a PDF can take marks remembers a lasting reason only. After too little memory, or another limit, choosing the tool again reads the PDF again. A new test covers it.
+  - **Test only:** `refuses_every_open_pdf_and_leaves_it_alone` failed now and then because the tests share one service. Another test left a PDF with the same file name open and deleted its folder, and saving over that name is then refused on purpose. The file in this test now has a name of its own. Saving attachments did not change.
+
+- The message about a lost OCR result no longer depends on which check runs out of memory first (SM5; branch `sm5/limits-join`). Source build and tests only; the installed app was not run.
+  - The finished searchable copy is read back before the other checks, some of which may read the original PDF again. Its test failed on the two entries below and passes now, with the tests for loads outside the limits, refused copies and searchable copies.
+
+- `sm0/integration-k` (`09b03e6`: Fill & Sign, and Compare with less memory) merged into `sm5/limits-join` (SM5). Source build and tests only; the installed app was not run.
+  - **Loading:** Fill & Sign and Compare add no PDF load of their own in the app code outside the limits. The second document Compare reads pages through is a PDFium one, which these limits do not cover, as before.
+  - **By hand:** the count of listed probes is now 39 (33 before both branches, 2 from this one and 4 from the other), `Cargo.toml` keeps the Windows features and packages of both, and the notices list has the new checksums.
+  - **Results:** 422 native tests in the areas touched passed in a debug build, among them the one that finds loads outside the limits; one failed and is settled in the entry above. The workflow script tests (20), the type check and the vendored lopdf check passed.
+
+- Too little memory for a copy, and the limit messages in the running app (SM5; branch `sm5/limits-join`). Source build; the installed app was not run.
+  - **OCR:** a searchable copy asks for the memory to read the PDF before OCR starts. If memory runs out later, the message adds that the OCR result was not kept. Keeping it for a second try is left for later.
+  - **New tests:** Save a copy and a filled form, refused for low memory, write nothing, leave a file at the target and the unsaved edits as they were, and work again afterwards. A refused searchable copy writes nothing. PDFs made from images and copies with a replaced image or text follow the same order in the code but have no such test.
+  - **Test setting, debug builds only:** with `PDF_WORKSTATION_TEST_DATA_DIR` set, `load-limits.txt` in that folder makes the memory, time and reserve limits stricter, never looser. It is not compiled into a release build.
+  - **Seen in a debug build** with its own data folder and synthetic files: an ordinary PDF and one of 2,000 pages and 241 MB open; each limit shows its message and opens nothing; a copy of a rotated page is refused for low memory and saved once the setting is gone; the notice about stored edits shows, and is gone after closing and opening the PDF again. The OCR message was not seen in the app.
+  - **Results:** tested together with the merge above.
+
+- Low memory is named as the reason, and does not last (SM5; branch `sm5/limits-join`, review notes). Source build and tests only; the installed app was not run.
+  - **Forms:** when memory runs out during the second read of a form, the message says so. It said before that objects could not be loaded within the form-loading limits.
+  - **Page labels and Attachments:** a limit is named instead of a general error, and is not remembered: asking again reads the PDF again. Before, only closing and reopening the PDF helped.
+  - **New copies:** searchable copies, filled forms, PDFs made from images, and copies with a replaced image or text are read back before they are written. With too little memory nothing is written and the message says why. Before, the file was written and its tab stayed view-only until it was opened again.
+  - **Checks:** the test that finds loads outside the limits now also reads the subfolders of `src-tauri/src`. The test of `.cargo/audit.toml` fails when an exception is past its review date.
+  - **Results:** 950 native tests around loading, forms, unlocking, attachments, page labels, combining, editing, recovery, redaction and comparing passed in a debug build, and so did the 35 isolated probes, 102 integration tests, the type check and the workflow tests. That a new copy is not written when memory runs out was checked by reading only.
+
+- Master (`d6931b7`) merged into `sm5/limits-join` (SM5). Source build and tests only; the installed app was not run.
+  - **Loading:** the changes that came in, such as deleting saved shapes and text boxes after reopening and the marks on tabs, add no load of their own outside owner unlocking. Every load in owner unlocking, and the check of the unlocked copy, runs within the limits, and the list of attachments that could not be decrypted still decides whether a copy may be made.
+  - **Messages:** a PDF whose structure or security settings cannot be read gets the newer plain sentences; a limit keeps its own message, also while unlocking.
+  - **Results:** tested together with the entry above.
+
+- A release never reuses an old security notice check (SM5; branch `sm5/limits-join`; workflow files and their tests).
+  - **Before:** "Re-run failed jobs", or a long wait for the release approval, kept the result of an earlier check.
+  - **Now:** the `installer` and `publish` jobs of `release.yml` start by comparing the check's attempt and time with their own. They stop unless it passed in the same attempt and at most a day ago, and ask for "Re-run all jobs". `docs/releases.md` says so too.
+  - **Exceptions list:** the test of `.cargo/audit.toml` now reads every line, so a `]` in a reason hides nothing, and refuses any other setting in that file.
+  - **Results:** the workflow tests passed; one runs the new step with current, old, earlier-attempt and missing values. The workflows themselves have not run on GitHub yet.
+
+- Memory, time and depth limits when opening PDFs (SM5; branch `sm5/limits-join`). Source build and tests only; the installed app was not run.
+  - **Limits:** a load stops at half of the computer's memory (at least 1.5 GiB, at most 4 GiB), after 20 seconds, at 32 objects that depend on each other, or when Windows has under 512 MiB left to give. The message says which limit it was, and for low memory asks to close other files and try again. The older limits on object count and decoded size now also cover encrypted files. A PDF over a limit is refused, not opened view-only.
+  - **How:** `src-tauri/vendor/lopdf` is lopdf 0.45.0 plus `lopdf.patch`. Each load has its own limits, and a load that is stopped returns an error, never part of a document. Every load goes through `load_budget.rs`, in its own thread pool; a test fails on any other call into lopdf's loader. Memory that several threads take at once is counted once, so a file that fits opens every time.
+  - **Checks after the load:** the cross-reference check and the comparison with the source file (`faithful_load.rs`) run within the same memory limit and the same 20 seconds. When a limit is passed there, the file is refused with that limit's message, not opened view-only.
+  - **Password-locked PDFs:** removing security with the owner password is the first full read of a locked file, so the limits for opening a file apply to it. They also cover finding out which attachments could not be decrypted; such an attachment still stops every copy.
+  - **Recovery:** a PDF that is already open, and one with saved recovery edits, are not held to the memory and time limits, so an over-limit PDF with recovery edits still opens with the offer to restore them. A failed restore leaves the record unchanged and says that the edits were kept. When there is too little memory to check a record from version 0.3.x, the PDF opens with a notice to close other files and try again; it no longer says that restoring could delete notes, or offers to set the record aside.
+  - **New copies:** Combine, Insert Pages, Replace Pages and Redact check that the result opens within the normal limits before they write it. Save a Copy is not refused for this.
+  - **Image editing:** the size of an image is checked against the pixel limit before the image is decoded.
+  - **Checks:** `scripts/vendored-lopdf.mjs` compares the copy with the published crate plus the patch and runs in CI; the third-party notices name the change; the release gate runs one limit test in a release build.
+  - **Results:** native tests around loading, forms, unlocking, combining, attachments, the PDF worker, editing, recovery, redaction, comparing and text boxes passed in a debug build, 86 around loading and its checks passed in a release build, and so did the 35 isolated probes. One timing test of Compare went 4 ms over its 2 seconds while other tests ran and passed alone. Stopped at each point of a load (spread evenly over longer loads), every sample gives the error or the same document as the published lopdf, now also with AES-128, AES-256 and a password to open the file. In a release build, files with 600,000 tagged objects, 300,000 annotations or 75 revisions open within the smallest limit (more revisions of that file pass the older limit on cross-reference rows and open view-only); the checks add at most 0.6 seconds, and the load and its checks together peak at 1.2 GiB. An 883 MiB file of large images opened 10 times out of 10 with a limit of 1.5 GiB.
+  - **Not tested:** the installed app, and any real encrypted file (the encrypted samples are made by the tests).
+
+- Rust packages with published security notices, and a check for them (SM5; branch `sm5/dependency-updates`; lockfile, notices and workflows; source build and tests).
+  - **Updated:** `cookie` 0.18.2 to 0.18.4, `rustls-webpki` 0.103.15 to 0.103.17, `serde_json` 1.0.151 to 1.0.157, `url` 2.5.8 to 2.5.9 (with `form_urlencoded` 1.2.2 to 1.2.3) and `webpki-root-certs` 1.0.9 to 1.0.12. `cargo audit` listed seven notices in these five packages and now lists none; its warnings about unmaintained, unsound or yanked packages remain.
+  - **Check:** `.github/workflows/dependency-audit.yml` runs `cargo audit` with a pinned version on pushes and pull requests, every week, and on request. It is separate from `ci.yml`, so a new notice does not hold up other work, and it fails visibly.
+  - **Releases:** `release.yml` runs the same check first and builds nothing when it fails. `.cargo/audit.toml` holds any exception, each with its reason and a review date; it is empty now. `docs/releases.md` says to run the check before the tag.
+  - **Not run:** the workflows themselves have not run on GitHub yet.
+  - **Results:** a debug build, 218 native tests around recovery, updating, unlocking, forms and the PDF worker (0 failed, 23 ignored), the notices check (369 packages, none left to review) and the workflow tests passed.
+
+- The installer check waits for the real end of an uninstall (SM1; branch `sm1/open-with`; code review W1). It looked for a process name that the current NSIS does not use, so it could compare the registry too early. It now follows the copy that the uninstaller starts, whatever its name, and fails if it does not see one. Tried with a harmless test uninstaller; the workflow itself has still not run.
+  - It also fails if the update had already ended when the second PDF was opened, and changes the installed program file before the update to see that it is replaced. The update installs the same build with `/UPDATE`. A new `package-lock.json` starts the workflow too, because it can bring a new installer script.
+
+- PDFs from Windows that could not be opened stay named (SM1; branch `sm1/open-with`; source build; code review F1). Files of one selection arrive one after another, and the message about a later one replaced the message about an earlier one. They now have a message of their own that lists all of them until the user dismisses it; other work and other errors do not remove it. Known limit: if only the page has crashed while its window still answers, a later start still hands its files to it.
+
+- A workflow that proves the installer's "Open with" entries on a GitHub machine (SM1; branch `sm1/open-with`; SM7 O-30). **It has not run yet:** it needs GitHub, and the installer is never run on a developer's PC.
+  - **When:** `open-with-installer-check.yml` runs by hand, and when the installer hooks, the app's configuration or its own scripts change. It builds an unsigned installer with `build-installer.ps1`, with a read-only token and no secrets.
+  - **What:** `verify-open-with-installer.ps1` compares the registry, the default app and Windows' own "Open with" list after an install, the same version again, an update, a cancelled uninstall and an uninstall, once with another app as the default and once with ours. Install folders and file names have spaces and non-Latin letters. A second install folder and an uninstall during an update are covered too.
+  - **The installed app** is started through the entry, with a second PDF, with the old arguments and a missing file after an update, during an update, and as two real copies with recovery data (O-27).
+  - **Errors, not skips:** a step that cannot be checked fails. The script refuses to run outside a GitHub-hosted machine.
+  - **By hand:** the user's own choice of default app, which Windows protects; a double-click in Explorer; and the restart that the installer does itself, because that machine has no Explorer.
+  - **Tried locally, without the installer:** the registry comparison, the "Open with" list, the dialog buttons on a harmless test window, and two copies of a debug build.
+
+- A window whose page never came up gets no PDFs from a later start (SM1; branch `sm1/open-with`; source build; security review). If the page has not asked for its files within a minute of the start, the later start opens them itself. Before, only the window's thread was asked, which answers even when nothing can be shown.
+
+- The installer adds the app to "Open with" for PDF files (SM1; branch `sm1/open-with`; source build; third part of opening a PDF from Windows). **The installer has only been compiled so far, never run:** install, update and uninstall still have to be proven on a throw-away machine.
+  - **Entries.** `src-tauri/installer/open-with.nsh` writes, for the current user only, the app's own file type and one value in the "Open with" list of `.pdf`, on every install and update. It never sets the default app for PDFs: that stays the user's choice.
+  - **Uninstall.** They are removed after the files are gone, not during an update, and only if they point to the folder that is uninstalled. The uninstaller of an older version does not know them and leaves them behind.
+  - **A window that hangs** gets no more files. Before the first window accepts files, its thread has to answer within a second; if it does not, the second start opens them itself. While the app is still starting this is not asked, for at most a minute.
+  - **Less rights.** The pipe is closed to programs with less rights than the app, such as sandboxed ones, and both sides also compare that level before a path is sent.
+
+- PDFs from Windows: fixes from the code review (SM1; branch `sm1/open-with`; source build).
+  - **One tab for one file.** Whether a file is open already was asked before its turn, so a file reached by two paths, or opened by the user in the meantime, could open twice. The PDF worker now compares again at the moment of opening and answers with the tab that shows it.
+  - **Errors stay.** A file that opened by itself removed an error on screen that the user may not have read. It now stays, and the list of files that failed follows it.
+  - **Waiting.** What stops the window from closing now also makes a file wait, so new tools are covered: Fill & Sign is. Each state has a test: 14 cases, and removing a condition fails one unless another condition covers the same state.
+  - **Notice.** It is also shown while the app is still starting, and closing then asks. When the app waits for a server and not for the user, it says so. If the list of waiting files cannot be read, that is reported.
+
+- A second start hands its PDFs to the window that is already open (SM1; branch `sm1/open-with`; source build; second part of opening a PDF from Windows). Without a file it brings that window to the front. The installer does not add the app to "Open with" yet.
+  - The first start listens on a named pipe (`hand_over.rs`) that only the same Windows user can connect to, and no other computer. Both sides check that the other process has the same user, session, rights and program file before a path is sent. The app started as administrator keeps to its own window.
+  - A message holds a version and at most 32 whole paths, 256 KiB in all, exactly as Windows spells them. Anything else is refused as a whole. It cannot carry a command.
+  - The second start ends only when the first one answers that the files are in its queue. With no answer within 5 seconds, a failed check or a refusal, it opens the files itself in its own window. A file can then be open twice, but it is not lost. It does the same when it was given more than 32 files, or something that is not a PDF, which it names itself.
+  - Once the window has decided to close or to install an update it takes no more files. A file that arrives just before is asked about first.
+  - All unsafe code for this is in `start_win.rs`.
+
+- The app opens PDFs it is started with (SM1; branch `sm1/open-with`; source build; first part of opening a PDF from Windows). A path given at the start, as Explorer does, opens in a tab. The installer does not add the app to "Open with" yet, and a second start still opens a second window; both follow.
+  - Files wait in a queue in Rust (`open_requests.rs`), at most 32. Only whole paths ending in `.pdf` are taken; options are ignored. The page asks for a file by its number: it cannot name a path or add a file.
+  - Each file goes through the same path check, size limits and loader as Open. Network paths are allowed, as for a file picked in the Open dialog, and the server is first contacted when it is that file's turn. A slow server does not hold up the next file.
+  - Files open one at a time, and only when nothing else is going on: no dialog, running work, redaction marks, drawing, text being typed, password or recovery question is closed or answered. A notice names what waits and can cancel it, also while a dialog is open. Closing the window or installing an update with files waiting asks or refuses first.
+  - A file that is already open shows its tab, also by another path (Windows file number, or the same path in other spelling). Files that fail are listed in one message and do not stop the others.
+  - At its start the app leaves the folder it was started in and takes the current folder out of the DLL search, so a DLL beside a downloaded PDF is not loaded and the folder is not kept in use.
+
+- Tests only: two script checks that quote the interface source follow the page number box without autofill and the text selection rule with Fill & Sign (SM0; `sm0/integration-k`). The product did not change.
+
+- Compare files and Fill & Sign: two gaps from joining them (SM3; branch `sm3/compare-join-fix`; source build).
+  - **Wording:** the panel and the guide still said that marks are never compared. They now say that text typed with Fill & Sign, typed signatures included, is compared by its words, and that comments, text boxes, ticks, crosses, dots and drawn or picture signatures are not.
+  - **Memory:** a file with unsaved comments, text boxes or marks was read through the document used for display, which then kept the data of every page. It now uses the short-lived document as well, which is closed when the comparison ends, is cancelled or fails. The memory was not measured for such a file.
+  - **Not affected:** print, OCR and page pictures load the same marked document. Only its source buffer is held differently, and only the comparison uses that.
+  - **Results:** 30 native comparison tests, one at a time, with a new one for a file with unsaved marks; the separate probe that prints, recognizes, redacts, exports and compares a marked page; 30 interface tests in 4 files; `npx tsc --noEmit` clean. Not tried in the running app; the full suites were not run.
+
+- Comparing encrypted files that open without a password also needs less memory (SM1; branch `sm1/compare-memory-2`; source build). Every encrypted file was read through the open document, because opening it a second time can need the password and the password is not kept. A file that only restricts what is allowed opens without one, so it now uses the short-lived document too, also when it was opened with the owner password. Whether text may be extracted is still decided by the open document, before every page.
+  - A file that asks for a password on opening still keeps the data of every page that was read, until it is closed. It is tried once for each comparison, then read directly.
+  - What it would take for those: keep the password in memory while the file is open, and clear it on close. Today the app drops it after opening; only the unused helper process path keeps it. That is a security decision. A decrypted copy in memory would double the size of the file and hold its content unprotected.
+  - Tested with 128-bit RC4: no user password, with and without the owner password, and a user password, with both passwords. Also with extraction forbidden and the owner password, in RC4 and AES-256: every page gives the same text as the file without encryption.
+  - Measured in the code review on synthetic files of 300 pages and 120 MiB, each compared with a copy of itself, peak of the whole process: 501 MiB instead of 1,388 MiB for a restricted file (AES-128), 530 MiB instead of 1,347 MiB without encryption. Opening both files alone takes 501 and 529 MiB, so the comparison no longer raises the peak. The time is the same.
+  - Tests also cover an unread character after the first page, and a page with unread characters in unknown places next to a change on another page.
+
+- Arrow keys keep moving a text box (SM1; branch `sm1/compare-memory-2`; source build; interface only), as for shapes: the document no longer takes the focus while a moved text box is waiting for it. Tested with the simulated page view.
+
+- Compare says exactly what it covers (SM1; branch `sm1/compare-memory`; source build). The panel said that unsaved edits are included, but a text box is not page text, so its words were not compared.
+  - The panel, the result line, the guide, the feature list and the README now say: the text of the pages is compared, with unsaved page changes; comments, text boxes and other marks added on top are not. The wording is a proposal.
+  - A new test compares a page with the same page plus a text box, once saved in the file and once added and not saved. Both give no differences, which confirms that text boxes are left out.
+
+- Compare: only differences near an unread character are uncertain (SM1; branch `sm1/compare-memory`; source build). One character that the file does not explain, often a bullet, made every difference on its page uncertain.
+  - A difference is now uncertain when such a character is within five words of it, in either file, also over a page break. When PDFium only says that something on the page has no known meaning, the place is not known, and every difference on that page or within five words of it stays uncertain.
+  - The page is still listed as not read reliably. While there is such a page in either file, the result never says that there are no differences. It says that some characters could not be read, so there can be differences that are not shown. The wording is a proposal.
+
+- Comparing long files needs much less memory (SM1; branch `sm1/compare-memory`; source build). PDFium keeps fonts and other data of every page it has loaded until the document closes. The comparison loaded every page of both open documents, and all of it stayed in memory afterwards. Measured on one real 344-page file of 43 MiB: 4.8 GiB for the whole comparison. Opening the file, the text of the pages and the comparison itself were not the cause.
+  - The text is now read through a second, short-lived PDFium document over the same bytes. It is opened anew after every 8 pages and closed when the comparison ends. Nothing is copied, and the document on screen is not loaded page by page any more. With PDFium alone, reading that file this way took 189 MiB instead of 2.5 GiB for one copy, and opening it anew took 0.06 seconds in all.
+  - The whole comparison of that file, debug build: peak 349 MiB instead of 5,031 MiB, in 24 seconds instead of 22 on a busy computer. A second one (130 pages, 37 MiB): 454 MiB instead of 2,475 MiB. Eleven real files, each compared with a copy of itself: no differences, and the same pages not read reliably as before.
+  - When opening a file anew takes longer than reading its pages, each turn reads twice as many pages as before.
+  - A file with a password is still read through the open document, because its password is not kept.
+  - Tests: the text of 60 pages, also turned and cropped, is the same both ways. Find and scrolling through every page of such a file still keep its page data until it is closed.
+
+- Arrow keys keep moving a shape (SM1; branch `sm1/compare-memory`; source build; interface only). After a shape was moved with an arrow key, the document took the focus until the page was drawn again, so the next arrow key could scroll it. The document no longer takes the focus while a shape is waiting for it. A drawing moved with an arrow key does not get the focus back yet. Tested with the simulated page view, not in the running app.
+
+- Compare files: the result says that the place of text is not compared (SM3; branch `sm3/fill-sign-join`; source build).
+  - **Why:** Fill & Sign text that moved on its page, such as an X now in another box, gives no difference, and the guide said that it would. The sentence comes right after the number of differences, whenever text was compared. Moves are not detected: that needs the position of every word.
+  - **Refused text:** Compare now waits while refused text is still on the page, like Combine and Save. It used to say that unsaved edits were included, without that text.
+  - **Correction to the entry below:** the old text in WebView2's autofill table was typed in Fill & Sign's own page text and signature fields, which have no name or id.
+  - **Results:** interface tests 317 of 317 in 42 related files; `npx tsc --noEmit` clean. No native code changed, so no native tests were run. Not tried in the running app.
+
+- Fill & Sign: fixes after the two reviews, and the points left open by the merges (SM3; branch `sm3/fill-sign-join`; source build).
+  - **Hidden additions:** Combine, Insert pages and Replace pages now ask, as Save already did, when something added is hidden by a crop or covered. The question names the file. Replace does not ask about pages that are replaced. These three and Split also wait while refused text is still on the page, which they would have left out.
+  - **Compare files:** typed Fill & Sign text is now compared. Before, the panel said that unsaved edits were included while it read the page without that text. Ticks, drawings and pictures are not compared.
+  - **Tall signatures:** a drawn signature or a picture is at most half as high as the chosen width. A single upright stroke used to fill 90% of the page height.
+  - **Place on page:** a typed signature is centred, and text and dates start near the left edge, so longer ones fit.
+  - **After a drag:** Enter opens the addition at once.
+  - **Typed text on disk:** the spelling check and autofill are off for the three Fill & Sign fields. A typed line, a typed signature and an edited one were entered in the app, which was then closed normally; none of the three strings was in any of the 325 files of its data and WebView2 folders, as UTF-8 or UTF-16. The search did find text typed with an earlier source build in WebView2's autofill table. **Turning autofill off does not remove what was stored before.**
+  - **Recovery:** additions and deletions of saved shapes and text boxes share record version 6 and are recovered together. Source builds of `sm3/fill-sign-wiring` do not know those deletions. A tab with only Fill & Sign additions has no "No crash recovery" mark; an owner-unlocked file has it.
+  - **Left as it is:** very fine lines in a large picture get fainter when it is made smaller. The guide says so.
+  - **Tried in the app** (debug source build, generated files): the crop warning on Save and Combine with both answers, Compare with typed text, large-document OCR refused with its reason, an owner-unlocked file, Select as the start tool, and Enter after a drag. Not tried: OCR of a page (no OCR engine here), printing, a screen reader, the installed app, other PDF programs.
+  - **Results:** interface tests 587 of 587 in 85 related files; `npx tsc --noEmit` clean. A new rendered test places and then moves a typed line and a drawn signature at every page rotation and quarter turn, with and without a crop: 64 cases, all where they were asked for and upright. Native tests for the touched areas passed; four Compare tests stopped with "The PDF engine is busy" in a loaded parallel run, and all 23 passed one at a time. All 37 separate probes passed before the last fixes (tall signatures, Place on page); the seven for Fill & Sign passed again after them, now with combined, inserted and replaced copies. The full suites were not run.
+
+- Second merge of `sm3/no-autofill` into `sm3/fill-sign-join`, for the warning in "About this build" (SM3; source build). Conflicts in the README and the command list in `main.rs` only; both sides kept. The new field test still fails on this commit alone.
+
+- Merge of `sm3/no-autofill` into `sm3/fill-sign-join` (SM3; source build). Conflicts in the README and this file only; both sides kept. The new field test fails on this commit alone: two Fill & Sign fields get their attribute in the next one.
+
+- Merge of `sm0/integration-j` into `sm3/fill-sign-join` (SM3; source build). Seven files conflicted: this file, the README, `docs/features.md`, `App.tsx`, `Viewer.tsx`, `editor.rs` and `main.rs`. Both sides are kept. Two test files got a stand-in for the check for additions that saving now makes.
+  - **Results:** interface tests 418 of 418 in 61 related files and `npx tsc --noEmit` clean, run with the first tests of the later fixes in place. The native results are in the entry for those fixes. The full suites were not run.
+
+- Fill & Sign tool: text, a date, ticks, crosses, dots, and a picture of a signature on a page (SM3; branch `sm3/fill-sign-wiring`; source build).
+  - **Placing:** choose a kind in the bar and click a page, or use Place on page from the keyboard. Text and dates are typed on the page first and follow the text box rules for Escape, clicks elsewhere, leaving the tool, unsaved work and refusals.
+  - **Pending:** a new addition has a dashed outline until the native side has taken it, and the app stays busy, so saving, printing and closing wait. If it is refused, it disappears and the reason is shown.
+  - **Changing:** until a copy is saved, each addition can be dragged, moved with the arrow keys, resized, recoloured, edited and deleted. The focus goes to what was added or moved.
+  - **Signature:** typed, drawn, or from a PNG or JPEG. The window, the bar and the edit window always say that it is a picture and does not prove who signed. It is not stored for the next session.
+  - **Before saving:** Save a copy, Extract and Split ask first when a crop hides an addition or a form field or comment may cover it. After saving, the notice says that the additions are fixed in the copy.
+  - **While text is typed:** saving, printing, page image export, OCR, redaction, changing the tab, dropping a file, updating and closing each wait. A refused text can be discarded with Ctrl+W.
+  - **Text:** the build summary now says that certificate signatures are not implemented. New guide: [Fill & Sign](tools/fill-and-sign.md).
+  - **Cost of an edit, measured** (release build, 3-page file, best of 4): adding a tick took 18 ms with no signature or a drawn one, 0.14 s with one more 0.4 MB picture, and 2 s with four more 0.9 MB pictures (a 5.5 MB recovery record). A rotation, which writes the same record, took 0.35 s in that last case, so sealing is not the main cost and is not cached. The pictures were noise, the worst case for size.
+  - **Running app:** source build, generated files: placed every kind; moved by drag and arrow keys, resized, deleted, undone and redone; refusals for text that does not fit, other alphabets, an encrypted PDF and filling a form that has additions; the covered warning; a saved copy read back with other tools; additions restored after the app was stopped. Two fixes made after that trial, the focus after a drag and a separate name for each target, are covered by tests only. Not tried: the installed app, other PDF programs, printing, OCR, the crop warning, owner-unlocked files, a screen reader.
+  - **Results:** interface tests 343 of 343 in 47 related files, after a wider run of 509 in 69 files whose one failure (a missing mock) is fixed; type check clean; all 16 deliberate breaks of the guards caught. The full suites were not run.
+
+- Fill & Sign is wired in the back end: commands, checks and the signature picture reader (SM3; branch `sm3/fill-sign-wiring`; source build). The interface has no tool yet and the running app was not exercised.
+  - **Commands:** `document_marks`, `check_marks`, `place_mark`, `update_mark`, `delete_mark`, and `choose_signature_picture`, `signature_picture_preview`, `forget_signature_picture`. Every value from the window is checked in Rust, and unknown fields are refused. Text gets a box of the size it needs; a line that does not fit on the page is refused.
+  - **Refusals before anything is placed:** `document_marks` says why a PDF cannot take marks: signed or certified, encrypted, an XFA form, PDF/A, or a file that opens for viewing only. A refused mark leaves the edits and the revision as they were. After an owner unlock marks are allowed, and the answer says that the copy is unprotected.
+  - **Warnings before saving:** `check_marks` lists marks that a crop hides wholly or partly, and marks that a form field or annotation touches and may cover.
+  - **Large-document OCR** does not start or resume while the document has marks, because its page images stay in app data after the app closes and would show them.
+  - **Signature pictures:** one PNG or JPEG of at most 10 MB, a single still picture, scaled down to at most 1,200 pixels a side. Only its pixels are kept: no file name, path or metadata, and errors name none. One picture is held in memory at a time. The held picture is not written to disk; once placed, it is kept in the encrypted recovery record like other marks.
+  - **Recovery:** a picture from a recovery record is compressed again, so bytes from the record never reach a saved file.
+  - **Tests:** new unit tests cover input limits, boxes and changes on turned pages, and picture limits and metadata. Three new service probes place, change, check and undo marks through the commands; try signed, encrypted and unlocked files; and run saving, printing, page images, OCR, redaction and the page tools with marks. `scripts/run-ignored-probes.ps1` and its contract test now hold 36.
+  - **Cost:** not measured yet. Every edit still seals all marks again for the recovery record; `time_of_a_whole_edit_with_signatures` measures it and is run by hand in a release build.
+  - **Results:** 286 targeted native tests, all 36 ignored probes each run alone, the probe-list contract tests (20), and `npx tsc --noEmit` clean. The full suites were not run.
+
+- Typed text is no longer kept by the web view (SM3; source build).
+  - **Settings:** general autofill is off for the configured window (`generalAutofillEnabled`), and general autofill and password autosave are off in every web view as it is created. Text and password fields also set `autocomplete="off"`.
+  - **Seen before the change:** in a debug build with a new test profile, made-up text from a named form field added for the check was stored in the profile's `Web Data` file. Made-up text typed into the search field and the PDF password prompt was not found anywhere in the profile.
+  - **If it fails:** "About this build" adds a warning; no document details are included. The failure path has not been triggered in the app.
+  - **Fill forms pick lists** (debug app, generated forms): an editable field's list opens and a mouse click sets the value. Choosing with the keyboard could not be scripted, with autofill on or off, so it still needs a check by hand. A fixed choice field accepts a choice by mouse and by the arrow keys.
+  - **Existing profiles:** turning the settings off stops new saving and suggestions; it does not remove anything already stored. Removing it would take a separate step (clearing the profile's general autofill data). Nothing is deleted by this change.
 
 - Merge of `sm0/integration-i` into `sm3/delete-after-reopen` (SM3; source build). Conflicts in the README and this file only; both sides kept.
   - **Results:** 283 targeted native tests, `--test recovery_store` 34, 321 interface tests in 40 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.

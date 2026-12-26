@@ -8,7 +8,7 @@ import c from './ComparePanel.module.css';
 type Result = { old: DocumentInfo; next: DocumentInfo; comparison: TextComparison };
 
 /** Compares the text of two open PDFs. It only reads, so the rest of the app stays usable while it runs. */
-export default function ComparePanel({ documents, activeId, blocked, show, close }: { documents: DocumentInfo[]; activeId: number | null; blocked: boolean; show: (id: number, page: number) => void; close: () => void }) {
+export default function ComparePanel({ documents, activeId, blocked, waiting, show, close }: { documents: DocumentInfo[]; activeId: number | null; blocked: boolean; /** Says so and returns true while typed text would be left out. */ waiting?: () => boolean; show: (id: number, page: number) => void; close: () => void }) {
   const [newId, setNewId] = useState(() => (documents.find(document => document.id === activeId) ?? documents[0])?.id ?? -1);
   const [oldId, setOldId] = useState(() => documents.find(document => document.id !== newId)?.id ?? -1);
   const [result, setResult] = useState<Result | null>(null);
@@ -35,7 +35,7 @@ export default function ComparePanel({ documents, activeId, blocked, show, close
   const choose = (set: (id: number) => void, value: string) => { set(Number(value)); setResult(null); setError(''); };
   const compare = async () => {
     const old = open(oldId), next = open(newId);
-    if (job.current || blocked) return;
+    if (job.current || blocked || waiting?.()) return;
     if (!old || !next || old.id === next.id) { setError('Choose two different open PDFs.'); return; }
     const mine = { cancelled: false };
     job.current = mine; setRunning(true); setResult(null); setError('');
@@ -56,7 +56,7 @@ export default function ComparePanel({ documents, activeId, blocked, show, close
   const states = shown && [['Old file', shown.old, shown.comparison.old], ['New file', shown.next, shown.comparison.new]] as const;
   return <aside ref={panel} tabIndex={-1} className={`${s.panel} ${c.panel}`} aria-label="Compare files">
     <div className={s.heading}><h2>Compare files</h2><button aria-label="Close compare" onClick={close}>×</button></div>
-    <p>Compares the text stored in two open PDFs. Nothing is saved or changed.</p>
+    <p>Compares the text of the pages in two open PDFs, with unsaved page changes and text typed with Fill &amp; Sign, typed signatures included. Comments, text boxes and other marks added on top, such as ticks, crosses, dots and drawn or picture signatures, are not compared. Nothing is saved or changed.</p>
     {picker('Old file', oldId, setOldId)}
     {picker('New file', newId, setNewId)}
     <div className={s.actions}>{running ? <button onClick={cancel} disabled={cancelling}>{cancelling ? 'Cancelling…' : 'Cancel'}</button> : <button className={s.apply} onClick={() => void compare()} disabled={blocked || documents.length < 2}>Compare text</button>}</div>
@@ -64,7 +64,7 @@ export default function ComparePanel({ documents, activeId, blocked, show, close
     {error && <p className={s.warning} role="alert">{error}</p>}
     {shown && <>
       {limitNote(shown.comparison) && <p className={s.warning} role="note">{limitNote(shown.comparison)}</p>}
-      {states!.map(([label, document, file]) => <p key={label}><strong>{label}:</strong> <bdi>{document.name}</bdi>. {file.unsaved && 'Its unsaved edits are included. '}{pageStates(file)}</p>)}
+      {states!.map(([label, document, file]) => <p key={label}><strong>{label}:</strong> <bdi>{document.name}</bdi>. {file.unsaved && 'Its unsaved page changes are included, and so is text typed with Fill & Sign, but not unsaved comments, text boxes, ticks, crosses, dots, or drawn or picture signatures. '}{pageStates(file)}</p>)}
       <p role="note">A page can look different from the text stored in it. Check important pages yourself.</p>
       {shown.comparison.changeCount > shown.comparison.changes.length && <p role="note">Showing the first {shown.comparison.changes.length.toLocaleString('en-US')} of {shown.comparison.changeCount.toLocaleString('en-US')} differences.</p>}
       {!!shown.comparison.changes.length && <ol className={c.changes} aria-label="Text differences">{shown.comparison.changes.map((change, index) => <li key={index}>
@@ -73,7 +73,7 @@ export default function ComparePanel({ documents, activeId, blocked, show, close
         {change.oldText && <p><span className={c.label}>Old:</span> <del><bdi>{change.oldText}</bdi></del></p>}
         {change.newText && <p><span className={c.label}>New:</span> <ins><bdi>{change.newText}</bdi></ins></p>}
         {change.after && <p className={c.context}><bdi>{change.after}</bdi> …</p>}
-        {change.uncertain && <p>Pages that were not compared, or not read reliably, may be the reason.</p>}
+        {change.uncertain && <p>Pages that were not compared, or characters that could not be read, may be the reason.</p>}
         <span className={s.row}><button aria-label={`Difference ${index + 1}: show ${pageRange(change.oldPages)} of the old file`} disabled={blocked} onClick={() => show(shown.old.id, change.oldPages[0])}>Old, {pageRange(change.oldPages)}</button><button aria-label={`Difference ${index + 1}: show ${pageRange(change.newPages)} of the new file`} disabled={blocked} onClick={() => show(shown.next.id, change.newPages[0])}>New, {pageRange(change.newPages)}</button></span>
       </li>)}</ol>}
     </>}
