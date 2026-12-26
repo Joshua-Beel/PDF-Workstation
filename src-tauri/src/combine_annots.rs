@@ -28,7 +28,7 @@ fn name<'a>(document: &'a Document, dictionary: &'a Dictionary, key: &[u8]) -> O
 }
 
 /// What an action or destination may still do in the new file.
-enum Verdict {
+pub(super) enum Verdict {
     Keep(Object),
     /// It leads to a page that will not be in the new file, or nowhere.
     Dead,
@@ -36,7 +36,7 @@ enum Verdict {
 }
 
 /// A destination in the same file: a page that goes into the new file, then only numbers, names and nulls.
-fn destination(document: &Document, value: &Object, pages: &HashSet<ObjectId>) -> Verdict {
+pub(super) fn destination(document: &Document, value: &Object, pages: &HashSet<ObjectId>) -> Verdict {
     let Some(Object::Array(items)) = resolve(document, value) else { return Verdict::Dead };
     match items.first() {
         Some(Object::Reference(page)) if pages.contains(page) => (),

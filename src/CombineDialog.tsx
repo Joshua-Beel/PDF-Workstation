@@ -46,7 +46,7 @@ export default function CombineDialog({ documents, activeId, busy, combine, clos
     <label>First PDF <select aria-label="First PDF" value={firstId} disabled={working} onChange={event => select(setFirstId, event.target.value)}>{documents.map(document => <option key={document.id} value={document.id}>{document.name} ({document.pages.length} pages)</option>)}</select></label>
     <label>Second PDF <select aria-label="Second PDF" value={secondId} disabled={working} onChange={event => select(setSecondId, event.target.value)}>{documents.map(document => <option key={document.id} value={document.id}>{document.name} ({document.pages.length} pages)</option>)}</select></label>
     <p className={s.preview}>{typeof preview === 'string' ? preview : `${preview.first.name} (${preview.first.pages.length}), then ${preview.second.name} (${preview.second.pages.length}): ${preview.pages} pages.`}</p>
-    <p>The first PDF’s document metadata is copied as-is. Metadata is not merged or invented.</p>
+    <p>The first PDF’s document metadata is copied as-is. Metadata is not merged or invented. Title and author come from the first file.</p>
     {error && <p role="alert">{error}</p>}
     {working && <p role="status">Choosing an output location and validating the combined PDF…</p>}
     <div className={s.actions}><button disabled={working} onClick={close}>Cancel</button><button className={s.confirm} disabled={working} onClick={() => void submit()}>Combine PDFs</button></div>

@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Combine, Insert and Replace take the first file's viewer settings, language, colour profile and extensions, and say when the second differs (SM3; source build).
 - Combine, Insert and Replace drop links to network paths however they are written, and refuse odd pointers to comments (SM3; source build).
 - Merge: the opening limits, open-from-Windows and Compare fixes join the Combine, Insert and Replace work, whose new loads are within the limits (SM3; source build).
 - Combine, Insert and Replace keep comments and ordinary links, leave out an empty form, and say which links, scripts and media they remove (SM3; source build).

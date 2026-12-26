@@ -4,17 +4,19 @@ use std::{collections::HashSet, path::Path};
 
 #[path = "combine_annots.rs"]
 mod annots;
+#[path = "combine_settings.rs"]
+mod settings;
 
 const MAX_PAGES: usize = 4_096;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 // The closed list (design A2, SM7 C-1 to C-6). A key in none of these lists refuses the file.
-const CATALOG_KEYS: &[&[u8]] = &[b"Type", b"Pages", b"Version", b"Metadata"];
+const CATALOG_KEYS: &[&[u8]] = &[b"Type", b"Pages", b"Version", b"Metadata", b"ViewerPreferences", b"PageLayout", b"PageMode", b"OpenAction", b"Lang", b"OutputIntents", b"Extensions"];
 const TREE_KEYS: &[&[u8]] = &[b"Type", b"Parent", b"Kids", b"Count", b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
-const PAGE_KEYS: &[&[u8]] = &[b"Type", b"Parent", b"Resources", b"Contents", b"MediaBox", b"CropBox", b"Rotate", b"BleedBox", b"TrimBox", b"ArtBox", b"UserUnit", b"Group", b"Metadata", b"LastModified", b"Tabs", b"Annots"];
+const PAGE_KEYS: &[&[u8]] = &[b"Type", b"Parent", b"Resources", b"Contents", b"MediaBox", b"CropBox", b"Rotate", b"BleedBox", b"TrimBox", b"ArtBox", b"UserUnit", b"Group", b"LastModified", b"Tabs", b"Annots"];
 // Another program's private data: dropped from both files and told (`strip`). It need not match what the page
 // shows now, so it could carry old content into the new file.
 const DROPPED_CATALOG_KEYS: &[&[u8]] = &[b"PieceInfo", b"ITXT", b"ADBE_FillSignInfo"];
-const DROPPED_PAGE_KEYS: &[&[u8]] = &[b"Thumb", b"PieceInfo", b"ITXT"];
+const DROPPED_PAGE_KEYS: &[&[u8]] = &[b"Thumb", b"PieceInfo", b"ITXT", b"Metadata"];
 const TAB_ORDERS: &[&[u8]] = &[b"R", b"C", b"S", b"A", b"W"];
 // Claims about tags. Dropped only from a file whose catalog has no `/StructTreeRoot` key at all (SM7 M-1 to M-3).
 const MARK_INFO_KEYS: &[&[u8]] = &[b"Marked", b"UserProperties", b"Suspects"];
@@ -48,7 +50,7 @@ pub struct Losses { pub question: Vec<String>, pub note: Vec<String> }
 pub type CopyLosses = [Losses; 2];
 
 #[derive(Default, PartialEq)]
-struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool, tag_claim: bool, form_shell: bool, links: usize, actions: usize, media: usize, redactions: usize }
+struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool, tag_claim: bool, form_shell: bool, links: usize, actions: usize, media: usize, redactions: usize, page_details: bool, lost_setting: bool, lost_opening: bool, pdf_a: bool, other_language: bool, other_colour: bool, other_extensions: bool, other_viewing: bool }
 
 impl Found {
     /// The lists from the untouched source and from the exported copy, as one: a count is the larger of the two,
@@ -57,6 +59,7 @@ impl Found {
         self.private_catalog |= other.private_catalog; self.private_pages.extend(other.private_pages);
         self.previews |= other.previews; self.program_notes |= other.program_notes; self.tab_order |= other.tab_order;
         self.tag_claim |= other.tag_claim; self.form_shell |= other.form_shell;
+        self.page_details |= other.page_details; self.lost_setting |= other.lost_setting; self.lost_opening |= other.lost_opening;
         self.links = self.links.max(other.links); self.actions = self.actions.max(other.actions);
         self.media = self.media.max(other.media); self.redactions = self.redactions.max(other.redactions);
     }
@@ -77,6 +80,14 @@ impl Found {
             "comments or media items of a kind this app does not carry over will not be in the new file.");
         ask(self.redactions, "redaction mark has not been applied. The text under it is still in the file.",
             "redaction marks have not been applied. The text under them is still in the file.");
+        if self.pdf_a { losses.question.push("This file says it meets PDF/A. The new file may not.".into()); }
+        if self.other_language { losses.question.push("The language set in this file will not be used in the new file.".into()); }
+        if self.other_colour { losses.question.push("The print colour profile of this file will not be used in the new file.".into()); }
+        if self.other_viewing { losses.note.push("This file's settings for how a document opens were not used.".into()); }
+        if self.other_extensions { losses.note.push("This file's details of PDF extensions were not kept.".into()); }
+        if self.lost_setting { losses.note.push("A document setting that could not be kept was left out.".into()); }
+        if self.lost_opening { losses.note.push("The page set to show on opening was not kept.".into()); }
+        if self.page_details { losses.note.push("Details stored about single pages were left out.".into()); }
         if self.form_shell { losses.note.push("An empty form with no fields was left out.".into()); }
         if self.previews { losses.note.push("Stored page previews were left out.".into()); }
         if self.program_notes { losses.note.push("A note left by the program that made the file was left out.".into()); }
@@ -195,10 +206,11 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
         if let Some(number) = number {
             found.tab_order |= bad_tabs;
             for key in dropped {
-                match *key { b"Thumb" => found.previews = true, b"ITXT" => found.program_notes = true, _ => { found.private_pages.insert(number); } }
+                match *key { b"Thumb" => found.previews = true, b"ITXT" => found.program_notes = true, b"Metadata" => found.page_details = true, _ => { found.private_pages.insert(number); } }
             }
         }
     }
+    settings::sort(document, &pages, numbers, found)?;
     annots::sort(document, &pages, numbers, found)
 }
 
@@ -271,7 +283,8 @@ fn supported_shape(document: &Document) -> Result<(), String> {
             if key != b"Parent" && key != b"Kids" { opaque_graph(document, value, &visited, &mut walked)?; }
         }
     }
-    for value in [catalog.get(b"Metadata").ok(), document.trailer.get(b"Info").ok()].into_iter().flatten() { opaque_graph(document, value, &visited, &mut walked)?; }
+    let kept = [b"Metadata".as_slice()].into_iter().chain(settings::PLAIN_KEYS.iter().copied()).map(|key| catalog.get(key).ok());
+    for value in kept.chain([document.trailer.get(b"Info").ok()]).flatten() { opaque_graph(document, value, &visited, &mut walked)?; }
     Ok(())
 }
 
@@ -303,7 +316,7 @@ fn sorted_shape(document: &mut Document) -> Result<(), String> {
 
 /// The exported copy of one source, without what is dropped, and the list of that: from the untouched source and
 /// from the copy. `kept` says which pages of the copy go into the new file; refusals look at every page.
-fn checked_document(session: &EditSession, label: &str, kept: &dyn Fn(usize) -> bool) -> Result<(Document, Losses), String> {
+fn checked_document(session: &EditSession, label: &str, kept: &dyn Fn(usize) -> bool) -> Result<(Document, Found, settings::Settings), String> {
     let failed = |error: String| format!("{label} PDF: {error}");
     let bytes = session.export(None).map_err(failed)?;
     let mut original = crate::pdf_load::load_admitted(&session.source).map_err(|error| failed(error.to_string()))?;
@@ -323,7 +336,8 @@ fn checked_document(session: &EditSession, label: &str, kept: &dyn Fn(usize) -> 
     strip(&mut document, &numbers, &mut exported).map_err(failed)?;
     sorted_shape(&mut document).map_err(failed)?;
     found.merge(exported);
-    Ok((document, found.losses()))
+    let settings = settings::read(&document).map_err(failed)?;
+    Ok((document, found, settings))
 }
 
 /// Everything a command would check, reading each file once: the page count of the new file and what the two
@@ -338,8 +352,11 @@ pub(crate) fn inspect(first: &EditSession, second: &EditSession, operation: Copy
         CopyOperation::Replace { start, count } => (replacement_page_count(first, second, start, count)?, Some((start, count))),
     };
     let labels = if matches!(operation, CopyOperation::Combine) { ("First", "Second") } else { ("Target", "Donor") };
-    let first = checked_document(first, labels.0, &|index| replaced.is_none_or(|(start, count)| index < start || index - start >= count))?.1;
-    Ok((pages, [first, checked_document(second, labels.1, &|_| true)?.1]))
+    // Each document is let go of before the next is read.
+    let (_, mut found, settings) = checked_document(first, labels.0, &|index| replaced.is_none_or(|(start, count)| index < start || index - start >= count))?;
+    let (_, mut other, others) = checked_document(second, labels.1, &|_| true)?;
+    settings::differences(&settings, &others, &mut found, &mut other);
+    Ok((pages, [found.losses(), other.losses()]))
 }
 
 #[cfg(test)]
@@ -465,6 +482,8 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     second.renumber_objects_with(start);
     let info = first.trailer.get(b"Info").ok().cloned();
     let metadata = first.catalog().map_err(|error| error.to_string())?.get(b"Metadata").ok().cloned();
+    let settings = settings::PLAIN_KEYS.iter().copied().chain([b"OpenAction".as_slice()])
+        .filter_map(|key| first.catalog().ok()?.get(key).ok().map(|value| (key, value.clone()))).collect::<Vec<_>>();
     // Metadata ownership follows the target/first source independently of the displayed page order.
     let mut pages = flatten_pages(&mut first)?;
     let donor = flatten_pages(&mut second)?;
@@ -493,6 +512,7 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     output.objects.insert(root, dictionary! { "Type" => "Pages", "Count" => count as i64, "Kids" => pages.into_iter().map(Object::Reference).collect::<Vec<_>>() }.into());
     let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => root };
     if let Some(metadata) = metadata { catalog.set("Metadata", metadata); }
+    for (key, value) in settings { catalog.set(key, value); }
     let catalog = output.add_object(catalog); output.trailer.set("Root", catalog);
     if let Some(info) = info { output.trailer.set("Info", info); }
     // Defence in depth for SM7 F-1: `supported_shape` already refuses custom catalog and page keys and
@@ -943,7 +963,7 @@ mod tests {
     #[test]
     fn combine_unknown_features_and_page_limits_fail_without_an_output() {
         let ordinary = EditSession::new(sample(), 6);
-        for (scope, key) in [("catalog", "ViewerPreferences"), ("catalog", "OCProperties"), ("catalog", "AcroForm"), ("catalog", "Outlines"), ("page", "Annots"), ("page", "StructParents"), ("tree", "UnknownInherited")] {
+        for (scope, key) in [("catalog", "Names"), ("catalog", "OCProperties"), ("catalog", "AcroForm"), ("catalog", "Outlines"), ("page", "Annots"), ("page", "StructParents"), ("tree", "UnknownInherited")] {
             let mut document = Document::load_mem(&sample()).unwrap();
             if scope == "catalog" { document.catalog_mut().unwrap().set(key, dictionary! { "XFA" => 1 }); }
             else {

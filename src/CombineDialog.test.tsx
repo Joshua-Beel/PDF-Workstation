@@ -18,6 +18,7 @@ async function mount({ documents = [document(1, 2, 4), document(2, 3, 7)], activ
 it('uses the chosen current revisions and order, and states the first-PDF metadata rule', async () => {
   const { ui, combine, close } = await mount({ activeId: 2 });
   expect(JSON.stringify(ui.toJSON())).toContain('The first PDF’s document metadata is copied as-is. Metadata is not merged or invented.');
+  expect(JSON.stringify(ui.toJSON())).toContain('Title and author come from the first file.');
   act(() => select(ui, 'First PDF').props.onChange({ target: { value: '1' } }));
   act(() => select(ui, 'Second PDF').props.onChange({ target: { value: '2' } }));
   expect(JSON.stringify(ui.toJSON())).toContain('file-1.pdf (2), then file-2.pdf (3): 5 pages.');

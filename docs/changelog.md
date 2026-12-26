@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Combine, Insert and Replace with ordinary PDFs, third part: settings of the document (SM3; branch `sm3/combine-real`; source build).
+  - **Kept:** viewer settings, page layout and mode, the page shown on opening, language, print colour profile and PDF extension details of the first (or target) file.
+  - **Told:** a different language or colour profile in the second file, and a first file that says it meets PDF/A, are asked about before saving; other differences are noted after saving.
+  - **Dropped:** anything but going to a page that would run on opening, settings that are not on the list, and the details stored about single pages (page `/Metadata`).
+  - **Windows:** all three say that title and author come from the first (or open) file.
+
 - Combine, Insert and Replace: two gaps in the link and comment rules closed (SM3; SM7 R-1, R-2; branch `sm3/combine-real`; source build).
   - **Paths:** a link to another PDF is kept only with a path that is relative however it is written: UTF-8 behind its mark is now decoded, and a path holding `//` or starting with a space is dropped.
   - **Comments:** a file in which anything but the page's comment list or a comment's popup, parent or reply entry points to a comment is refused, so a dropped or removed comment cannot travel along.

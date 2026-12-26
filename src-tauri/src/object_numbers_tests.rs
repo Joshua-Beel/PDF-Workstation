@@ -186,7 +186,7 @@ fn an_unlocked_copy_leaves_a_broken_reference_broken() {
 /// Combine refuses these files before it numbers anything, so this covers that refusal, not the numbering in `combine`.
 #[test]
 fn combine_insert_and_replace_refuse_a_broken_reference() {
-    let broken = EditSession::new(pdf(&two_pages(6, "", "/Metadata 7 0 R"), None), 2);
+    let broken = EditSession::new(pdf(&two_pages(6, "", "/Group 7 0 R"), None), 2);
     let sound = EditSession::new(pdf(&two_pages(6, "", ""), Some(7)), 2);
     assert!(crate::combine::assemble(&sound, &broken).is_err() && crate::combine::assemble(&broken, &sound).is_err());
     assert!(crate::combine::assemble_insertion(&sound, &broken, 1).is_err());

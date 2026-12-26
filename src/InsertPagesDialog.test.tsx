@@ -18,6 +18,7 @@ async function mount({ documents = [document(1, 3, 4), document(2, 2, 7)], activ
 it('uses target and donor current revisions at before-first, middle, and append boundaries', async () => {
   const { ui, insert, close } = await mount({ activeId: 2 });
   expect(JSON.stringify(ui.toJSON())).toContain('The target PDF’s document metadata is copied as-is. Metadata is not merged or invented, and both source PDFs stay unchanged.');
+  expect(JSON.stringify(ui.toJSON())).toContain('Title and author come from the open file.');
   act(() => select(ui, 'Target PDF').props.onChange({ target: { value: '1' } }));
   act(() => select(ui, 'Donor PDF').props.onChange({ target: { value: '2' } }));
   for (const [boundary, phrase] of [['0', 'before page 1'], ['1', 'after page 1'], ['3', 'after the last page (append)']] as const) {
