@@ -710,7 +710,7 @@ fn pages_too_large_for_the_engine_are_listed_and_left_as_pictures_only_when_agre
 fn a_marked_page_that_is_tilted_too_far_gets_no_text_and_is_named_in_the_review() {
     let lines = |degrees: f64| {
         let (sin, cos) = degrees.to_radians().sin_cos();
-        (0..12).map(|row| format!("BT /F1 12 Tf {cos:.5} {sin:.5} {:.5} {cos:.5} {:.2} {:.2} Tm (The buyer and the seller of the land) Tj ET ", -sin, 60.0 + 20.0 * sin * f64::from(row), 60.0 + 20.0 * cos * f64::from(row))).collect::<String>()
+        (0..12).map(|row| format!("BT /F1 12 Tf {cos:.5} {sin:.5} {:.5} {cos:.5} {:.2} {:.2} Tm (The buyer and the seller of the land) Tj ET ", -sin, 60.0 - 20.0 * sin * f64::from(row), 60.0 + 20.0 * cos * f64::from(row))).collect::<String>()
     };
     let page = |degrees| ("/MediaBox [0 0 400 400]".to_owned(), lines(degrees));
     let job = Job::new();
