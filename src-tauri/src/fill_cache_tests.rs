@@ -38,6 +38,35 @@ fn too_little_memory_for_marks_is_said_and_not_remembered() {
     assert!(session.proposed_fill(0, BOX, 0, [0.0; 3], tick()).is_ok());
 }
 
+/// The same for editing bookmarks and page labels; a lasting reason is looked for once.
+#[test]
+fn too_little_memory_for_bookmarks_and_page_labels_is_said_and_not_remembered() {
+    use crate::{outline_edit::BookmarkOp, page_label_edit::LabelOp};
+    const SHORT: &str = "There is not enough memory right now";
+    let add = || BookmarkOp::Add { page: 0, title: "Added".into(), after: None };
+    let set = || LabelOp::Set { start_page: 0, style: Some(crate::page_labels::Style::Decimal), prefix: "A-".into(), first: 1 };
+    let mut session = session(&[b"q 1 0 0 1 8 8 cm Q"]);
+    let short = crate::load_budget::lowered::no_memory_left(&session.source);
+    for _ in 0..2 {
+        let (bookmarks, labels) = (session.bookmark_view(), session.label_view());
+        assert!(!bookmarks.editable && bookmarks.reason.as_ref().unwrap().starts_with(SHORT), "{bookmarks:?}");
+        assert!(!labels.editable && labels.reason.as_ref().unwrap().starts_with(SHORT), "{labels:?}");
+        assert!(session.bookmark_edit(bookmarks.version, add()).unwrap_err().starts_with(SHORT));
+        assert!(session.label_edit(labels.version, set()).unwrap_err().starts_with(SHORT));
+    }
+    assert!(!session.overlay_pending());
+    drop(short);
+    let (bookmarks, labels) = (session.bookmark_view(), session.label_view());
+    assert_eq!((bookmarks.editable, bookmarks.reason, labels.editable, labels.reason), (true, None, true, None));
+    assert_eq!(session.bookmark_edit(bookmarks.version, add()).unwrap().entries.len(), 1);
+    assert!(session.label_edit(labels.version, set()).unwrap().changed);
+
+    let mut lasting = EditSession::new(source(&[b"q 1 0 0 1 9 9 cm Q"]), 2);
+    let (first, _, loaded) = counted(|| (lasting.bookmark_view().reason.unwrap(), lasting.label_view().reason.unwrap()));
+    assert!(first.0.contains("disagree") && first.1.contains("disagree") && loaded == 2, "{first:?} {loaded}");
+    assert_eq!(counted(|| (lasting.bookmark_view().reason.unwrap(), lasting.label_view().reason.unwrap())), (first, 0, 0));
+}
+
 /// Save, extract and the check of a recovered plan read every marked page again. Placing and its preview read a page
 /// once, and load the file once.
 #[test]

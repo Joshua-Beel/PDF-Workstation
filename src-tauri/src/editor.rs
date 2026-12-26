@@ -320,26 +320,40 @@ impl EditSession {
     pub fn overlay_guard(&self) -> Result<(), String> {
         if self.overlay_pending() { Err("Save a copy with your bookmark and page-label edits first, or discard them.".into()) } else { Ok(()) }
     }
-    fn load_labels(&mut self) {
-        if self.labels.loaded() { return; }
+    /// `Err` when a limit, such as too little memory just now, stopped the load; that is not remembered.
+    fn load_labels(&mut self) -> Result<(), String> {
+        if self.labels.loaded() { return Ok(()); }
         let count = self.source_page_count;
-        let result = self.load_source().and_then(|document| { check_supported(&document, false, false)?; crate::page_labels::read_ranges(&document, count) });
+        let result = self.supported_source()?.and_then(|document| crate::page_labels::read_ranges(&document, count));
         self.labels.load(result, count);
+        Ok(())
     }
-    pub fn label_view(&mut self) -> crate::page_label_edit::EditView { self.load_labels(); self.labels.view(&self.plan) }
+    pub fn label_view(&mut self) -> crate::page_label_edit::EditView {
+        let limit = self.load_labels().err();
+        let mut view = self.labels.view(&self.plan);
+        if limit.is_some() { view.reason = limit; }
+        view
+    }
     pub fn label_edit(&mut self, version: u64, op: crate::page_label_edit::LabelOp) -> Result<crate::page_label_edit::EditView, String> {
-        self.load_labels();
+        self.load_labels()?;
         self.labels.apply(version, op, &self.plan)?;
         Ok(self.labels.view(&self.plan))
     }
-    fn load_outline(&mut self) {
-        if self.outline.loaded() { return; }
-        let result = self.load_source().and_then(|document| { check_supported(&document, false, false)?; crate::outline_edit::read(&document) });
+    /// As `load_labels`.
+    fn load_outline(&mut self) -> Result<(), String> {
+        if self.outline.loaded() { return Ok(()); }
+        let result = self.supported_source()?.and_then(|document| crate::outline_edit::read(&document));
         self.outline.load(result);
+        Ok(())
     }
-    pub fn bookmark_view(&mut self) -> crate::outline_edit::EditView { self.load_outline(); self.outline.view(&self.plan) }
+    pub fn bookmark_view(&mut self) -> crate::outline_edit::EditView {
+        let limit = self.load_outline().err();
+        let mut view = self.outline.view(&self.plan);
+        if limit.is_some() { view.reason = limit; }
+        view
+    }
     pub fn bookmark_edit(&mut self, version: u64, op: crate::outline_edit::BookmarkOp) -> Result<crate::outline_edit::EditView, String> {
-        self.load_outline();
+        self.load_outline()?;
         self.outline.apply(version, op, &self.plan)?;
         Ok(self.outline.view(&self.plan))
     }
@@ -680,11 +694,9 @@ impl EditSession {
     /// too little memory just now, is not remembered, so asking again reads the source again.
     pub(crate) fn fill_reason(&self) -> Option<String> {
         if let Some(reason) = self.fill_reason.get() { return reason.clone(); }
-        let checked = self.numbered().and_then(|(document, _)| { check_supported(&document, false, false).and_then(|()| crate::fill_write::refuse_document(&document)).map_err(LoadFailure::Parse) });
-        let reason = match checked {
-            Ok(()) => None,
-            Err(LoadFailure::Limit(message)) => return Some(message),
-            Err(LoadFailure::Parse(message)) => Some(message),
+        let reason = match self.supported_source() {
+            Ok(document) => document.and_then(|document| crate::fill_write::refuse_document(&document)).err(),
+            Err(limit) => return Some(limit),
         };
         self.fill_reason.get_or_init(|| reason).clone()
     }
@@ -807,6 +819,15 @@ impl EditSession {
         while self.history_bytes + crate::fill_items::shared_bytes(self.undo.iter().chain(&self.redo)) > self.history_budget {
             let snapshot = self.undo.pop_front().or_else(|| self.redo.pop_front()).expect("History byte count matches stored snapshots");
             self.history_bytes -= snapshot_bytes(&snapshot);
+        }
+    }
+    /// The source, or why its content cannot be edited, which stays true. The outer `Err` is a limit that stopped the load,
+    /// such as too little memory just now: say it, do not remember it.
+    fn supported_source(&self) -> Result<Result<Document, String>, String> {
+        match self.numbered() {
+            Ok((document, _)) => Ok(check_supported(&document, false, false).map(|()| document)),
+            Err(LoadFailure::Limit(message)) => Err(message),
+            Err(LoadFailure::Parse(message)) => Ok(Err(message)),
         }
     }
     fn load_source(&self) -> Result<Document, String> { self.load_numbered().map(|(document, _)| document) }

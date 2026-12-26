@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Editing bookmarks and page labels does not remember a refusal for low memory either (SM5; branch `sm5/limits-join`, code review note). Source build and tests only; the installed app was not run.
+  - The entry below did this for Fill & Sign. An earlier entry said that page labels do not remember a limit; that was true for reading them, not for editing them. All three now use one shared check, and a lasting reason is still looked for once. A new test covers both.
+
 - Fill & Sign does not remember a refusal for low memory (SM5; branch `sm5/limits-join`, review note). Source build and tests only; the installed app was not run.
   - **Fill & Sign:** the check whether a PDF can take marks remembers a lasting reason only. After too little memory, or another limit, choosing the tool again reads the PDF again. A new test covers it.
   - **Test only:** `refuses_every_open_pdf_and_leaves_it_alone` failed now and then because the tests share one service. Another test left a PDF with the same file name open and deleted its folder, and saving over that name is then refused on purpose. The file in this test now has a name of its own. Saving attachments did not change.
