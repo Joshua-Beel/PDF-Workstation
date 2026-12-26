@@ -1,0 +1,86 @@
+use super::*;
+
+fn arguments(texts: &[&str]) -> FileArguments { file_arguments(texts.iter().map(OsString::from)) }
+
+#[test]
+fn only_whole_pdf_paths_are_files_and_options_are_ignored() {
+    let found = arguments(&["", "--flag", "-x", "/S", "/UPDATE", r"C:\a b\Plan.PDF", "C:/a/plan.pdf", r"\\server\share\x.pdf", "//server/share/y.pdf", r"\\?\C:\long.pdf"]);
+    assert_eq!(found.files, [r"C:\a b\Plan.PDF", "C:/a/plan.pdf", r"\\server\share\x.pdf", "//server/share/y.pdf", r"\\?\C:\long.pdf"].map(PathBuf::from));
+    assert!(found.refused.is_empty());
+    let found = arguments(&["plan.pdf", r"folder\plan.pdf", r"\plan.pdf", "C:plan.pdf", r"C:\notes.txt", r"C:\pdf", r"C:\x.pdf ", "https://example.com/a.pdf"]);
+    assert!(found.files.is_empty());
+    assert_eq!(found.refused, ["plan.pdf", "plan.pdf", "plan.pdf", "plan.pdf", "notes.txt", "pdf", "x.pdf ", "a.pdf"]);
+}
+
+#[test]
+fn long_paths_are_kept_up_to_the_limit_of_windows() {
+    let path = |units: usize| OsString::from(format!(r"C:\{}.pdf", "a".repeat(units - 7)));
+    assert_eq!(file_arguments([path(300), path(MAX_PATH_UNITS)]).files.len(), 2);
+    let found = file_arguments([path(MAX_PATH_UNITS + 1)]);
+    assert!(found.files.is_empty() && found.refused[0].chars().count() == MAX_SHOWN_NAME + 1 && found.refused[0].ends_with('…'));
+}
+
+#[test]
+fn at_most_32_wait_in_order_without_repeats_and_the_rest_are_named_once() {
+    let requests = OpenRequests::default();
+    let paths: Vec<String> = (0..70).map(|n| format!(r"C:\{n}.pdf")).collect();
+    requests.add(arguments(&[r"C:\0.pdf", r"C:\0.pdf", "bad.txt"]));
+    requests.add(arguments(&paths.iter().map(String::as_str).collect::<Vec<_>>()));
+    let list = requests.list();
+    assert_eq!(list.files.iter().map(|file| file.name.clone()).collect::<Vec<_>>(), (0..32).map(|n| format!("{n}.pdf")).collect::<Vec<_>>());
+    assert_eq!((list.refused.len(), list.too_many.len(), list.too_many[0].as_str(), list.unnamed), (1, 32, "32.pdf", 6));
+    let again = requests.list();
+    assert_eq!((again.files.len(), again.refused.len(), again.too_many.len(), again.unnamed), (32, 0, 0, 0));
+    // Only the numbers the page showed are cancelled.
+    requests.cancel(&list.files[..31].iter().map(|file| file.id).collect::<Vec<_>>());
+    requests.add(arguments(&[r"C:\new.pdf"]));
+    assert_eq!(requests.list().files.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["31.pdf", "new.pdf"]);
+    assert_eq!(requests.take(list.files[0].id), None);
+}
+
+fn service() -> PdfService { PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll")) }
+fn wait<T>(future: impl std::future::Future<Output = T>) -> T { tauri::async_runtime::block_on(future) }
+fn ids(requests: &OpenRequests) -> Vec<u64> { requests.list().files.iter().map(|file| file.id).collect() }
+
+#[test]
+fn a_waiting_file_opens_by_its_number_and_one_that_is_open_is_found_by_any_path() {
+    let (service, folder) = (service(), tempfile::tempdir().unwrap());
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf");
+    // Not a name in Unicode: the file still opens (SM7, tests).
+    let odd = <OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0x70, 0xd800, 0x2e, 0x70, 0x64, 0x66]);
+    let (plan, link, copy, odd) = (folder.path().join("Pläne 日本.pdf"), folder.path().join("link.pdf"), folder.path().join("copy.pdf"), folder.path().join(odd));
+    for path in [&plan, &copy, &odd] { std::fs::copy(&sample, path).unwrap(); }
+    std::fs::hard_link(&plan, &link).unwrap();
+    let missing = folder.path().join("missing.pdf");
+    let requests = OpenRequests::default();
+    requests.add(file_arguments([&plan, &link, &copy, &odd, &missing].map(|path| path.clone().into_os_string())));
+    let [plan_id, link_id, copy_id, odd_id, missing_id] = ids(&requests)[..] else { panic!("five wait") };
+    assert_eq!(wait(requests.check(&service, plan_id)), Ok(CheckedFile::Ready));
+    let Some(OpenResult::Opened { document, .. }) = wait(requests.open(&service, plan_id)).unwrap() else { panic!("opens") };
+    assert_eq!(wait(requests.check(&service, link_id)), Ok(CheckedFile::Open { document: document.id }));
+    assert_eq!(wait(requests.check(&service, copy_id)), Ok(CheckedFile::Ready));
+    assert_eq!(wait(requests.check(&service, odd_id)), Ok(CheckedFile::Ready));
+    assert!(matches!(wait(requests.open(&service, odd_id)).unwrap(), Some(OpenResult::Opened { .. })));
+    // The same path is the same tab, also when another program has put a new file there.
+    std::fs::remove_file(&plan).unwrap(); std::fs::copy(&sample, &plan).unwrap();
+    requests.add(file_arguments([OsString::from(plan.to_string_lossy().to_uppercase())]));
+    let again = *ids(&requests).last().unwrap();
+    assert_eq!(wait(requests.check(&service, again)), Ok(CheckedFile::Open { document: document.id }));
+    // A bad file is named by its error, leaves the queue and stops nothing.
+    assert!(wait(requests.check(&service, missing_id)).unwrap_err().contains("could not be found"));
+    assert_eq!(wait(requests.check(&service, missing_id)), Ok(CheckedFile::Gone));
+    assert!(wait(requests.open(&service, missing_id)).unwrap().is_none());
+    // Cancelled while it waits: neither checked nor opened.
+    requests.cancel(&[copy_id]);
+    assert_eq!(wait(requests.check(&service, copy_id)), Ok(CheckedFile::Gone));
+    assert!(wait(requests.open(&service, copy_id)).unwrap().is_none());
+}
+
+/// The page gives numbers only. Nothing it can call takes a path and treats it as one from Windows (SM7 O-15).
+#[test]
+fn the_page_cannot_add_a_file_or_use_the_origin_of_windows() {
+    let commands = include_str!("open_requests.rs").split("#[tauri::command]").skip(1).map(|text| text.lines().find(|line| line.contains("fn ")).unwrap()).collect::<Vec<_>>();
+    assert_eq!(commands.len(), 4);
+    for command in commands { assert!(!command.contains("String,") && !command.contains("path") && !command.contains("PathBuf"), "{command}"); }
+    assert!(!include_str!("main.rs").contains("OpenOrigin::Windows"));
+}

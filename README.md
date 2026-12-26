@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The app opens PDFs given to it at the start, one tab each, and says which ones wait or failed (SM1; source build; not in the installer yet).
 - Comparing encrypted files that open without a password also needs less memory (SM1; source build).
 - Moving a text box with the arrow keys no longer scrolls the page between two moves (SM1; source build).
 - Compare says that comments, text boxes and other marks added on top of a page are not compared (SM1; source build).

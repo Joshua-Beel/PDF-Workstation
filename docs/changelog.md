@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The app opens PDFs it is started with (SM1; branch `sm1/open-with`; source build; first part of opening a PDF from Windows). A path given at the start, as Explorer does, opens in a tab. The installer does not add the app to "Open with" yet, and a second start still opens a second window; both follow.
+  - Files wait in a queue in Rust (`open_requests.rs`), at most 32. Only whole paths ending in `.pdf` are taken; options are ignored. The page asks for a file by its number: it cannot name a path or add a file.
+  - Each file goes through the same path check, size limits and loader as Open. Network paths are allowed, as for a file picked in the Open dialog, and the server is first contacted when it is that file's turn. A slow server does not hold up the next file.
+  - Files open one at a time, and only when nothing else is going on: no dialog, running work, redaction marks, drawing, text being typed, password or recovery question is closed or answered. A notice names what waits and can cancel it, also while a dialog is open. Closing the window or installing an update with files waiting asks or refuses first.
+  - A file that is already open shows its tab, also by another path (Windows file number, or the same path in other spelling). Files that fail are listed in one message and do not stop the others.
+  - At its start the app leaves the folder it was started in and takes the current folder out of the DLL search, so a DLL beside a downloaded PDF is not loaded and the folder is not kept in use.
+
 - Comparing encrypted files that open without a password also needs less memory (SM1; branch `sm1/compare-memory-2`; source build). Every encrypted file was read through the open document, because opening it a second time can need the password and the password is not kept. A file that only restricts what is allowed opens without one, so it now uses the short-lived document too, also when it was opened with the owner password. Whether text may be extracted is still decided by the open document, before every page.
   - A file that asks for a password on opening still keeps the data of every page that was read, until it is closed. It is tried once for each comparison, then read directly.
   - What it would take for those: keep the password in memory while the file is open, and clear it on close. Today the app drops it after opening; only the unused helper process path keeps it. That is a security decision. A decrypted copy in memory would double the size of the file and hold its content unprotected.

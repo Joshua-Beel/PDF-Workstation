@@ -22,6 +22,19 @@ enum CommentMutation { Create(u16, CropRect, String), Update(String, String), De
     #[allow(dead_code)]
     DeleteMark(String) }
 
+#[cfg(windows)]
+use crate::start_win::{file_identity, FileIdentity};
+#[cfg(not(windows))]
+type FileIdentity = ();
+#[cfg(not(windows))]
+fn file_identity(_: &std::path::Path) -> Option<FileIdentity> { None }
+
+/// Two spellings of one whole path. Windows ignores case, and `\\?\` only turns off the length limit.
+fn same_path(a: &str, b: &str) -> bool {
+    let plain = |text: &str| { let text = text.replace('/', "\\").to_lowercase(); match text.strip_prefix(r"\\?\unc\") { Some(rest) => format!(r"\\{rest}"), None => text.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(text) } };
+    plain(a) == plain(b)
+}
+
 #[derive(Clone, Serialize)]
 pub struct DocumentInfo { pub(crate) id: u64, name: String, path: String, pub(crate) pages: Vec<PageSize>, pub(crate) revision: u64, dirty: bool, can_undo: bool, can_redo: bool,
     /// After a text or colour edit of a text box: whether its text is cut by the box (SM7 W20). Absent otherwise.
@@ -151,6 +164,7 @@ enum Request {
     SetAsideRecovery(u64, Reply<Vec<u64>>),
     BeginOpen(PathBuf, Reply<ReplyLease<OpenResult>>),
     Unlock(u64, String, Reply<ReplyLease<OpenResult>>),
+    FindOpen(PathBuf, Option<FileIdentity>, Reply<Option<u64>>),
     OwnerUnlock(u64, u64, String, Reply<()>),
     CancelPassword(u64, Reply<()>),
     Started(Reply<()>),
@@ -316,6 +330,8 @@ impl PdfService {
             let mut page_labels = crate::page_labels::PageLabelCache::default();
             let mut next_id = 1;
             let mut pending = HashMap::<u64, PathBuf>::new();
+            // Which file each tab was opened from. Tabs of saved copies are not here; their path tells.
+            let mut file_identities = HashMap::<u64, FileIdentity>::new();
             let mut recovery_offers = HashMap::<u64, crate::recovery_journal::RecoveryRecord>::new();
             // Tabs whose PDF has a recovery record this build cannot read (S0): view-only, every edit refused.
             let mut recovery_blocked = HashMap::<u64, crate::recovery_store::Unreadable>::new();
@@ -735,6 +751,10 @@ impl PdfService {
                     Request::BeginOpen(_, _)|Request::DurableEdit(..)|Request::DurableEditAt(..)|Request::SaveAt(..)|Request::DurableCrop(..)|Request::DurableCropPages(..)|Request::DurableResetCrops(..)|Request::DurableComment(..) => unreachable!(),
                     Request::CancelPassword(id, reply) => { pending.remove(&id); let _ = reply.send(Ok(())); }
                     Request::Started(reply) => { let _ = reply.send(Ok(())); }
+                    Request::FindOpen(path, identity, reply) => {
+                        let found = sessions.iter().filter(|(id, (_, info))| same_path(&info.path, &path.to_string_lossy()) || identity.is_some() && file_identities.get(id) == identity.as_ref()).map(|(id, _)| *id).min();
+                        let _ = reply.send(Ok(found));
+                    }
                     Request::Unlock(request_id, password, reply) => {
                         if reply.is_closed() { pending.remove(&request_id); continue; }
                         let result = (|| {
@@ -786,6 +806,7 @@ impl PdfService {
                             // Said on opening, so no work is put into an edit that will be refused.
                             let view_only = session.view_only_reason().filter(|_| notice.is_none()).map(str::to_owned);
                             sessions.insert(id, (session, info.clone()));
+                            if let Some(identity) = file_identity(&path) { file_identities.insert(id, identity); }
                             documents.insert(id, std::rc::Rc::new(document));
                             let offer = recovery.as_ref().map(|record| RecoveryOffer { revision: record.revision, current_page: record.current_page });
                             if let Some(record) = recovery { recovery_offers.insert(id, record); }
@@ -1821,7 +1842,7 @@ impl PdfService {
                             if let Some((session, original)) = sessions.get(&id) {
                                 if !session.dirty() && recovery_heads.contains_key(&id) { journal_recovery_state(recovery_root.as_deref(), &mut recovery_floors, session, original, 0)?; }
                             }
-                            documents.remove(&id); sessions.remove(&id); recovery_offers.remove(&id); recovery_blocked.remove(&id); recovery_heads.remove(&id); recovery_locked.remove(&id);
+                            documents.remove(&id); sessions.remove(&id); file_identities.remove(&id); recovery_offers.remove(&id); recovery_blocked.remove(&id); recovery_heads.remove(&id); recovery_locked.remove(&id);
                             note_documents.remove(&id); cache.close(id); page_labels.close(id); Ok(())
                         })();
                         let _ = reply.send(result);
@@ -1918,6 +1939,10 @@ impl PdfService {
     }
     pub fn print_render_blocking(&self, token: u64, page: usize, max_width: u32, max_height: u32) -> Result<PrintBitmap, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::PrintRender(token, page, max_width, max_height, tx)).map_err(|error| error.to_string())?; rx.blocking_recv().map_err(|error| error.to_string())?
+    }
+    /// The tab that shows this file, by its identity or its path. Touches no file.
+    pub(crate) async fn find_open(&self, path: PathBuf, identity: Option<FileIdentity>) -> Result<Option<u64>, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::FindOpen(path, identity, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     pub async fn unlock(&self, id: u64, password: String) -> Result<OpenResult, String> {
         if password.len() > MAX_PASSWORD_BYTES { return Err("Passwords cannot be longer than 1 KiB.".into()); }
