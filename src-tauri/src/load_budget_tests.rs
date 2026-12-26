@@ -448,6 +448,14 @@ fn app_source() -> Vec<(String, String)> {
     files
 }
 
+/// The only lines outside `load_budget.rs` that may name `IncrementalDocument`, in `searchable_append.rs`.
+const INCREMENTAL_WRITE: [&str; 4] = [
+    "use lopdf::{Document, IncrementalDocument, Object, ObjectId};",
+    "struct Ready { update: IncrementalDocument, pages: Vec<usize>, left_out: Vec<(usize, LeftOut)> }",
+    "fn assemble(base: Vec<u8>, document: Document, objects: BTreeMap<ObjectId, Object>, max_id: u32) -> Result<IncrementalDocument, String> {",
+    "let mut update = IncrementalDocument::create_from(base, document);",
+];
+
 /// Every load goes through `load_budget::load`. A new call into lopdf's loader fails here.
 #[test]
 fn no_load_goes_around_the_limits() {
@@ -457,9 +465,9 @@ fn no_load_goes_around_the_limits() {
     for (name, text) in &files {
         for (number, line) in text.lines().enumerate() {
             // The searchable copy writes its update with `IncrementalDocument::create_from`, from a document it read
-            // within the limits. Every way of loading stays refused there too.
-            let writes_only = name == "searchable_append.rs" && !line.contains("load");
-            if ["Document::load", "load_mem", "LoadOptions", "IncrementalDocument", "lopdf::Reader", "load_metadata", "ObjectStream::new"].iter().any(|call| line.contains(call) && !(writes_only && *call == "IncrementalDocument")) { found.push(format!("{name}: {}: {}", number + 1, line.trim())); }
+            // within the limits. These lines, exactly, are allowed; any other use of the type fails here.
+            if name == "searchable_append.rs" && INCREMENTAL_WRITE.contains(&line.trim()) { continue; }
+            if ["Document::load", "load_mem", "LoadOptions", "IncrementalDocument", "lopdf::Reader", "load_metadata", "ObjectStream::new"].iter().any(|call| line.contains(call)) { found.push(format!("{name}: {}: {}", number + 1, line.trim())); }
         }
     }
     let outside: Vec<_> = found.iter().filter(|line| !line.starts_with("load_budget.rs: ")).collect();

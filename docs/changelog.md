@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Load guard: narrower exception (SM4; tests only).
+  - Only the four lines of the searchable copy's writer that name IncrementalDocument are allowed.
+
 - Searchable copy: covers in the same tone (SM4; source build).
   - A word is also left out when its ink stands out much less on the shown page than in the page content alone, looked at letter by letter.
   - Tests: a grey and a blue bar with white words, grey and faint ink, and a cover over half a word.
