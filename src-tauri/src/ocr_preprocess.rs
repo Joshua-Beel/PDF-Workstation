@@ -356,7 +356,7 @@ pub(crate) fn tilt_beside(p6: &[u8], covered: &[[usize; 4]]) -> Result<Tilt, Str
 }
 
 /// The most that a line near a box may differ from the angle the page is straightened by, in degrees.
-const MOST_APART: f64 = 2.5;
+const MOST_APART: f64 = 4.0;
 /// How far the angle of one line can be measured wrong, in degrees.
 const MEASURING_ERROR: f64 = 0.5;
 /// Fewer letters than this in a row have no angle.
@@ -790,8 +790,8 @@ mod tests {
 
     #[test]
     fn the_tilt_is_the_one_near_the_boxes() {
-        // As much text at 4 degrees as at -4.
-        let lines = skewed_lines(900, 1200, -4.0);
+        // As much text at 4.5 degrees as at -4.5.
+        let lines = skewed_lines(900, 1200, -4.5);
         let line = |x: usize, y: usize| lines[lines.len() - 900 * 1200 * 3 + (y * 900 + x) * 3];
         let one = p6(900, 1200, |x, y| if y < 600 { line(x, y) } else { 235 });
         let (above, below) = ([400, 300, 460, 330], [400, 900, 460, 930]);
@@ -799,21 +799,21 @@ mod tests {
             let found = tilt_beside(page, boxes).unwrap();
             assert!(matches!(found, Tilt::Degrees { degrees, .. } if (degrees - expected).abs() <= 0.3), "expected {expected}, found {found:?}");
         };
-        near(&one, &[above], -4.0);
+        near(&one, &[above], -4.5);
         // The lower half is the upper one upside down in a mirror.
         let two = p6(900, 1200, |x, y| line(x, y.min(1199 - y)));
-        near(&two, &[above], -4.0);
-        near(&two, &[below], 4.0);
+        near(&two, &[above], -4.5);
+        near(&two, &[below], 4.5);
         assert_eq!(tilt_beside(&two, &[above, below]).unwrap(), Tilt::Unclear);
         // A level row of letters right above tilted ones, with a box between them, on either, and far below.
         let header = p6(900, 1200, |x, y| if y < 280 { if (200..212).contains(&y) && (100..800).contains(&x) && x % 22 < 16 { 20 } else { 235 } } else { line(x, y) });
         let between = tilt_beside(&header, &[[400, 230, 460, 260]]).unwrap();
-        assert!(matches!(between, Tilt::Degrees { degrees, drift } if degrees - drift <= -4.0 && degrees + drift >= 0.0), "{between:?} leaves out one of the two");
+        assert!(matches!(between, Tilt::Degrees { degrees, drift } if degrees - drift <= -4.5 && degrees + drift >= 0.0), "{between:?} leaves out one of the two");
         near(&header, &[[400, 190, 460, 206]], 0.0);
-        near(&header, &[below], -4.0);
+        near(&header, &[below], -4.5);
         // A page turned by a quarter, with the same row across it.
         let turned = p6(900, 1200, |x, y| if y < 280 { if (200..212).contains(&y) && (100..800).contains(&x) && x % 22 < 16 { 20 } else { 235 } } else { line(y - 280, x) });
-        near(&turned, &[[430, 700, 460, 760]], 4.0);
+        near(&turned, &[[430, 700, 460, 760]], 4.5);
         assert!(!matches!(tilt_beside(&turned, &[[400, 190, 460, 206]]).unwrap(), Tilt::Degrees { degrees, drift } if degrees.abs() > drift));
     }
 
