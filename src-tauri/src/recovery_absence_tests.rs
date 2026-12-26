@@ -1,4 +1,4 @@
-//! A saved note or drawing missing from a recovery record (SM7 N5): what 0.3.x wrote, and what restore may do with it.
+//! A saved note, drawing, shape or text box missing from a recovery record (SM7 N5): what 0.3.x wrote, and what restore may do with it.
 use super::*;
 use crate::comments::{AnnotationKind, AppDrawing, Note};
 use crate::recovery_journal::{decode_recovery, encode_recovery, RecoveryRecord, SourceIdentity};
@@ -79,6 +79,83 @@ fn restored(source: &[u8], record: &RecoveryRecord) -> Result<EditSession, Strin
         Ok(()) => Ok(session),
         Err(error) => { assert_eq!((session.plan, session.revision), (before, 0), "a refused restore changes nothing"); Err(error) }
     }
+}
+
+fn app_shape(value: u8) -> crate::annotation_shape_plan::AppShape {
+    crate::annotation_shape_plan::AppShape { id: format!("7a1f0a52-1b7e-4c33-8a2b-0123456789{value:02x}"), shape: crate::annotation_shapes::tests::square(), created: "D:20261225120000Z".into(), modified: "D:20261225120000Z".into() }
+}
+/// The sample saved by this build with one note, one drawing and two shapes on page 0.
+fn saved_with_shapes() -> Vec<u8> {
+    let mut session = EditSession::new(welcome(), 6);
+    let mut next = session.plan.clone(); next[0].notes = vec![note(1)]; next[0].drawings = vec![crate::comments::drawing_tests::drawing(1, 3)]; next[0].shapes = vec![app_shape(1), app_shape(2)]; session.commit_comments(next);
+    session.export(None).unwrap()
+}
+
+/// SM7 delete-after-reopen R8, required test 8: the record names a deleted saved shape and restores it deleted, alone
+/// and beside page edits; an older reader refuses such a record; and without the statement the restore is refused.
+#[test]
+fn a_deleted_or_changed_saved_shape_restores_as_it_was_and_older_readers_refuse_the_record() {
+    let source = saved_with_shapes();
+    type Change = fn(&mut Vec<PageSpec>);
+    let changes: [(&str, Change); 7] = [
+        ("one shape", |plan| { plan[0].shapes.remove(0); }),
+        ("every shape", |plan| plan[0].shapes.clear()),
+        ("everything", |plan| { plan[0].notes.clear(); plan[0].drawings.clear(); plan[0].shapes.clear(); }),
+        ("a shape beside a rotation", |plan| { plan[0].shapes.remove(1); plan[0].turns = 1; }),
+        ("a shape beside a deleted page", |plan| { plan[0].shapes.remove(1); plan.remove(5); }),
+        ("a changed shape", |plan| { plan[0].shapes[0].shape.stroke = vec![0.0, 0.0, 1.0]; plan[0].shapes[0].modified = "D:20261225130000Z".into(); }),
+        ("a note, with the shapes kept", |plan| plan[0].notes.clear()),
+    ];
+    for (label, change) in changes {
+        let mut session = EditSession::new(source.clone(), 6);
+        assert_eq!(session.plan[0].shapes.len(), 2);
+        let mut next = session.plan.clone(); change(&mut next); session.commit_comments(next);
+        let record = journaled(&session);
+        let gone: Vec<&str> = EditSession::new(source.clone(), 6).plan[0].shapes.iter().filter(|shape| !session.plan[0].shapes.iter().any(|kept| kept.id == shape.id)).map(|shape| shape.id.as_str()).collect::<Vec<_>>().iter().map(|id| if *id == app_shape(1).id { "7a1f0a52-1b7e-4c33-8a2b-012345678901" } else { "7a1f0a52-1b7e-4c33-8a2b-012345678902" }).collect();
+        for id in &gone { assert!(record.edit_state.pages[0].deleted.iter().any(|deleted| deleted == id), "{label}: the record names {id}"); }
+        assert_eq!(restored(&source, &record).unwrap().plan, session.plan, "{label}");
+        let frame = encode_recovery(&record).unwrap();
+        assert!(u16::from_le_bytes([frame[8], frame[9]]) > 2, "{label}: 0.3.x reads only version 2");
+        if !gone.is_empty() {
+            let mut silent = record.clone(); silent.edit_state.pages[0].deleted.retain(|id| !gone.contains(&id.as_str()));
+            assert_eq!(restored(&source, &silent).err().as_deref(), Some(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE), "{label}: never dropped silently");
+        }
+    }
+    // The delete survives an undo and redo, and a restored delete can be undone in no other way than reopening.
+    let mut session = EditSession::new(source.clone(), 6);
+    let next = session.proposed_shape_delete(&app_shape(1).id).unwrap(); session.commit_comments(next);
+    let back = restored(&source, &journaled(&session)).unwrap();
+    assert!(!back.export(None).unwrap().windows(36).any(|window| window == app_shape(1).id.as_bytes()));
+}
+
+/// Required test 8: a 0.3.1 record with only a rotation, on a file with saved notes, drawings and shapes, loses none
+/// of them silently.
+#[test]
+fn a_released_rotation_record_never_drops_saved_shapes() {
+    let mut shapes_only = EditSession::new(welcome(), 6);
+    let mut next = shapes_only.plan.clone(); next[0].shapes = vec![app_shape(1)]; shapes_only.commit_comments(next);
+    for source in [saved_with_shapes(), shapes_only.export(None).unwrap()] {
+        let (_, record) = released_rotation(&source);
+        assert!(!EditSession::new(source.clone(), 6).plan[0].shapes.is_empty());
+        assert_eq!(restored(&source, &record).err().as_deref(), Some(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE));
+    }
+}
+
+/// R8: a record of a build that did not own saved shapes can hold a patch to one. It is refused whole: without the
+/// shape because it does not name it, and with it because a patch never changes one of the app's own.
+#[test]
+fn a_record_with_a_patch_to_a_shape_that_is_now_the_apps_is_refused() {
+    let source = saved_with_shapes();
+    let document = Document::load_mem(&source).unwrap();
+    let object = entries(&document, document.get_pages()[&1]).iter().map(|entry| entry.as_reference().unwrap()).find(|id| document.get_dictionary(*id).unwrap().get(b"Subtype").unwrap().as_name().unwrap() == b"Square").unwrap();
+    let mut session = EditSession::new(source.clone(), 6);
+    session.apply(crate::editor::PageEdit::Rotate { pages: vec![1], clockwise: true }).unwrap();
+    let mut record = journaled(&session);
+    let rect = session.plan[0].shapes[0].shape.rect;
+    record.edit_state.pages[0].patches = vec![crate::recovery_journal::RecoveryPatch { number: object.0, generation: object.1, subtype: crate::recovery_journal::RecoveryPatchSubtype::Square, before: recovery_rect(rect), dx: 5.0, dy: 0.0, stroke: None, interior: None, width: None, endings: None, modified: "D:20261225120000Z".into() }];
+    assert_eq!(restored(&source, &record).err().unwrap(), crate::annotation_shape_survey::APP_OWNED.text);
+    record.edit_state.pages[0].shapes.clear();
+    assert_eq!(restored(&source, &record).err().unwrap(), crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
 }
 
 /// N5: 0.3.1 rotates a page of a file it will not comment on, and crashes. Its record lists no annotations, but
@@ -265,8 +342,7 @@ fn a_newer_record_must_name_what_it_leaves_out() {
 }
 
 /// SM7 W18: the same for a record with text boxes (version 5). It restores when it names the deleted note, and refuses
-/// when it leaves a saved annotation out without naming it. A saved text box is never the app's own, so it is never
-/// counted as missing.
+/// when it leaves a saved annotation, a saved text box included (W12), out without naming it.
 #[test]
 fn a_record_with_text_boxes_must_name_what_it_leaves_out() {
     let base = saved(vec![note(1), highlight(2)], Vec::new());
@@ -274,7 +350,7 @@ fn a_record_with_text_boxes_must_name_what_it_leaves_out() {
     let next = session.proposed_text_box(0, crate::annotation_freetext_plan::tests::plain("Saved box")).unwrap(); session.commit_comments(next);
     let source = session.export(None).unwrap();
     let mut session = EditSession::new(source.clone(), 6);
-    assert!(session.plan[0].text_boxes.is_empty());
+    let kept = session.plan[0].text_boxes[0].clone();
     let next = session.proposed_text_box(0, crate::annotation_freetext_plan::tests::plain("New box")).unwrap(); session.commit_comments(next);
     assert_eq!(restored(&source, &journaled(&session)).unwrap().plan, session.plan, "nothing is missing");
     let mut next = session.plan.clone(); next[0].notes.remove(0); session.commit_comments(next);
@@ -283,6 +359,25 @@ fn a_record_with_text_boxes_must_name_what_it_leaves_out() {
     assert_eq!(restored(&source, &record).unwrap().plan, session.plan);
     record.edit_state.pages[0].deleted.clear();
     assert_eq!(restored(&source, &record).err().unwrap(), crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
+    // The saved text box: deleted, changed, left out by a build that never listed it, and patched as another app's.
+    let mut session = EditSession::new(source.clone(), 6);
+    let next = session.proposed_text_box_update(&kept.id, crate::annotation_freetext_plan::tests::plain("Changed")).unwrap(); session.commit_comments(next);
+    assert_eq!(restored(&source, &journaled(&session)).unwrap().plan, session.plan);
+    let next = session.proposed_text_box_delete(&kept.id).unwrap(); session.commit_comments(next);
+    let mut silent = journaled(&session);
+    assert_eq!(silent.edit_state.pages[0].deleted, [kept.id.clone()]);
+    assert_eq!(restored(&source, &silent).unwrap().plan, session.plan);
+    let frame = encode_recovery(&silent).unwrap();
+    assert!(u16::from_le_bytes([frame[8], frame[9]]) > 2, "0.3.x refuses it");
+    silent.edit_state.pages[0].deleted.clear();
+    assert_eq!(restored(&source, &silent).err().unwrap(), crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
+    let document = Document::load_mem(&source).unwrap();
+    let object = entries(&document, document.get_pages()[&1]).iter().map(|entry| entry.as_reference().unwrap()).find(|id| document.get_dictionary(*id).unwrap().get(b"Subtype").unwrap().as_name().unwrap() == b"FreeText").unwrap();
+    let mut turned = EditSession::new(source.clone(), 6);
+    turned.apply(crate::editor::PageEdit::Rotate { pages: vec![1], clockwise: true }).unwrap();
+    let mut patched = journaled(&turned);
+    patched.edit_state.pages[0].text_patches = vec![crate::recovery_journal::RecoveryTextPatch { number: object.0, generation: object.1, before: recovery_rect(kept.freetext.rect), source_text: None, dx: 5.0, dy: 0.0, fill: None, text_colour: None, text: None, modified: "D:20261225120000Z".into() }];
+    assert_eq!(restored(&source, &patched).err().unwrap(), crate::annotation_shape_survey::APP_OWNED.text);
     // Text boxes alone must not read as content an older build could have written.
     assert!(crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage::default()], marks: None }));
     assert!(!crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage { text_boxes: record.edit_state.pages[0].text_boxes.clone(), ..Default::default() }], marks: None }));

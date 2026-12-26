@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { scratchParent } from './test-scratch';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8').replace(/\r\n?/g, '\n');
 
@@ -331,7 +332,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
       return path;
     };
     const run = (cargo: string, only: string) => {
-      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-ignored-probes.ps1', '-CargoPath', cargo, '-Only', only], { encoding: 'utf8', timeout: 25_000 });
+      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/run-ignored-probes.ps1', '-CargoPath', cargo, '-Only', only], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
       expect(result.error).toBeUndefined();
       return { status: result.status, text: `${result.stdout}\n${result.stderr}`.replace(/\u001b\[[0-9;]*m/g, '').replace(/\s*\|\s*/g, ' ').replace(/\s+/g, ' ') };
     };
@@ -356,7 +357,7 @@ describe('ignored PDFium probes run one at a time (SM0 2026-12-06)', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 120_000);
+  });
 });
 
 const aloneReason = 'must run alone because PDFium binding is process-global';

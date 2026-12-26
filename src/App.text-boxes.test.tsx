@@ -228,6 +228,18 @@ it('asks before typed text is discarded', async () => {
   act(() => ui.unmount());
 });
 
+it('counts the typed-text question as a dialog of the app, so focus returns to where it was opened', async () => {
+  const ui = await open();
+  await type(ui, 'Note');
+  const opener = { isConnected: true, focus: vi.fn(), closest: () => null, matches: () => false };
+  act(() => ui.root.find(node => node.type === 'div' && !!node.props.onFocusCapture).props.onFocusCapture({ target: opener }));
+  await press(ui, 'Discard');
+  expect(opener.focus).not.toHaveBeenCalled();
+  await press(ui, 'Cancel');
+  expect(opener.focus).toHaveBeenCalledOnce();
+  act(() => ui.unmount());
+});
+
 it('keeps a refused text on screen with the reason, tries again, and offers to discard it on closing', async () => {
   const reason = 'This text box can\u2019t hold characters outside Western European text yet.';
   vi.mocked(createTextBox).mockRejectedValueOnce(reason).mockRejectedValueOnce(reason);
@@ -356,6 +368,22 @@ it('shows why another app\u2019s box is move only, without reading its text', as
   expect(named(ui, 'Apply')).toBeUndefined();
   expect(named(ui, 'Move left').props.disabled).toBe(false);
   expect(otherTextBox).not.toHaveBeenCalled();
+  act(() => ui.unmount());
+});
+
+it('says in the list and the window why a box that something else refers to cannot be deleted', async () => {
+  const held = { code: 'text_box_held', text: 'Another comment or part of this PDF refers to this text box, so it cannot be deleted here.' };
+  vi.mocked(otherTextBox).mockResolvedValue(values);
+  vi.mocked(documentAnnotations).mockImplementation(async (id, revision) => { const list = annotations(id, revision); return { ...list, viewOnly: [{ ...list.viewOnly[0], textBox: { ...list.viewOnly[0].textBox!, held } }] }; });
+  const ui = await open();
+  await act(async () => labelled(ui, 'Comments').props.onClick());
+  const list = JSON.stringify(ui.root.findByType(CommentsPanel).findAllByType('li').map(item => item.findAllByType('small').map(small => small.children.join(''))));
+  expect(list).toContain(held.text);
+  expect(shown(ui)).toContain('came with the file. A text box with an Edit button can be changed; anything else is kept as saved.');
+  expect(shown(ui)).not.toContain('earlier session');
+  await act(async () => ui.root.findByType(CommentsPanel).props.onSelectTextBox('other-text:7.0', 1));
+  expect(ui.root.findByType('dialog').findAllByType('p').map(item => item.children.join(''))).toContain(held.text);
+  expect(named(ui, 'Delete text box')).toBeUndefined();
   act(() => ui.unmount());
 });
 

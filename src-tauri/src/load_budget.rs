@@ -292,7 +292,9 @@ pub(crate) fn pool_of(threads: usize) -> Option<rayon::ThreadPool> {
 
 /// How lopdf reads one file. By default it keeps every object, and a stream over the limit stops the load.
 #[derive(Clone, Default)]
-pub(crate) struct Parse<'a> { pub(crate) password: Option<&'a str>, pub(crate) filter: Option<FilterFunc>, pub(crate) max_stream: Option<usize>, pub(crate) leave_out_large: bool }
+pub(crate) struct Parse<'a> { pub(crate) password: Option<&'a str>, pub(crate) filter: Option<FilterFunc>, pub(crate) max_stream: Option<usize>, pub(crate) leave_out_large: bool,
+    /// What to say about a file lopdf cannot read, instead of lopdf's own words.
+    pub(crate) reason: Option<fn(&lopdf::Error) -> &'static str> }
 
 impl Parse<'_> {
     /// Leaves out object streams over `size`, for a caller that then checks that nothing it needs is missing.
@@ -311,8 +313,8 @@ pub(crate) fn load_as(bytes: &[u8], purpose: Purpose, parse: Parse<'_>) -> Resul
 
 /// `load`, and then `check` on the document within the same limits: one memory limit and one clock for both.
 /// `Err` from `check` is reported as a parse failure.
-pub(crate) fn load_checked(bytes: &[u8], purpose: Purpose, password: Option<&str>, check: impl FnOnce(&mut Document) -> Result<(), String> + Send) -> Result<Document, LoadFailure> {
-    in_pool(bytes, purpose, |limits, pool| load_checked_within(bytes, limits, pool, Parse { password, ..Default::default() }, check))
+pub(crate) fn load_checked(bytes: &[u8], purpose: Purpose, parse: Parse<'_>, check: impl FnOnce(&mut Document) -> Result<(), String> + Send) -> Result<Document, LoadFailure> {
+    in_pool(bytes, purpose, |limits, pool| load_checked_within(bytes, limits, pool, parse, check))
 }
 
 /// Work on `bytes` that is not a load, such as reading a loaded file again, within limits of its own.
@@ -373,7 +375,7 @@ pub(crate) fn load_checked_within(bytes: &[u8], limits: Limits, pool: &rayon::Th
         Ok(document) if document.objects.len() > MAX_LOAD_OBJECTS => Err(Refusal::Stopped(Stop::Objects)),
         Ok(mut document) => finish(&budget, || check(&mut document)).map(|()| document),
         Err(lopdf::Error::LoadStopped(code)) => Err(Refusal::Stopped(Stop::from_code(code))),
-        Err(error) => Err(Refusal::Parse(error.to_string())),
+        Err(error) => Err(Refusal::Parse(parse.reason.map_or_else(|| error.to_string(), |reason| reason(&error).into()))),
     })
 }
 

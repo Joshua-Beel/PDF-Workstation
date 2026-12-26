@@ -562,3 +562,9 @@ fn a_pdf_whose_pages_were_never_encrypted_still_opens_and_stays_readable() {
     assert!(error.contains("would damage"), "{error}");
     assert_eq!(tauri::async_runtime::block_on(service.text(info.id, 0, info.revision)).unwrap(), before);
 }
+
+#[test]
+fn a_file_the_parser_cannot_read_is_an_unlock_failure_not_an_editing_one() {
+    let [_, _, (bytes, _)] = crate::faithful_load::tests::view_only_files();
+    assert_eq!(remove_security(&bytes, "owner").err().unwrap(), UNREADABLE);
+}

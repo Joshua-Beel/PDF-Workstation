@@ -6,7 +6,7 @@
 //! resolves it (`xref_resolve::reconcile`, SM3): free and absent numbers, hybrid `/XRefStm` sections, object-stream
 //! members. Then `faithful_load::check` compares what was loaded with the source bytes.
 
-use crate::load_budget::Purpose;
+use crate::load_budget::{Parse, Purpose};
 pub use crate::load_budget::LoadFailure;
 #[cfg(test)]
 use crate::load_budget::{count_object_headers, MAX_LOAD_DECODE_TOTAL, MAX_LOAD_OBJECTS};
@@ -26,11 +26,23 @@ pub(crate) fn load_with_password(bytes: &[u8], password: &str, check: impl FnOnc
     reconciled(bytes, Purpose::Open, Some(password), check)
 }
 
+/// lopdf's own words ("failed parsing cross reference table") tell the user nothing.
+pub(crate) const UNREADABLE_STRUCTURE: &str = "This PDF's structure could not be read, so it cannot be edited or saved safely. Viewing is unaffected.";
+pub(crate) const UNREADABLE_SECURITY: &str = "This PDF's security settings could not be read, so it cannot be edited or saved safely. Viewing is unaffected.";
+
+/// The plain sentence for a file lopdf could not load.
+fn parse_reason(error: &lopdf::Error) -> &'static str {
+    use lopdf::Error::{Decryption, InvalidPassword, UnsupportedSecurityHandler};
+    if matches!(error, Decryption(_) | InvalidPassword | UnsupportedSecurityHandler(_)) { UNREADABLE_SECURITY } else { UNREADABLE_STRUCTURE }
+}
+
 /// lopdf's own resolution within the same limits, for the read-only checks of a source `xref_resolve` refused.
-pub(crate) fn load_unreconciled(bytes: &[u8]) -> Result<Document, LoadFailure> { crate::load_budget::load(bytes, Purpose::Admitted, None) }
+pub(crate) fn load_unreconciled(bytes: &[u8]) -> Result<Document, LoadFailure> {
+    crate::load_budget::load_as(bytes, Purpose::Admitted, Parse { reason: Some(parse_reason), ..Default::default() })
+}
 
 fn reconciled(bytes: &[u8], purpose: Purpose, password: Option<&str>, also: impl FnOnce(&mut Document) -> Result<(), String> + Send) -> Result<Document, LoadFailure> {
-    crate::load_budget::load_checked(bytes, purpose, password, |document| {
+    crate::load_budget::load_checked(bytes, purpose, Parse { password, reason: Some(parse_reason), ..Default::default() }, |document| {
         check_source(document, bytes)?;
         also(document)
     })

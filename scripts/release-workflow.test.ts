@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { scratchFolder } from './test-scratch';
+import { SPAWN_HANG_MS } from './test-limits';
 
 const workflow = readFileSync('.github/workflows/release.yml', 'utf8').replace(/\r\n/g, '\n');
 const versionValidator = readFileSync('scripts/assert-release-version.ps1', 'utf8');
@@ -24,7 +25,7 @@ function versionFixture(lineEnding: '\n' | '\r\n') {
 
 function validateFixture(root: string) {
   return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/assert-release-version.ps1', '-ProjectRoot', root, '-Version', currentVersion], {
-    cwd: process.cwd(), encoding: 'utf8', timeout: 10_000,
+    cwd: process.cwd(), encoding: 'utf8', timeout: SPAWN_HANG_MS,
   });
 }
 
@@ -141,7 +142,7 @@ describe('release workflow contract', () => {
     } finally {
       for (const root of roots) rmSync(root, { recursive: true, force: true });
     }
-  }, 30_000);
+  });
 
   it('fails closed on signing and publishes only the explicit three-asset draft inventory', () => {
     expect(workflow.indexOf('run: node scripts/dependency-notices.mjs --check')).toBeGreaterThan(workflow.indexOf('run: cargo fetch --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml'));
@@ -262,13 +263,13 @@ describe('release workflow contract', () => {
       for (const key of Object.keys(env)) if (key.toLowerCase() === 'psmodulepath') delete env[key];
       for (const name of ['AZURE_SIGNING_ENDPOINT', 'AZURE_SIGNING_ACCOUNT', 'AZURE_SIGNING_PROFILE', 'PDF_WORKSTATION_SIGNED_OCR_ENGINE_PATH', 'PDF_WORKSTATION_SIGNED_OCR_ENGINE_SHA256', 'PDF_WORKSTATION_EXPECTED_PUBLISHER']) env[name] = 'unused';
       env.PDF_WORKSTATION_SIGNED_OCR_ENGINE_BYTES = '1';
-      const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/ocr/windows-signing.ps1', '-TauriSign', '-Path', application], { encoding: 'utf8', timeout: 30_000, env });
+      const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/ocr/windows-signing.ps1', '-TauriSign', '-Path', application], { encoding: 'utf8', timeout: SPAWN_HANG_MS, env });
       expect(result.status).not.toBe(0);
       expect(`${result.stdout}${result.stderr}`.replace(/\s+/g, '')).toContain('debug-onlysettingname');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 60_000);
+  });
 
   it('fails the executable check on either name, in either encoding, and on a missing or non-executable file', () => {
     const script = readFileSync('scripts/assert-release-exe-clean.ps1', 'utf8');
@@ -280,7 +281,7 @@ describe('release workflow contract', () => {
     const run = (name: string, content?: Buffer) => {
       const path = join(root, name);
       if (content) writeFileSync(path, content);
-      return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/assert-release-exe-clean.ps1', '-Path', path], { encoding: 'utf8', timeout: 30_000 });
+      return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', 'scripts/assert-release-exe-clean.ps1', '-Path', path], { encoding: 'utf8', timeout: SPAWN_HANG_MS });
     };
     const exe = (...parts: Buffer[]) => Buffer.concat([Buffer.from('MZ'), Buffer.from([0, 255, 128]), ...parts, Buffer.from([0, 200])]);
     try {
@@ -297,5 +298,5 @@ describe('release workflow contract', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  }, 120_000);
+  });
 });

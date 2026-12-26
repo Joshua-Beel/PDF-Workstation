@@ -315,3 +315,10 @@ fn sm5_load_probe() {
     let outcome = if mode == "before" { Document::load_mem(&bytes).map(|document| document.objects.len()).map_err(|error| error.to_string()) } else { load(&bytes).map(|document| document.objects.len()).map_err(|error| error.to_string()) };
     println!("SM5_PROBE {mode} {}: {} bytes, {:?}, {:?}", if case.contains(['/', '\\']) { "file" } else { case.as_str() }, bytes.len(), started.elapsed(), outcome);
 }
+
+#[test]
+fn a_security_failure_is_not_blamed_on_the_structure() {
+    assert_eq!(super::parse_reason(&lopdf::Error::UnsupportedSecurityHandler(Vec::new())), super::UNREADABLE_SECURITY);
+    assert_eq!(super::parse_reason(&lopdf::Error::InvalidPassword), super::UNREADABLE_SECURITY);
+    assert_eq!(super::parse_reason(&lopdf::Error::Unimplemented("x")), super::UNREADABLE_STRUCTURE);
+}

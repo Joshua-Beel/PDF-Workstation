@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { testRunRoot } from './vitest-run-root';
+import { SPAWN_HANG_MS } from './test-limits';
 
 function runPowerShell(source: string) {
   return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(source, 'utf16le').toString('base64')], {
     encoding: 'utf8',
-    timeout: 30_000,
+    timeout: SPAWN_HANG_MS,
   });
 }
 
@@ -76,7 +77,7 @@ describe('signed OCR installer infrastructure', () => {
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('before signing configuration');
-  }, 35_000);
+  });
 
   it('binds artifact-only source revision to a clean tracked tree and index', () => {
     const check = String.raw`
@@ -109,7 +110,7 @@ describe('signed OCR installer infrastructure', () => {
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 35_000);
+  });
 
   it('derives the signed identity before compile and skips only the exact trusted engine', () => {
     const check = String.raw`
@@ -237,7 +238,7 @@ describe('signed OCR installer infrastructure', () => {
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 35_000);
+  });
 
   it('accepts only Authenticode field and certificate-table changes in a signed PE', () => {
     const check = String.raw`
@@ -305,7 +306,7 @@ describe('signed OCR installer infrastructure', () => {
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 35_000);
+  });
 
   it('executes the release-mode single-signature check, uninstaller-safe extraction arguments, and hash-checked staging', () => {
     const check = String.raw`
@@ -360,7 +361,7 @@ describe('signed OCR installer infrastructure', () => {
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 35_000);
+  });
 
   it('restores the Tauri CLI Cargo.toml formatting rewrite so installer builds leave the tracked tree clean', () => {
     const installer = readFileSync('scripts/build-installer.ps1', 'utf8');
@@ -393,5 +394,5 @@ describe('signed OCR installer infrastructure', () => {
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stdout).toContain('PASS');
-  }, 35_000);
+  });
 });

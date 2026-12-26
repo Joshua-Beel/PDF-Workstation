@@ -22,8 +22,8 @@ describe('reading preferences', () => {
     act(() => ui.unmount());
   });
   it('preserves valid settings but rejects corrupted or out-of-range values', () => {
-    stored = JSON.stringify({ dark: true, zoom: 1000000, fit: 'false', hand: false, nav: true, toolsOpen: null });
-    expect(readPreferences()).toEqual({ ...defaultPreferences, dark: true, hand: false, nav: true });
+    stored = JSON.stringify({ dark: true, zoom: 1000000, fit: 'false', hand: true, handChoice: true, nav: true, toolsOpen: null });
+    expect(readPreferences()).toEqual({ ...defaultPreferences, dark: true, hand: true, nav: true });
     for (const invalid of ['null', '[]', 'broken json']) { stored = invalid; expect(readPreferences()).toEqual(defaultPreferences); }
   });
   it('migrates legacy fit booleans and accepts only current fit modes', () => {
@@ -44,7 +44,17 @@ describe('reading preferences', () => {
     const value = { dark: true, zoom: 175, fit: 'page' as const, hand: false, toolsOpen: false, nav: true };
     expect(savePreferences(value)).toBe(true);
     expect(readPreferences()).toEqual(value);
-    expect(Object.keys(JSON.parse(stored!)).sort()).toEqual(Object.keys(defaultPreferences).sort());
+    expect(Object.keys(JSON.parse(stored!)).sort()).toEqual([...Object.keys(defaultPreferences), 'handChoice'].sort());
+  });
+  it('starts with Select, moving people whose Hand was only the old default once and keeping their other settings', () => {
+    expect(readPreferences().hand).toBe(false);
+    const old = { dark: true, zoom: 150, fit: 'page' as const, hand: true, toolsOpen: false, nav: true };
+    stored = JSON.stringify(old);
+    expect(readPreferences()).toEqual({ ...old, hand: false });
+    savePreferences(readPreferences());
+    expect(readPreferences()).toEqual({ ...old, hand: false });
+    savePreferences({ ...old, hand: true });
+    expect(readPreferences()).toEqual(old);
   });
   it('keeps the app usable and reports when storage is unavailable', async () => {
     Object.defineProperty(window, 'localStorage', { get: () => { throw new Error('storage blocked'); } });

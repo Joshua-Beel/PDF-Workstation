@@ -28,9 +28,9 @@ const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
 const CLAIM_RETRIES: u32 = 10;
 const CLAIM_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
-pub(crate) const OWNED_BY_TAB: &str = "Another open tab already owns recovery for this PDF.";
+pub(crate) const OWNED_BY_TAB: &str = "Another open tab already owns recovery for this PDF (identical copies count as the same PDF).";
 pub(crate) const OWNED_ELSEWHERE: &str = "Another window or copy of the app already owns recovery for this PDF.";
-pub(crate) const EDIT_OWNED_BY_TAB: &str = "Another open tab owns recovery for this PDF. Close or resolve it before editing this tab.";
+pub(crate) const EDIT_OWNED_BY_TAB: &str = "Another open tab owns recovery for this PDF (identical copies count as the same PDF). Close or resolve it before editing this tab.";
 pub(crate) const EDIT_OWNED_ELSEWHERE: &str = "Another window or copy of the app owns recovery for this PDF. Close or resolve it there before editing this tab.";
 /// Shown when a PDF opens without an offer although it has, or may have, crash-recovery data.
 pub(crate) const HELD_ELSEWHERE_NOTICE: &str = "This PDF has crash-recovery data that another window or copy of the app is using, so it is not offered here. It was not changed. If no other window has this PDF open, close it here and open it again in a moment.";

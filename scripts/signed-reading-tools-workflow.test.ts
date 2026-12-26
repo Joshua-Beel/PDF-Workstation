@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { REV_NEW, REV_OLD, guarded, importFunctions, preamble, runBlocks, runPwsh, signedInputsSnippet } from './signed-check-test-support';
+import './test-limits';
 
 describe('manual signed reading-tools workflow', () => {
   it('is a manual pinned Windows job and uploads only the sanitized record', () => {
@@ -56,7 +57,7 @@ describe('manual signed reading-tools workflow', () => {
     const unknown = run('2'.repeat(40), REV_NEW);
     expect(unknown.status).toBe(1);
     expect(unknown.stderr).toContain('The exact signed source commit is unavailable.');
-  }, 90_000);
+  });
 
   it('keeps artifact credentials step-scoped and the UI verification credential-free', () => {
     const workflow = readFileSync('.github/workflows/reading-tools-verification.yml', 'utf8');
