@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A large OCR test no longer freezes the test run when the PC is very busy (SM0; tests only).
 - Redacted copies: dark scan edges, frames, lines and photos no longer hide a page's tilt; a page whose tilt is not clear gets no text (SM2; source build).
 - Fixed the searchable PDF test that still expected codes in order of first use (SM3; source build).
 - Searchable copies give each page's new characters sorted codes, and are tested with delete, combine and replace (SM3; source build).

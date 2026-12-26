@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A large OCR test no longer freezes the whole test run on a very busy PC (SM0; `sm0/integration-p`; tests only). Its watcher gave up after 120 seconds and the test's stand-in engine then waited for a stop that never came. The watcher now waits 600 seconds, and the stand-in ends after 900, so the test fails instead.
+
 - **Dark scan edges no longer hide the tilt of a redacted page (SM2, code review of `b019981`; `sm2/redact-tilt-edges`; source build).** The running app was not exercised.
   - **The gap:** the boxes did not count when the tilt was measured, but other dark, level things did. Beside the black edge of a scan, a frame or a photo, three lines tilted 4.5 degrees were taken for level, and the review's experiment kept a piece in 4 of 240 covers. The half-degree result in the R2 entry below holds only for its own pages.
   - **The change:** only what can be letters is measured now. Left out are ink in the outer 1/40 of the page, dark edges with the crumbs beside them, anything that hangs together over 1/8 of the page, bars and dashes. Each letter counts by its size, not by its ink. Ordinary OCR measures as before.

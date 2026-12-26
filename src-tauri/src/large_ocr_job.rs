@@ -789,8 +789,10 @@ pub(crate) mod tests {
             if self.hang_after_calls.is_some_and(|limit| call > limit) { self.hung_pages.lock().unwrap().push(page); }
             let attempt = { let mut attempts = self.attempts.lock().unwrap(); let entry = attempts.entry(page).or_default(); *entry += 1; *entry };
             let deadline = Instant::now() + self.delay;
+            // A hang nobody stops ends the job, so that the test fails instead of never returning.
+            let given_up = Instant::now() + Duration::from_secs(900);
             while Instant::now() < deadline || self.hang_after_calls.is_some_and(|limit| call > limit) {
-                if cancellation.is_cancelled() { return Err(PageError::Cancelled); }
+                if cancellation.is_cancelled() || Instant::now() >= given_up { return Err(PageError::Cancelled); }
                 std::thread::sleep(Duration::from_millis(1));
             }
             match self.failures.iter().find(|(failing, _)| *failing == page).map(|(_, failure)| *failure) {
@@ -817,7 +819,7 @@ pub(crate) mod tests {
 
     fn when_calls_reach(engine: Arc<FakeEngine>, calls: u32, action: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
         std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(120);
+            let deadline = Instant::now() + Duration::from_secs(600);
             while engine.calls.load(Ordering::Acquire) < calls && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(1)); }
             assert!(engine.calls.load(Ordering::Acquire) >= calls, "the engine never reached {calls} calls");
             action();
