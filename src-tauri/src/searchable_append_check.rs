@@ -7,7 +7,7 @@ use std::io::Read;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 
-use crate::editor::inherited;
+use crate::editor::inherited_at;
 use crate::searchable_layer::PageWords;
 
 pub(crate) const BASE_CHANGED: &str = "The searchable copy does not begin with the document it was made from. Nothing was saved.";
@@ -168,7 +168,12 @@ impl<'a> Reader<'a> {
 }
 
 /// The objects of an added part, after every byte of it has been accounted for.
-struct Update { objects: BTreeMap<u32, (u16, Object)>, trailer: Dictionary }
+struct Update {
+    objects: BTreeMap<u32, (u16, Object)>,
+    trailer: Dictionary,
+    /// The number of the cross-reference stream, when the table is one.
+    table_number: Option<u32>,
+}
 
 /// The offset the base's own last `startxref` gives.
 fn last_startxref(base: &[u8]) -> Checked<usize> {
@@ -185,6 +190,7 @@ fn read_update(output: &[u8], base: &[u8]) -> Checked<Update> {
     let mut objects = BTreeMap::new();
     let mut offsets = BTreeMap::new();
     let mut table: Option<(usize, Dictionary)> = None;
+    let mut table_number = None;
     while table.is_none() {
         let start = reader.at;
         if reader.take(b"xref\n") {
@@ -220,6 +226,7 @@ fn read_update(output: &[u8], base: &[u8]) -> Checked<Update> {
             if cross_reference {
                 let Object::Stream(stream) = object else { return refused() };
                 check_stream_table(&stream, &offsets)?;
+                table_number = Some(id.0);
                 table = Some((start, stream.dict));
             } else {
                 objects.insert(id.0, (id.1, object));
@@ -231,7 +238,7 @@ fn read_update(output: &[u8], base: &[u8]) -> Checked<Update> {
     if reader.unsigned::<usize>()? != start { return refused(); }
     reader.expect(b"\n%%EOF")?;
     if reader.at != output.len() { return refused(); }
-    Ok(Update { objects, trailer })
+    Ok(Update { objects, trailer, table_number })
 }
 
 /// The entries of a `[1 4 2]` cross-reference stream are exactly the objects read, its own included.
@@ -270,7 +277,7 @@ fn same_dictionary(a: &Dictionary, b: &Dictionary) -> bool {
 }
 
 fn decoded(stream: &Stream) -> Checked<Vec<u8>> {
-    let mut keys: Vec<&[u8]> = stream.dict.iter().map(|(key, _)| key.as_slice()).filter(|key| !matches!(*key, b"Length" | b"Length1")).collect();
+    let mut keys: Vec<&[u8]> = stream.dict.iter().map(|(key, _)| key.as_slice()).filter(|key| *key != b"Length").collect();
     if keys.is_empty() { return Ok(stream.content.clone()); }
     if keys.pop() != Some(b"Filter") || !keys.is_empty() || stream.dict.get(b"Filter").ok().and_then(|value| value.as_name().ok()) != Some(b"FlateDecode".as_slice()) { return refused(); }
     let mut data = Vec::new();
@@ -352,11 +359,12 @@ fn base_contents(document: &Document, page: &Dictionary) -> Checked<Vec<Object>>
     crate::fill_content::content_parts(document, page).map(|parts| parts.into_iter().map(Object::Reference).collect()).or_else(|_| refused())
 }
 
-fn dictionary_in<'a>(document: &'a Document, value: Option<&'a Object>) -> Checked<Dictionary> {
-    let Some(value) = value else { return Ok(Dictionary::new()) };
+/// The dictionary a value is, borrowed; `None` when there is none.
+fn dictionary_in_ref<'a>(document: &'a Document, value: Option<&'a Object>) -> Checked<Option<&'a Dictionary>> {
+    let Some(value) = value else { return Ok(None) };
     match document.dereference(value).or_else(|_| refused())?.1 {
-        Object::Null => Ok(Dictionary::new()),
-        Object::Dictionary(dictionary) => Ok(dictionary.clone()),
+        Object::Null => Ok(None),
+        Object::Dictionary(dictionary) => Ok(Some(dictionary)),
         _ => refused(),
     }
 }
@@ -371,7 +379,11 @@ pub(crate) fn only_text_was_added(output: &[u8], base: &[u8], document: &Documen
         let fine = match key.as_slice() {
             b"Root" | b"Info" | b"ID" => document.trailer.get(key).is_ok_and(|old| same(old, value)),
             b"Prev" => value.as_i64().ok() == Some(last_startxref(base)? as i64),
-            b"Size" | b"Type" | b"W" | b"Index" | b"Length" => true,
+            b"Size" => true,
+            // What only a cross-reference stream has. `W` and `Index` are read with its entries.
+            b"Type" => update.table_number.is_some() && value.as_name().ok() == Some(b"XRef".as_slice()),
+            b"W" | b"Index" => update.table_number.is_some(),
+            b"Length" => update.table_number.is_some() && value.as_i64().is_ok(),
             _ => false,
         };
         if !fine { return refused(); }
@@ -387,7 +399,9 @@ pub(crate) fn only_text_was_added(output: &[u8], base: &[u8], document: &Documen
     // Loaded objects, and every number the base's table lists as in use (its cross-reference stream among them).
     let listed_in_use = document.reference_table.entries.iter().filter(|(_, entry)| matches!(entry, lopdf::xref::XrefEntry::Normal { .. } | lopdf::xref::XrefEntry::Compressed { .. })).map(|(number, _)| *number);
     let existing: HashSet<u32> = document.objects.keys().map(|id| id.0).chain(listed_in_use).collect();
-    if update.objects.keys().any(|number| !page_numbers.contains(number) && (existing.contains(number) || named.contains(number))) { return refused(); }
+    let taken = |number: &u32| existing.contains(number) || named.contains(number);
+    if update.objects.keys().any(|number| !page_numbers.contains(number) && taken(number)) { return refused(); }
+    if update.table_number.is_some_and(|number| taken(&number)) { return refused(); }
     let listed = document.trailer.get(b"Size").ok().and_then(|size| size.as_i64().ok()).unwrap_or(0);
     let own = update.trailer.get(b"Index").ok().and_then(|value| value.as_array().ok()).and_then(|index| Some(index.get(index.len().checked_sub(2)?)?.as_i64().ok()? + index.last()?.as_i64().ok()? - 1)).unwrap_or(0);
     let expected_size = listed.max(i64::from(highest.max(update.objects.keys().next_back().copied().unwrap_or(0))) + 1).max(own + 1);
@@ -399,6 +413,8 @@ pub(crate) fn only_text_was_added(output: &[u8], base: &[u8], document: &Documen
     let scratch_font = crate::searchable_pdf::add_invisible_font(&mut scratch, &characters)?;
 
     let mut claimed = Claimed { update: &update, seen: HashSet::new() };
+    // A new resources object already compared, with the resources of the base it was compared with.
+    let mut compared: HashSet<(u32, *const Object)> = HashSet::new();
     let mut font: Option<ObjectId> = None;
     for entry in words {
         let id = pages[entry.page];
@@ -414,18 +430,24 @@ pub(crate) fn only_text_was_added(output: &[u8], base: &[u8], document: &Documen
         if contents.len() != originals.len() + 1 || contents[1..] != originals[..] { return refused(); }
 
         let resources = new.get(b"Resources").or_else(|_| refused())?;
-        let (_, resources) = claimed.get(resources)?;
+        let (resources_id, resources) = claimed.get(resources)?;
         let Object::Dictionary(resources) = resources else { return refused() };
-        let inherited = inherited(document, id, b"Resources").or_else(|_| refused())?;
-        let mut expected = dictionary_in(document, inherited.as_ref())?;
-        let old_fonts = dictionary_in(document, expected.get(b"Font").ok())?;
+        let inherited = inherited_at(document, id, b"Resources").or_else(|_| refused())?.map(|(_, value)| value);
+        let source = inherited.map(|value| document.dereference(value).map(|(_, value)| value)).transpose().or_else(|_| refused())?;
+        let pair = (resources_id.0, source.map_or(std::ptr::null(), std::ptr::from_ref));
         let new_fonts = resources.get(b"Font").ok().and_then(|value| value.as_dict().ok()).ok_or(NOT_EXPECTED)?;
-        let added: Vec<(&Vec<u8>, &Object)> = new_fonts.iter().filter(|(name, _)| !old_fonts.has(name)).collect();
+        // The name this page's text must use: the one font the base's resources do not have.
+        let old_font_value = dictionary_in_ref(document, source)?.and_then(|resources| resources.get(b"Font").ok());
+        let old_fonts = dictionary_in_ref(document, old_font_value)?;
+        let added: Vec<(&Vec<u8>, &Object)> = new_fonts.iter().filter(|(name, _)| !old_fonts.is_some_and(|fonts| fonts.has(name))).collect();
         let &[(name, reference)] = added.as_slice() else { return refused() };
-        let mut fonts = old_fonts.clone();
-        fonts.set(name.clone(), reference.clone());
-        expected.set("Font", fonts);
-        if !same_dictionary(&expected, resources) { return refused(); }
+        if compared.insert(pair) {
+            let mut expected = dictionary_in_ref(document, source)?.cloned().unwrap_or_default();
+            let mut fonts = old_fonts.cloned().unwrap_or_default();
+            fonts.set(name.clone(), reference.clone());
+            expected.set("Font", fonts);
+            if !same_dictionary(&expected, resources) { return refused(); }
+        }
 
         // One font for the whole copy.
         let reference_id = reference.as_reference().or_else(|_| refused())?;
@@ -434,9 +456,9 @@ pub(crate) fn only_text_was_added(output: &[u8], base: &[u8], document: &Documen
             None => { claimed.font(&scratch, &Object::Reference(scratch_font), reference, 0)?; font = Some(reference_id); }
         }
 
-        let (content_id, content) = claimed.get(&contents[0])?;
+        // Its number is new: it is no page of the base, so the rule on new numbers covers it.
+        let (_, content) = claimed.get(&contents[0])?;
         let Object::Stream(content) = content else { return refused() };
-        if existing.contains(&content_id.0) { return refused(); }
         only_invisible_text(&decoded(content)?, name)?;
     }
     // Nothing else: no action, script, annotation or catalog can ride along.

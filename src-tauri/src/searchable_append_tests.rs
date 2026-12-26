@@ -38,9 +38,17 @@ fn rich() -> Document {
     document
 }
 
-/// The same content as a table file, with object streams and a cross-reference stream, and as an updated file.
+fn classic(bytes: &[u8]) -> bool { bytes.windows(6).any(|window| window == b"\nxref\n") }
+
+/// The same content as a file with a classic table, with a cross-reference stream, with object streams, and as an
+/// updated file.
 fn sources() -> Vec<(&'static str, Vec<u8>)> {
-    let table = bytes_of(rich());
+    let mut document = rich();
+    document.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+    let table = bytes_of(document);
+    assert!(classic(&table));
+    let stream = bytes_of(rich());
+    assert!(!classic(&stream));
     let mut modern = Vec::new();
     rich().save_modern(&mut modern).unwrap();
     let mut update = IncrementalDocument::create_from(table.clone(), Document::load_mem(&table).unwrap());
@@ -48,7 +56,7 @@ fn sources() -> Vec<(&'static str, Vec<u8>)> {
     update.new_document.set_object(info, dictionary! { "Title" => Object::string_literal("Updated title") });
     let mut incremental = Vec::new();
     update.save_to(&mut incremental).unwrap();
-    vec![("table", table), ("object streams", modern), ("incremental", incremental)]
+    vec![("classic table", table), ("cross-reference stream", stream), ("object streams", modern), ("incremental", incremental)]
 }
 
 fn words_for(engine: &InProcessEngine, base: &[u8], pages: &[usize]) -> (Vec<(f32, f32)>, Vec<PageWords>) {
@@ -64,9 +72,23 @@ fn rewritten(base: &[u8], good: &[u8], change: impl FnOnce(&mut BTreeMap<ObjectI
         .filter(|(id, object)| old.objects.get(id) != Some(object) && object.type_name().ok() != Some(b"XRef".as_slice()))
         .map(|(id, object)| (*id, object.clone())).collect();
     change(&mut objects, &old);
+    written(base, objects, None)
+}
+
+/// `base` and `objects` as the writer puts them out, with its own `max_id` unless one is given.
+fn written(base: &[u8], objects: BTreeMap<ObjectId, Object>, max_id: Option<u32>) -> Vec<u8> {
     let mut document = read::admitted(base).unwrap();
     let numbers = crate::object_numbers::reserve(&mut document);
-    assemble(base, document, objects, &numbers).unwrap()
+    let max_id = max_id.unwrap_or_else(|| last_number(&document, &objects, &numbers).unwrap());
+    let mut bytes = Vec::new();
+    assemble(base.to_vec(), document, objects, max_id).unwrap().save_to(&mut bytes).unwrap();
+    bytes
+}
+
+/// `bytes` with the last `find` after `from` replaced.
+fn patched(bytes: &[u8], from: usize, find: &str, replace: &str) -> Vec<u8> {
+    let at = from + bytes[from..].windows(find.len()).rposition(|window| window == find.as_bytes()).unwrap_or_else(|| panic!("{find:?} is not in {}", String::from_utf8_lossy(&bytes[from..])));
+    [&bytes[..at], replace.as_bytes(), &bytes[at + find.len()..]].concat()
 }
 
 fn find(objects: &BTreeMap<ObjectId, Object>, wanted: impl Fn(&Object) -> bool) -> ObjectId { *objects.iter().find(|(_, object)| wanted(object)).unwrap().0 }
@@ -92,13 +114,14 @@ fn the_copy_is_the_export_and_only_added_text() {
             // An unsaved change is part of the copy.
             session.apply(PageEdit::Rotate { pages: vec![1], clockwise: true }).unwrap();
             let base = base_bytes(&session, &engine.load_from_slice(&source, None).unwrap()).unwrap_or_else(|reason| panic!("{label}: {reason}"));
+            assert_eq!(classic(&base), classic(&source), "{label}");
             let (sizes, words) = words_for(engine, &base, &[0, 1]);
             let appended = append(&base, &sizes, &words).unwrap_or_else(|reason| panic!("{label}: {reason}"));
             assert_eq!(appended.pages, vec![0, 1], "{label}: {:?}", appended.left_out);
             assert!(appended.bytes == append(&base, &sizes, &words).unwrap().bytes, "{label}: not the same bytes twice");
             let path = folder.path().join(format!("{label}.part"));
-            write_new(&path, &appended.bytes).unwrap();
-            let sealed = verify(&path, &base, &sha256(&base), &words).unwrap_or_else(|reason| panic!("{label}: {reason}"));
+            append_new(&path, base.clone(), &sizes, &words).unwrap();
+            let sealed = verify(&path, base.len(), &sha256(&base), &words).unwrap_or_else(|reason| panic!("{label}: {reason}"));
             assert!(sealed.bytes == appended.bytes && sealed.bytes.starts_with(&base), "{label}");
             assert!(renders(engine, &base) == renders(engine, &sealed.bytes), "{label}: a pixel changed");
             for entry in &words { assert_words_in_place(engine, &sealed.bytes, entry.page, &entry.words, label); }
@@ -108,7 +131,7 @@ fn the_copy_is_the_export_and_only_added_text() {
             let partial = append(&base, &sizes, &one).unwrap();
             let path = folder.path().join(format!("{label} one.part"));
             write_new(&path, &partial.bytes).unwrap();
-            drop(verify(&path, &base, &sha256(&base), &one).unwrap_or_else(|reason| panic!("{label}: {reason}")));
+            drop(verify(&path, base.len(), &sha256(&base), &one).unwrap_or_else(|reason| panic!("{label}: {reason}")));
         }
     });
 }
@@ -128,7 +151,7 @@ fn anything_but_added_text_is_refused() {
             count += 1;
             let path = folder.path().join(format!("{label} {count}.part"));
             write_new(&path, bytes).unwrap();
-            verify(&path, &base, &hash, &words).map(|_| ())
+            verify(&path, base.len(), &hash, &words).map(|_| ())
         };
         assert_eq!(checked(&good), Ok(()), "{label}");
         assert_eq!(checked(&rewritten(&base, &good, |_, _| ())), Ok(()), "{label}: the harness itself");
@@ -176,11 +199,102 @@ fn anything_but_added_text_is_refused() {
             ("another operator", Box::new(|objects, _| retext(objects, |text| text.replace("ET\n", "ET\n/X Do\n")))),
             ("visible text", Box::new(|objects, _| retext(objects, |text| text.replace("3 Tr", "0 Tr")))),
             ("content after the end", Box::new(|objects, _| retext(objects, |text| format!("{text}0 0 9 9 re f\n")))),
+            ("a script under /Length1 on the text", Box::new(|objects, _| {
+                let id = find(objects, is_text);
+                let Some(Object::Stream(stream)) = objects.get_mut(&id) else { unreachable!() };
+                stream.dict.set("Length1", dictionary! { "S" => "JavaScript" });
+            })),
+            ("data after the compressed text", Box::new(|objects, _| {
+                let id = find(objects, is_text);
+                let Object::Stream(stream) = &objects[&id] else { unreachable!() };
+                let text = stream.decompressed_content().unwrap_or_else(|_| stream.content.clone());
+                let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+                std::io::Write::write_all(&mut encoder, &text).unwrap();
+                let mut content = encoder.finish().unwrap();
+                content.extend_from_slice(b"hidden");
+                objects.insert(id, Object::Stream(Stream::new(dictionary! { "Filter" => "FlateDecode" }, content).with_compression(false)));
+            })),
+            ("new resources under a used number", Box::new(|objects, old| {
+                let used = old.trailer.get(b"Info").unwrap().as_reference().unwrap();
+                let id = find(objects, |object| object.as_dict().is_ok_and(|d| d.has(b"ExtGState")));
+                let resources = objects.remove(&id).unwrap();
+                objects.insert(used, resources);
+                let page = find(objects, is_page);
+                dict(objects, page).set("Resources", used);
+            })),
         ];
         for (name, change) in mutations {
             let bytes = rewritten(&base, &good, change);
             assert_eq!(checked(&bytes), Err(NOT_EXPECTED.into()), "{label}: {name}");
         }
+
+        // Changes to the table and the trailer, made in the bytes.
+        let size = read::admitted(&good).unwrap().trailer.get(b"Size").unwrap().as_i64().unwrap();
+        let (size_key, more) = (format!("/Size {size}"), format!("/Size {}", size + 1));
+        let mut tampered = vec![("a wrong /Size", patched(&good, base.len(), &size_key, &more))];
+        if classic(&base) {
+            for (name, key) in [("a script under /W", "/W<</S/JavaScript/JS(x)>>"), ("/Type in a trailer", "/Type/XRef"), ("/Index in a trailer", "/Index[0 1]"), ("/Length in a trailer", "/Length 1"), ("another trailer key", "/Foo 1")] {
+                tampered.push((name, patched(&good, base.len(), &size_key, &format!("{key}{size_key}"))));
+            }
+            tampered.push(("a freed object", patched(&good, base.len(), "trailer", "7 1\n0000000000 65535 f \ntrailer")));
+            let mut moved = good.clone();
+            let entry = base.len() + good[base.len()..].windows(10).rposition(|window| window == b" 00000 n \n").unwrap();
+            moved[entry - 1] ^= 1;
+            tampered.push(("a wrong offset in the table", moved));
+        } else {
+            tampered.push(("another trailer key", patched(&good, base.len(), &size_key, &format!("/Foo 1{size_key}"))));
+            tampered.push(("another /W", patched(&good, base.len(), "/W[1 4 2]", "/W[1 4 3]")));
+            let mut moved = good.clone();
+            let entries = base.len() + good[base.len()..].windows(7).rposition(|window| window == b"stream\n").unwrap() + 7;
+            moved[entries + 4] ^= 1;
+            tampered.push(("a wrong offset in the stream", moved));
+        }
+        for (name, bytes) in tampered { assert_eq!(checked(&bytes), Err(NOT_EXPECTED.into()), "{label}: {name}"); }
+
+        // The number of the cross-reference stream. A free one far off is accepted, so the change of number is
+        // itself sound; the number of an object of the base is refused.
+        if !classic(&base) {
+            let old = read::admitted(&base).unwrap();
+            let new = read::admitted(&good).unwrap();
+            let objects: BTreeMap<ObjectId, Object> = new.objects.iter()
+                .filter(|(id, object)| old.objects.get(id) != Some(object) && object.type_name().ok() != Some(b"XRef".as_slice()))
+                .map(|(id, object)| (*id, object.clone())).collect();
+            let highest = old.objects.keys().chain(objects.keys()).map(|id| id.0).max().unwrap();
+            let listed = old.trailer.get(b"Size").unwrap().as_i64().unwrap();
+            let numbered = |number: u32| {
+                let bytes = written(&base, objects.clone(), Some(number - 1));
+                let expected = listed.max(i64::from(highest) + 1).max(i64::from(number) + 1);
+                patched(&bytes, base.len(), &format!("/Size {}", number + 1), &format!("/Size {expected}"))
+            };
+            assert_eq!(checked(&numbered(highest + 5)), Ok(()), "{label}: a free number");
+            let used = old.trailer.get(b"Info").unwrap().as_reference().unwrap().0;
+            assert_eq!(checked(&numbered(used)), Err(NOT_EXPECTED.into()), "{label}: the table's number is in use");
+        }
+
+        // Both pages with text: one font for the whole copy.
+        let both = [PageWords { page: 0, words: four_words(612.0, 792.0) }, PageWords { page: 1, words: four_words(612.0, 792.0) }];
+        let two = append(&base, &sizes, &both).unwrap().bytes;
+        let path = folder.path().join(format!("{label} both.part"));
+        write_new(&path, &two).unwrap();
+        drop(verify(&path, base.len(), &hash, &both).unwrap_or_else(|reason| panic!("{label}: {reason}")));
+        let second_font = rewritten(&base, &two, |objects, old| {
+            let shared = find(objects, |object| object.as_dict().is_ok_and(|d| d.has(b"ExtGState")));
+            let mut resources = objects[&shared].as_dict().unwrap().clone();
+            let mut fonts = resources.get(b"Font").unwrap().as_dict().unwrap().clone();
+            let other = fonts.get(b"F1").unwrap().clone();
+            fonts.set("PdfWsOcr0", other);
+            resources.set("Font", fonts);
+            let new = (objects.keys().next_back().unwrap().0 + 1, 0);
+            objects.insert(new, resources.into());
+            let page = *old.get_pages().values().nth(1).unwrap();
+            dict(objects, page).set("Resources", new);
+        });
+        let path = folder.path().join(format!("{label} two fonts.part"));
+        write_new(&path, &second_font).unwrap();
+        assert_eq!(verify(&path, base.len(), &hash, &both).err(), Some(NOT_EXPECTED.into()), "{label}: a second font");
+
+        assert!(same_page_count(&good, 2).is_ok());
+        assert_eq!(same_page_count(&good, 3), Err(NOT_EXPECTED.into()), "{label}");
     }
 }
 
@@ -275,10 +389,9 @@ fn real_file(engine: &InProcessEngine, path: &Path, part: &Path) -> Result<Vec<(
     let mut pages = vec![0, sizes.len() / 2, sizes.len() - 1];
     pages.dedup();
     let words: Vec<PageWords> = pages.iter().map(|page| PageWords { page: *page, words: four_words(f64::from(sizes[*page].0), f64::from(sizes[*page].1)) }).collect();
-    let appended = append(&base, &sizes, &words)?;
+    let appended = append_new(part, base.clone(), &sizes, &words)?;
     let placed: Vec<PageWords> = words.into_iter().filter(|entry| appended.pages.contains(&entry.page)).collect();
-    write_new(part, &appended.bytes)?;
-    let sealed = verify(part, &base, &sha256(&base), &placed)?;
+    let sealed = verify(part, base.len(), &sha256(&base), &placed)?;
 
     let (before, after) = (engine.load_from_slice(&base, None).map_err(|_| "base".to_owned())?, engine.load_from_slice(&sealed.bytes, None).map_err(|_| "the engine cannot open the copy".to_owned())?);
     let mut found = vec![("files with a checked copy", 1), ("pages given text", placed.len()), ("pages left alone", appended.left_out.len())];

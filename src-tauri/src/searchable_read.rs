@@ -80,7 +80,7 @@ pub(crate) struct Reading {
 /// Reads every page of `base`, has `recognize` read those that can take text, and keeps the words that may be added.
 /// `base` and `shown` are the same bytes, read by lopdf and by PDFium.
 pub(crate) fn read_document(base: &Document, shown: &InProcessDocument<'_>, mut recognize: impl FnMut(usize, &Survey) -> Result<Vec<SearchableWord>, String>) -> Result<Reading, String> {
-    let pages: Vec<ObjectId> = base.get_pages().into_values().collect();
+    let pages = crate::searchable_layer::pages_in_order(base)?;
     if pages.len() != shown.page_count() { return Err(crate::searchable_layer::ENGINES_DISAGREE.into()); }
     let mut reading = Reading { words: Vec::new(), report: Vec::with_capacity(pages.len()) };
     for (page, id) in pages.into_iter().enumerate() {

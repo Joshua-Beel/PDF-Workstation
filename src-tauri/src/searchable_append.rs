@@ -38,13 +38,14 @@ pub(crate) fn base_bytes(session: &EditSession, document: &impl EngineDocument) 
     session.export(None)
 }
 
-/// The update for one base, not yet checked.
+/// What the update added, not yet checked.
 pub(crate) struct Appended {
-    /// The base followed by the update.
-    pub bytes: Vec<u8>,
     /// The pages that received text.
     pub pages: Vec<usize>,
     pub left_out: Vec<(usize, LeftOut)>,
+    /// The base followed by the update, where it was made in memory.
+    #[cfg(test)]
+    pub bytes: Vec<u8>,
 }
 
 fn highest_number(document: &Document) -> u32 {
@@ -52,25 +53,30 @@ fn highest_number(document: &Document) -> u32 {
     listed.max(document.objects.keys().next_back().map_or(0, |id| id.0))
 }
 
-/// Writes the update after `base`. The same base and words give the same bytes.
-pub(crate) fn append(base: &[u8], engine_sizes: &[(f32, f32)], words: &[PageWords]) -> Result<Appended, String> {
-    let mut document = read::admitted(base)?;
+/// The base with its update, ready to be written. It holds the base's bytes once and its parsed form once.
+struct Ready { update: IncrementalDocument, pages: Vec<usize>, left_out: Vec<(usize, LeftOut)> }
+
+fn prepare(base: Vec<u8>, engine_sizes: &[(f32, f32)], words: &[PageWords]) -> Result<Ready, String> {
+    let mut document = read::admitted(&base)?;
     if document.xref_start == 0 { return Err(NO_TABLE.into()); }
     let layer = plan(&mut document, engine_sizes, words)?;
     if layer.pages.is_empty() { return Err(NO_TEXT.into()); }
     let pages = layer.pages.iter().map(|placed| placed.page).collect();
-    let bytes = assemble(base, document, layer.objects, &layer.numbers)?;
-    Ok(Appended { bytes, pages, left_out: layer.left_out })
+    let max_id = last_number(&document, &layer.objects, &layer.numbers)?;
+    Ok(Ready { update: assemble(base, document, layer.objects, max_id)?, pages, left_out: layer.left_out })
 }
 
-/// `base` followed by `objects` as one incremental update with the base's own kind of cross-reference.
-fn assemble(base: &[u8], document: Document, objects: BTreeMap<ObjectId, Object>, numbers: &ObjectNumbers) -> Result<Vec<u8>, String> {
-    let highest = highest_number(&document).max(objects.keys().next_back().map_or(0, |id| id.0));
+/// The `max_id` the update is written with.
+fn last_number(document: &Document, objects: &BTreeMap<ObjectId, Object>, numbers: &ObjectNumbers) -> Result<u32, String> {
+    let highest = highest_number(document).max(objects.keys().next_back().map_or(0, |id| id.0));
     let stream_table = matches!(document.reference_table.cross_reference_type, lopdf::xref::XrefType::CrossReferenceStream);
     // lopdf numbers a cross-reference stream `max_id + 1`.
-    let max_id = if stream_table { numbers.free_after(highest)? - 1 } else { highest };
+    Ok(if stream_table { numbers.free_after(highest)? - 1 } else { highest })
+}
 
-    let mut update = IncrementalDocument::create_from(base.to_vec(), document);
+/// `base` and `objects` as one incremental update with the base's own kind of cross-reference.
+fn assemble(base: Vec<u8>, document: Document, objects: BTreeMap<ObjectId, Object>, max_id: u32) -> Result<IncrementalDocument, String> {
+    let mut update = IncrementalDocument::create_from(base, document);
     let trailer = &mut update.new_document.trailer;
     // Only what names the document is carried over; the writer adds the rest for its own table.
     let dropped: Vec<Vec<u8>> = trailer.iter().map(|(key, _)| key.clone()).filter(|key| !matches!(key.as_slice(), b"Root" | b"Info" | b"ID" | b"Prev")).collect();
@@ -78,9 +84,29 @@ fn assemble(base: &[u8], document: Document, objects: BTreeMap<ObjectId, Object>
     if !trailer.has(b"Prev") { return Err(NO_TABLE.into()); }
     update.new_document.max_id = max_id;
     update.new_document.objects = objects;
-    let mut bytes = Vec::with_capacity(base.len() + 4096);
-    update.save_to(&mut bytes).map_err(|error| format!("The searchable copy could not be written: {error}"))?;
-    Ok(bytes)
+    Ok(update)
+}
+
+fn failed_to_write(error: impl std::fmt::Display) -> String { format!("The searchable copy could not be written: {error}") }
+
+/// Writes `base` and its update to a new file and flushes it, without holding the result in memory. The same base
+/// and words give the same bytes. Nothing is created when there is nothing to add.
+pub(crate) fn append_new(path: &Path, base: Vec<u8>, engine_sizes: &[(f32, f32)], words: &[PageWords]) -> Result<Appended, String> {
+    let mut ready = prepare(base, engine_sizes, words)?;
+    let file = OpenOptions::new().write(true).create_new(true).open(path).map_err(failed_to_write)?;
+    let mut writer = std::io::BufWriter::new(file);
+    ready.update.save_to(&mut writer).map_err(failed_to_write)?;
+    writer.into_inner().map_err(failed_to_write)?.sync_all().map_err(failed_to_write)?;
+    Ok(Appended { pages: ready.pages, left_out: ready.left_out, #[cfg(test)] bytes: Vec::new() })
+}
+
+/// `append_new` in memory.
+#[cfg(test)]
+pub(crate) fn append(base: &[u8], engine_sizes: &[(f32, f32)], words: &[PageWords]) -> Result<Appended, String> {
+    let mut ready = prepare(base.to_vec(), engine_sizes, words)?;
+    let mut bytes = Vec::new();
+    ready.update.save_to(&mut bytes).map_err(failed_to_write)?;
+    Ok(Appended { pages: ready.pages, left_out: ready.left_out, bytes })
 }
 
 /// Writes a new file and flushes it. It never replaces one.
@@ -108,18 +134,24 @@ pub(crate) fn seal(path: &Path) -> Result<Sealed, String> {
 pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] { Sha256::digest(bytes).into() }
 
 /// Checks the finished file at `path` (K20): the base is still its beginning, only text was added after it, and it
-/// reopens with the pages it had. `words` are those of the pages that were given text. The file stays sealed.
-pub(crate) fn verify(path: &Path, base: &[u8], base_hash: &[u8; 32], words: &[PageWords]) -> Result<Sealed, String> {
-    use crate::searchable_append_check::{begins_with_base, only_text_was_added, NOT_EXPECTED};
+/// reopens with the pages it had. The base is taken from the file itself, once its first `length` bytes have the
+/// hash of what `export` returned. `words` are those of the pages that were given text. The file stays sealed.
+pub(crate) fn verify(path: &Path, length: usize, base_hash: &[u8; 32], words: &[PageWords]) -> Result<Sealed, String> {
+    use crate::searchable_append_check::{begins_with_base, only_text_was_added};
     let sealed = seal(path)?;
-    // The hash is the one taken from the bytes `export` returned, not from anything read back.
-    begins_with_base(&sealed.bytes, base.len(), base_hash)?;
+    begins_with_base(&sealed.bytes, length, base_hash)?;
+    let base = &sealed.bytes[..length];
     let document = read::admitted(base)?;
     only_text_was_added(&sealed.bytes, base, &document, words)?;
     let pages = document.get_pages().len();
     drop(document);
-    if read::admitted(&sealed.bytes)?.get_pages().len() != pages { return Err(NOT_EXPECTED.into()); }
+    same_page_count(&sealed.bytes, pages)?;
     Ok(sealed)
+}
+
+fn same_page_count(bytes: &[u8], pages: usize) -> Result<(), String> {
+    if read::admitted(bytes)?.get_pages().len() != pages { return Err(crate::searchable_append_check::NOT_EXPECTED.into()); }
+    Ok(())
 }
 
 #[cfg(test)]

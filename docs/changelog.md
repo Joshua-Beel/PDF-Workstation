@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy that keeps the original pages: fixes from the code review and the SM7 review of slices 1 and 2 (SM4; source build; nothing in the app uses it yet).
+  - **Page order:** a file whose pages the two PDF readers could number differently is refused before anything is written.
+  - **Check 2:** no unaccounted trailer key, stream key or number of the cross-reference stream is accepted.
+  - **Memory:** resources are copied only when a new object is made from them; the finished file is written straight to disk; the check takes the source from that file. By reading, about twice the document where it was about four times; not measured.
+  - **Tests:** a real classic-table source (the earlier "table" one was not), and tampered files for the rules that had none. One rule that repeated another was removed. 18 tests of the three slices pass.
+  - **Over real files again (read only, counts only):** 96 tried in ten minutes on a busy machine, all made a checked copy; 366 viewer and print renders unchanged, 732 made-up words all extracted. The full suites and the running app were not run.
+
 - Searchable copy that keeps the original pages, slice 3: what is read, which words are added, and the report (SM4; source build; nothing in the app uses it yet).
   - **What is read:** each page's own content, without annotations or form values, at 150 DPI of its real size (`/UserUnit` counted). `RenderMode::Plain` draws both, so this path has its own render.
   - **Words dropped:** those under anything drawn over the page, decided from the two pictures (a highlight that leaves the ink clear keeps them); those on a Fill & Sign mark or an unapplied redaction mark; those where the page already has text. A page with this app's invisible font gets nothing.

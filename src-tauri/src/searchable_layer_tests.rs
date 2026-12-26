@@ -60,6 +60,36 @@ fn new_page<'a>(layer: &'a Layer, index: usize) -> &'a Dictionary {
 fn page_id(document: &Document, index: usize) -> ObjectId { *document.get_pages().values().nth(index).unwrap() }
 
 #[test]
+fn a_page_list_lopdf_reads_differently_is_refused() {
+    let four = || document_of(&[("q Q", vec![]), ("q Q", vec![]), ("q Q", vec![]), ("q Q", vec![])]);
+    let set_count = |document: &mut Document, count: i64| {
+        let root = document.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+        document.get_object_mut(root).unwrap().as_dict_mut().unwrap().set("Count", count);
+    };
+    // The first entry without /Type and a count of three: lopdf sees pages two to four, PDFium pages one to three.
+    let mut skipped = four();
+    let first = page_id(&skipped, 0);
+    skipped.get_object_mut(first).unwrap().as_dict_mut().unwrap().remove(b"Type");
+    set_count(&mut skipped, 3);
+    assert_eq!(skipped.get_pages().len(), 3);
+    assert_eq!(planned(&mut skipped, &[one_word(0)]).err().unwrap(), ENGINES_DISAGREE);
+    let mut miscounted = four();
+    set_count(&mut miscounted, 5);
+    assert_eq!(planned(&mut miscounted, &[one_word(0)]).err().unwrap(), ENGINES_DISAGREE);
+    assert!(planned(&mut four(), &[one_word(0)]).is_ok());
+}
+
+#[test]
+fn a_nodes_own_resources_and_an_object_of_its_number_stay_apart() {
+    let own = dictionary! { "ProcSet" => vec![Object::Name(b"PDF".to_vec())] };
+    let mut document = document_of(&[("q Q", vec![("Resources", own.into())]), ("q Q", vec![])]);
+    let (first, second) = (page_id(&document, 0), page_id(&document, 1));
+    document.get_object_mut(second).unwrap().as_dict_mut().unwrap().set("Resources", first);
+    let layer = planned(&mut document, &[one_word(0), one_word(1)]).unwrap();
+    assert_ne!(layer.pages[0].resources, layer.pages[1].resources);
+}
+
+#[test]
 fn contents_are_expanded_and_listed_after_the_text() {
     let mut document = document_of(&[("q Q", vec![]), ("q Q", vec![]), ("q Q", vec![]), ("q Q", vec![])]);
     let parts: Vec<ObjectId> = (0..2).map(|_| document.add_object(Stream::new(dictionary! {}, b"q Q".to_vec()))).collect();

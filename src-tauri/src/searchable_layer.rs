@@ -21,6 +21,7 @@ pub(crate) const MAX_ADDED_BYTES: usize = 256 * 1024 * 1024;
 /// looks names up in the page's.
 const FONT_PREFIX: &str = "PdfWsOcr";
 /// The engine and lopdf compute the shown page from the same boxes; more than this apart is a different page.
+const MAX_PAGES_WALKED: usize = 1_000_000;
 const SIZE_TOLERANCE: f64 = 0.05;
 
 pub(crate) const REPEATED_PAGE: &str = "This PDF repeats a page object, so text cannot be added without changing other pages. Nothing was written.";
@@ -50,11 +51,47 @@ pub(crate) struct Layer {
 /// What a page needs to take text, read without changing anything.
 struct Slot {
     frame: PageFrame,
-    contents: Vec<ObjectId>,
-    /// The object that holds the page's effective resources, or the node that writes them out directly.
-    resources_key: Option<ObjectId>,
-    resources: Dictionary,
-    fonts: Dictionary,
+    /// What the page's effective resources are shared by: the object they are, or the node that writes them out
+    /// directly. Nothing of them is copied until a new object is made from them.
+    resources_key: Option<ResourcesKey>,
+}
+
+/// A referenced resources object and a node's own direct resources can carry the same number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ResourcesKey { Object(ObjectId), Direct(ObjectId) }
+
+/// The deepest page tree that is walked.
+const MAX_TREE_DEPTH: usize = 64;
+
+/// The page objects in the order they are shown, only where lopdf's list and the page tree as PDFium walks it agree
+/// (K32): every entry of every `/Kids` is a node with the right `/Count` or a page, no page is listed twice, and
+/// lopdf passed over none. PDFium takes any entry without `/Kids` for a page; lopdf skips one without `/Type`.
+pub(crate) fn pages_in_order(document: &Document) -> Result<Vec<ObjectId>, String> {
+    let listed: Vec<ObjectId> = document.get_pages().into_values().collect();
+    if listed.iter().collect::<HashSet<_>>().len() != listed.len() { return Err(REPEATED_PAGE.into()); }
+    let root = document.catalog().ok().and_then(|catalog| catalog.get(b"Pages").ok()).and_then(|pages| pages.as_reference().ok()).ok_or(ENGINES_DISAGREE)?;
+    let (mut walked, mut nodes) = (Vec::with_capacity(listed.len()), HashSet::new());
+    walk(document, root, 0, &mut nodes, &mut walked)?;
+    if walked != listed { return Err(ENGINES_DISAGREE.into()); }
+    Ok(listed)
+}
+
+fn walk(document: &Document, id: ObjectId, depth: usize, nodes: &mut HashSet<ObjectId>, pages: &mut Vec<ObjectId>) -> Result<(), String> {
+    let node = document.get_dictionary(id).map_err(|_| ENGINES_DISAGREE)?;
+    let kind = node.get(b"Type").ok().and_then(|kind| kind.as_name().ok());
+    if !node.has(b"Kids") {
+        if kind != Some(b"Page".as_slice()) || pages.len() >= MAX_PAGES_WALKED { return Err(ENGINES_DISAGREE.into()); }
+        pages.push(id);
+        return Ok(());
+    }
+    if kind != Some(b"Pages".as_slice()) || depth >= MAX_TREE_DEPTH || !nodes.insert(id) { return Err(ENGINES_DISAGREE.into()); }
+    let value = |key: &[u8]| node.get(key).ok().and_then(|value| document.dereference(value).ok()).map(|(_, value)| value);
+    let kids = value(b"Kids").and_then(|kids| kids.as_array().ok()).ok_or(ENGINES_DISAGREE)?;
+    let before = pages.len();
+    for kid in kids { walk(document, kid.as_reference().map_err(|_| ENGINES_DISAGREE)?, depth + 1, nodes, pages)?; }
+    // PDFium passes over a whole node by this number.
+    if value(b"Count").and_then(|count| count.as_i64().ok()) != Some((pages.len() - before) as i64) { return Err(ENGINES_DISAGREE.into()); }
+    Ok(())
 }
 
 pub(crate) fn page_frame(document: &Document, id: ObjectId) -> Result<PageFrame, LeftOut> {
@@ -77,22 +114,30 @@ fn dictionary_of<'a>(document: &'a Document, value: &'a Object) -> Result<Option
     }
 }
 
-fn survey(document: &Document, id: ObjectId) -> Result<Slot, LeftOut> {
+fn contents_of(document: &Document, id: ObjectId) -> Result<Vec<ObjectId>, LeftOut> {
     let page = document.get_dictionary(id).map_err(|_| LeftOut::Contents)?;
-    let frame = page_frame(document, id)?;
-    let contents = crate::fill_content::content_parts(document, page).map_err(|_| LeftOut::Contents)?;
-    let (mut resources_key, mut resources) = (None, Dictionary::new());
-    if let Some((holder, value)) = inherited_at(document, id, b"Resources").map_err(|_| LeftOut::Resources)? {
-        if let Some((reference, found)) = dictionary_of(document, value)? {
-            resources_key = Some(reference.unwrap_or(holder));
-            resources = found.clone();
-        }
-    }
+    crate::fill_content::content_parts(document, page).map_err(|_| LeftOut::Contents)
+}
+
+/// The page's effective resources and their `/Font`, borrowed, with what they are shared by.
+type Resources<'a> = (Option<ResourcesKey>, Option<&'a Dictionary>, Option<&'a Dictionary>);
+
+fn resources_of(document: &Document, id: ObjectId) -> Result<Resources<'_>, LeftOut> {
+    let Some((holder, value)) = inherited_at(document, id, b"Resources").map_err(|_| LeftOut::Resources)? else { return Ok((None, None, None)) };
+    let Some((reference, resources)) = dictionary_of(document, value)? else { return Ok((None, None, None)) };
+    let key = reference.map_or(ResourcesKey::Direct(holder), ResourcesKey::Object);
     let fonts = match resources.get(b"Font") {
-        Ok(value) => dictionary_of(document, value)?.map(|(_, found)| found.clone()).unwrap_or_default(),
-        Err(_) => Dictionary::new(),
+        Ok(value) => dictionary_of(document, value)?.map(|(_, found)| found),
+        Err(_) => None,
     };
-    Ok(Slot { frame, contents, resources_key, resources, fonts })
+    Ok((Some(key), Some(resources), fonts))
+}
+
+fn survey(document: &Document, id: ObjectId) -> Result<Slot, LeftOut> {
+    let frame = page_frame(document, id)?;
+    contents_of(document, id)?;
+    let (resources_key, ..) = resources_of(document, id)?;
+    Ok(Slot { frame, resources_key })
 }
 
 /// An upper estimate of what an object takes in the file.
@@ -115,8 +160,7 @@ pub(crate) fn plan(document: &mut Document, engine_sizes: &[(f32, f32)], words: 
 }
 
 fn plan_limited(document: &mut Document, engine_sizes: &[(f32, f32)], words: &[PageWords], limit: usize) -> Result<Layer, String> {
-    let ids: Vec<ObjectId> = document.get_pages().into_values().collect();
-    if ids.iter().collect::<HashSet<_>>().len() != ids.len() { return Err(REPEATED_PAGE.into()); }
+    let ids = pages_in_order(document)?;
     if ids.len() != engine_sizes.len() { return Err(ENGINES_DISAGREE.into()); }
     for (id, (width, height)) in ids.iter().zip(engine_sizes) {
         // A page whose boxes this reader does not accept gets no text, so there is nothing to compare for it.
@@ -155,16 +199,17 @@ fn plan_limited(document: &mut Document, engine_sizes: &[(f32, f32)], words: &[P
     }
     let mut size = objects.values().map(written_size).sum::<usize>();
 
-    let mut shared: HashMap<ObjectId, (ObjectId, Vec<u8>)> = HashMap::new();
+    let mut shared: HashMap<ResourcesKey, (ObjectId, Vec<u8>)> = HashMap::new();
     let mut pages = Vec::with_capacity(slots.len());
     for (entry, id, slot) in slots {
         let (resources, name) = match slot.resources_key.and_then(|key| shared.get(&key)) {
             Some(found) => found.clone(),
             None => {
-                let name = (0..).map(|number| format!("{FONT_PREFIX}{number}").into_bytes()).find(|name| !slot.fonts.has(name)).ok_or("No font name is free.")?;
-                let mut fonts = slot.fonts;
+                // Read again, and copied only here: once for all the pages that share them.
+                let (_, resources, fonts) = resources_of(document, id).map_err(|_| "The page's resources could not be read.")?;
+                let (mut resources, mut fonts) = (resources.cloned().unwrap_or_default(), fonts.cloned().unwrap_or_default());
+                let name = (0..).map(|number| format!("{FONT_PREFIX}{number}").into_bytes()).find(|name| !fonts.has(name)).ok_or("No font name is free.")?;
                 fonts.set(name.clone(), font);
-                let mut resources = slot.resources;
                 resources.set("Font", fonts);
                 let new = document.new_object_id();
                 let object = Object::Dictionary(resources);
@@ -184,7 +229,8 @@ fn plan_limited(document: &mut Document, engine_sizes: &[(f32, f32)], words: &[P
         let content = document.new_object_id();
 
         let mut page = document.get_dictionary(id).map_err(|error| error.to_string())?.clone();
-        let contents: Vec<Object> = std::iter::once(content).chain(slot.contents).map(Object::Reference).collect();
+        let originals = contents_of(document, id).map_err(|_| "The page's content could not be read.")?;
+        let contents: Vec<Object> = std::iter::once(content).chain(originals).map(Object::Reference).collect();
         page.set("Contents", contents);
         page.set("Resources", resources);
 
