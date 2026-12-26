@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Combine, Insert and Replace: review fixes for bookmarks and settings (SM3; code review F3, F4, N11 to N14; branch `sm3/combine-real`; source build).
+  - **Bookmarks:** the second file's go between the first file's top-level bookmarks by page, so a chapter stays whole. A bookmark to a removed page goes even when a script follows the jump. Too many or too deep trees are told as that, and bookmarks already deleted in the session are not counted.
+  - **Settings:** the print colour profile and extension details keep listed words and numbers only; anything else in them is removed and asked about. A different language is now noted after saving instead of asked, and capitals do not count. A page shown on opening that is named by number is kept.
+
 - Delete, Extract, Split and Replace: pictures of removed pages leave the file (SM3; SM7 R-3; branch `sm3/combine-real`; source build).
   - **Before:** where pages share one list of pictures, a copy without a page still carried that page's pictures, not shown.
   - **Now:** a list entry goes when no drawing left in the file names it, with what only it held. One shared step serves all four commands.

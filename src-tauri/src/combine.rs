@@ -52,7 +52,7 @@ pub struct Losses { pub question: Vec<String>, pub note: Vec<String> }
 pub type CopyLosses = [Losses; 2];
 
 #[derive(Default, PartialEq)]
-struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool, tag_claim: bool, form_shell: bool, links: usize, actions: usize, media: usize, redactions: usize, extras: usize, page_details: bool, lost_setting: bool, lost_opening: bool, pdf_a: bool, other_language: bool, other_colour: bool, other_extensions: bool, other_viewing: bool, dead_bookmarks: usize, damaged_bookmarks: bool, many_bookmarks: bool }
+struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool, tag_claim: bool, form_shell: bool, links: usize, actions: usize, media: usize, redactions: usize, extras: usize, page_details: bool, lost_setting: bool, lost_opening: bool, pdf_a: bool, other_language: bool, other_colour: bool, other_extensions: bool, other_viewing: bool, dead_bookmarks: usize, damaged_bookmarks: bool, many_bookmarks: bool, oversized_bookmarks: bool, extra_settings: bool }
 
 impl Found {
     /// The lists from the untouched source and from the exported copy, as one: a count is the larger of the two,
@@ -61,7 +61,7 @@ impl Found {
         self.private_catalog |= other.private_catalog; self.private_pages.extend(other.private_pages);
         self.previews |= other.previews; self.program_notes |= other.program_notes; self.tab_order |= other.tab_order;
         self.tag_claim |= other.tag_claim; self.form_shell |= other.form_shell;
-        self.dead_bookmarks = self.dead_bookmarks.max(other.dead_bookmarks); self.damaged_bookmarks |= other.damaged_bookmarks;
+        self.dead_bookmarks = self.dead_bookmarks.max(other.dead_bookmarks); self.damaged_bookmarks |= other.damaged_bookmarks; self.oversized_bookmarks |= other.oversized_bookmarks; self.extra_settings |= other.extra_settings;
         self.page_details |= other.page_details; self.lost_setting |= other.lost_setting; self.lost_opening |= other.lost_opening;
         self.links = self.links.max(other.links); self.actions = self.actions.max(other.actions);
         self.media = self.media.max(other.media); self.extras = self.extras.max(other.extras); self.redactions = self.redactions.max(other.redactions);
@@ -90,7 +90,9 @@ impl Found {
         if self.damaged_bookmarks { losses.question.push("This file's bookmarks could not be read and will not be in the new file.".into()); }
         if self.many_bookmarks { losses.question.push("There are too many bookmarks for one file, so this file's bookmarks will not be in the new file.".into()); }
         if self.pdf_a { losses.question.push("This file says it meets PDF/A. The new file may not.".into()); }
-        if self.other_language { losses.question.push("The language set in this file will not be used in the new file.".into()); }
+        if self.oversized_bookmarks { losses.question.push("This file has too many bookmarks, or bookmarks nested too deeply, so they will not be in the new file.".into()); }
+        if self.extra_settings { losses.question.push("This file carries extra details in its settings, such as an attached file, that will not be in the new file.".into()); }
+        if self.other_language { losses.note.push("The language set in this file was not used.".into()); }
         if self.other_colour { losses.question.push("The print colour profile of this file will not be used in the new file.".into()); }
         if self.other_viewing { losses.note.push("This file's settings for how a document opens were not used.".into()); }
         if self.other_extensions { losses.note.push("This file's details of PDF extensions were not kept.".into()); }
@@ -347,6 +349,7 @@ fn checked_document(session: &EditSession, label: &str, kept: &dyn Fn(usize) -> 
     let mut exported = Found::default();
     strip(&mut document, &numbers, &mut exported).map_err(failed)?;
     sorted_shape(&mut document).map_err(failed)?;
+    found.dead_bookmarks = 0;
     found.merge(exported);
     let settings = settings::read(&document).map_err(failed)?;
     Ok((document, found, settings))

@@ -119,3 +119,50 @@ fn damaged_and_too_many_bookmarks_are_left_out_and_told() {
     assert_eq!(inspect(&many, &many, CopyOperation::Combine).unwrap().1[1].question, ["There are too many bookmarks for one file, so this file's bookmarks will not be in the new file."]);
     assert!(inspect(&plain, &many, CopyOperation::Combine).unwrap().1[1].question.is_empty());
 }
+
+/// Chapter 1 (page 1) holding a section on page 5, then Chapter 2 on page 6.
+fn chapters() -> Document {
+    let mut document = sample();
+    let pages = document.get_pages();
+    let to = |page: u32| Object::Array(vec![pages[&page].into(), "Fit".into()]);
+    let (root, one, section, two) = (document.new_object_id(), document.new_object_id(), document.new_object_id(), document.new_object_id());
+    document.objects.insert(one, dictionary! { "Title" => text("Chapter 1"), "Parent" => root, "Next" => two, "First" => section, "Last" => section, "Count" => 1, "Dest" => to(1) }.into());
+    document.objects.insert(section, dictionary! { "Title" => text("Section 1.2"), "Parent" => one, "Dest" => to(5) }.into());
+    document.objects.insert(two, dictionary! { "Title" => text("Chapter 2"), "Parent" => root, "Prev" => one, "Dest" => to(6) }.into());
+    document.objects.insert(root, dictionary! { "Type" => "Outlines", "First" => one, "Last" => two, "Count" => 3 }.into());
+    document.catalog_mut().unwrap().set("Outlines", root);
+    document
+}
+
+#[test]
+fn a_chapter_is_not_passed_over_for_a_section_under_it() {
+    let first = session(chapters());
+    let second = session(to_pages("new", &[1]));
+    for output in [assemble_insertion(&first, &second, 2).unwrap(), assemble_replacement(&first, &second, 2, 1).unwrap()] {
+        let titles: Vec<_> = bookmarks(&output).into_iter().map(|(title, _)| title).collect();
+        assert_eq!(titles, ["Chapter 1", "Section 1.2", "new 1", "Chapter 2"]);
+    }
+}
+
+#[test]
+fn a_removed_page_takes_the_title_even_when_a_script_follows() {
+    let mut document = sample();
+    let pages = document.get_pages();
+    let goto = dictionary! { "S" => "GoTo", "D" => vec![pages[&6].into(), "Fit".into()], "Next" => dictionary! { "S" => "JavaScript", "JS" => text("x") } };
+    marked(&mut document, vec![(MARKER.into(), dictionary! { "A" => goto })]);
+    let source = session(document);
+    let plain = session(sample());
+    let output = assemble_replacement(&source, &plain, 5, 1).unwrap();
+    assert!(!output.windows(MARKER.len()).any(|window| window == MARKER.as_bytes()));
+    assert!(bookmarks(&output).is_empty());
+}
+
+#[test]
+fn too_deep_bookmarks_are_told_as_such_and_ones_already_deleted_are_not_counted() {
+    let plain = session(sample());
+    let many = session(to_pages("many", &[1; 1001]));
+    assert_eq!(inspect(&many, &plain, CopyOperation::Combine).unwrap().1[0].question, ["This file has too many bookmarks, or bookmarks nested too deeply, so they will not be in the new file."]);
+    let mut source = session(to_pages("p", &[1, 6]));
+    source.apply(crate::editor::PageEdit::Delete { pages: vec![5] }).unwrap();
+    assert!(inspect(&source, &plain, CopyOperation::Combine).unwrap().1[0].question.is_empty());
+}

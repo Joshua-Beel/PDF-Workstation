@@ -27,10 +27,14 @@ fn page_of(destination: &Object) -> Option<ObjectId> {
 pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Option<usize>], found: &mut Found) -> Result<(), String> {
     let root = document.trailer.get(b"Root").and_then(Object::as_reference).map_err(|error| error.to_string())?;
     if !document.get_dictionary(root).map_err(|error| error.to_string())?.has(b"Outlines") { return Ok(()); }
-    let Ok(mut entries) = outline_edit::read(document) else {
-        document.get_dictionary_mut(root).map_err(|error| error.to_string())?.remove(b"Outlines");
-        found.damaged_bookmarks = true;
-        return Ok(());
+    let mut entries = match outline_edit::read(document) {
+        Ok(entries) => entries,
+        Err(why) => {
+            document.get_dictionary_mut(root).map_err(|error| error.to_string())?.remove(b"Outlines");
+            // The reader's own words for a tree over its limits.
+            if why.contains("more than") || why.contains("too much text") { found.oversized_bookmarks = true; } else { found.damaged_bookmarks = true; }
+            return Ok(());
+        }
     };
     let staying: HashSet<ObjectId> = pages.iter().enumerate().filter(|(index, _)| numbers.get(*index).copied().flatten().is_some()).map(|(_, page)| *page).collect();
     let mut removed = 0;
@@ -54,7 +58,12 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
             let mut action = resolve(document, value).and_then(|value| value.as_dict().ok()).cloned();
             if let Some(action) = &mut action {
                 if crate::named_dests::is_goto(document, action) {
-                    if let Ok(to) = action.get(b"D") { let fixed = by_reference(document, to, numbered, pages.len()); action.set("D", fixed); }
+                    if let Ok(to) = action.get(b"D") {
+                        let fixed = by_reference(document, to, numbered, pages.len());
+                        // It goes to a page that will not be there, whatever it does after that.
+                        dead |= resolve(document, &fixed).and_then(page_of).is_some_and(|page| !staying.contains(&page));
+                        action.set("D", fixed);
+                    }
                 }
             }
             let value = action.map_or_else(|| value.clone(), Object::Dictionary);
@@ -74,7 +83,7 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
             }
         }
         if forbidden { found.actions += 1; }
-        entry.source_page = if dead && !live { removed += 1; Some(usize::MAX) } else { target.and_then(|page| pages.iter().position(|one| *one == page)) };
+        entry.source_page = if dead && !(live && target.is_some()) { removed += 1; Some(usize::MAX) } else { target.and_then(|page| pages.iter().position(|one| *one == page)) };
         document.objects.insert(id, Object::Dictionary(clean));
     }
     found.dead_bookmarks += removed;
@@ -112,10 +121,13 @@ pub(super) fn join(output: &mut Document, first: Tree, second: Tree, at: Option<
     let second = if too_many(size(&first), size(&second)) { Tree(Vec::new()) } else { second };
     let mut split = first.0.len();
     if let Some(at) = at {
-        let mut top = 0;
-        for (index, (entry, _, page)) in first.0.iter().enumerate() {
-            if entry.depth == 0 { top = index; }
-            if page.is_some_and(|page| page >= at) { split = top; break; }
+        // A chapter stays whole: it goes by its own page, or, without one, by the first page under it.
+        let mut index = 0;
+        while index < first.0.len() {
+            let end = first.0[index + 1..].iter().position(|(entry, ..)| entry.depth == 0).map_or(first.0.len(), |next| index + 1 + next);
+            let page = first.0[index].2.or_else(|| first.0[index + 1..end].iter().find_map(|(.., page)| *page));
+            if page.is_some_and(|page| page >= at) { split = index; break; }
+            index = end;
         }
     }
     let mut entries = first.0;

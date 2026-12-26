@@ -184,7 +184,7 @@ fn listed(document: &Document, page: ObjectId) -> Result<Option<Vec<Object>>, St
 }
 
 /// A destination or a GoTo action that names its page by number, made to name the page object.
-fn by_reference(document: &Document, value: &Object, pages: &[ObjectId]) -> Object {
+pub(super) fn by_reference(document: &Document, value: &Object, pages: &[ObjectId]) -> Object {
     let to_page = |value: &Object| {
         let mut items = resolve(document, value)?.as_array().ok()?.clone();
         let index = usize::try_from(resolve(document, items.first()?)?.as_i64().ok()?).ok()?;

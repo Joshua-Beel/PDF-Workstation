@@ -39,6 +39,78 @@ fn preferences(document: &Document, value: &Object) -> (Dictionary, bool) {
     (kept, lost)
 }
 
+/// The entries of a print colour profile, and of the stream that holds the profile itself.
+const INTENT_WORDS: &[&[u8]] = &[b"Type", b"S", b"OutputCondition", b"OutputConditionIdentifier", b"RegistryName", b"Info"];
+const PROFILE_KEYS: &[&[u8]] = &[b"Length", b"Filter", b"DecodeParms", b"N", b"Alternate", b"Range"];
+
+fn word(document: &Document, value: &Object) -> Option<Object> {
+    resolve(document, value).filter(|value| matches!(value, Object::Name(_) | Object::String(..) | Object::Integer(_) | Object::Real(_))).cloned()
+}
+
+/// Only words and numbers, or a list of them: nothing that could hold a file or a script.
+fn plain(document: &Document, value: &Object) -> Option<Object> {
+    match resolve(document, value)? {
+        Object::Array(items) => items.iter().map(|item| word(document, item)).collect::<Option<Vec<_>>>().map(Object::Array),
+        Object::Boolean(value) => Some(Object::Boolean(*value)),
+        _ => word(document, value),
+    }
+}
+
+/// The print colour profiles with their listed entries only, and whether anything else was in them.
+fn intents(document: &mut Document, value: &Object) -> Option<(Object, bool)> {
+    let entries = resolve(document, value)?.as_array().ok()?.clone();
+    if entries.len() > MAX_INTENTS { return None; }
+    let (mut kept, mut extra, mut profiles) = (Vec::new(), false, Vec::new());
+    for entry in &entries {
+        let mut intent = Dictionary::new();
+        for (key, value) in resolve(document, entry)?.as_dict().ok()?.iter() {
+            if INTENT_WORDS.contains(&key.as_slice()) {
+                match word(document, value) { Some(value) => intent.set(key.clone(), value), None => extra = true }
+            } else if key.as_slice() == b"DestOutputProfile" && value.as_reference().is_ok_and(|id| document.get_object(id).is_ok_and(|object| object.as_stream().is_ok())) {
+                profiles.push(value.as_reference().ok()?);
+                intent.set(key.clone(), value.clone());
+            } else {
+                extra = true;
+            }
+        }
+        kept.push(Object::Dictionary(intent));
+    }
+    for id in profiles {
+        let profile = document.get_object(id).ok()?.as_stream().ok()?.dict.clone();
+        let mut clean = Dictionary::new();
+        for (key, value) in profile.iter() {
+            let value = if key.as_slice() == b"DecodeParms" { resolve(document, value).filter(|value| value.as_dict().is_ok_and(|entries| entries.iter().all(|(_, entry)| matches!(entry, Object::Integer(_))))).cloned() } else { plain(document, value) };
+            match value.filter(|_| PROFILE_KEYS.contains(&key.as_slice())) { Some(value) => clean.set(key.clone(), value), None => extra = true }
+        }
+        document.get_object_mut(id).ok()?.as_stream_mut().ok()?.dict = clean;
+    }
+    Some((Object::Array(kept), extra))
+}
+
+/// The extension details: for each developer, a dictionary or a list of them, holding words and numbers only.
+fn extensions(document: &Document, value: &Object) -> Option<(Object, bool)> {
+    fn entry(document: &Document, value: &Object, extra: &mut bool) -> Option<Object> {
+        let mut kept = Dictionary::new();
+        // Every extension entry names the version it builds on; anything else here is something else.
+        let entries = resolve(document, value)?.as_dict().ok().filter(|entries| entries.has(b"BaseVersion"))?;
+        for (key, value) in entries.iter() {
+            match word(document, value) { Some(value) => kept.set(key.clone(), value), None => *extra = true }
+        }
+        Some(kept.into())
+    }
+    let (mut kept, mut extra) = (Dictionary::new(), false);
+    for (key, value) in resolve(document, value)?.as_dict().ok()?.iter() {
+        let clean = match resolve(document, value) {
+            Some(Object::Dictionary(_)) => entry(document, value, &mut extra),
+            Some(Object::Array(items)) => items.iter().map(|item| entry(document, item, &mut extra)).collect::<Option<Vec<_>>>().map(Object::Array),
+            Some(Object::Name(name)) if key.as_slice() == b"Type" => Some(Object::Name(name.clone())),
+            _ => None,
+        };
+        match clean { Some(clean) => kept.set(key.clone(), clean), None => extra = true }
+    }
+    Some((kept.into(), extra))
+}
+
 /// The page shown on opening, as a plain destination. Only going to a page of this file is carried over: anything
 /// else that would run by itself on opening is dropped and told.
 fn opening(document: &Document, value: &Object, pages: &HashSet<ObjectId>) -> annots::Verdict {
@@ -72,21 +144,30 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
                 changes.push((key, (!kept.is_empty()).then(|| kept.into())));
                 continue;
             }
-            b"OutputIntents" => resolved.filter(|value| value.as_array().is_ok_and(|entries| entries.len() <= MAX_INTENTS && entries.iter().all(|entry| resolve(document, entry).is_some_and(|entry| entry.as_dict().is_ok())))).map(|_| value.clone()),
-            _ => resolved.filter(|value| value.as_dict().is_ok()).map(|_| value.clone()),
+            // Rebuilt below, where the file can be changed.
+            _ => continue,
         };
         found.lost_setting |= kept.is_none();
         changes.push((key, kept));
     }
     if let Ok(value) = catalog.get(b"OpenAction") {
         let kept = if matches!(resolve(document, value), Some(Object::Null)) { None } else {
-            match opening(document, value, &staying) {
+            match opening(document, &annots::by_reference(document, value, pages), &staying) {
                 annots::Verdict::Keep(to) => Some(to),
                 annots::Verdict::Dead => { found.lost_opening = true; None }
                 annots::Verdict::Forbidden => { found.actions += 1; None }
             }
         };
         changes.push((b"OpenAction", kept));
+    }
+    for key in [b"OutputIntents".as_slice(), b"Extensions"] {
+        let Ok(value) = document.get_dictionary(root).map_err(|error| error.to_string())?.get(key).cloned() else { continue };
+        if matches!(resolve(document, &value), Some(Object::Null)) { changes.push((key, None)); continue; }
+        let clean = if key == b"OutputIntents" { intents(document, &value) } else { extensions(document, &value) };
+        match clean {
+            Some((clean, extra)) => { found.extra_settings |= extra; changes.push((key, Some(clean))); }
+            None => { found.lost_setting = true; changes.push((key, None)); }
+        }
     }
     let catalog = document.get_dictionary_mut(root).map_err(|error| error.to_string())?;
     for (key, value) in changes {
@@ -140,7 +221,9 @@ pub(super) fn read(document: &Document) -> Result<Settings, String> {
     // PDF/A forbids a filtered metadata stream, so its claim can be read as it lies.
     let pdf_a = catalog.get(b"Metadata").ok().and_then(|value| resolve(document, value)).and_then(|value| value.as_stream().ok())
         .is_some_and(|stream| !stream.dict.has(b"Filter") && stream.content.windows(7).any(|window| window == b"pdfaid:"));
-    Ok(Settings { language: of(b"Lang"), colour: of(b"OutputIntents"), extensions: of(b"Extensions"), viewing: [of(b"ViewerPreferences"), of(b"PageLayout"), of(b"PageMode"), opening], pdf_a, bookmarks: super::bookmarks::size(document)? })
+    // Language tags are the same whatever their capitals.
+    let language = catalog.get(b"Lang").ok().and_then(|value| resolve(document, value)).and_then(|value| value.as_str().ok()).map(<[u8]>::to_ascii_lowercase);
+    Ok(Settings { language, colour: of(b"OutputIntents"), extensions: of(b"Extensions"), viewing: [of(b"ViewerPreferences"), of(b"PageLayout"), of(b"PageMode"), opening], pdf_a, bookmarks: super::bookmarks::size(document)? })
 }
 
 /// What the second file loses by the first file's settings being used, and what the first file's claim of PDF/A

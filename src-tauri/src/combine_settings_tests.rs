@@ -68,8 +68,8 @@ fn the_first_files_settings_are_kept_and_a_different_second_file_is_told_on_ever
     check_first(&assemble_replacement(&first, &second, 1, 1).unwrap(), None);
     let lost = inspect(&first, &second, CopyOperation::Combine).unwrap().1;
     assert_eq!(lost[0], Losses::default());
-    assert_eq!(lost[1].question, ["The language set in this file will not be used in the new file.", "The print colour profile of this file will not be used in the new file."]);
-    assert_eq!(lost[1].note, ["This file's settings for how a document opens were not used.", "This file's details of PDF extensions were not kept."]);
+    assert_eq!(lost[1].question, ["The print colour profile of this file will not be used in the new file."]);
+    assert_eq!(lost[1].note, ["The language set in this file was not used.", "This file's settings for how a document opens were not used.", "This file's details of PDF extensions were not kept."]);
     assert_eq!(inspect(&first, &second, CopyOperation::Replace { start: 1, count: 1 }).unwrap().1[0].note, ["The page set to show on opening was not kept."]);
     // The same settings on both sides, or none on the second, need no word.
     for other in [session(set("first", "UseThumbs")), plain()] {
@@ -115,13 +115,17 @@ fn only_going_to_a_page_runs_on_opening_and_odd_settings_are_dropped_and_told() 
 }
 
 #[test]
-fn a_setting_that_points_at_a_page_is_refused_and_page_details_and_pdfa_are_told() {
+fn a_setting_that_points_at_a_page_is_dropped_and_page_details_and_pdfa_are_told() {
     let other = plain();
     let mut document = sample();
     let page = document.get_pages()[&2];
     document.catalog_mut().unwrap().set("Extensions", dictionary! { "Odd" => page });
     let source = session(document);
-    assert!(assemble(&source, &other).is_err() && assemble(&other, &source).is_err());
+    // Never carried: the entry is not words or numbers, so it goes and is asked about.
+    let (kept, _) = catalog(&assemble(&source, &other).unwrap());
+    assert!(!kept.get(b"Extensions").unwrap().as_dict().unwrap().has(b"Odd"));
+    assert!(!catalog(&assemble(&other, &source).unwrap()).0.has(b"Extensions"));
+    assert_eq!(inspect(&source, &other, CopyOperation::Combine).unwrap().1[0].question.len(), 1);
 
     let mut document = sample();
     let page = document.get_pages()[&1];
@@ -134,4 +138,38 @@ fn a_setting_that_points_at_a_page_is_refused_and_page_details_and_pdfa_are_told
     let lost = inspect(&source, &other, CopyOperation::Combine).unwrap().1;
     assert_eq!((lost[0].question.clone(), lost[0].note.clone()), (vec!["This file says it meets PDF/A. The new file may not.".to_string()], vec!["Details stored about single pages were left out.".to_string()]));
     assert!(inspect(&other, &source, CopyOperation::Combine).unwrap().1[1].question.is_empty());
+}
+
+#[test]
+fn nothing_rides_along_in_the_colour_profile_or_extension_details() {
+    const MARKER: &str = "SM3SETTING5";
+    let mut document = sample();
+    let file = document.add_object(Stream::new(dictionary! { "Type" => "EmbeddedFile" }, MARKER.as_bytes().to_vec()));
+    let held = || dictionary! { "Filespec" => dictionary! { "EF" => dictionary! { "F" => file } }, "Run" => dictionary! { "S" => "JavaScript", "JS" => Object::string_literal(MARKER) } };
+    let profile = document.add_object(Stream::new(dictionary! { "N" => 3, "Extra" => held(), "DestOutputProfileRef" => held() }, vec![1, 2, 3]));
+    let mut intent = dictionary! { "Type" => "OutputIntent", "S" => "GTS_PDFA1", "OutputConditionIdentifier" => Object::string_literal("sRGB"), "DestOutputProfile" => profile };
+    intent.extend(&held());
+    let mut extension = dictionary! { "BaseVersion" => "1.7", "ExtensionLevel" => 3 };
+    extension.extend(&held());
+    let catalog = document.catalog_mut().unwrap();
+    catalog.set("OutputIntents", vec![intent.into()]);
+    catalog.set("Extensions", dictionary! { "ADBE" => extension, "Odd" => Object::string_literal(MARKER) });
+    let source = session(document);
+    let plain = session(sample());
+    let output = assemble(&source, &plain).unwrap();
+    assert!(!output.windows(MARKER.len()).any(|window| window == MARKER.as_bytes()));
+    let kept = Document::load_mem(&output).unwrap();
+    assert!(!kept.objects.values().any(|object| object.as_stream().is_ok_and(|stream| stream.decompressed_content().unwrap_or_else(|_| stream.content.clone()) == MARKER.as_bytes())));
+    assert!(kept.catalog().unwrap().has(b"OutputIntents") && kept.catalog().unwrap().has(b"Extensions"));
+    assert_eq!(inspect(&source, &plain, CopyOperation::Combine).unwrap().1[0].question, ["This file carries extra details in its settings, such as an attached file, that will not be in the new file."]);
+}
+
+#[test]
+fn languages_differ_only_beyond_capitals_and_that_is_noted() {
+    let of = |language: &str| { let mut document = sample(); document.catalog_mut().unwrap().set("Lang", Object::string_literal(language)); session(document) };
+    for (second, note) in [("EN-us", 0), ("de-DE", 1)] {
+        let lost = inspect(&of("en-US"), &of(second), CopyOperation::Combine).unwrap().1;
+        assert!(lost[1].question.is_empty());
+        assert_eq!(lost[1].note.len(), note, "{second}");
+    }
 }
