@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The inventory of third-party notices was generated again after merging opening from Windows and the opening limits, which both changed `Cargo.toml` (SM0; `sm0/integration-l`). Only its checksum changed; no package was added.
+
 - The end of a comparison always reaches the PDF engine (SM5; branch `sm5/compare-test-load`; source build).
   - With a full queue, for example when Cancel was pressed while the engine was busy, the request to let go of what was read was refused. The text then stayed in memory until the next comparison ended or the file was closed. It is now always accepted, like closing a file.
   - The two questions of the last check are now queued together or not at all. Before, the first could take the only free place in a full queue again and again.

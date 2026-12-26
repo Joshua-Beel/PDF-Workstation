@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The list of third-party notices matches the packages of the merged branches again (SM0).
 - Text read for a comparison is let go of at its end, also when the PDF engine's queue is full (SM5; source build).
 - A finished comparison is no longer lost when the PDF engine is busy with an open or a save (SM5; source build).
 - Compare tests no longer fail when the PC is busy; the time limits in the app are unchanged (SM5; tests only).
