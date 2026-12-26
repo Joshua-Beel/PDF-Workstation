@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Combine, Insert and Replace: only listed entries stay on a comment (SM3; code review F1, F2, N7 to N9; branch `sm3/combine-real`; source build).
+  - **Entries:** a kept comment carries the standard entries of its type; anything else, such as a file attached to a highlight, is removed and asked about.
+  - **Listed entries:** a comment whose appearance or other entry leads to another comment, an action or an attached file is refused.
+  - **Links:** a link that names its page by number now opens that page in the new file, and a reply to a removed link loses its pointer whatever the order of the list.
+
 - Combine, Insert and Replace with ordinary PDFs, third part: settings of the document (SM3; branch `sm3/combine-real`; source build).
   - **Kept:** viewer settings, page layout and mode, the page shown on opening, language, print colour profile and PDF extension details of the first (or target) file.
   - **Told:** a different language or colour profile in the second file, and a first file that says it meets PDF/A, are asked about before saving; other differences are noted after saving.

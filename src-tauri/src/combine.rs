@@ -50,7 +50,7 @@ pub struct Losses { pub question: Vec<String>, pub note: Vec<String> }
 pub type CopyLosses = [Losses; 2];
 
 #[derive(Default, PartialEq)]
-struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool, tag_claim: bool, form_shell: bool, links: usize, actions: usize, media: usize, redactions: usize, page_details: bool, lost_setting: bool, lost_opening: bool, pdf_a: bool, other_language: bool, other_colour: bool, other_extensions: bool, other_viewing: bool }
+struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool, tag_claim: bool, form_shell: bool, links: usize, actions: usize, media: usize, redactions: usize, extras: usize, page_details: bool, lost_setting: bool, lost_opening: bool, pdf_a: bool, other_language: bool, other_colour: bool, other_extensions: bool, other_viewing: bool }
 
 impl Found {
     /// The lists from the untouched source and from the exported copy, as one: a count is the larger of the two,
@@ -61,7 +61,7 @@ impl Found {
         self.tag_claim |= other.tag_claim; self.form_shell |= other.form_shell;
         self.page_details |= other.page_details; self.lost_setting |= other.lost_setting; self.lost_opening |= other.lost_opening;
         self.links = self.links.max(other.links); self.actions = self.actions.max(other.actions);
-        self.media = self.media.max(other.media); self.redactions = self.redactions.max(other.redactions);
+        self.media = self.media.max(other.media); self.extras = self.extras.max(other.extras); self.redactions = self.redactions.max(other.redactions);
     }
 
     fn losses(&self) -> Losses {
@@ -78,6 +78,8 @@ impl Found {
             "links or actions that this app does not carry over, such as ones that run a program or a script, will be removed.");
         ask(self.media, "comment or media item of a kind this app does not carry over will not be in the new file.",
             "comments or media items of a kind this app does not carry over will not be in the new file.");
+        ask(self.extras, "comment carries extra details, such as an attached file, that will not be in the new file.",
+            "comments carry extra details, such as attached files, that will not be in the new file.");
         ask(self.redactions, "redaction mark has not been applied. The text under it is still in the file.",
             "redaction marks have not been applied. The text under them is still in the file.");
         if self.pdf_a { losses.question.push("This file says it meets PDF/A. The new file may not.".into()); }

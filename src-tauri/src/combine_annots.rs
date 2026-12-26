@@ -11,6 +11,16 @@ const KEPT: &[&[u8]] = &[b"Text", b"FreeText", b"Line", b"Square", b"Circle", b"
 const WAITING: &[&[u8]] = &[b"FileAttachment", b"Widget"];
 const PAGE_MOVES: &[&[u8]] = &[b"NextPage", b"PrevPage", b"FirstPage", b"LastPage"];
 const WEB_SCHEMES: &[&str] = &["http:", "https:", "mailto:"];
+/// The entries a kept comment may carry: those the PDF standard gives the kept types. Any other goes, and is told,
+/// so that nothing can ride along on a comment under a name of its own. `/AF` refuses before this.
+const COMMENT_KEYS: &[&[u8]] = &[
+    b"Type", b"Subtype", b"Rect", b"Contents", b"P", b"NM", b"M", b"F", b"AP", b"AS", b"Border", b"C", b"OC", b"ca", b"CA", b"BM", b"Lang", b"Rotate",
+    b"T", b"Popup", b"RC", b"CreationDate", b"IRT", b"Subj", b"RT", b"IT",
+    b"Open", b"Name", b"State", b"StateModel", b"A", b"Dest", b"H", b"PA", b"QuadPoints", b"BS", b"DA", b"Q", b"DS", b"CL", b"BE", b"RD", b"LE",
+    b"L", b"IC", b"LL", b"LLE", b"LLO", b"Cap", b"CP", b"CO", b"Measure", b"Vertices", b"Sy", b"InkList", b"Parent", b"RO", b"OverlayText", b"Repeat", b"FixedPrint", b"MN",
+];
+/// Actions by their `/S`, to know one wherever it turns up.
+const ACTIONS: &[&[u8]] = &[b"GoTo", b"GoToR", b"GoToE", b"Launch", b"Thread", b"URI", b"Sound", b"Movie", b"Hide", b"Named", b"SubmitForm", b"ResetForm", b"ImportData", b"JavaScript", b"SetOCGState", b"Rendition", b"Trans", b"GoTo3DView", b"RichMediaExecute"];
 const MAX_COMMENTS: usize = 100_000;
 /// The most actions one `/Next` chain may hold.
 const MAX_STEPS: usize = 32;
@@ -171,6 +181,50 @@ fn listed(document: &Document, page: ObjectId) -> Result<Option<Vec<Object>>, St
     }
 }
 
+/// A destination or a GoTo action that names its page by number, made to name the page object.
+fn by_reference(document: &Document, value: &Object, pages: &[ObjectId]) -> Object {
+    let to_page = |value: &Object| {
+        let mut items = resolve(document, value)?.as_array().ok()?.clone();
+        let index = usize::try_from(resolve(document, items.first()?)?.as_i64().ok()?).ok()?;
+        items[0] = Object::Reference(*pages.get(index)?);
+        Some(Object::Array(items))
+    };
+    if let Some(found) = to_page(value) { return found; }
+    let Some(Object::Dictionary(action)) = resolve(document, value) else { return value.clone() };
+    if name(document, action, b"S") != Some(b"GoTo".as_slice()) { return value.clone(); }
+    let Some(to) = action.get(b"D").ok().and_then(to_page) else { return value.clone() };
+    let mut action = action.clone();
+    action.set("D", to);
+    Object::Dictionary(action)
+}
+
+/// True when something a kept comment holds, other than its checked links, leads to a comment, an action or an
+/// attached file: its appearance and other entries may hold drawing matter only.
+fn carries_something(document: &Document, comments: &[ObjectId]) -> bool {
+    let mut remaining: Vec<&Object> = comments.iter().filter_map(|id| document.get_dictionary(*id).ok())
+        .flat_map(|comment| comment.iter().filter(|(key, _)| !matches!(key.as_slice(), b"A" | b"PA" | b"Dest" | b"P" | b"Popup" | b"Parent" | b"IRT")).map(|(_, value)| value)).collect();
+    let mut seen = HashSet::new();
+    while let Some(value) = remaining.pop() {
+        match value {
+            Object::Reference(id) => if seen.insert(*id) { if let Ok(object) = document.get_object(*id) { remaining.push(object); } },
+            Object::Array(items) => remaining.extend(items),
+            Object::Dictionary(entries) => {
+                let kind = name(document, entries, b"Type");
+                if kind == Some(b"Annot".as_slice()) || kind == Some(b"Action".as_slice()) || entries.has(b"EF") || entries.has(b"JS") || entries.has(b"AA")
+                    || (entries.has(b"Rect") && entries.has(b"Subtype"))
+                    || name(document, entries, b"S").is_some_and(|action| ACTIONS.contains(&action)) { return true; }
+                remaining.extend(entries.iter().map(|(_, value)| value));
+            }
+            Object::Stream(stream) => {
+                if stream.dict.has(b"EF") || stream.dict.has(b"JS") || name(document, &stream.dict, b"Type") == Some(b"EmbeddedFile".as_slice()) { return true; }
+                remaining.extend(stream.dict.iter().map(|(_, value)| value));
+            }
+            _ => (),
+        }
+    }
+    false
+}
+
 /// Rewrites the comment list of every page so that it holds only what goes into a new file, and records in
 /// `found` what was left out of the pages that go there. A page whose `numbers` entry is `None` will not be in the
 /// new file: links to it are dead, and what it loses itself is not counted. Every kept comment ends up as an
@@ -217,14 +271,49 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
             }
         }
     }
+    let catalog = document.trailer.get(b"Root").and_then(Object::as_reference).map_err(|error| error.to_string())?;
+    let page_set: HashSet<ObjectId> = pages.iter().copied().collect();
+    for (page, list) in &lists {
+        for id in list {
+            if dropped.contains(id) { continue; }
+            let mut comment = document.get_dictionary(*id).map_err(|error| error.to_string())?.clone();
+            if comment.has(b"P") { comment.set("P", *page); }
+            // A comment's place in a tag tree: there is none in the new file.
+            comment.remove(b"StructParent");
+
+            let (mut dead, mut forbidden) = (false, false);
+            if let Ok(actions) = comment.get(b"AA") {
+                forbidden |= does_something(document, actions);
+                comment.remove(b"AA");
+            }
+            let others = comment.iter().map(|(key, _)| key.clone()).filter(|key| !COMMENT_KEYS.contains(&key.as_slice())).collect::<Vec<_>>();
+            let extras = others.iter().any(|key| comment.get(key).is_ok_and(|value| !matches!(resolve(document, value), Some(Object::Null) | None)));
+            for key in others { comment.remove(&key); }
+            for key in [b"A".as_slice(), b"PA", b"Dest"] {
+                let Ok(value) = comment.get(key) else { continue };
+                let value = by_reference(document, value, pages);
+                let verdict = if key == b"Dest" { destination(document, &value, &staying) } else { action(document, &value, &staying, &mut 0) };
+                match verdict {
+                    Verdict::Keep(kept) => comment.set(key, kept),
+                    Verdict::Dead => { comment.remove(key); dead = true; }
+                    Verdict::Forbidden => { comment.remove(key); forbidden = true; }
+                }
+            }
+            let link = name(document, &comment, b"Subtype") == Some(b"Link".as_slice());
+            if link && (dead || forbidden) && !comment.has(b"A") && !comment.has(b"PA") && !comment.has(b"Dest") { dropped.insert(*id); }
+            if in_new_file(*page) {
+                if forbidden { found.actions += 1; } else if dead { found.links += 1; }
+                if extras { found.extras += 1; }
+                if name(document, &comment, b"Subtype") == Some(b"Redact".as_slice()) { found.redactions += 1; }
+            }
+            document.objects.insert(*id, Object::Dictionary(comment));
+        }
+    }
     // A popup belongs to its comment and goes with it.
     for id in home.keys() {
         let comment = document.get_dictionary(*id).map_err(|error| error.to_string())?;
         if name(document, comment, b"Subtype") == Some(b"Popup".as_slice()) && comment.get(b"Parent").and_then(Object::as_reference).is_ok_and(|parent| dropped.contains(&parent)) { dropped.insert(*id); }
     }
-
-    let catalog = document.trailer.get(b"Root").and_then(Object::as_reference).map_err(|error| error.to_string())?;
-    let page_set: HashSet<ObjectId> = pages.iter().copied().collect();
     for (page, list) in &lists {
         for id in list {
             if dropped.contains(id) { continue; }
@@ -236,7 +325,7 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
                     Ok(Object::Reference(to)) => {
                         if home.get(to) == Some(page) { dropped.contains(to) }
                         else if home.contains_key(to) || page_set.contains(to) || *to == catalog { return Err(refused("a comment points to another page")); }
-                        // Not listed on any page: nothing to keep.
+                        // Not listed on any page, so never shown: a popup's words are its comment's. Nothing to tell.
                         else { true }
                     }
                     Ok(Object::Null) => true,
@@ -244,31 +333,11 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
                 };
                 if remove { comment.remove(key); }
             }
-            if comment.has(b"P") { comment.set("P", *page); }
-
-            let (mut dead, mut forbidden) = (false, false);
-            if let Ok(actions) = comment.get(b"AA") {
-                forbidden |= does_something(document, actions);
-                comment.remove(b"AA");
-            }
-            for key in [b"A".as_slice(), b"PA", b"Dest"] {
-                let Ok(value) = comment.get(key) else { continue };
-                let verdict = if key == b"Dest" { destination(document, value, &staying) } else { action(document, value, &staying, &mut 0) };
-                match verdict {
-                    Verdict::Keep(kept) => comment.set(key, kept),
-                    Verdict::Dead => { comment.remove(key); dead = true; }
-                    Verdict::Forbidden => { comment.remove(key); forbidden = true; }
-                }
-            }
-            let link = name(document, &comment, b"Subtype") == Some(b"Link".as_slice());
-            if link && (dead || forbidden) && !comment.has(b"A") && !comment.has(b"PA") && !comment.has(b"Dest") { dropped.insert(*id); }
-            if in_new_file(*page) {
-                if forbidden { found.actions += 1; } else if dead { found.links += 1; }
-                if name(document, &comment, b"Subtype") == Some(b"Redact".as_slice()) { found.redactions += 1; }
-            }
             document.objects.insert(*id, Object::Dictionary(comment));
         }
     }
+    let kept = lists.iter().flat_map(|(_, list)| list).filter(|id| !dropped.contains(id)).copied().collect::<Vec<_>>();
+    if carries_something(document, &kept) { return Err(refused("a comment leads to another comment, an action or an attached file")); }
 
     for (page, list) in lists {
         let kept: Vec<Object> = list.into_iter().filter(|id| !dropped.contains(id)).map(Object::Reference).collect();

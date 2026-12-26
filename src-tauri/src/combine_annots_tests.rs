@@ -200,7 +200,7 @@ fn pointers_to_other_pages_and_waiting_kinds_are_refused() {
     // Anything else that points at a page, from a comment that is otherwise fine.
     refused(&|document| {
         let page = document.get_pages()[&2];
-        let mut odd = comment("Text", "odd"); odd.set("Extra", page);
+        let mut odd = comment("Text", "odd"); odd.set("Measure", page);
         let odd = document.add_object(odd);
         list(document, 1, vec![odd]);
     });
@@ -252,7 +252,8 @@ fn a_comment_is_reached_only_through_its_page_and_its_partners() {
             let pages = document.get_pages();
             let target = document.add_object(if dropped_link { link(MARKER, dictionary! { "S" => "Launch", "F" => text(MARKER) }) } else { comment("Text", MARKER) });
             let mut odd = comment("Text", "odd");
-            if !from_resources { odd.set("Extra", target); }
+            // A listed key and an unlisted one.
+            if !from_resources { odd.set("Extra", target); odd.set("Measure", target); }
             let odd = document.add_object(odd);
             if from_resources {
                 let mut resources = crate::editor::inherited(&document, pages[&1], b"Resources").unwrap().unwrap().as_dict().unwrap().clone();
@@ -263,9 +264,69 @@ fn a_comment_is_reached_only_through_its_page_and_its_partners() {
             list(&mut document, 2, vec![target]);
             let source = session(document);
             // Page 2, with the comment the pointer leads to, is replaced.
-            assert!(assemble_replacement(&source, &plain, 1, 1).unwrap_err().contains("points to a comment"));
-            assert!(assemble(&source, &plain).unwrap_err().contains("points to a comment"));
+            // Refused by whichever check meets it first.
+            let why = if from_resources { "points to a comment" } else { "leads to another comment" };
+            assert!(assemble_replacement(&source, &plain, 1, 1).unwrap_err().contains(why));
+            assert!(assemble(&source, &plain).unwrap_err().contains(why));
         }
+    }
+}
+
+#[test]
+fn nothing_rides_along_on_a_kept_comment() {
+    let plain = plain();
+    // The code review's three cases: a removed page's comment, a script on an unlisted link, an attached file.
+    let mut document = sample();
+    let away = document.add_object(comment("Text", MARKER));
+    let script = document.add_object(link("unlisted", dictionary! { "S" => "JavaScript", "JS" => text(MARKER) }));
+    let file = document.add_object(Stream::new(dictionary! { "Type" => "EmbeddedFile" }, MARKER.as_bytes().to_vec()));
+    let specification = document.add_object(dictionary! { "Type" => "Filespec", "F" => text("x.txt"), "EF" => dictionary! { "F" => file } });
+    let mut first = comment("Text", "points away"); first.set("Extra", away);
+    let mut second = comment("Text", "holds a script"); second.set("Extra", script);
+    let mut third = comment("Highlight", "holds a file"); third.set("FS", specification); third.set("StructParent", 4);
+    let ids = vec![document.add_object(first), document.add_object(second), document.add_object(third)];
+    list(&mut document, 1, ids);
+    list(&mut document, 3, vec![away]);
+    let source = session(document);
+    let output = assemble_replacement(&source, &plain, 2, 1).unwrap();
+    assert!(!holds(&output, MARKER));
+    let kept = Document::load_mem(&output).unwrap();
+    for (_, comment) in comments_on(&kept, kept.get_pages()[&1]) { for key in ["Extra", "FS", "StructParent"] { assert!(!comment.has(key.as_bytes()), "{key}"); } }
+    assert_eq!(inspect(&source, &plain, CopyOperation::Replace { start: 2, count: 1 }).unwrap().1[0].question, ["3 comments carry extra details, such as attached files, that will not be in the new file."]);
+    // Under a listed key such things refuse the file.
+    for held in [dictionary! { "Type" => "Filespec", "EF" => Dictionary::new() }, uri("https://example.test/x"), dictionary! { "S" => "JavaScript", "JS" => text("x") }, comment("Text", "unlisted")] {
+        let mut document = sample();
+        let held = document.add_object(held);
+        let appearance = document.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()], "Resources" => dictionary! { "Properties" => dictionary! { "Held" => held } } }, Vec::new()));
+        let mut odd = comment("Stamp", "odd"); odd.set("AP", dictionary! { "N" => appearance });
+        let odd = document.add_object(odd);
+        list(&mut document, 1, vec![odd]);
+        assert!(assemble(&session(document), &plain).unwrap_err().contains("leads to another comment, an action or an attached file"));
+    }
+}
+
+#[test]
+fn a_reply_to_a_removed_link_and_a_link_by_page_number_come_out_right() {
+    let plain = plain();
+    for reply_first in [false, true] {
+        let mut document = sample();
+        let gone = document.add_object(link(MARKER, dictionary! { "S" => "Launch", "F" => text("x") }));
+        let mut reply = comment("Text", "reply"); reply.set("IRT", gone);
+        let reply = document.add_object(reply);
+        let mut numbered = comment("Link", "numbered"); numbered.set("Dest", vec![2.into(), "Fit".into()]);
+        let numbered = document.add_object(numbered);
+        let mut ids = vec![gone, reply, numbered];
+        if reply_first { ids.swap(0, 1); }
+        list(&mut document, 1, ids);
+        let output = assemble(&session(document), &plain).unwrap();
+        assert!(!holds(&output, MARKER));
+        let kept = Document::load_mem(&output).unwrap();
+        let pages = kept.get_pages();
+        let comments = comments_on(&kept, pages[&1]);
+        assert_eq!(comments.len(), 2);
+        assert!(comments.iter().all(|(_, comment)| !comment.has(b"IRT")));
+        let to = comments.iter().find(|(_, comment)| said(comment) == "numbered").unwrap().1.get(b"Dest").unwrap().as_array().unwrap()[0].as_reference().unwrap();
+        assert_eq!(to, pages[&3]);
     }
 }
 
@@ -294,7 +355,7 @@ fn a_reference_to_nothing_never_reaches_into_the_other_file() {
     if let Ok(bytes) = assemble(&session(document), &plain()) {
         let output = Document::load_mem(&bytes).unwrap();
         let first = output.get_pages()[&1];
-        assert_eq!(comments_on(&output, first)[0].1.get(b"Extra").unwrap(), &Object::Null);
+        assert!(!comments_on(&output, first)[0].1.has(b"Extra"));
     }
 }
 
