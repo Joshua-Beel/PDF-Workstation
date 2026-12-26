@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Tests only: two script checks that quote the interface source follow the page number box without autofill and the text selection rule with Fill & Sign (SM0; `sm0/integration-k`). The product did not change.
+
 - Compare files and Fill & Sign: two gaps from joining them (SM3; branch `sm3/compare-join-fix`; source build).
   - **Wording:** the panel and the guide still said that marks are never compared. They now say that text typed with Fill & Sign, typed signatures included, is compared by its words, and that comments, text boxes, ticks, crosses, dots and drawn or picture signatures are not.
   - **Memory:** a file with unsaved comments, text boxes or marks was read through the document used for display, which then kept the data of every page. It now uses the short-lived document as well, which is closed when the comparison ends, is cancelled or fails. The memory was not measured for such a file.

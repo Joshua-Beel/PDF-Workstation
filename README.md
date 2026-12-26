@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Tests only: two script checks follow the interface source after the Fill & Sign and autofill merge (SM0).
 - Compare says that text typed with Fill & Sign is compared, and a file with unsaved comments or marks needs less memory too (SM3; source build).
 - Comparing encrypted files that open without a password also needs less memory (SM1; source build).
 - Moving a text box with the arrow keys no longer scrolls the page between two moves (SM1; source build).
