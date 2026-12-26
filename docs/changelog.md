@@ -2,6 +2,21 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+## 2026-12-26 — The large OCR job has one owner
+
+With a second window open, the large OCR job that makes a picture copy could be taken for an interrupted one while it
+was still running in the first window: the second offered to resume or discard it, and Discard could delete its working
+files. It now has the same lock as a kept searchable copy (`job_lock.rs`, shared by both): the window that runs a job
+holds a file beside the job's folder, which Windows removes when the process ends, also when it is killed.
+
+- A job held by another window is not listed, and Resume, Save elsewhere, Discard and the clean-up at start leave it
+  alone. A job that was listed here and then taken up elsewhere answers "That OCR job is running in another window."
+- A paused job can be continued from either window, one at a time. Resume and Discard act on the job the panel shows.
+- A second window may now start its own large OCR job while the first one runs.
+- A job saved by an earlier version has no lock file and opens as before.
+
+Tested with a held lock standing in for the other window; two running app windows were not tried.
+
 - The list of tests that CI does not run names two new ones: the pixel comparison of searchable copies over real files, and the memory measurement of a large job (SM0; `sm0/integration-n`).
 
 - What a separate window leaves behind is removed at the next normal start (SM1; branch `sm1/open-with-two-copies`; source build; SM7 N1 and N2 on `baa86b1`).

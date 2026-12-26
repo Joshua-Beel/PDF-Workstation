@@ -126,6 +126,8 @@ mod searchable_keep_job;
 #[cfg(windows)]
 mod searchable_keep_commands;
 #[cfg(windows)]
+mod job_lock;
+#[cfg(windows)]
 mod large_ocr_job;
 #[cfg(windows)]
 mod large_ocr_parts;
