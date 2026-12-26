@@ -408,7 +408,7 @@ pub(crate) fn only_text_was_added(output: &[u8], base: &[u8], document: &Documen
     if update.trailer.get(b"Size").ok().and_then(|size| size.as_i64().ok()) != Some(expected_size) { return refused(); }
 
     // The font, rebuilt from the words.
-    let characters = crate::searchable_pdf::CharacterIds::from_words(words.iter().flat_map(|entry| &entry.words))?;
+    let characters = crate::searchable_pdf::CharacterIds::from_pages(words.iter().map(|entry| entry.words.as_slice()))?;
     let mut scratch = Document::with_version("1.7");
     let scratch_font = crate::searchable_pdf::add_invisible_font(&mut scratch, &characters)?;
 

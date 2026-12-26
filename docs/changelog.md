@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copies: character codes in sorted order, and tests of the join with page removal (SM3; `sm3/searchable-joins`; source build).
+  - Every searchable writer (the OCR copy, the searchable redacted copy, the copy that keeps pages) now gives a page's new characters their codes in sorted order, not in order of first use. A font's character map can stay after its page is removed; it no longer lists that page's characters in the order of its words. It still lists which characters were used.
+  - The redacted-copy checker and the appended-copy checker expect the same order. The OCR copy's pinned byte hashes were taken again.
+  - New tests delete a page from, combine and replace with a searchable redacted copy and a searchable copy that keeps pages: the pages that stay keep their pictures and invisible words, and the removed page's words and picture are gone.
+
 - The redaction guide warns against putting a redacted page back into the original with Replace or Combine and treating the result as redacted (SM0; `sm0/integration-o`; docs only).
 
 - Merge of master (`fe303b5`) into `sm2/redact-searchable` (SM2; source build). Both sides are kept.

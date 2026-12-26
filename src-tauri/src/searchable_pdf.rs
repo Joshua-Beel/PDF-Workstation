@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use lopdf::{content::{Content, Operation}, dictionary, Dictionary, Document, Object, Stream};
 
@@ -337,7 +337,9 @@ pub(crate) fn page_text_content_clear_of(
 }
 
 
-/// Per-document two-byte character codes, assigned from 1 in first-use order so
+/// Per-document two-byte character codes, assigned from 1: page by page, and on
+/// each page its new characters in sorted order, so the font's map says nothing
+/// about the order of the words. The same words give the same codes, so
 /// the output stays byte-for-byte reproducible for the canonical oracle.
 pub(crate) struct CharacterIds {
     pub(crate) characters: Vec<char>,
@@ -346,23 +348,23 @@ pub(crate) struct CharacterIds {
 
 impl CharacterIds {
     fn build(pages: &[SearchableRasterPage]) -> Result<Self, String> {
-        Self::from_words(pages.iter().flat_map(|page| &page.words))
+        Self::from_pages(pages.iter().map(|page| page.words.as_slice()))
     }
 
-    pub(crate) fn from_words<'a>(words: impl Iterator<Item = &'a SearchableWord>) -> Result<Self, String> {
+    pub(crate) fn from_pages<'a>(pages: impl Iterator<Item = &'a [SearchableWord]>) -> Result<Self, String> {
         let mut characters = Vec::new();
         let mut ids = HashMap::new();
-        for character in words.flat_map(|word| word.text.chars()) {
-            if ids.contains_key(&character) {
-                continue;
+        for words in pages {
+            let fresh = words.iter().flat_map(|word| word.text.chars()).filter(|character| !ids.contains_key(character)).collect::<BTreeSet<_>>();
+            for character in fresh {
+                if characters.len() >= MAX_SEARCHABLE_DISTINCT_CHARS {
+                    return Err("searchable PDF exceeds the distinct character limit".to_string());
+                }
+                let id = u16::try_from(characters.len() + 1)
+                    .map_err(|_| "searchable PDF exceeds the distinct character limit".to_string())?;
+                ids.insert(character, id);
+                characters.push(character);
             }
-            if characters.len() >= MAX_SEARCHABLE_DISTINCT_CHARS {
-                return Err("searchable PDF exceeds the distinct character limit".to_string());
-            }
-            let id = u16::try_from(characters.len() + 1)
-                .map_err(|_| "searchable PDF exceeds the distinct character limit".to_string())?;
-            ids.insert(character, id);
-            characters.push(character);
         }
         Ok(Self { characters, ids })
     }

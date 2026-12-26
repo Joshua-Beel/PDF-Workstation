@@ -532,14 +532,14 @@ fn the_verifier_accepts_the_writers_text_and_refuses_every_mutation() {
     assert_eq!(objects.len(), 18);
     for (name, from, to) in [
         ("visible text", "3 Tr", "0 Tr"), ("another font size", "/F1 1 Tf", "/F1 2 Tf"), ("a second operator", "ET\n", "1 0 0 rg\nET\n"), ("text after the end", "ET\n", "ET\nBT\nET\n"),
-        ("a string", "<0001", "(x) Tj\n<0001"), ("a comment", "3 Tr\n", "3 Tr\n% note\n"), ("lower case digits", "<0001", "<000a"), ("an empty string", "<00010002000300040005>", "<>"), ("a slanted matrix", " 0 0 ", " 0 1 "),
+        ("a string", "<0001", "(x) Tj\n<0001"), ("a comment", "3 Tr\n", "3 Tr\n% note\n"), ("lower case digits", "<0001", "<000a"), ("an empty string", "<00010006000700050002>", "<>"), ("a slanted matrix", " 0 0 ", " 0 1 "),
         ("another spelling of a number", " 0 0 ", " 0.0 0 "), ("a separator first", "3 Tr\n", "3 Tr\n1 0 0 1 10 100 Tm\n<2001> Tj\n"),
     ] { refuse(name, drawn(from, to), "only accepted form"); }
     refuse("no text", replaced(4, stored("", content[..content.find("BT\n").unwrap()].as_bytes())), "only accepted form");
-    refuse("two separators", drawn("<00010002000300040005> Tj\n", &"<00010002000300040005> Tj\n".replace("Tj\n", "Tj\n1 0 0 1 10 100 Tm\n<2001> Tj\n1 0 0 1 10 100 Tm\n<2001> Tj\n")), "only accepted form");
+    refuse("two separators", drawn("<00010006000700050002> Tj\n", &"<00010006000700050002> Tj\n".replace("Tj\n", "Tj\n1 0 0 1 10 100 Tm\n<2001> Tj\n1 0 0 1 10 100 Tm\n<2001> Tj\n")), "only accepted form");
     refuse("another drawing", drawn("/Image Do", "/Image Do\n/Image Do"), "something other");
     for (name, from, to, why) in [
-        ("another word", "<00010002000300040005>", "<00010002000300040004>", "not the planned one"), ("a longer word", "<00010002000300040005>", "<000100020003000400050005>", ""),
+        ("another word", "<00010006000700050002>", "<00010006000700050005>", "not the planned one"), ("a longer word", "<00010006000700050002>", "<000100060007000500020002>", ""),
         ("a word that skips a code", "<0001", "<0009", "not the planned one"), ("code 0", "<0001", "<0000", "not the planned one"),
     ] { refuse(name, drawn(from, to), why); }
     let word = content[content.find("3 Tr\n").unwrap() + 5..content.find("Tj\n").unwrap() + 3].to_owned();
@@ -726,3 +726,111 @@ fn a_marked_page_that_is_tilted_too_far_gets_no_text_and_is_named_in_the_review(
 
 #[path = "redaction_covers_tests.rs"]
 mod covers;
+
+// A searchable copy joined with other files: what each page gives back.
+
+/// For each page, the words its text draws as its font maps them, and its pictures.
+fn page_words_and_pictures(bytes: &[u8]) -> Vec<(Vec<String>, Vec<Vec<u8>>)> {
+    let document = lopdf::Document::load_mem(bytes).unwrap();
+    let followed = |object: &lopdf::Object| document.dereference(object).unwrap().1.clone();
+    let data = |object: &lopdf::Object| { let stream = followed(object); let stream = stream.as_stream().unwrap(); stream.decompressed_content().unwrap_or_else(|_| stream.content.clone()) };
+    document.get_pages().values().map(|&id| {
+        let resources = followed(document.get_dictionary(id).unwrap().get(b"Resources").unwrap()).as_dict().unwrap().clone();
+        let list = |key: &[u8]| resources.get(key).map(|value| followed(value).as_dict().unwrap().clone()).unwrap_or_default();
+        let mut map = std::collections::HashMap::new();
+        for (_, font) in list(b"Font").iter() {
+            let Ok(to_unicode) = followed(font).as_dict().unwrap().get(b"ToUnicode").cloned() else { continue };
+            for line in String::from_utf8(data(&to_unicode)).unwrap().lines() {
+                let Some((code, units)) = line.strip_prefix('<').and_then(|line| line.strip_suffix('>')).and_then(|line| line.split_once("> <")) else { continue };
+                let units = units.as_bytes().chunks(4).map(|unit| u16::from_str_radix(std::str::from_utf8(unit).unwrap(), 16).unwrap()).collect::<Vec<_>>();
+                map.insert(code.to_owned(), String::from_utf16(&units).unwrap());
+            }
+        }
+        let content = String::from_utf8_lossy(&document.get_page_content(id)).into_owned();
+        let words = content.lines().filter_map(|line| line.strip_prefix('<')?.strip_suffix("> Tj"))
+            .map(|codes| codes.as_bytes().chunks(4).map(|code| map[std::str::from_utf8(code).unwrap()].as_str()).collect::<String>())
+            .filter(|word| word != " ").collect();
+        let pictures = list(b"XObject").iter().map(|(_, picture)| data(picture)).collect();
+        (words, pictures)
+    }).collect()
+}
+
+fn image_count(bytes: &[u8]) -> usize {
+    let document = lopdf::Document::load_mem(bytes).unwrap();
+    document.objects.values().filter(|object| object.as_stream().is_ok_and(|stream| stream.dict.get(b"Subtype").and_then(lopdf::Object::as_name).is_ok_and(|name| name == b"Image"))).count()
+}
+
+/// Deletes page 1 of a three-page searchable copy, combines it, and replaces its page 1: the pages that stay keep their
+/// picture and their invisible words, drawn with their fonts, and the removed page's words and picture are gone.
+fn joins(copy: &[u8], name: &str) {
+    let session = |bytes: Vec<u8>| { let pages = lopdf::Document::load_mem(&bytes).unwrap().get_pages().len(); crate::editor::EditSession::new(bytes, pages) };
+    let other = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf")).unwrap();
+    let other_pages = page_words_and_pictures(&other);
+    let (other_count, other_images) = (other_pages.len(), image_count(&other));
+    let before = page_words_and_pictures(copy);
+    assert_eq!(before.len(), 3, "{name}");
+    assert!(!before[0].0.is_empty() && !before[2].0.is_empty() && image_count(copy) == 3, "{name}: {before:?}");
+
+    let mut deleted = session(copy.to_vec());
+    deleted.apply(crate::editor::PageEdit::Delete { pages: vec![0] }).unwrap();
+    let output = deleted.export(None).unwrap();
+    assert_eq!(page_words_and_pictures(&output), before[1..], "{name}: delete");
+    assert_eq!(image_count(&output), 2, "{name}: delete");
+
+    let output = crate::combine::assemble(&session(copy.to_vec()), &session(other.clone())).unwrap();
+    let after = page_words_and_pictures(&output);
+    assert_eq!(after.len(), 3 + other_count, "{name}: combine");
+    assert_eq!(after[..3], before[..], "{name}: combine");
+    assert_eq!(image_count(&output), 3 + other_images, "{name}: combine");
+
+    let output = crate::combine::assemble_replacement(&session(copy.to_vec()), &session(other.clone()), 0, 1).unwrap();
+    let after = page_words_and_pictures(&output);
+    assert_eq!(after.len(), other_count + 2, "{name}: replace");
+    assert_eq!(after[other_count..], before[1..], "{name}: replace");
+    assert_eq!(image_count(&output), 2 + other_images, "{name}: replace");
+
+    // The copy as the file the new pages come from.
+    let output = crate::combine::assemble_replacement(&session(other.clone()), &session(copy.to_vec()), 0, 1).unwrap();
+    let after = page_words_and_pictures(&output);
+    assert_eq!(after[..3], before[..], "{name}: replaced with");
+}
+
+#[test]
+fn a_searchable_redacted_copy_stays_searchable_when_joined() {
+    let folder = tempfile::tempdir().unwrap();
+    joins(&sample(folder.path()).0, "redacted copy");
+}
+
+#[test]
+fn a_searchable_copy_that_keeps_pages_stays_searchable_when_joined() {
+    let mut document = crate::searchable_layer::tests::document_of(&[("q /P0 Do Q", vec![]), ("q /P1 Do Q", vec![]), ("q /P2 Do Q", vec![])]);
+    let pages = document.get_pages().into_values().collect::<Vec<_>>();
+    for (number, id) in pages.into_iter().enumerate() {
+        let image = lopdf::Stream::new(lopdf::dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8 }, vec![number as u8]);
+        let image = document.add_object(image);
+        let mut list = lopdf::Dictionary::new();
+        list.set(format!("P{number}"), image);
+        document.get_dictionary_mut(id).unwrap().set("Resources", lopdf::dictionary! { "XObject" => list });
+    }
+    let sizes = crate::searchable_layer::tests::lopdf_sizes(&document);
+    let word = |text: &str| crate::searchable_pdf::SearchableWord { x: 10.0, y: 10.0, width: 60.0, height: 12.0, text: text.into() };
+    let words = [(0, "zebra"), (1, "Mango"), (2, "yak")].map(|(page, text)| crate::searchable_layer::PageWords { page, words: vec![word(text)] });
+    let copy = crate::searchable_append::append(&crate::searchable_layer::tests::bytes_of(document), &sizes, &words).unwrap().bytes;
+    joins(&copy, "kept pages");
+}
+
+/// A page's new characters take their codes in sorted order, so a font's map says nothing about the order of the words.
+#[test]
+fn the_character_map_does_not_keep_the_order_of_the_words() {
+    let folder = tempfile::tempdir().unwrap();
+    let map_of = |bytes: &[u8]| {
+        let document = lopdf::Document::load_mem(bytes).unwrap();
+        let map = document.objects.values().filter_map(|object| object.as_stream().ok())
+            .map(|stream| String::from_utf8_lossy(&stream.decompressed_content().unwrap_or_else(|_| stream.content.clone())).into_owned())
+            .find(|text| text.contains("beginbfchar")).unwrap();
+        map.lines().filter(|line| line.starts_with('<') && line.matches('<').count() == 2 && *line != "<0000> <FFFF>").map(str::to_owned).collect::<Vec<_>>()
+    };
+    let characters = |map: &[String]| map.iter().map(|line| u32::from_str_radix(&line[8..line.len() - 1], 16).unwrap()).filter(|&unit| unit != 32).collect::<Vec<_>>();
+    // "Alpha" and "beta" on page 1 sorted together, then what page 3 adds, sorted.
+    assert_eq!(characters(&map_of(&sample(folder.path()).0))[..7], ['A', 'a', 'b', 'e', 'h', 'l', 'p'].map(u32::from));
+}

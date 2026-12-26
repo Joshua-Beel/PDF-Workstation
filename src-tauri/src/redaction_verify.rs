@@ -75,7 +75,7 @@ pub(crate) struct ExpectedWord {
     pub(crate) text: String,
 }
 
-/// The one font of the copy, and the characters its codes 1, 2, 3... stand for, in order of first use.
+/// The one font of the copy, and the characters its codes 1, 2, 3... stand for: page by page, each page's new characters in sorted order.
 #[derive(Default)]
 struct Font { id: Option<u32>, characters: Vec<char> }
 
@@ -411,6 +411,10 @@ fn check_text(text: &str, expected: &ExpectedPage, characters: &mut Vec<char>) -
         let (x0, y0) = (f64::from(x), f64::from(y));
         left < x0 + f64::from(width) + across && right > x0 - across && top < y0 + f64::from(height) + down && bottom > y0 - down
     });
+    // The page's new characters take the next codes, in sorted order.
+    let fresh = expected.words.iter().flat_map(|word| word.text.chars()).filter(|character| !characters.contains(character)).collect::<std::collections::BTreeSet<_>>();
+    characters.extend(fresh);
+    if characters.len() > MAX_CHARACTERS { return Err("the text has too many different characters".into()); }
     let mut planned = expected.words.iter();
     let mut may_separate = false;
     while let Some(matrix) = lines.next() {
@@ -434,11 +438,8 @@ fn check_text(text: &str, expected: &ExpectedPage, characters: &mut Vec<char>) -
         let word = planned.next().ok_or("the page has more words than planned")?;
         if codes.len() != word.text.chars().count() { return Err("a word is not the planned one".into()); }
         for (code, character) in codes.into_iter().zip(word.text.chars()) {
-            // A character's first use takes the next code.
-            if !characters.contains(&character) { characters.push(character); }
             if code == 0 || characters.get(code - 1) != Some(&character) { return Err("a word is not the planned one".into()); }
         }
-        if characters.len() > MAX_CHARACTERS { return Err("the text has too many different characters".into()); }
         let plan = [word.left, word.top, word.left + word.width, word.top + word.height];
         if place.iter().zip(plan).any(|(place, plan)| (place - plan).abs() > PLACE_SLACK) { return Err("a word is not at its planned place".into()); }
         if meets(place, near) { return Err("a word is too close to a marked area".into()); }

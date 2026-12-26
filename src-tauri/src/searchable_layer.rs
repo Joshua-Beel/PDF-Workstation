@@ -190,7 +190,7 @@ fn plan_limited(document: &mut Document, engine_sizes: &[(f32, f32)], words: &[P
         return Ok(Layer { objects: BTreeMap::new(), pages: Vec::new(), left_out, characters: Vec::new(), numbers });
     }
 
-    let characters = CharacterIds::from_words(slots.iter().flat_map(|(entry, ..)| &entry.words))?;
+    let characters = CharacterIds::from_pages(slots.iter().map(|(entry, ..)| entry.words.as_slice()))?;
     let before = document.max_id;
     let font = add_invisible_font(document, &characters)?;
     let mut objects = BTreeMap::new();

@@ -463,17 +463,18 @@ impl PartialWriter {
         let first_new = self.characters.len();
         let mut kept = Vec::with_capacity(page.words.len());
         let mut dropped = 0_u32;
+        let mut fresh = std::collections::BTreeSet::new();
         for word in &page.words {
             validate_word(word, f64::from(page.page_width), f64::from(page.page_height), index as usize + 1).map_err(StreamError::Invalid)?;
-            let fresh = word.text.chars().filter(|character| !self.ids.contains_key(character)).collect::<std::collections::BTreeSet<_>>();
-            if self.characters.len() + fresh.len() > MAX_SEARCHABLE_DISTINCT_CHARS { dropped += 1; continue; }
-            for character in word.text.chars() {
-                if !self.ids.contains_key(&character) {
-                    self.characters.push(character);
-                    self.ids.insert(character, self.characters.len() as u16);
-                }
-            }
+            let more = word.text.chars().filter(|character| !self.ids.contains_key(character) && !fresh.contains(character)).collect::<std::collections::BTreeSet<_>>();
+            if self.characters.len() + fresh.len() + more.len() > MAX_SEARCHABLE_DISTINCT_CHARS { dropped += 1; continue; }
+            fresh.extend(more);
             kept.push(word);
+        }
+        // Sorted, so the font's map says nothing about the order of the page's words.
+        for character in fresh {
+            self.characters.push(character);
+            self.ids.insert(character, self.characters.len() as u16);
         }
         self.put_limit = self.size_cap.saturating_sub(tail_upper_bound(index + 1, self.characters.len()));
         let image_id = page_object(index);
@@ -1049,17 +1050,18 @@ impl ImageOnlyWriter {
         self.part.flush().map_err(io)
     }
 
-    /// Gives new characters their codes, in order of first use, and draws the words.
+    /// Gives the page's new characters their codes, in sorted order, and draws the words.
     fn text_content(&mut self, index: u32, (page_width, page_height): (f32, f32), text: &crate::redaction_text::KeptText) -> Result<String, StreamError> {
         let invalid = |_| StreamError::Invalid(format!("The text of page {} cannot be written to the redacted copy.", index + 1));
+        let mut fresh = std::collections::BTreeSet::new();
         for word in text.words() {
             validate_word(word, f64::from(page_width), f64::from(page_height), index as usize + 1).map_err(invalid)?;
-            for character in word.text.chars() {
-                if self.ids.contains_key(&character) { continue; }
-                if self.characters.len() >= crate::searchable_pdf::MAX_SEARCHABLE_DISTINCT_CHARS { return Err(StreamError::Invalid("The redacted copy has too many different characters.".into())); }
-                self.characters.push(character);
-                self.ids.insert(character, self.characters.len() as u16);
-            }
+            fresh.extend(word.text.chars().filter(|character| !self.ids.contains_key(character)));
+        }
+        if self.characters.len() + fresh.len() > crate::searchable_pdf::MAX_SEARCHABLE_DISTINCT_CHARS { return Err(StreamError::Invalid("The redacted copy has too many different characters.".into())); }
+        for character in fresh {
+            self.characters.push(character);
+            self.ids.insert(character, self.characters.len() as u16);
         }
         page_text_content_clear_of(text.words(), f64::from(page_height), "F1", |character| self.ids.get(&character).copied(), |x, y, width, height| text.clear(x, y, width, height)).map_err(invalid)
     }
@@ -1143,11 +1145,10 @@ pub(crate) mod tests {
         writer.finalize().unwrap()
     }
 
-    /// Pins the OCR copy's exact bytes to those the writer produced at 501b70c, before the image-only
-    /// redaction writer was added to this file: page images of every colour class, the text layer, font,
-    /// page tree, xref, trailer and the journal.
+    /// Pins the OCR copy's exact bytes: page images of every colour class, the text layer, font, page tree, xref,
+    /// trailer and the journal. Taken again when each page's new characters began taking sorted codes.
     #[test]
-    fn the_ocr_copy_is_byte_identical_to_the_one_before_the_image_only_writer() {
+    fn the_ocr_copys_bytes_are_pinned() {
         let folder = tempfile::tempdir().unwrap();
         let mut hashes = Vec::new();
         for pages in [1, 7, 300] {
@@ -1157,12 +1158,12 @@ pub(crate) mod tests {
             hashes.push(hex(&sha256(&std::fs::read(directory.join(JOURNAL_FILE)).unwrap())));
         }
         assert_eq!(hashes, [
-            "1b1693960050c9cce480f6cfdcd9f7de066c8de9041c0c5920197ad4d96d8831",
-            "a377d6294c5228e803f431aa86b6074001a3d948a76747efba8c3d0893c09f24",
-            "4982c570edbaeee7a48a889cfdd59e3cbd67cfc44569e7e41320d1d9b6cca80c",
-            "74ca6a427903b1e7329c56d46b58e3ef6f45997cf1d1a6f00020d88f970d13b5",
-            "129c8d1e8282a7bec04f5d2e5de11e4ee24a89bda452e248c0b1c8c2ba28b77c",
-            "554986d90f8a871e5cb8686dd607bf6bccfb5e8e724103fea130854747257983",
+            "9005201fdde43bbf9809d88f41a5a2179db708615ae9e3d02687d1b036809c13",
+            "108902da588e2f1d493181b6ea4f5e30d2e19abb53138b0be7bd59935528a950",
+            "fde754edf6c3784cf1df9aa252d99a7c77f7db0fd9332a19c9feeee704ffc41e",
+            "e122aac934bf8e60c429bf26d16927bf146d7127c320c8bb632fe01d8dab5fd0",
+            "3b9ffd0da004c1622b0e93a01a71f827ed8c99b945103111930db64ba3166070",
+            "42d3091e8dcaad27d1e6fe506883763053b224969968e5b2dbffc2cbea47602d",
         ]);
     }
 
