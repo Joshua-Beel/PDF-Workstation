@@ -20,6 +20,7 @@ use crate::document_properties::{DocumentProperties, MetadataEntry, PageDimensio
 use crate::editor::{CropBox, PageSpec};
 use crate::forms::{ChoiceInfo, ChoiceOption, FormField, RadioInfo, RadioOption};
 use crate::pdf_engine::{ComparableText, EngineBookmark, PageSize, PageTarget, RenderMode};
+use crate::text_geometry::PlacedCharacter;
 use crate::text_geometry::{InspectedGeometry, PageTextGeometry, TextBounds, TextCharacter, MAX_CHARACTERS};
 
 pub(crate) const PROTOCOL_VERSION: u16 = 2;
@@ -86,6 +87,7 @@ pub(crate) mod kind {
     /// A viewer render in RGBA order into an app-owned section (step 4).
     pub(crate) const RENDER_VIEWER_RGBA: u16 = 21;
     pub(crate) const COMPARABLE_TEXT: u16 = 22;
+    pub(crate) const PLACED_CHARACTERS: u16 = 23;
     #[cfg(test)]
     pub(crate) const PAGE_LABELS: u16 = 20;
     #[cfg(test)]
@@ -406,20 +408,51 @@ pub(crate) fn get_target(reader: &mut WireReader<'_>) -> Result<OwnedTarget, Mal
     }
 }
 
+/// The bytes one placed character takes at most, and how many fit in one reply.
+const PLACED_CHARACTER_BYTES: usize = 4 + 1 + 16;
+pub(crate) const MAX_PLACED_CHARACTERS: usize = (MAX_DTO_REPLY - 64 * 1024) / PLACED_CHARACTER_BYTES;
+
+pub(crate) fn put_placed(writer: &mut FrameWriter, found: Option<&[PlacedCharacter]>) {
+    writer.opt(found, |writer, found| {
+        writer.count(found.len());
+        for character in found {
+            writer.u32(character.code);
+            writer.opt(character.bounds, |writer, bounds| bounds.into_iter().for_each(|value| writer.f32(value)));
+        }
+    });
+}
+
+pub(crate) fn get_placed(reader: &mut WireReader<'_>, limit: usize) -> Result<Option<Vec<PlacedCharacter>>, Malformed> {
+    reader.opt(|reader| {
+        let count = reader.count(limit, 5)?;
+        let mut found = Vec::with_capacity(count);
+        for _ in 0..count {
+            let code = reader.u32()?;
+            let bounds = reader.opt(|reader| Ok([reader.finite_f32()?, reader.finite_f32()?, reader.finite_f32()?, reader.finite_f32()?]))?;
+            found.push(PlacedCharacter { code, bounds });
+        }
+        Ok(found)
+    })
+}
+
 pub(crate) fn put_mode(writer: &mut FrameWriter, mode: RenderMode) {
     writer.u8(match mode {
         RenderMode::Print => 0,
         RenderMode::Plain => 1,
         RenderMode::Viewer => 2,
+        RenderMode::Content => 3,
+        RenderMode::PrintContent => 4,
     });
 }
 
-/// Wire values are fixed once assigned: 0 Print, 1 Plain, 2 Viewer. Anything else is refused.
+/// Wire values are fixed once assigned: 0 Print, 1 Plain, 2 Viewer, 3 Content, 4 PrintContent. Anything else is refused.
 pub(crate) fn get_mode(reader: &mut WireReader<'_>) -> Result<RenderMode, Malformed> {
     match reader.u8()? {
         0 => Ok(RenderMode::Print),
         1 => Ok(RenderMode::Plain),
         2 => Ok(RenderMode::Viewer),
+        3 => Ok(RenderMode::Content),
+        4 => Ok(RenderMode::PrintContent),
         other => Err(Malformed::new(format!("invalid render mode {other}"))),
     }
 }

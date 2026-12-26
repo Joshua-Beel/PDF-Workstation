@@ -1173,13 +1173,18 @@ fn validate_selection(pages: &[usize], count: usize) -> Result<HashSet<usize>, S
     Ok(pages.iter().copied().collect())
 }
 
-pub(crate) fn inherited(document: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option<Object>, String> {
+pub(crate) fn inherited(document: &Document, id: ObjectId, key: &[u8]) -> Result<Option<Object>, String> {
+    inherited_at(document, id, key)?.map(|(_, value)| Ok(document.dereference(value).map_err(|e| e.to_string())?.1.clone())).transpose()
+}
+
+/// The same walk, giving the node that declares `key` and the value as it is written there.
+pub(crate) fn inherited_at<'a>(document: &'a Document, mut id: ObjectId, key: &[u8]) -> Result<Option<(ObjectId, &'a Object)>, String> {
     let mut visited = HashSet::new();
     loop {
         if !visited.insert(id) { return Err("The page tree contains a cycle.".into()); }
         let dictionary = document.get_dictionary(id).map_err(|e| e.to_string())?;
         if let Ok(value) = dictionary.get(key) {
-            return Ok(Some(document.dereference(value).map_err(|e| e.to_string())?.1.clone()));
+            return Ok(Some((id, value)));
         }
         match dictionary.get(b"Parent") {
             Ok(parent) => id = parent.as_reference().map_err(|e| e.to_string())?,

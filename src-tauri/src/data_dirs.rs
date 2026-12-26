@@ -5,7 +5,7 @@
 //! `<folder>\app-data` and the WebView2 profile in `<folder>\webview`, so nothing is written to the user profile. The
 //! override, its variable name and the code that reads it are compiled out of release builds.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::Manager;
 
 /// Debug builds only: the absolute folder that replaces the app-data and WebView2 folders.
@@ -51,6 +51,11 @@ pub(crate) fn app_data_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Resu
     resolve_app_data(test_override()?, || app.path().app_data_dir().map_err(|error| error.to_string()))
 }
 
+/// The local (not roaming) app-data folder, under the same debug override.
+pub(crate) fn app_local_data_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
+    resolve_app_data(test_override()?, || app.path().app_local_data_dir().map_err(|error| error.to_string()))
+}
+
 fn resolve_app_data(test_dirs: Option<TestDataDirs>, default: impl FnOnce() -> Result<PathBuf, String>) -> Result<PathBuf, String> {
     match test_dirs {
         Some(dirs) => Ok(dirs.app_data),
@@ -58,30 +63,81 @@ fn resolve_app_data(test_dirs: Option<TestDataDirs>, default: impl FnOnce() -> R
     }
 }
 
-/// Debug builds with the override: stop Tauri creating the configured windows (it would give them the profile's
-/// WebView2 folder) so `create_windows` can create them with the override's folder.
-#[cfg(debug_assertions)]
+/// Stops Tauri creating the configured windows (it would give them the usual WebView2 folder), so that `create_windows`
+/// can create them with another one: that of the debug override, or one for a copy beside a window that hangs.
 pub(crate) fn defer_configured_windows(context: &mut tauri::Context<tauri::Wry>) {
     for window in context.config_mut().app.windows.iter_mut() {
         window.create = false;
     }
 }
 
-/// Debug builds with the override: create the configured windows with their WebView2 profile under the override.
-#[cfg(debug_assertions)]
-pub(crate) fn create_windows(app: &tauri::App, dirs: &TestDataDirs) -> Result<(), Box<dyn std::error::Error>> {
-    std::fs::create_dir_all(&dirs.webview)?;
+/// Creates the configured windows with their WebView2 profile in `folder`. A `private` one keeps nothing there.
+pub(crate) fn create_windows(app: &tauri::App, folder: &Path, private: bool) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(folder)?;
     for config in app.config().app.windows.clone() {
-        tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.data_directory(dirs.webview.clone()).build()?;
+        tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.data_directory(folder.to_path_buf()).incognito(private).build()?;
     }
     Ok(())
+}
+
+/// A WebView2 folder that no other running copy uses, for a copy that needs a browser process of its own.
+pub(crate) struct OwnWebview { pub(crate) folder: PathBuf, _lock: std::fs::File }
+
+const OWN_WEBVIEWS: usize = 8;
+
+/// Takes the first free folder and empties it. The lock ends with the process. `None` when all are in use: the usual folder
+/// is then better than no window.
+#[cfg(windows)]
+pub(crate) fn own_webview(root: &Path) -> Option<OwnWebview> {
+    std::fs::create_dir_all(root).ok()?;
+    if !is_plain_folder(root) { return None; }
+    (1..=OWN_WEBVIEWS).find_map(|number| take_empty(root, number))
+}
+
+/// Removes what copies that have ended left behind. Folders in use stay, and so does everything under another name.
+#[cfg(windows)]
+pub(crate) fn remove_left_webviews(root: &Path) {
+    if !is_plain_folder(root) { return; }
+    for number in 1..=OWN_WEBVIEWS { if root.join(number.to_string()).symlink_metadata().is_ok() { take_empty(root, number); } }
+}
+
+/// `None` when the folder is in use or is a link. A browser process that is still ending keeps its files, so it counts as in use.
+/// The lock is taken before anything is removed and is held until the folder is gone, so a copy that starts meanwhile takes another.
+#[cfg(windows)]
+fn take_empty(root: &Path, number: usize) -> Option<OwnWebview> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let _lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(root.join(format!("{number}.lock"))).ok()?;
+    let folder = root.join(number.to_string());
+    match folder.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        // Links inside the folder are removed, not followed.
+        _ => { if !is_plain_folder(&folder) { return None; } std::fs::remove_dir_all(&folder).ok()?; }
+    }
+    Some(OwnWebview { folder, _lock })
+}
+
+/// A folder that is there and is no link to another place.
+#[cfg(windows)]
+fn is_plain_folder(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    path.symlink_metadata().is_ok_and(|data| data.is_dir() && data.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
+}
+
+/// Where these folders are: beside the usual WebView2 folder, so that an uninstall that deletes the app data takes them too.
+pub(crate) fn own_webview_root<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
+    resolve_own_webview_root(test_override()?, || app.path().app_local_data_dir().map_err(|error| error.to_string()))
+}
+
+fn resolve_own_webview_root(test_dirs: Option<TestDataDirs>, default: impl FnOnce() -> Result<PathBuf, String>) -> Result<PathBuf, String> {
+    Ok(match test_dirs { Some(dirs) => dirs.webview.with_file_name("webview-apart"), None => default()?.join("webview-apart") })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsString;
-    use std::path::Path;
 
     #[test]
     fn override_exists_only_in_debug_builds() {
@@ -105,6 +161,55 @@ mod tests {
         assert_eq!(dirs.webview, Path::new(r"E:\Coding Projects\PDF Workstation\tmp\run\webview"));
         let resolved = resolve_app_data(Some(dirs.clone()), || panic!("the default folder must not be consulted")).unwrap();
         assert_eq!(resolved, dirs.app_data);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copies_beside_each_other_get_different_empty_webview_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = resolve_own_webview_root(None, || Ok(temp.path().to_path_buf())).unwrap();
+        assert_eq!(resolve_own_webview_root(Some(TestDataDirs { app_data: "E:\\run\\app-data".into(), webview: "E:\\run\\webview".into() }), || panic!()).unwrap(), Path::new("E:\\run\\webview-apart"));
+        let first = own_webview(&root).unwrap();
+        let second = own_webview(&root).unwrap();
+        assert_eq!((&first.folder, &second.folder), (&root.join("1"), &root.join("2")));
+        // The folder of a copy that ended is used again, without what it left.
+        std::fs::create_dir_all(first.folder.join("old")).unwrap(); drop(first);
+        let again = own_webview(&root).unwrap();
+        assert!(again.folder == root.join("1") && !again.folder.exists());
+        drop(again);
+        // Files that are still in use stay, and the next free folder is taken.
+        std::fs::create_dir_all(root.join("1")).unwrap();
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().write(true).create(true), 0).open(root.join("1").join("held")).unwrap();
+        assert_eq!(own_webview(&root).unwrap().folder, root.join("3"));
+        drop(held);
+        let all: Vec<_> = (0..OWN_WEBVIEWS - 1).map(|_| own_webview(&root).unwrap()).collect();
+        assert!(own_webview(&root).is_none(), "{}", all.len());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn left_webview_folders_are_removed_but_not_those_in_use_nor_through_links() {
+        fn link(at: &Path, to: &Path) { assert!(crate::child_job::test_output(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).args([at, to])).unwrap().status.success()); }
+        let temp = tempfile::tempdir().unwrap();
+        let (root, outside) = (temp.path().join("webview-apart"), temp.path().join("outside"));
+        remove_left_webviews(&root);
+        assert!(!root.exists(), "a normal start makes nothing");
+        std::fs::create_dir_all(&outside).unwrap(); std::fs::write(outside.join("keep"), b"x").unwrap();
+        let used = own_webview(&root).unwrap();
+        for name in ["1", "2", "9", "other"] { std::fs::create_dir_all(root.join(name).join("deep")).unwrap(); }
+        link(&root.join("2").join("inside"), &outside); link(&root.join("3"), &outside);
+        remove_left_webviews(&root);
+        assert!(!root.join("2").exists() && outside.join("keep").exists());
+        for name in ["1", "3", "9", "other"] { assert!(root.join(name).exists(), "{name}"); }
+        // A link is not used either.
+        assert_eq!(own_webview(&root).unwrap().folder, root.join("2"));
+        drop(used); remove_left_webviews(&root);
+        assert!(!root.join("1").exists());
+        // The whole place is a link.
+        let elsewhere = temp.path().join("link"); link(&elsewhere, &outside); std::fs::create_dir(outside.join("1")).unwrap();
+        remove_left_webviews(&elsewhere);
+        assert!(own_webview(&elsewhere).is_none() && outside.join("1").exists() && !outside.join("1.lock").exists());
+        for made in [root.join("3"), elsewhere] { std::fs::remove_dir(made).unwrap(); }
     }
 
     #[test]

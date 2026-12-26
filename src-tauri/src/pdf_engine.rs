@@ -66,8 +66,13 @@ pub(crate) enum RenderMode {
     /// as displayed, no `FPDF_PRINTING`, so optional content and annotation flags resolve as on
     /// screen. Raster redaction uses it so the copy shows what the user saw and marked.
     Viewer,
-    /// Page content only (output validation, pixel comparisons).
+    /// pdfium-render's defaults (output validation, pixel comparisons). These draw annotations and form values.
     Plain,
+    /// The page's own content alone as the screen shows it: no annotations and no form values. The searchable copy
+    /// recognises this.
+    Content,
+    /// The page's own content alone as it prints.
+    PrintContent,
 }
 
 /// A failed BGRA render. `Page`: the page could not be prepared; `Render`: the engine refused the
@@ -149,6 +154,8 @@ pub(crate) trait EngineDocument {
     /// Renders a page at exactly `width` x `height` pixels, BGRA, into `out`, which must be exactly
     /// [`bgra_len`] bytes (otherwise `Layout`). The engine never chooses the buffer size.
     fn render_bgra_into(&self, target: PageTarget<'_>, mode: RenderMode, width: u32, height: u32, out: &mut [u8]) -> Result<(), RenderError>;
+    /// Every character of a source page with its box, or `None` when there are more than `limit`.
+    fn placed_characters(&self, page: usize, limit: usize) -> Result<Option<Vec<crate::text_geometry::PlacedCharacter>>, String>;
     /// The user's "Try again" for a document the engine set aside after a failure. No-op in process.
     fn retry(&self) {}
     /// Lets go of what reading for a comparison kept.
@@ -255,6 +262,26 @@ impl<'a> InProcessDocument<'a> {
         let all = self.inner.pages();
         (0..all.len()).map(|index| all.get(index).map(|page| (page.width().value, page.height().value)).map_err(|error| error.to_string())).collect()
     }
+    /// The page's own content alone, by the same PDFium call as the full render, so the two pictures differ only
+    /// by what lies over the content. `out` is exactly [`bgra_len`] bytes.
+    fn draw_content(&self, page: &PdfPage<'_>, printing: bool, width: u32, height: u32, out: &mut [u8]) -> Result<(), RenderError> {
+        let (wide, high) = (i32::try_from(width).map_err(|_| RenderError::Layout)?, i32::try_from(height).map_err(|_| RenderError::Layout)?);
+        let stride = wide.checked_mul(4).ok_or(RenderError::Layout)?;
+        const BGRA: i32 = 4;
+        const PRINTING: i32 = 0x800;
+        let handle = self.raw.get_handle_from_page(page);
+        // SAFETY: the page is open for the whole call, `out` holds `height` rows of `stride` bytes (checked by the
+        // caller) and outlives the bitmap, which is destroyed before returning.
+        unsafe {
+            let bitmap = self.raw.FPDFBitmap_CreateEx(wide, high, BGRA, out.as_mut_ptr().cast(), stride);
+            if bitmap.is_null() { return Err(RenderError::Render("The page bitmap could not be made.".into())); }
+            let _ = self.raw.FPDFBitmap_FillRect(bitmap, 0, 0, wide, high, 0xFFFF_FFFF);
+            self.raw.FPDF_RenderPageBitmap(bitmap, handle, 0, 0, wide, high, 0, if printing { PRINTING } else { 0 });
+            self.raw.FPDFBitmap_Destroy(bitmap);
+        }
+        Ok(())
+    }
+
     fn with_target<T>(&self, target: PageTarget<'_>, action: impl FnOnce(&PdfPage<'_>) -> T) -> Result<T, String> { Self::on(&self.inner, target, action) }
     /// As [`Self::with_target`], but through the [`Reader`], which is opened anew after every few pages. A document
     /// without its own bytes, or one that does not open without its password (which is not kept), is read directly.
@@ -301,6 +328,9 @@ impl<'a> InProcessDocument<'a> {
 }
 
 impl EngineDocument for InProcessDocument<'_> {
+    fn placed_characters(&self, page: usize, limit: usize) -> Result<Option<Vec<crate::text_geometry::PlacedCharacter>>, String> {
+        self.with_target(PageTarget::Source(page), |page| crate::text_geometry::placed_characters(page, limit))?
+    }
     fn page_count(&self) -> usize { self.inner.pages().len() as usize }
     fn page_sizes(&self) -> Result<Vec<PageSize>, String> {
         let pages = self.inner.pages();
@@ -437,8 +467,9 @@ impl EngineDocument for InProcessDocument<'_> {
     fn render_bgra_into(&self, target: PageTarget<'_>, mode: RenderMode, width: u32, height: u32, out: &mut [u8]) -> Result<(), RenderError> {
         if bgra_len(width, height) != Some(out.len()) { return Err(RenderError::Layout); }
         self.with_target(target, |page| {
+            if matches!(mode, RenderMode::Content | RenderMode::PrintContent) { return self.draw_content(page, mode == RenderMode::PrintContent, width, height, out); }
             let config = PdfRenderConfig::new().set_fixed_size(width as i32, height as i32).set_format(PdfBitmapFormat::BGRA).set_reverse_byte_order(false).clear_before_rendering(true).set_clear_color(PdfColor::WHITE);
-            let config = match mode { RenderMode::Print => config.render_annotations(true).render_form_data(true).use_print_quality(true), RenderMode::Viewer => config.render_annotations(true), RenderMode::Plain => config };
+            let config = match mode { RenderMode::Print => config.render_annotations(true).render_form_data(true).use_print_quality(true), RenderMode::Viewer => config.render_annotations(true), RenderMode::Plain | RenderMode::Content | RenderMode::PrintContent => config };
             let mut bitmap = PdfBitmap::from_bytes(width as i32, height as i32, PdfBitmapFormat::BGRA, out).map_err(|error| RenderError::Render(error.to_string()))?;
             page.render_into_bitmap_with_config(&mut bitmap, &config).map_err(|error| RenderError::Render(error.to_string()))?;
             if bitmap.width() != width as i32 || bitmap.height() != height as i32 { return Err(RenderError::Layout); }
@@ -528,6 +559,18 @@ impl PageFrame {
 
     pub(crate) fn turns(&self) -> u8 { self.turns }
     pub(crate) fn visible(&self) -> CropBox { self.visible }
+
+    /// The width and height the page is shown at, in points without `/UserUnit`.
+    pub(crate) fn displayed_size(&self) -> (f64, f64) {
+        let (width, height) = self.size();
+        if self.turns % 2 == 0 { (width, height) } else { (height, width) }
+    }
+
+    /// The `cm` operands that take displayed points (origin at the shown page's lower left, y up) to source space.
+    pub(crate) fn content_matrix(&self) -> [f32; 6] {
+        let CropBox { left, bottom, right, top } = self.visible;
+        match self.turns { 0 => [1.0, 0.0, 0.0, 1.0, left, bottom], 1 => [0.0, 1.0, -1.0, 0.0, right, bottom], 2 => [-1.0, 0.0, 0.0, -1.0, right, top], _ => [0.0, -1.0, 1.0, 0.0, left, top] }
+    }
 
     fn size(&self) -> (f64, f64) { (f64::from(self.visible.right) - f64::from(self.visible.left), f64::from(self.visible.top) - f64::from(self.visible.bottom)) }
 
@@ -699,7 +742,7 @@ mod tests {
                         for mode in [RenderMode::Print, RenderMode::Viewer, RenderMode::Plain] {
                             let (pixel_width, pixel_height) = (613_u32, 457_u32);
                             let config = PdfRenderConfig::new().set_fixed_size(pixel_width as i32, pixel_height as i32).set_format(PdfBitmapFormat::BGRA).set_reverse_byte_order(false).clear_before_rendering(true).set_clear_color(PdfColor::WHITE);
-                            let config = match mode { RenderMode::Print => config.render_annotations(true).render_form_data(true).use_print_quality(true), RenderMode::Viewer => config.render_annotations(true), RenderMode::Plain => config };
+                            let config = match mode { RenderMode::Print => config.render_annotations(true).render_form_data(true).use_print_quality(true), RenderMode::Viewer => config.render_annotations(true), RenderMode::Plain | RenderMode::Content | RenderMode::PrintContent => config };
                             let before = with_planned_page(&document.inner, &spec, |page| Ok(page.render_with_config(&config).unwrap().as_raw_bytes())).unwrap();
                             let mut after = vec![0; bgra_len(pixel_width, pixel_height).unwrap()];
                             document.render_bgra_into(PageTarget::Planned(&spec), mode, pixel_width, pixel_height, &mut after).unwrap();

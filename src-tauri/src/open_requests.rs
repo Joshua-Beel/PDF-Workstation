@@ -57,7 +57,7 @@ pub(crate) fn is_whole_pdf_path(path: &Path) -> bool {
 struct Waiting { id: u64, path: PathBuf, identity: Option<crate::start_win::FileIdentity> }
 
 #[derive(Default)]
-struct Requests { next: u64, waiting: VecDeque<Waiting>, refused: Vec<String>, too_many: Vec<String>, unnamed: usize, closing: bool, listed: bool }
+struct Requests { next: u64, waiting: VecDeque<Waiting>, refused: Vec<String>, too_many: Vec<String>, unnamed: usize, closing: bool, gone: bool, listed: bool }
 
 const STARTING: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -116,7 +116,9 @@ impl OpenRequests {
         true
     }
     /// The window is gone.
-    pub(crate) fn close(&self) { self.lock().closing = true; }
+    pub(crate) fn close(&self) { let mut requests = self.lock(); requests.closing = true; requests.gone = true; }
+    /// A window that is gone does not answer either, but it does not hang.
+    pub(crate) fn gone(&self) -> bool { self.lock().gone }
     pub(crate) fn resume(&self) { self.lock().closing = false; }
     fn list(&self) -> WaitingFiles {
         let mut requests = self.lock();

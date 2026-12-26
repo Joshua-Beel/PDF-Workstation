@@ -21,6 +21,7 @@ const VERSION: u32 = 1;
 const MAX_BODY: usize = 256 * 1024;
 const ACCEPTED: u8 = 1;
 const REFUSED: u8 = 0;
+const HANGS: u8 = 2;
 /// For each connection, reading and answering together.
 const ANSWER_WITHIN: Duration = Duration::from_secs(2);
 /// For a later start, everything together.
@@ -80,16 +81,25 @@ fn pipe_name(identifier: &str, me: &Runner, scope: Option<&Path>) -> String {
     name
 }
 
-/// Takes the files of a later start. False: closing, or the window hangs, so the later start opens them itself.
-pub(crate) type Take = Arc<dyn Fn(Vec<PathBuf>) -> bool + Send + Sync>;
+/// What the first window does with the files of a later start. Unless it takes them, the later start opens them itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Taken { Yes, Closing, Hangs }
+pub(crate) type Take = Arc<dyn Fn(Vec<PathBuf>) -> Taken + Send + Sync>;
 
-pub(crate) struct Listener { name: String, me: Runner, pipe: Option<NamedPipeServer> }
+pub(crate) struct Listener { name: String, me: Runner, pipe: Option<NamedPipeServer>, apart: bool }
 
 pub(crate) enum Start {
     /// The first window has the files: this process ends.
     HandedOver,
     /// This process opens its files itself, and listens as soon as it can.
     Run(Option<Listener>),
+}
+
+impl Start {
+    /// Whether this process needs a browser of its own. Copies of the app share one browser process, and it can wait for the
+    /// window of any of them: beside a window that hangs, the new one would stay empty. Only a first window that says that it
+    /// is closing is known to be well.
+    pub(crate) fn apart(&self) -> bool { matches!(self, Self::Run(Some(listener)) if listener.apart) }
 }
 
 /// Runs before recovery, the PDF engine and the window are started (SM7 O-11).
@@ -103,19 +113,21 @@ async fn start_as(name: String, me: Runner, arguments: &FileArguments, within: D
     let end = Instant::now() + within;
     // Files that were refused are named in a message, which only the process that got them can show.
     let message = if arguments.refused.is_empty() { encode(&arguments.files) } else { None };
+    let mut apart = true;
     loop {
-        if let Ok(pipe) = listen(&name, &me, true) { return Start::Run(Some(Listener { name, me, pipe: Some(pipe) })); }
+        if let Ok(pipe) = listen(&name, &me, true) { return Start::Run(Some(Listener { name, me, pipe: Some(pipe), apart: false })); }
         let Some(message) = &message else { break };
         match timeout(end.saturating_duration_since(Instant::now()), hand_over(&name, &me, message)).await {
             Ok(HandOver::Accepted) => return Start::HandedOver,
             Ok(HandOver::TryAgain) if Instant::now() + TRY_AGAIN < end => sleep(TRY_AGAIN).await,
+            Ok(HandOver::Closing) => { apart = false; break; }
             _ => break,
         }
     }
-    Start::Run(Some(Listener { name, me, pipe: None }))
+    Start::Run(Some(Listener { name, me, pipe: None, apart }))
 }
 
-enum HandOver { Accepted, TryAgain, Failed }
+enum HandOver { Accepted, Closing, TryAgain, Failed }
 
 async fn hand_over(name: &str, me: &Runner, message: &[u8]) -> HandOver {
     let mut pipe = match ClientOptions::new().open(name) {
@@ -130,13 +142,13 @@ async fn hand_over(name: &str, me: &Runner, message: &[u8]) -> HandOver {
     let mut answer = [REFUSED];
     let answered = async { pipe.write_all(message).await?; pipe.read_exact(&mut answer).await }.await;
     // The files may have been taken before the answer was lost; opened twice is better than not at all.
-    if answered.is_ok() && answer == [ACCEPTED] { HandOver::Accepted } else { HandOver::Failed }
+    match answer { _ if answered.is_err() => HandOver::Failed, [ACCEPTED] => HandOver::Accepted, [REFUSED] => HandOver::Closing, _ => HandOver::Failed }
 }
 
 impl Listener {
     /// Listens until the app ends. There is always one end waiting for the next start.
     pub(crate) async fn run(self, take: Take) {
-        let Self { name, me, mut pipe } = self;
+        let Self { name, me, mut pipe, .. } = self;
         loop {
             let Some(waiting) = pipe.take() else {
                 sleep(LISTEN_AGAIN).await;
@@ -162,8 +174,8 @@ async fn answer(mut pipe: NamedPipeServer, me: &Runner, take: &Take) -> io::Resu
     } else { None };
     // It asks the window first, which can take a second.
     let take = take.clone();
-    let accepted = tauri::async_runtime::spawn_blocking(move || files.is_some_and(|files| take(files))).await.unwrap_or(false);
-    pipe.write_all(&[if accepted { ACCEPTED } else { REFUSED }]).await?;
+    let taken = tauri::async_runtime::spawn_blocking(move || files.map(|files| take(files))).await.unwrap_or(Some(Taken::Hangs));
+    pipe.write_all(&[match taken { Some(Taken::Yes) => ACCEPTED, Some(Taken::Closing) | None => REFUSED, Some(Taken::Hangs) => HANGS }]).await?;
     pipe.flush().await?;
     // Closing at once could drop the answer before it is read: wait until the other side has closed.
     let _ = pipe.read(&mut [0]).await;

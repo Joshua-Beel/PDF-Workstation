@@ -3,6 +3,14 @@ use super::*;
 fn arguments(texts: &[&str]) -> FileArguments { file_arguments(texts.iter().map(OsString::from)) }
 
 #[test]
+fn a_window_that_is_gone_is_told_from_one_that_is_only_asked_to_close() {
+    let requests = OpenRequests::default();
+    assert!(requests.stop(&[]) && !requests.gone(), "it can still hang");
+    requests.close();
+    assert!(requests.gone() && !requests.take_over(Vec::new()));
+}
+
+#[test]
 fn only_whole_pdf_paths_are_files_and_options_are_ignored() {
     let found = arguments(&["", "--flag", "-x", "/S", "/UPDATE", r"C:\a b\Plan.PDF", "C:/a/plan.pdf", r"\\server\share\x.pdf", "//server/share/y.pdf", r"\\?\C:\long.pdf"]);
     assert_eq!(found.files, [r"C:\a b\Plan.PDF", "C:/a/plan.pdf", r"\\server\share\x.pdf", "//server/share/y.pdf", r"\\?\C:\long.pdf"].map(PathBuf::from));

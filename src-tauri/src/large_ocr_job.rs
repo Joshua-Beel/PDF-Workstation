@@ -138,6 +138,8 @@ impl JobControl {
         self.cancellation.cancel();
     }
     fn requested(&self) -> u8 { self.request.load(Ordering::Acquire) }
+    /// Whether a stop was asked for; `true` is cancel, `false` is pause.
+    pub(crate) fn stop_asked(&self) -> Option<bool> { match self.requested() { REQUEST_RUN => None, request => Some(request == REQUEST_CANCEL) } }
 
     #[cfg(test)]
     fn stop_with_pages_queued<'a>(&self, mut state: std::sync::MutexGuard<'a, Shared>, signal: &Condvar, next: u32, window: usize) -> std::sync::MutexGuard<'a, Shared> {
@@ -305,9 +307,9 @@ const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
 
 /// Keeps the PC from sleeping while the job runs (the display may still turn
 /// off). The request belongs to the calling thread and ends on drop.
-struct KeepAwake;
+pub(crate) struct KeepAwake;
 impl KeepAwake {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED) };
         Self
     }
@@ -623,15 +625,9 @@ fn process_page(page: u32, source: &dyn PageSource, recognizer: &dyn PageRecogni
         if cancellation.is_cancelled() { return WorkResult::Cancelled; }
         match recognizer.recognize_tsv(&raster.p6, cancellation) {
             Ok((tsv, skew)) => {
-                let (recognized_width, recognized_height) = skew.recognition_size(raster.width, raster.height);
-                let mapped = parse_tesseract_tsv(tsv.as_bytes(), recognized_width, recognized_height)
-                    .and_then(|mut parsed| {
-                        map_words_to_page(&mut parsed, skew, raster.width, raster.height);
-                        map_words_to_display(&parsed, f64::from(raster.page_width), f64::from(raster.page_height))
-                    });
-                match mapped {
-                    Ok(display) => {
-                        words = Some(display.into_iter().map(|word| SearchableWord { x: word.x, y: word.y, width: word.width, height: word.height, text: word.text }).collect::<Vec<_>>());
+                match displayed_words(&tsv, skew, raster.width, raster.height, raster.page_width, raster.page_height) {
+                    Ok(found) => {
+                        words = Some(found);
                         break;
                     }
                     Err(_) => issue = PageIssue::EngineOutputRefused,
@@ -651,6 +647,16 @@ fn process_page(page: u32, source: &dyn PageSource, recognizer: &dyn PageRecogni
         page_width: raster.page_width, page_height: raster.page_height, image, words, outcome, issue,
         reduced_resolution: raster.reduced_resolution,
     }, live)
+}
+
+/// The words of one page's Tesseract TSV, in displayed points of a page `page_width` x `page_height`, where the
+/// engine read a `width` x `height` picture turned by `skew`.
+pub(crate) fn displayed_words(tsv: &str, skew: Skew, width: u32, height: u32, page_width: f32, page_height: f32) -> Result<Vec<SearchableWord>, String> {
+    let (recognized_width, recognized_height) = skew.recognition_size(width, height);
+    let mut parsed = parse_tesseract_tsv(tsv.as_bytes(), recognized_width, recognized_height)?;
+    map_words_to_page(&mut parsed, skew, width, height);
+    let display = map_words_to_display(&parsed, f64::from(page_width), f64::from(page_height))?;
+    Ok(display.into_iter().map(|word| SearchableWord { x: word.x, y: word.y, width: word.width, height: word.height, text: word.text }).collect())
 }
 
 /// Lists unfinished job folders under `root` (each holds a manifest).

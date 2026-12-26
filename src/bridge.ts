@@ -44,6 +44,22 @@ export const ocrCapability = () => invoke<OcrCapability>('ocr_capability');
 export const recognizePageOcr = (request: OcrRequest) => invoke<OcrReceipt>('recognize_page_ocr', request);
 export const cancelPageOcr = (requestId: string) => invoke<OcrCancelAck>('cancel_page_ocr', { requestId });
 export type SearchableOcrCopyRequest = { requestId: string; documentId: number; revision: number };
+export type SearchableKeepSummary = { pages: number; withText: number; leftOutWords: number; notDone: { page: number; reason: string }[]; notDoneCount: number };
+export type SearchableKeepJob = { id: string; sourceName: string; destination: string; progress:
+  | { state: 'running'; phase: 'reading' | 'writing' | 'checking' | 'saving' | null; done: number; total: number }
+  | { state: 'saved'; summary: SearchableKeepSummary }
+  | { state: 'paused'; reason: string }
+  | { state: 'failed'; reason: string }
+  | { state: 'cancelled'; note: string | null } };
+export type SearchableKept = { id: string; sourceName: string | null; takenAt: number | null; tryAgain: boolean };
+export type SearchableKeepStatus = { available: boolean; job: SearchableKeepJob | null; kept: SearchableKept[]; keptDays: number };
+export const searchableKeepStatus = () => invoke<SearchableKeepStatus>('searchable_keep_status');
+export const startSearchableKeep = (documentId: number, revision: number, name: string) => invoke<SearchableKeepStatus | null>('start_searchable_keep', { documentId, revision, name });
+export const resumeSearchableKeep = (id: string, name: string | null) => invoke<SearchableKeepStatus | null>('resume_searchable_keep', { id, name });
+export const pauseSearchableKeep = () => invoke<SearchableKeepStatus>('pause_searchable_keep');
+export const cancelSearchableKeep = () => invoke<SearchableKeepStatus>('cancel_searchable_keep');
+export const dismissSearchableKeep = () => invoke<SearchableKeepStatus>('dismiss_searchable_keep');
+export const discardSearchableKeep = (id: string) => invoke<SearchableKeepStatus>('discard_searchable_keep', { id });
 export const createSearchableOcrCopy = (request: SearchableOcrCopyRequest) => invoke<SavedCopy | null>('create_searchable_ocr_copy', request);
 export type LargeOcrPauseReason = { kind: 'user' } | { kind: 'sizeLimit' } | { kind: 'engineFailing' | 'document' | 'disk' | 'publish'; message: string };
 export type LargeOcrPageReport = { page: number; outcome: 'text' | 'imageOnly' | 'placeholder'; issue: 'none' | 'timedOut' | 'engineStopped' | 'engineOutputRefused' | 'renderFailed' | 'tooManyCharacters' | 'internalError'; reducedResolution: boolean; droppedWords: number };
@@ -53,11 +69,11 @@ export type LargeOcrJob = { job: string; sourceName: string; destination: string
 export type LargeOcrStatus = { available: boolean; reason: string | null; maxPages: number; job: LargeOcrJob | null };
 export const largeOcrStatus = () => invoke<LargeOcrStatus>('large_ocr_status');
 export const startLargeOcr = (documentId: number, revision: number) => invoke<LargeOcrStatus | null>('start_large_ocr', { documentId, revision });
-export const resumeLargeOcr = (documentId: number, revision: number) => invoke<LargeOcrStatus>('resume_large_ocr', { documentId, revision });
-export const saveLargeOcrInParts = (documentId: number | null, revision: number | null) => invoke<LargeOcrStatus>('save_large_ocr_in_parts', { documentId, revision });
-export const relocateLargeOcr = (documentId: number | null, revision: number | null) => invoke<LargeOcrStatus | null>('relocate_large_ocr', { documentId, revision });
+export const resumeLargeOcr = (job: string, documentId: number, revision: number) => invoke<LargeOcrStatus>('resume_large_ocr', { job, documentId, revision });
+export const saveLargeOcrInParts = (job: string, documentId: number | null, revision: number | null) => invoke<LargeOcrStatus>('save_large_ocr_in_parts', { job, documentId, revision });
+export const relocateLargeOcr = (job: string, documentId: number | null, revision: number | null) => invoke<LargeOcrStatus | null>('relocate_large_ocr', { job, documentId, revision });
 export const pauseLargeOcr = () => invoke<LargeOcrStatus>('pause_large_ocr');
-export const cancelLargeOcr = (keepSavedParts = false) => invoke<LargeOcrStatus>('cancel_large_ocr', { keepSavedParts });
+export const cancelLargeOcr = (job: string, keepSavedParts = false) => invoke<LargeOcrStatus>('cancel_large_ocr', { job, keepSavedParts });
 export const dismissLargeOcr = () => invoke<LargeOcrStatus>('dismiss_large_ocr');
 export type PrintResult = { status: 'cancelled' } | { status: 'submitted'; pages: number };
 export const printDocument = (id: number, revision: number, currentPage: number, requestId: string) => invoke<PrintResult>('print_document', { id, revision, currentPage, requestId });

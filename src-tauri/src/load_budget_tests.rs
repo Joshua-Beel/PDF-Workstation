@@ -2,7 +2,7 @@
 //! says that it was stopped or gives the same document. Files are made at run time; none is stored.
 
 use crate::child_job::{self, ChildCommand, ChildSystemError, JobLimits, OutputBounds, TerminalReason, PIPE_DRAIN_GRACE};
-use crate::load_budget::{load, load_checked_within, load_within, lowered, pool_of, Limits, LoadFailure, Parse, Purpose, Refusal, Stop, MAX_LOAD_STREAM_DECODE_BYTES};
+use crate::load_budget::{load, load_checked_within, load_within, lowered, pool_of, Limits, LoadFailure, Parse, Purpose, Refusal, Stop, MAX_LOAD_STREAM_DECODE_BYTES, LOW_MEMORY};
 use lopdf::{LoadBudget, LoadOptions, LoadWatch, Stream};
 use sha2::{Digest, Sha256};
 use std::{
@@ -418,6 +418,14 @@ fn the_outcome_does_not_depend_on_the_threads() {
     }
 }
 
+#[test]
+fn only_a_refusal_for_a_busy_computer_may_pass_later() {
+    for (stop, expected) in [(Stop::LowMemory, true), (Stop::Time, true), (Stop::Memory, false), (Stop::Objects, false), (Stop::Total, false)] {
+        for purpose in [Purpose::Open, Purpose::Admitted] { assert_eq!(LoadFailure::Limit(stop.message(purpose)).may_pass_later(), expected, "{stop:?}"); }
+    }
+    assert!(!LoadFailure::Parse(format!("{LOW_MEMORY}.")).may_pass_later());
+}
+
 /// The app's source, subfolders included, without test-only files and items.
 fn app_source() -> Vec<(String, String)> {
     let mut files = Vec::new();
@@ -440,6 +448,14 @@ fn app_source() -> Vec<(String, String)> {
     files
 }
 
+/// The only lines outside `load_budget.rs` that may name `IncrementalDocument`, in `searchable_append.rs`.
+const INCREMENTAL_WRITE: [&str; 4] = [
+    "use lopdf::{Document, IncrementalDocument, Object, ObjectId};",
+    "struct Ready { update: IncrementalDocument, pages: Vec<usize>, left_out: Vec<(usize, LeftOut)> }",
+    "fn assemble(base: Vec<u8>, document: Document, objects: BTreeMap<ObjectId, Object>, max_id: u32) -> Result<IncrementalDocument, String> {",
+    "let mut update = IncrementalDocument::create_from(base, document);",
+];
+
 /// Every load goes through `load_budget::load`. A new call into lopdf's loader fails here.
 #[test]
 fn no_load_goes_around_the_limits() {
@@ -448,7 +464,12 @@ fn no_load_goes_around_the_limits() {
     let mut found = Vec::new();
     for (name, text) in &files {
         for (number, line) in text.lines().enumerate() {
-            if ["Document::load", "load_mem", "LoadOptions", "IncrementalDocument", "lopdf::Reader", "load_metadata", "ObjectStream::new"].iter().any(|call| line.contains(call)) { found.push(format!("{name}: {}: {}", number + 1, line.trim())); }
+            // The searchable copy writes its update with `IncrementalDocument::create_from`, from a document it read
+            // within the limits. These lines, exactly, are allowed; any other use of the type fails here.
+            if name == "searchable_append.rs" && INCREMENTAL_WRITE.contains(&line.trim()) { continue; }
+            if ["Document::load", "load_mem", "LoadOptions", "IncrementalDocument", "lopdf::Reader", "load_metadata", "ObjectStream::new"].iter().any(|call| line.contains(call))
+                // A conversion reads bytes without limits and need not name a loader.
+                || line.contains("Document::try_from") || (line.contains("try_into") && ["Document>", ": Document", "lopdf::Document"].iter().any(|kind| line.contains(kind))) { found.push(format!("{name}: {}: {}", number + 1, line.trim())); }
         }
     }
     let outside: Vec<_> = found.iter().filter(|line| !line.starts_with("load_budget.rs: ")).collect();

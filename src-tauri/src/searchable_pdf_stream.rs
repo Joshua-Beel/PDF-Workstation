@@ -497,7 +497,7 @@ impl PartialWriter {
         let content_offset = self.position;
         let mut content = format!("q\n{} 0 0 {} 0 0 cm\n/Image Do\nQ\n", page_dimension(page.page_width)?, page_dimension(page.page_height)?);
         let kept_words = kept.into_iter().cloned().collect::<Vec<_>>();
-        content.push_str(&page_text_content(&kept_words, f64::from(page.page_height), |character| self.ids.get(&character).copied())
+        content.push_str(&page_text_content(&kept_words, f64::from(page.page_height), "F1", |character| self.ids.get(&character).copied())
             .map_err(StreamError::Invalid)?);
         if content.len() > MAX_CONTENT_BYTES { return Err(StreamError::Invalid("OCR page text is too large.".into())); }
         let mut stream = Stream::new(Dictionary::new(), content.into_bytes());
