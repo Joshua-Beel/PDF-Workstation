@@ -109,6 +109,9 @@ mod searchable_append;
 #[allow(dead_code)]
 mod searchable_append_check;
 #[cfg(windows)]
+#[allow(dead_code)]
+mod searchable_read;
+#[cfg(windows)]
 mod large_ocr_job;
 #[cfg(windows)]
 mod large_ocr_parts;

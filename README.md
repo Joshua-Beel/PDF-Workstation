@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Searchable copy on the original pages, slice 3: only words the reader can see and the page lacks are chosen; the text of each page is compared (SM4; source build; not in the app yet).
 - Searchable copy on the original pages, slice 2: the text is appended to an unchanged copy and every added byte is checked (SM4; source build; not in the app yet).
 - Searchable copy on the original pages, slice 1: the invisible text can be placed on a page without changing how it looks (SM4; source build; not in the app yet).
 - The mark for unsaved bookmark edits stays when a copy left such a bookmark out, or when replies arrive out of order (SM3; source build).

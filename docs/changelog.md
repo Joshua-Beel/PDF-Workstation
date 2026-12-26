@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy that keeps the original pages, slice 3: what is read, which words are added, and the report (SM4; source build; nothing in the app uses it yet).
+  - **What is read:** each page's own content, without annotations or form values, at 150 DPI of its real size (`/UserUnit` counted). `RenderMode::Plain` draws both, so this path has its own render.
+  - **Words dropped:** those under anything drawn over the page, decided from the two pictures (a highlight that leaves the ink clear keeps them); those on a Fill & Sign mark or an unapplied redaction mark; those where the page already has text. A page with this app's invisible font gets nothing.
+  - **Report and check 4:** per page, the words added and dropped, or why the page is left alone. Every character of the source must keep its box, and the only others may be the added words.
+  - **Limits:** marks are recognised by the names and form this app writes. A page of a searchable copy that holds no text at all has no font to know it by. Only the in-process engine can read pages this way; the job needs the helper to do it too.
+  - **Tests:** 5 new, on made pages: the kinds of cover, a switched-off layer and cropped-away content (by the picture that is read, no recognizer run), marks saved in one and two writings and at four rotations, existing text, over 20,000 characters.
+
 - Searchable copy that keeps the original pages, slice 2: the appended copy and its first two checks (SM4; source build; nothing in the app uses it yet).
   - **What it does:** the document is exported as Save a Copy would write it, unsaved edits included, and the text is added as one incremental update with the same kind of cross-reference. Owner-unlocked, encrypted or restricted, signed and certified documents are refused before anything is written.
   - **Checks on the finished file, held closed to other writers:** it begins with the exported bytes (by hash); every later byte is an allowed object, the cross-reference section or the trailer, read by a separate reader; a page differs only in its content list and resources; the added content holds only invisible text; it reopens with the same pages.

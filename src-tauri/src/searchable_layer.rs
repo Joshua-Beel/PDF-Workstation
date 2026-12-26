@@ -57,7 +57,7 @@ struct Slot {
     fonts: Dictionary,
 }
 
-fn page_frame(document: &Document, id: ObjectId) -> Result<PageFrame, LeftOut> {
+pub(crate) fn page_frame(document: &Document, id: ObjectId) -> Result<PageFrame, LeftOut> {
     let rotation = match inherited(document, id, b"Rotate").map_err(|_| LeftOut::Rotation)? {
         None | Some(Object::Null) => 0,
         Some(value) => value.as_i64().map_err(|_| LeftOut::Rotation)?,

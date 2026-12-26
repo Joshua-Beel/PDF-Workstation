@@ -244,6 +244,32 @@ impl InProcessDocument<'_> {
         let all = self.inner.pages();
         (0..all.len()).map(|index| all.get(index).map(|page| (page.width().value, page.height().value)).map_err(|error| error.to_string())).collect()
     }
+    /// Every character of a source page with its box (`text_geometry::placed_characters`).
+    pub(crate) fn placed_characters(&self, page: usize, limit: usize) -> Result<Option<Vec<crate::text_geometry::PlacedCharacter>>, String> {
+        self.with_target(PageTarget::Source(page), |page| crate::text_geometry::placed_characters(page, limit))?
+    }
+    /// A source page's own content alone, BGRA, at exactly `width` x `height`: no annotations and no form values.
+    /// [`RenderMode::Plain`] keeps pdfium-render's defaults, which draw both. PDFium draws the page here by the same
+    /// call as the viewer render, so the two pictures differ only by what lies over the content.
+    pub(crate) fn render_content_into(&self, page: usize, width: u32, height: u32, out: &mut [u8]) -> Result<(), RenderError> {
+        if bgra_len(width, height) != Some(out.len()) { return Err(RenderError::Layout); }
+        let (wide, high) = (i32::try_from(width).map_err(|_| RenderError::Layout)?, i32::try_from(height).map_err(|_| RenderError::Layout)?);
+        let stride = wide.checked_mul(4).ok_or(RenderError::Layout)?;
+        self.with_target(PageTarget::Source(page), |page| {
+            const BGRA: i32 = 4;
+            let handle = self.raw.get_handle_from_page(page);
+            // SAFETY: the page is open for the whole call, `out` holds `height` rows of `stride` bytes (checked
+            // above) and outlives the bitmap, which is destroyed before returning.
+            unsafe {
+                let bitmap = self.raw.FPDFBitmap_CreateEx(wide, high, BGRA, out.as_mut_ptr().cast(), stride);
+                if bitmap.is_null() { return Err(RenderError::Render("The page bitmap could not be made.".into())); }
+                let _ = self.raw.FPDFBitmap_FillRect(bitmap, 0, 0, wide, high, 0xFFFF_FFFF);
+                self.raw.FPDF_RenderPageBitmap(bitmap, handle, 0, 0, wide, high, 0, 0);
+                self.raw.FPDFBitmap_Destroy(bitmap);
+            }
+            Ok(())
+        }).map_err(RenderError::Page)?
+    }
     fn with_target<T>(&self, target: PageTarget<'_>, action: impl FnOnce(&PdfPage<'_>) -> T) -> Result<T, String> {
         match target {
             PageTarget::Planned(spec) => with_planned_page(&self.inner, spec, |page| Ok(action(page))),
