@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Delete, Extract, Split and Replace: pictures of removed pages leave the file (SM3; SM7 R-3; branch `sm3/combine-real`; source build).
+  - **Before:** where pages share one list of pictures, a copy without a page still carried that page's pictures, not shown.
+  - **Now:** a list entry goes when no drawing left in the file names it, with what only it held. One shared step serves all four commands.
+  - **Left as they are:** tagged PDFs, and files with drawing instructions that cannot be read whole. The Organize pages panel and its guide say so.
+
 - Combine, Insert and Replace: the description of a linked file may hold only text (SM3; SM7 S-1; branch `sm3/combine-real`; source build).
 
 - Combine, Insert and Replace: a tagged file is refused by its own reason (SM3; branch `sm3/combine-real`; source build). A tag tree that points at links made the message speak of comments.

@@ -139,6 +139,7 @@ mod ocr_build;
 mod ocr_test_support;
 #[cfg(all(test, windows))]
 mod viewer_perf;
+mod unused_pictures;
 use service::{DocumentInfo, PdfService};
 use tauri::{Manager, State};
 

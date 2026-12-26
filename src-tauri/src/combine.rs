@@ -537,6 +537,8 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     let mut joined = bookmarks::join(&mut output, trees.0, trees.1, at, &order)?;
     crate::editor::remove_page_references(&mut output, removed);
     crate::pdf_load::prune_unreachable(&mut output);
+    // Replaced pages take along the pictures only they drew (SM7 R-3).
+    if matches!(sequence, CopyOperation::Replace { .. }) { crate::unused_pictures::drop_undrawn(&mut output); }
     joined.extend([root, catalog]);
     stays_apart(&output, start, &joined)?;
     let bytes = crate::object_numbers::save(&mut output, &numbers)?;
@@ -826,6 +828,10 @@ mod tests {
         let picture = document.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8, "PieceInfo" => piece.clone() }, vec![0]));
         let untyped = document.add_object(Stream::new(dictionary! { "PieceInfo" => piece.clone() }, b"0 0 m 1 1 l S".to_vec()));
         resources.set("XObject", dictionary! { "Fm0" => private, "Thumb" => shown, "Im0" => picture, "Fm1" => untyped });
+        // Drawn, so that the list keeps them when pages are replaced.
+        let drawing = document.add_object(Stream::new(Dictionary::new(), b"/Fm0 Do /Thumb Do /Im0 Do /Fm1 Do".to_vec()));
+        let first = document.get_dictionary(pages[&2]).unwrap().get(b"Contents").unwrap().clone();
+        document.get_dictionary_mut(pages[&2]).unwrap().set("Contents", vec![first, drawing.into()]);
         document.get_dictionary_mut(pages[&2]).unwrap().set("Resources", resources);
         let catalog = document.catalog_mut().unwrap();
         catalog.set("PieceInfo", piece); catalog.set("ADBE_FillSignInfo", dictionary! { "Private" => text() });

@@ -994,7 +994,10 @@ impl EditSession {
             let planned = crate::structure_guard::Planned { plan, annotated: self.notes_changed(&self.plan), outline: self.outline.pending(), labels: self.labels.changed() };
             crate::structure_guard::Expected::of(&document, &planned)
         });
+        let pages = document.get_pages().len();
         let mut document = self.build(&self.plan, plan, document)?;
+        // Pictures only the pages left out drew leave with them (SM7 R-3).
+        if plan.len() < pages { crate::unused_pictures::drop_undrawn(&mut document); }
         #[cfg(test)]
         crate::structure_guard::tests::damage(&mut document);
         let bytes = crate::object_numbers::save(&mut document, &numbers)?;
