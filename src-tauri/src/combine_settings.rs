@@ -47,6 +47,16 @@ fn word(document: &Document, value: &Object) -> Option<Object> {
     resolve(document, value).filter(|value| matches!(value, Object::Name(_) | Object::String(..) | Object::Integer(_) | Object::Real(_))).cloned()
 }
 
+/// How a colour profile is unpacked: numbers, or one such set or nothing for each filter.
+fn decode_numbers(document: &Document, value: &Object) -> Option<Object> {
+    let numbers = |value: &Object| value.as_dict().is_ok_and(|entries| entries.iter().all(|(_, entry)| matches!(entry, Object::Integer(_))));
+    let value = resolve(document, value)?;
+    match value {
+        Object::Array(items) => Some(Object::Array(items.iter().map(|item| resolve(document, item).filter(|item| matches!(item, Object::Null) || numbers(item)).cloned()).collect::<Option<_>>()?)),
+        _ => numbers(value).then(|| value.clone()),
+    }
+}
+
 /// Only words and numbers, or a list of them: nothing that could hold a file or a script.
 fn plain(document: &Document, value: &Object) -> Option<Object> {
     match resolve(document, value)? {
@@ -79,7 +89,7 @@ fn intents(document: &mut Document, value: &Object) -> Option<(Object, bool)> {
         let profile = document.get_object(id).ok()?.as_stream().ok()?.dict.clone();
         let mut clean = Dictionary::new();
         for (key, value) in profile.iter() {
-            let value = if key.as_slice() == b"DecodeParms" { resolve(document, value).filter(|value| value.as_dict().is_ok_and(|entries| entries.iter().all(|(_, entry)| matches!(entry, Object::Integer(_))))).cloned() } else { plain(document, value) };
+            let value = if key.as_slice() == b"DecodeParms" { decode_numbers(document, value) } else { plain(document, value) };
             match value.filter(|_| PROFILE_KEYS.contains(&key.as_slice())) { Some(value) => clean.set(key.clone(), value), None => extra = true }
         }
         document.get_object_mut(id).ok()?.as_stream_mut().ok()?.dict = clean;

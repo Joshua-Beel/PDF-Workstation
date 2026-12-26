@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Removing pages cleans only real resource lists, and leaves every list whole when a drawing could be read two ways (SM3; source build).
 - Removing pages also drops patterns and named properties only they used, and the warning now covers fonts and headings (SM3; source build).
 - Combine, Insert and Replace keep chapters in place when bookmarks are joined, and drop anything extra held in document settings (SM3; source build).
 - Delete, Extract, Split and Replace leave out pictures that only the removed pages showed, where that can be told for certain (SM3; source build).

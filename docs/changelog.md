@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Removed pages: nothing a kept page draws can be taken for unused (SM3; code review F5, F6, N15, N16; SM7 T-3; branch `sm3/combine-real`; source build).
+  - Only lists held by a page, form, pattern, Type 3 font or form default are cleaned, and only entries of the right kind. A key that merely has the same name is left alone.
+  - Every list stays whole when any drawing holds something that might be read otherwise than PDFium reads it: a picture named by text, the bytes 80 or FF outside text, a picture written into the instructions, a compressed stream cut short, and the like. The warning in Organize pages covers this.
+  - A colour profile packed by several filters keeps the numbers that unpack it.
+
 - Removed pages: more is left out, and the warning says what can stay (SM3; SM7 T-1, T-2; branch `sm3/combine-real`; source build).
   - Patterns and named properties that only removed pages used now leave with their pictures. Fonts in a shared list stay.
   - In Replace, a name the new pages use no longer keeps a replaced page's picture of the same name.
