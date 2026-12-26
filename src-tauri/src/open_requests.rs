@@ -96,9 +96,10 @@ impl OpenRequests {
 
     pub(crate) fn add(&self, arguments: FileArguments) { self.lock().add(arguments); }
     /// Whether a later start can rely on this window: its thread answers (SM7 O-31), or the app is still starting. A start keeps
-    /// that thread busy at times, so until the page has asked for the files, and for a minute at most, it is not asked.
+    /// that thread busy at times, so until the page has asked for the files it is not asked. A page that has not asked within a
+    /// minute may never come, and the thread would answer all the same: then the later start opens its files itself.
     pub(crate) fn usable(&self, running: std::time::Duration, responds: impl FnOnce() -> bool) -> bool {
-        !self.lock().listed && running < STARTING || responds()
+        if self.lock().listed { responds() } else { running < STARTING }
     }
     /// The files of a later start. False once the app has decided to close or to update: that start then opens them itself (SM7 O-8).
     pub(crate) fn take_over(&self, files: Vec<PathBuf>) -> bool {

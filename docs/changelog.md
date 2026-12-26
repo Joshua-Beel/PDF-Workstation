@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A window whose page never came up gets no PDFs from a later start (SM1; branch `sm1/open-with`; source build; security review). If the page has not asked for its files within a minute of the start, the later start opens them itself. Before, only the window's thread was asked, which answers even when nothing can be shown.
+
 - The installer adds the app to "Open with" for PDF files (SM1; branch `sm1/open-with`; source build; third part of opening a PDF from Windows). **The installer has only been compiled so far, never run:** install, update and uninstall still have to be proven on a throw-away machine.
   - **Entries.** `src-tauri/installer/open-with.nsh` writes, for the current user only, the app's own file type and one value in the "Open with" list of `.pdf`, on every install and update. It never sets the default app for PDFs: that stays the user's choice.
   - **Uninstall.** They are removed after the files are gone, not during an update, and only if they point to the folder that is uninstalled. The uninstaller of an older version does not know them and leaves them behind.
