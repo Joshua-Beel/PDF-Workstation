@@ -12,7 +12,7 @@ const PIXEL: f64 = 0.48;
 /// Text at a place across the page, or straight on after the last, and whether it is the word to cover.
 type Item = (Option<f64>, String, bool);
 
-struct Page { name: String, font: &'static str, size: f64, spacing: f64, degrees: f64, noise: bool, rows: Vec<Vec<Item>>, pitch: f64, rules: String, first_cut: usize, thin: bool, may_be_unclear: bool, second_box: Option<[usize; 4]> }
+struct Page { name: String, font: &'static str, size: f64, spacing: f64, degrees: f64, noise: bool, broken: bool, any_tilt: bool, rows: Vec<Vec<Item>>, pitch: f64, rules: String, first_cut: usize, thin: bool, may_be_unclear: bool, second_box: Option<[usize; 4]> }
 
 /// The baseline of the first row.
 fn first_baseline(page: &Page) -> f64 { (HIGH + page.pitch * (page.rows.len() as f64 - 1.0)) / 2.0 }
@@ -87,6 +87,8 @@ fn cover(page: &Page, pictures: &mut [(u32, u32, Vec<u8>)], engine: &dyn Recogni
         for pixel in rgb.chunks_exact_mut(3) { let value = i64::from(pixel[0]) * 225 / 255 + 12 + random.below(19) as i64 - 9; pixel.fill(value.clamp(0, 255) as u8); }
         for _ in 0..120 { let at = random.below((width * height) as u64) as usize * 3; rgb[at..at + 3].fill(90); }
     }
+    // A grid of white hairlines leaves only pieces that are too small to measure, yet people and the engine can read them.
+    if page.broken { for (at, pixel) in rgb.chunks_exact_mut(3).enumerate() { if (at % width) % 6 == 0 || (at / width) % 6 == 0 { pixel.fill(255); } } }
     let (sin, cos) = page.degrees.to_radians().sin_cos();
     // Sideways text is turned level for the cuts: left, top, right, bottom as its reader sees them, and back.
     let side = if page.degrees.abs() > 45.0 { page.degrees.signum() } else { 0.0 };
@@ -138,7 +140,7 @@ fn cover(page: &Page, pictures: &mut [(u32, u32, Vec<u8>)], engine: &dyn Recogni
         // Counted clockwise there. Level columns outweigh a sideways note.
         let expected = if side != 0.0 && !page.rules.is_empty() { 0.0 } else { 90.0 * (page.degrees / 90.0).round() - page.degrees };
         let right = match tilt { crate::ocr_preprocess::Tilt::Degrees { degrees, drift } => (degrees - expected).abs() <= drift, crate::ocr_preprocess::Tilt::Unclear => page.may_be_unclear };
-        assert!(right || all.is_empty(), "{}: {tilt:?} with rows {rows:?} covered", page.name);
+        assert!(right || page.any_tilt || all.is_empty(), "{}: {tilt:?} with rows {rows:?} covered", page.name);
         blacked
     };
     let read = |rows: &[usize]| page_text(&blacked(rows), engine).map(|text| if text.unclear() { None } else { Some(text.words().iter().map(|word| ([word.x, word.y, word.x + word.width, word.y + word.height].map(|at| at / PIXEL), word.text.clone())).collect::<Vec<_>>()) });
@@ -178,7 +180,7 @@ const AFTER: [&str; 5] = [" to the State of Texas and Oklahoma", " and wife, of 
 fn prose(name: String, font: &'static str, size: f64, spacing: f64, degrees: f64, noise: bool) -> Page {
     let shift = (size as usize + spacing as usize) % 5;
     let rows = (0..10).map(|row| vec![(Some(60.0), BEFORE[row % 5].to_owned(), false), (None, COVERED[(row * 3 + row / 5 + shift) % 5].to_owned(), true), (None, AFTER[(row * 2 + row / 5) % 5].to_owned(), false)]).collect();
-    Page { name, font, size, spacing, degrees, noise, rows, pitch: (size * 2.6).max(20.0), rules: String::new(), first_cut: 0, thin: false, may_be_unclear: size < 6.0, second_box: None }
+    Page { name, font, size, spacing, degrees, noise, broken: false, any_tilt: false, rows, pitch: (size * 2.6).max(20.0), rules: String::new(), first_cut: 0, thin: false, may_be_unclear: size < 6.0, second_box: None }
 }
 
 const FONTS: [&str; 3] = ["Helvetica", "Times-Roman", "Courier"];
@@ -348,6 +350,55 @@ fn no_piece_is_kept_where_the_tilt_is_hard_to_tell() {
     run("hard to tell", &pages);
 }
 
+/// Text that cannot be measured around the box, with a level header far away; a box at the edge of the page; a long box
+/// on a curved page; a short header across a sideways page.
+#[test]
+#[ignore = "needs the OCR engine (see the top of this file)"]
+fn no_piece_is_kept_where_no_line_near_the_box_can_be_measured() {
+    let mut pages = Vec::new();
+    for degrees in [4.5, -3.0, 2.5] { for (size, spacing) in [(12.0, 0.0), (14.0, 12.0)] { for thin in [false, true] {
+        let named = |layout: &str| prose(format!("{layout}, tilt {degrees}, {size} pt, {spacing} pt between letters, thin {thin}"), "Helvetica", size, spacing, degrees, false);
+        let mut add = |mut page: Page| { (page.first_cut, page.thin, page.may_be_unclear) = (pages.len(), thin, true); pages.push(page); };
+        for kind in [0, 2] {
+            let mut page = Page { broken: true, rules: level_header(kind, 470.0), ..named(&format!("broken letters, header {kind}")) };
+            page.rows.truncate(4);
+            add(page);
+            let mut names = prose(String::new(), "Helvetica", 12.0, 0.0, degrees, false);
+            names.rows = ["Smith", "J. Lee", "Ann", " ", "Poe", "R. Day", "Hall"].map(|name| vec![(Some(60.0), name.into(), false)]).into();
+            let mut page = Page { rules: level_header(kind, 470.0) + &content(&names, false), ..named(&format!("short names, header {kind}")) };
+            page.rows = vec![vec![(Some(60.0), COVERED[pages_word(size, kind)].into(), true)]];
+            add(page);
+            let mut page = Page { rules: level_header(kind, 470.0), ..named(&format!("By, header {kind}")) };
+            page.rows = vec![vec![(Some(60.0), "By: ".into(), false), (None, COVERED[pages_word(size, kind)].into(), true)]];
+            add(page);
+        }
+        let mut page = named("at the edge of the page");
+        page.rows = (0..3).map(|row| vec![(Some(4.0), COVERED[row].into(), true), (None, AFTER[row].into(), false)]).collect();
+        add(page);
+        let mut page = named("a short header across a sideways page");
+        page.rules = content(&prose(String::new(), "Helvetica", 12.0, 0.0, 90.0 + degrees, false), false);
+        // Too few letters to measure, so the page's own tilt is taken; no piece may be kept all the same.
+        page.any_tilt = true;
+        (page.degrees, page.rows) = (0.0, vec![vec![(Some(470.0), "No. 17 ".into(), false), (None, "William".into(), true)]]);
+        add(page);
+        // Lines that bend away from the straight long one that is covered.
+        let mut page = named("a long box on a curved page");
+        page.rows = vec![vec![(Some(120.0), "HOLLOWAY and Montgomery of Logan County".into(), true)]];
+        page.rules = [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0].into_iter().flat_map(|row| (0..8).map(move |word| (row, word))).map(|(row, word)| {
+            let x = f64::from(word) * 68.0 - 260.0;
+            let (slope, bend) = (degrees / 2.0, 0.008);
+            let (sin, cos) = (slope + bend * (x + 15.0)).to_radians().sin_cos();
+            format!("BT /F1 12 Tf {cos:.5} {sin:.5} {:.5} {cos:.5} {:.2} {:.2} Tm (agreed) Tj ET ", -sin, WIDE / 2.0 + x, HIGH / 2.0 + row * 26.0 + slope.to_radians().tan() * x + f64::to_radians(bend) * x * x / 2.0)
+        }).collect();
+        page.degrees = degrees / 2.0;
+        add(page);
+    } } }
+    run("no line near", &pages);
+}
+
+/// A different word for each kind of page.
+fn pages_word(size: f64, kind: usize) -> usize { (size as usize + kind) % 5 }
+
 /// Whole pages on their side, and a sideways note between two columns of level text.
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
@@ -378,7 +429,7 @@ fn no_piece_is_kept_in_tables() {
             let texts = [format!("{}", 1042 + row * 7), NAMES[row % 5].into(), "1/8".into(), AMOUNTS[(row * 2) % 5].into(), "Paid".into(), "Logan".into()];
             texts.into_iter().enumerate().map(|(column, text)| (Some(if column == 0 { 40.0 } else { edges[column - 1] }), text, column == if row < 10 { 1 } else { 3 })).collect::<Vec<Item>>()
         }).collect();
-        let mut page = Page { name: format!("table {size} pt, {}, columns {gap} apart", if ruled { "ruled" } else { "plain" }), font: "Helvetica", size, spacing: 0.0, degrees: 0.0, noise: false, rows, pitch: size * 1.9, rules: String::new(), first_cut: 0, thin: false, may_be_unclear: false, second_box: None };
+        let mut page = Page { name: format!("table {size} pt, {}, columns {gap} apart", if ruled { "ruled" } else { "plain" }), font: "Helvetica", size, spacing: 0.0, degrees: 0.0, noise: false, broken: false, any_tilt: false, rows, pitch: size * 1.9, rules: String::new(), first_cut: 0, thin: false, may_be_unclear: false, second_box: None };
         if ruled {
             let (top, back) = (first_baseline(&page) + page.pitch * 0.68, gap * size / 2.0);
             page.rules = "0.6 w ".into();
