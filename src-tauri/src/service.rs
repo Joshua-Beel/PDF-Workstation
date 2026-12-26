@@ -556,7 +556,7 @@ impl PdfService {
                             let bytes = crate::editor::SourceBytes::from(finished.read_checked()?);
                             ensure_copy_capacity(&sessions, bytes.len(), document_limit)?;
                             let failed = |what: String| format!("The redacted copy did not reopen correctly ({what}). Nothing was saved.");
-                            let parsed = crate::pdf_load::load_for_open(&bytes)?;
+                            let parsed = crate::pdf_load::load_for_open(&bytes).map_err(|refusal| format!("{refusal} No file was written."))?;
                             let check = pdfium.as_ref().map_err(Clone::clone)?.load_shared(&bytes, None).map_err(|error| failed(error.to_string()))?;
                             let pages = check.page_sizes().map_err(failed)?;
                             if pages.len() != finished.pages.len() || pages.iter().zip(&finished.pages).any(|(page, planned)| (page.width - planned.page_width).abs() > 0.01 || (page.height - planned.page_height).abs() > 0.01) { return Err(failed("page sizes".into())); }
@@ -583,6 +583,8 @@ impl PdfService {
                             let (session, info) = sessions.get(&id).ok_or("Document is closed")?;
                             let document = documents.get(&id).ok_or("Document is closed")?;
                             let page_count = checked_searchable_ocr_request(session, document, revision)?;
+                            // Before minutes of OCR, since the finished copy is only written when it can be read back.
+                            crate::load_budget::memory_for(&session.source).map_err(|error| error.to_string())?;
                             let source = PathBuf::from(&info.path);
                             let stem = source.file_stem().filter(|stem| !stem.is_empty()).unwrap_or_default().to_string_lossy();
                             Ok(SearchableOcrPreflight { suggested_name: format!("{}-searchable.pdf", if stem.is_empty() { "document" } else { &stem }), page_count })
@@ -601,6 +603,8 @@ impl PdfService {
                             ensure_active()?;
                             let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
                             let original = documents.get(&id).ok_or("Document is closed")?;
+                            // Read first, since the checks below may read the source again, and before the file is written: when there is too little memory, nothing is written, instead of a tab that stays view-only.
+                            let parsed = crate::pdf_load::load_for_admitted(&prepared.bytes).map_err(|error| format!("{error} The OCR result was not kept, so OCR has to run again."))?;
                             let page_count = checked_searchable_ocr_request(session, original, revision)?;
                             if page_count != prepared.pages.len() || prepared.expected_characters.len() != page_count { return Err("Searchable OCR output no longer matches the source document.".into()); }
                             crate::searchable_pdf::verify_searchable_pdf(&prepared.bytes, &prepared.pages)?;
@@ -638,7 +642,7 @@ impl PdfService {
                             let pages = check.page_sizes()?;
                             let new_id = next_id; next_id += 1;
                             let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
-                            sessions.insert(new_id, (EditSession::new(prepared.bytes, info.pages.len()), info.clone()));
+                            sessions.insert(new_id, (EditSession::opened(prepared.bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(check));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -779,7 +783,10 @@ impl PdfService {
                             let engine = pdfium.as_ref().map_err(Clone::clone)?;
                             if password.contains('\0') { return Err("Passwords cannot contain a null character.".into()); }
                             let bytes = crate::editor::SourceBytes::from(crate::open_limits::read_open_source(&path, sessions.values().map(|(session, _)| session.source.len() as u64), document_limit)?);
-                            let parsed = crate::pdf_load::load_for_open(&bytes)?;
+                            let parsed = match crate::pdf_load::load_for_open(&bytes) {
+                                Ok(parsed) => parsed,
+                                Err(refusal) => load_for_recovery_offer(recovery_root.as_deref(), &bytes, refusal)?,
+                            };
                             let document = match engine.load_shared(&bytes, Some(&password)) {
                                 Ok(document) => document,
                                 Err(error) if error.is_password() => return Ok(OpenResult::PasswordRequired { request_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), incorrect: !password.is_empty() }),
@@ -814,8 +821,12 @@ impl PdfService {
                                     // SM7 N5: a record that may only seem to delete saved notes or drawings is
                                     // handled like any other record restore refuses, so Open original cannot
                                     // replace it. This build's own records always name what the user deleted.
-                                    StoredRecovery::Readable(record) if record.active && crate::recovery_absence::unexplained(&session, &record) => { blocked = Some(Unreadable::Unlisted); Ok(None) }
-                                    StoredRecovery::Readable(record) => Ok(Some(record).filter(|record| record.active)),
+                                    StoredRecovery::Readable(record) if record.active => match crate::recovery_absence::unexplained(&session, &record) {
+                                        Ok(false) => Ok(Some(record)),
+                                        Ok(true) => { blocked = Some(Unreadable::Unlisted); Ok(None) }
+                                        Err(_) => { notice = Some(crate::recovery_owner::LOW_MEMORY_NOTICE); Ok(None) }
+                                    },
+                                    StoredRecovery::Readable(_) => Ok(None),
                                     StoredRecovery::Missing => Ok(None),
                                     StoredRecovery::Unreadable(kind) => { blocked = Some(kind); Ok(None) }
                                 }
@@ -850,7 +861,7 @@ impl PdfService {
                             if documents.get(&id).ok_or("Document is closed")?.is_unprotected() { return Err(crate::owner_unlock::NOT_PROTECTED.to_owned()); }
                             let (stripped, attachments) = crate::owner_unlock::remove_security(&session.source, &password).map_err(|error| if error == crate::owner_unlock::NOT_PROTECTED { crate::owner_unlock::UNREADABLE.to_owned() } else { error })?;
                             let stripped = crate::editor::SourceBytes::from(stripped);
-                            let parsed = crate::pdf_load::load_for_open(&stripped)?;
+                            let parsed = crate::pdf_load::load_for_admitted(&stripped)?;
                             let unlocked = engine.load_shared(&stripped, None).map_err(|error| format!("The unlocked copy could not be opened: {error}"))?;
                             let pages = unlocked.page_sizes()?;
                             if !unlocked.is_unprotected() || pages.len() != info.pages.len() || pages.iter().zip(&info.pages).any(|(a, b)| a.width != b.width || a.height != b.height) { return Err("The unlocked copy did not match the open document, so nothing was changed.".to_owned()); }
@@ -917,14 +928,14 @@ impl PdfService {
                             let Some(record) = read()? else { return Ok(None); };
                             accept_recovery_record(&mut recovery_floors, &record)?;
                             let bytes = crate::editor::SourceBytes::from(bytes);
-                            let parsed = crate::pdf_load::load_for_open(&bytes)?;
-                            let document = engine.load_shared(&bytes, None).map_err(|error| format!("Unable to open PDF: {error}"))?;
+                            let parsed = crate::pdf_load::load_for_admitted(&bytes).map_err(draft_kept)?;
+                            let document = engine.load_shared(&bytes, None).map_err(|error| draft_kept(format!("Unable to open PDF: {error}")))?;
                             if !document.is_unprotected() { return Err("Encrypted or restricted PDFs cannot be restored from recovery.".into()); }
                             let pages = document.page_sizes()?;
                             let mut session = EditSession::opened(bytes, parsed, pages.len(), None);
                             if session.view_only_reason().is_some() { return Err(crate::recovery_owner::VIEW_ONLY_NOTICE.into()); }
-                            restore_recovery_session(&mut session, &record)?;
-                            session.export(None)?;
+                            restore_recovery_session(&mut session, &record).map_err(draft_kept)?;
+                            session.export(None).map_err(draft_kept)?;
                             let id = next_id; next_id += 1;
                             let original = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
                             let info = current_info(&session, &original, &document)?;
@@ -954,7 +965,7 @@ impl PdfService {
                             if current!=record || !current.active { return Err("Recovery choice is stale. Reopen the PDF.".into()); }
                             let snapshot = session.snapshot();
                             if let Err(error) = restore_recovery_session(session, &record).and_then(|_| session.export(None).map(|_| ())) {
-                                session.restore(snapshot); return Err(error);
+                                session.restore(snapshot); return Err(draft_kept(error));
                             }
                             let info = match documents.get(&id).ok_or_else(||"Document is closed".to_owned()).and_then(|document| current_info(session, original, document)) { Ok(info) => info, Err(error) => { session.restore(snapshot); return Err(error); } };
                             recovery_offers.retain(|_,offer|offer.source!=record.source);
@@ -1053,9 +1064,11 @@ impl PdfService {
                             let source = recovery_source_identity(&session.source)?;
                             // A record that can be read may be the live one of another tab. One that cannot be read protects nobody.
                             let owned = recovery_owned_by_other(&recovery_heads, &recovery_locked, &recovery_discarded, Some(id), source);
-                            let mut refused_as_owned = false;
-                            crate::recovery_store::set_aside_unreadable(root, source, |record| { refused_as_owned = owned; !owned && crate::recovery_absence::unexplained(session, record) })
-                                .map_err(|error| if refused_as_owned { crate::recovery_owner::OWNED_BY_TAB.into() } else { error })?;
+                            let (mut refused_as_owned, mut unknown) = (false, None);
+                            crate::recovery_store::set_aside_unreadable(root, source, |record| {
+                                refused_as_owned = owned;
+                                !owned && crate::recovery_absence::unexplained(session, record).unwrap_or_else(|message| { unknown = Some(message); false })
+                            }).map_err(|error| if refused_as_owned { crate::recovery_owner::OWNED_BY_TAB.into() } else { unknown.unwrap_or(error) })?;
                             recovery_floors.remove(&source);
                             // SM0 P3 (1): the reply names every tab unblocked here, so the app clears banners by id.
                             let mut unblocked = Vec::new();
@@ -1454,7 +1467,7 @@ impl PdfService {
                             let document = documents.get(&id).ok_or("Document is closed")?;
                             let marks = session.plan.iter().enumerate().filter(|(_, spec)| !spec.fills.is_empty())
                                 .flat_map(|(page, spec)| crate::fill_input::listed(crate::pdf_engine::planned_frame(&**document, spec).ok().as_ref(), page, spec)).collect();
-                            Ok(crate::fill_input::MarkList { document_id: id, revision, reason: if check { session.fill_reason().map(str::to_owned) } else { None }, unprotected: session.owner_unlocked(), marks })
+                            Ok(crate::fill_input::MarkList { document_id: id, revision, reason: if check { session.fill_reason() } else { None }, unprotected: session.owner_unlocked(), marks })
                         })();
                         let _ = reply.send(result);
                     }
@@ -1670,7 +1683,7 @@ impl PdfService {
                             let form = crate::forms::FormDocument::parse(session)?;
                             let expected = form.pages;
                             let (bytes, fields) = form.prepare(&values)?;
-                            let checked = crate::forms::FormDocument::query(&EditSession::new(bytes.clone(), expected), 0);
+                            let checked = crate::forms::FormDocument::query(&EditSession::opened(bytes.clone(), crate::pdf_load::load_for_admitted(&bytes)?, expected, None), 0);
                             if checked.status != "supported" || checked.fields.len() != fields.len() || checked.fields.iter().zip(&fields).any(|(actual, expected)| actual.name != expected.name || actual.value != expected.value || actual.checked != expected.checked || actual.page != expected.page) { return Err("Filled form field and appearance validation failed.".into()); }
                             let engine = pdfium.as_ref().map_err(Clone::clone)?;
                             let document = engine.load_from_vec(bytes.clone(), None).map_err(|error| format!("Filled PDF could not be opened: {error}"))?;
@@ -1686,10 +1699,11 @@ impl PdfService {
                             }
                             if reply.is_closed() { return Err("Fill form was canceled.".into()); }
                             ensure_copy_capacity(&sessions, bytes.len(), document_limit)?;
+                            let parsed = crate::pdf_load::load_for_admitted(&bytes)?;
                             write_new_file(&path, &bytes)?;
                             let id = next_id; next_id += 1;
                             let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
-                            sessions.insert(id, (EditSession::new(bytes, info.pages.len()), info.clone()));
+                            sessions.insert(id, (EditSession::opened(bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -1727,6 +1741,8 @@ impl PdfService {
                             let validate = |bytes: &[u8], expected| {
                                 if reply.is_closed() { return Err(format!("{operation} was canceled.")); }
                                 ensure_copy_capacity(&sessions, bytes.len(), document_limit)?;
+                                // The new file must open again later, so it is read as any file to open is, before it is written.
+                                let parsed = crate::pdf_load::load_for_open(bytes).map_err(|refusal| format!("{refusal} No file was written."))?;
                                 let document = engine.load_from_vec(bytes.to_vec(), None).map_err(|error| format!("Output could not be opened: {error}"))?;
                                 let pages = document.page_sizes()?;
                                 if pages.len() != expected { return Err(format!("Output page count differs from the {operation} plan.")); }
@@ -1734,7 +1750,7 @@ impl PdfService {
                                     if !output_thumbnail(&document, index)? { return Err(format!("Output page {} has an invalid bitmap.", index + 1)); }
                                 }
                                 if reply.is_closed() { return Err(format!("{operation} was canceled.")); }
-                                prepared = Some((document, pages));
+                                prepared = Some((document, pages, parsed));
                                 Ok(())
                             };
                             let bytes = match copy {
@@ -1742,10 +1758,10 @@ impl PdfService {
                                 CopyOperation::Replace { start, count } => crate::combine::prepare_replacement_and_write(first, second, start, count, &path, validate)?,
                                 CopyOperation::Combine => crate::combine::prepare_and_write(first, second, &path, validate)?,
                             };
-                            let (document, pages) = prepared.ok_or("New copy output was not validated")?;
+                            let (document, pages, parsed) = prepared.ok_or("New copy output was not validated")?;
                             let id = next_id; next_id += 1;
                             let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
-                            sessions.insert(id, (EditSession::new(bytes, info.pages.len()), info.clone()));
+                            sessions.insert(id, (EditSession::opened(bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -1767,13 +1783,13 @@ impl PdfService {
                                 if !valid { return Err("Output page has an invalid bitmap.".into()); }
                                 if reply.is_closed() { return Err("Create PDF was canceled.".into()); }
                                 ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit)?;
-                                prepared_document = Some((document, pages));
+                                prepared_document = Some((document, pages, crate::pdf_load::load_for_admitted(&prepared.bytes)?));
                                 Ok(())
                             })?;
-                            let (document, pages) = prepared_document.ok_or("Created PDF output was not validated")?;
+                            let (document, pages, parsed) = prepared_document.ok_or("Created PDF output was not validated")?;
                             let id = next_id; next_id += 1;
                             let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
-                            sessions.insert(id, (EditSession::new(prepared.bytes, 1), info.clone()));
+                            sessions.insert(id, (EditSession::opened(prepared.bytes, parsed, 1, None), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -1794,10 +1810,11 @@ impl PdfService {
                             }
                             if reply.is_closed() { return Err("Create PDF was canceled.".into()); }
                             ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit)?;
+                            let parsed = crate::pdf_load::load_for_admitted(&prepared.bytes)?;
                             write_new_file(&path, &prepared.bytes)?;
                             let id = next_id; next_id += 1;
                             let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
-                            sessions.insert(id, (EditSession::new(prepared.bytes, info.pages.len()), info.clone()));
+                            sessions.insert(id, (EditSession::opened(prepared.bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -1838,11 +1855,12 @@ impl PdfService {
                             }
                             if reply.is_closed() { return Err("Image replacement was canceled.".into()); }
                             ensure_copy_capacity(&sessions, output_bytes.len(), document_limit)?;
+                            let parsed = crate::pdf_load::load_for_admitted(&output_bytes)?;
                             write_new_file(&path, &output_bytes)?;
                             let pages = output.page_sizes()?;
                             let new_id = next_id; next_id += 1;
                             let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };
-                            sessions.insert(new_id, (EditSession::new(output_bytes, info.pages.len()), info.clone()));
+                            sessions.insert(new_id, (EditSession::opened(output_bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(output));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
@@ -1858,7 +1876,7 @@ impl PdfService {
                             session.attachments.copy_guard()?;let bytes=crate::text_edit::replace_text_run(&session.source,u32::from(page)+1,&replacement)?;let engine=pdfium.as_ref().map_err(Clone::clone)?;let output=engine.load_from_vec(bytes.clone(),None).map_err(|e|format!("Text replacement output could not be opened: {e}"))?;
                             let after_target=crate::text_edit::inspect_text_run(&bytes,u32::from(page)+1)?;let after=text_replacement_geometry(&output,id,revision,page,after_target)?;if after.target.text!=replacement{return Err("Text replacement extraction does not match the requested text.".into())}
                             verify_text_pixels(original,&output,page,&current.bounds,&after.bounds)?;
-                            if reply.is_closed(){return Err("Text replacement was canceled.".into())} ensure_copy_capacity(&sessions, bytes.len(), document_limit)?; write_new_file(&path,&bytes)?;let pages=output.page_sizes()?;let new_id=next_id;next_id+=1;let info=DocumentInfo{id:new_id,name:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),pages,revision:0,dirty:false,can_undo:false,can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };sessions.insert(new_id,(EditSession::new(bytes,info.pages.len()),info.clone()));documents.insert(new_id,std::rc::Rc::new(output));Ok(SavedCopy{path:path.to_string_lossy().into_owned(),document:info})
+                            if reply.is_closed(){return Err("Text replacement was canceled.".into())} ensure_copy_capacity(&sessions, bytes.len(), document_limit)?; let parsed=crate::pdf_load::load_for_admitted(&bytes)?;write_new_file(&path,&bytes)?;let pages=output.page_sizes()?;let new_id=next_id;next_id+=1;let info=DocumentInfo{id:new_id,name:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),pages,revision:0,dirty:false,can_undo:false,can_redo: false, text_overflow: None, outside_recovery: None, overlay_version: None };sessions.insert(new_id,(EditSession::opened(bytes,parsed,info.pages.len(),None),info.clone()));documents.insert(new_id,std::rc::Rc::new(output));Ok(SavedCopy{path:path.to_string_lossy().into_owned(),document:info})
                         })();let result=result.map(|saved|{let saved_id=saved.document.id;ReplyLease::new(saved,UnclaimedReply::Document(saved_id),resource_cleanup.clone())});if let Err(Ok(saved))=reply.send(result){documents.remove(&saved.document.id);sessions.remove(&saved.document.id);}
                     }
                     Request::Save(id, pages, path, reply) => {
@@ -2508,6 +2526,20 @@ fn ensure_recovery_owner(root: Option<&std::path::Path>, sessions: &mut crate::r
 fn restore_crop(rect: crate::recovery_journal::RecoveryRect) -> CropBox {
     CropBox { left: rect.left, bottom: rect.bottom, right: rect.right, top: rect.top }
 }
+/// A failed restore leaves the recovery record as it was; the message says so.
+fn draft_kept(error: String) -> String { if error.contains("was kept") { error } else { format!("{error} The recovered edits were kept.") } }
+
+/// The limits refused a file. When it has a recovery record, it opened here before and holds unsaved edits, so it is
+/// read again without the memory and time limits and opens with the usual offer to restore them. Any other file stays refused.
+fn load_for_recovery_offer(root: Option<&std::path::Path>, bytes: &[u8], refusal: String) -> Result<Result<lopdf::Document, String>, String> {
+    let Some(root) = root else { return Err(refusal) };
+    match crate::recovery_store::read_recovery_classified(root, recovery_source_identity(bytes)?) {
+        Ok(crate::recovery_store::StoredRecovery::Readable(record)) if record.active => crate::pdf_load::load_for_admitted(bytes).map_err(draft_kept),
+        Ok(crate::recovery_store::StoredRecovery::Unreadable(_)) => Err(draft_kept(refusal)),
+        _ => Err(refusal),
+    }
+}
+
 pub(crate) fn restore_recovery_session(session: &mut EditSession, record: &crate::recovery_journal::RecoveryRecord) -> Result<(), String> {
     if usize::try_from(record.source_pages).ok() != Some(session.plan.len()) { return Err("Recovery source page count changed.".into()); }
     // App drawings (S2, SM7 B8 and B9), app shapes and patches to other apps' shapes (S3, P2-10 8b), and app text boxes
@@ -2516,7 +2548,7 @@ pub(crate) fn restore_recovery_session(session: &mut EditSession, record: &crate
     // disk; it is never ignored.
     if !crate::recovery_store::restorable_here(record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
     // SM7 N5, R8: a saved note, drawing or shape the record does not list is dropped only when the user deleted it.
-    if crate::recovery_absence::unexplained(session, record) { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
+    if crate::recovery_absence::unexplained(session, record)? { return Err(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE.into()); }
     let mut marks = crate::fill_journal::restored(record.edit_state.marks.as_ref())?;
     let plan = record.edit_state.pages.iter().map(|page| {
         let notes = page.annotations.iter().map(|annotation| {
@@ -2911,7 +2943,7 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let folder = tempfile::tempdir().unwrap();
         let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll"));
-        for (name, bytes, expected) in [("bomb.pdf", crate::pdf_load::tests::object_stream_bomb(1, 1 + 258 * 200_000), "expands past 32 MiB"), ("objects.pdf", crate::pdf_load::tests::many_objects(crate::open_limits::MAX_LOAD_OBJECTS + 1), "more than 1,000,000 objects")] {
+        for (name, bytes, expected) in [("bomb.pdf", crate::pdf_load::tests::object_stream_bomb(1, 1 + 258 * 200_000), "expands past 32 MiB"), ("objects.pdf", crate::pdf_load::tests::many_objects(crate::load_budget::MAX_LOAD_OBJECTS + 1), "more than 1,000,000 objects")] {
             let path = folder.path().join(name);
             std::fs::write(&path, bytes).unwrap();
             let error = call(&service, |reply| Request::Open(path.clone(), reply)).err().unwrap();
@@ -3247,6 +3279,51 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         println!("Forms hardening service fill: 256 fields over 16 pages in {elapsed:?}");
         for id in [info.id, output.document.id] { call(&service, |reply| Request::Close(id, reply)).unwrap(); }
+    }
+    /// Too little memory for a copy leaves the tab, its unsaved edits and what is at the target as they were.
+    #[test]
+    fn a_copy_refused_for_low_memory_changes_nothing() {
+        use crate::load_budget::lowered::no_memory_left;
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")); let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll")); let folder = tempfile::tempdir().unwrap();
+        let open = |name: &str, bytes: &[u8]| { let path = folder.path().join(name); std::fs::write(&path, bytes).unwrap(); call(&service, |reply| Request::Open(path, reply)).unwrap() };
+        let existing = folder.path().join("existing.pdf"); std::fs::write(&existing, b"keep existing").unwrap();
+        let refused = |result: Result<SavedCopy, String>, path: &std::path::Path| {
+            let error = result.err().unwrap();
+            assert!(error.contains("Close other files or programs, then try again.") && error.ends_with("Nothing was changed."), "{error}");
+            assert_eq!(path.exists().then(|| std::fs::read(path).unwrap()), (path == existing).then(|| b"keep existing".to_vec()));
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().filter(|entry| entry.as_ref().unwrap().path().extension().is_none_or(|extension| extension != "pdf")).count(), 0, "nothing temporary is left");
+        };
+
+        // Save a Copy of a tab with unsaved edits: the source cannot be read again.
+        let source = [std::fs::read(root.join("resources/welcome.pdf")).unwrap(), b"% refused copy\n".to_vec()].concat();
+        let tab = open("edited.pdf", &source);
+        let tab = call(&service, |reply| Request::Edit(tab.id, PageEdit::Rotate { pages: vec![0], clockwise: true }, reply)).unwrap();
+        let before = folder.path().join("before.pdf"); call(&service, |reply| Request::Save(tab.id, None, before.clone(), reply)).unwrap();
+        let short = no_memory_left(&source);
+        for path in [folder.path().join("new.pdf"), existing.clone()] { refused(call(&service, |reply| Request::Save(tab.id, None, path.clone(), reply)), &path); }
+        drop(short);
+
+        // A filled copy cannot be read back, while the other tab has its edits.
+        let form_source = [include_bytes!("../tests/fixtures/reportlab-plain-fields.pdf").as_slice(), b"% refused copy\n"].concat();
+        let form = open("form.pdf", &form_source);
+        let field = call(&service, |reply| Request::FormFields(form.id, 0, reply)).unwrap().fields[0].field_id.clone();
+        let fill = |path: &std::path::Path| call(&service, |reply| Request::FillFormCopy(form.id, form.revision, vec![crate::forms::FieldValue::Text { field_id: field.clone(), value: "Kept".into() }], path.to_path_buf(), reply));
+        let filled = folder.path().join("filled.pdf"); let first = fill(&filled).unwrap(); let filled = std::fs::read(filled).unwrap();
+        call(&service, |reply| Request::Close(first.document.id, reply)).unwrap();
+        let short = no_memory_left(&filled);
+        for path in [folder.path().join("new.pdf"), existing.clone()] { refused(fill(&path), &path); }
+        drop(short);
+        let again = folder.path().join("filled-again.pdf"); let second = fill(&again).unwrap();
+        assert_eq!(std::fs::read(&again).unwrap(), filled, "the refused copy was this one, and the tab still makes it");
+
+        // The edits are all still there, and so are Undo and Redo.
+        let undone = call(&service, |reply| Request::Edit(tab.id, PageEdit::Undo, reply)).unwrap();
+        assert!(!undone.dirty && !undone.can_undo && undone.revision == tab.revision + 1, "a refused copy is no edit");
+        assert!(call(&service, |reply| Request::Edit(tab.id, PageEdit::Redo, reply)).unwrap().dirty);
+        let after = folder.path().join("after.pdf"); call(&service, |reply| Request::Save(tab.id, None, after.clone(), reply)).unwrap();
+        assert_eq!(std::fs::read(after).unwrap(), std::fs::read(before).unwrap());
+        for id in [tab.id, form.id, second.document.id] { call(&service, |reply| Request::Close(id, reply)).unwrap(); }
+        assert_eq!((std::fs::read(folder.path().join("edited.pdf")).unwrap(), std::fs::read(folder.path().join("form.pdf")).unwrap()), (source, form_source));
     }
     #[test]
     fn forms_copy_guards_receiver_ownership_accepted_session_and_hidden_widgets() {
@@ -6589,6 +6666,44 @@ mod tests {
         call(&service,|reply|Request::Close(clean.id,reply)).unwrap();
     }
 
+    /// A file that is over the memory limit but has unsaved edits kept for it opens anyway, with the offer, and those
+    /// edits can be kept, saved and restored. The same file without a record is refused. When a restore fails, the
+    /// record is unchanged byte for byte and the message says that the edits were kept.
+    #[test]
+    #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+    fn a_file_over_the_limits_still_gives_back_its_recovered_edits(){
+        use crate::load_budget::lowered;
+        let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();let recovery=folder.path().join("recovery");std::fs::create_dir(&recovery).unwrap();let source_path=folder.path().join("source.pdf");let source=std::fs::read(manifest.join("resources/welcome.pdf")).unwrap();std::fs::write(&source_path,&source).unwrap();
+        let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,Some(recovery.clone()));
+        let restore=||{let(tx,rx)=oneshot::channel();service.sender.send(Request::RestoreRecovery(recovery.clone(),source_path.clone(),tx)).unwrap();rx.blocking_recv().unwrap()};
+        let begin=||call(&service,|reply|Request::BeginOpen(source_path.clone(),reply));
+        let over=lowered::over_the_limit(&source);
+        let refused=begin().err().unwrap();assert!(refused.contains("too much memory")&&refused.ends_with("Nothing was opened."),"{refused}");
+        drop(over);
+        let opened=call(&service,|reply|Request::Open(source_path.clone(),reply)).unwrap();
+        let over=lowered::over_the_limit(&source);
+        let edited=call(&service,|reply|Request::Edit(opened.id,PageEdit::Rotate{pages:vec![0],clockwise:true},reply)).unwrap();
+        let first=folder.path().join("first.pdf");call(&service,|reply|Request::Save(edited.id,None,first.clone(),reply)).unwrap();
+        call(&service,|reply|Request::CheckpointRecovery(recovery.clone(),edited.id,edited.revision,1,reply)).unwrap();call(&service,|reply|Request::Close(edited.id,reply)).unwrap();
+        let record_path=std::fs::read_dir(&recovery).unwrap().map(|entry|entry.unwrap().path()).find(|path|path.extension().is_some_and(|extension|extension=="smacrec")).unwrap();let record=std::fs::read(&record_path).unwrap();
+        let short=lowered::no_memory_left(&source);
+        for error in [restore().err().unwrap(),begin().err().unwrap()]{assert!(error.contains("Close other files or programs, then try again.")&&error.ends_with("The recovered edits were kept."),"{error}");}
+        assert_eq!(std::fs::read(&record_path).unwrap(),record,"a failed restore changed the record");
+        drop(short);
+        let (clean,offer)=match begin().unwrap().accept(){OpenResult::Opened{document,recovery,..}=>(document,recovery.expect("the offer")),_=>panic!("the file must open")};assert_eq!((clean.revision,offer.revision),(0,edited.revision));
+        assert_eq!(std::fs::read(&record_path).unwrap(),record,"opening changed the record");
+        let short=lowered::no_memory_left(&source);
+        let error=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).err().unwrap();assert!(error.ends_with("The recovered edits were kept."),"{error}");
+        assert_eq!(std::fs::read(&record_path).unwrap(),record,"a failed keep changed the record");
+        drop(short);
+        let kept=call(&service,|reply|Request::KeepRecoveredEdits(clean.id,clean.revision,reply)).unwrap();assert_eq!(kept.document.revision,edited.revision);
+        let second=folder.path().join("second.pdf");call(&service,|reply|Request::Save(kept.document.id,None,second.clone(),reply)).unwrap();assert_eq!(std::fs::read(&second).unwrap(),std::fs::read(&first).unwrap());
+        call(&service,|reply|Request::Close(kept.document.id,reply)).unwrap();
+        let restored=restore().unwrap().unwrap().accept();assert_eq!((restored.document.revision,restored.current_page),(edited.revision,1));
+        let third=folder.path().join("third.pdf");call(&service,|reply|Request::Save(restored.document.id,None,third.clone(),reply)).unwrap();assert_eq!(std::fs::read(&third).unwrap(),std::fs::read(&first).unwrap());
+        drop(over);
+    }
+
     /// S0 (SM7 J9, J10, J12): a record this build cannot read no longer stops its PDF opening. It opens with no
     /// offer, viewing and Save a Copy work, every edit is refused with the notice, and the record is untouched.
     /// One oversized record from a newer build fails journaling closed for every document, with its own notice.
@@ -7307,6 +7422,17 @@ mod tests {
         let preflight = call(&service, |reply| Request::PreflightSearchableOcr(source.id, source.revision, reply)).unwrap();
         assert_eq!(preflight.page_count, 1);
         let output_path = folder.path().join("searchable.pdf");
+        // Too little memory: said before OCR starts, or after it with nothing written.
+        let short = crate::load_budget::lowered::no_memory_left(&bytes);
+        assert!(call(&service, |reply| Request::PreflightSearchableOcr(source.id, source.revision, reply)).err().unwrap().ends_with("then try again. Nothing was changed."));
+        let refused = crate::searchable_ocr_job::PreparedSearchableOcr {
+            bytes: bytes.clone(), pages: vec![page.clone()], expected_characters: vec!["Hello".into()],
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
+            cancellation: crate::ocr_process::OcrCancellation::default(),
+        };
+        assert!(call(&service, |reply| Request::PublishSearchableOcr(source.id, source.revision, output_path.clone(), refused, reply)).err().unwrap().ends_with("Nothing was changed. The OCR result was not kept, so OCR has to run again."));
+        assert!(!output_path.exists());
+        drop(short);
         let prepared = crate::searchable_ocr_job::PreparedSearchableOcr {
             bytes: bytes.clone(), pages: vec![page.clone()], expected_characters: vec!["Hello".into()],
             deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),

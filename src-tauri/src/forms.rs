@@ -1,5 +1,5 @@
-use crate::editor::EditSession;
-use lopdf::{content::{Content, Operation}, dictionary, xref::XrefEntry, Dictionary, Document, LoadOptions, Object, ObjectId, Stream};
+use crate::{editor::EditSession, load_budget::{load_as, LoadFailure, Parse, Purpose}};
+use lopdf::{content::{Content, Operation}, dictionary, xref::XrefEntry, Dictionary, Document, Object, ObjectId, Stream};
 use serde::{ser::SerializeMap, Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -423,8 +423,8 @@ pub(crate) fn check_faithful_load(document: &Document, source: &[u8]) -> Result<
     if document.objects.values().any(|object| matches!(object, Object::Stream(stream) if stream.dict.has_type(b"ObjStm"))) {
         let direct: Vec<ObjectId> = document.reference_table.entries.iter().filter_map(|(number, entry)| match entry { XrefEntry::Normal { offset, generation } if *offset != 0 => Some((*number, *generation)), _ => None }).filter(|id| !matches!(document.objects.get(id), Some(Object::Stream(stream)) if stream.dict.has_type(b"ObjStm"))).collect();
         if !direct.is_empty() {
-            let mut options = LoadOptions::with_filter(without_object_streams); options.max_decompressed_size = Some(MAX_TEXT);
-            let Ok(direct_only) = Document::load_mem_with_options(source, options) else { return Err(DROPPED.into()) };
+            let parse = Parse { filter: Some(without_object_streams), ..Parse::without_streams_over(MAX_TEXT) };
+            let direct_only = load_as(source, Purpose::Admitted, parse).map_err(|failure| match failure { LoadFailure::Limit(message) => message, LoadFailure::Parse(_) => DROPPED.into() })?;
             if direct.iter().any(|id| !direct_only.objects.contains_key(id)) { return Err("A PDF object's newest copy could not be read and an older copy was substituted; a filled copy would change it.".into()); }
         }
     }
@@ -656,7 +656,7 @@ impl FormDocument {
         session.overlay_guard()?;
         if session.plan.iter().any(|page| !page.fills.is_empty()) { return Err("Fill the form first and save the copy, then add text, marks or a signature to that copy.".into()); }
         if session.plan.iter().enumerate().any(|(index, page)| !page.is_untouched(index)) { return Err("Form filling requires the original page plan. Open a fresh copy before filling fields.".into()); }
-        let document = Document::load_mem_with_options(&session.source, LoadOptions::with_max_decompressed_size(MAX_TEXT)).map_err(|_| "The PDF cannot be parsed within the form-loading limits.")?;
+        let document = load_as(&session.source, Purpose::Admitted, Parse::without_streams_over(MAX_TEXT)).map_err(|failure| match failure { LoadFailure::Limit(message) => message, LoadFailure::Parse(_) => "The PDF cannot be parsed within the form-loading limits.".into() })?;
         if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be filled in this build.".into()); }
         if document.objects.len() > 50000 { return Err("This PDF exceeds the form object-count limit.".into()); }
         check_faithful_load(&document, &session.source)?;

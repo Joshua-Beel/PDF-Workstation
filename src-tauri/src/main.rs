@@ -12,6 +12,9 @@ mod hand_over;
 mod start_win;
 mod no_autofill;
 mod open_limits;
+mod load_budget;
+#[cfg(test)]
+mod load_budget_tests;
 mod pdf_load;
 mod object_numbers;
 #[cfg(test)]

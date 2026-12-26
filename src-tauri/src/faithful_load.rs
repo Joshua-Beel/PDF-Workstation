@@ -14,11 +14,13 @@
 //! - it is the copy its entry points at, not an older one from an object stream, and its object stream lists it once,
 //!   at the place its entry gives;
 //! - in a decrypted document, its strings and data really were decrypted.
+//! The check runs under the limits of the load (`load_budget::load_checked`): it reports what it reads and the memory
+//! it takes to the same `LoadBudget`, which decides whether it may go on.
 //! A refusal reaches the open path as `INCOMPLETE`: viewing, search, selection and printing keep working, while
 //! every lopdf-backed feature shows it on first use.
 
 use crate::xref_resolve::{header_at, is_regular, skip_ws};
-use lopdf::{encryption::decrypt_object, xref::XrefEntry, Dictionary, Document, EncryptionState, Object, ObjectId, ObjectStream, Stream};
+use lopdf::{encryption::decrypt_object, xref::XrefEntry, Dictionary, Document, EncryptionState, LoadBudget, Object, ObjectId, Stream};
 use std::{collections::{BTreeMap, HashMap, HashSet}, sync::atomic::{AtomicUsize, Ordering}};
 
 pub(crate) const INCOMPLETE: &str = "Some parts of this PDF could not be read completely, so it cannot be edited or saved safely. Viewing is unaffected.";
@@ -27,6 +29,12 @@ pub(crate) const COPY_INCOMPLETE: &str = "The copy would have lost a page's cont
 pub(crate) const UNLOCK_INCOMPLETE: &str = "Some parts of this PDF could not be read completely, so an unlocked copy could lose content. Nothing was changed.";
 
 type Checked<T> = Result<T, &'static str>;
+
+/// A limit was passed. The load then reports that limit, not this.
+const STOPPED: &str = "the limits of the load were passed";
+fn take(bytes: usize) -> Checked<()> { if LoadBudget::used(bytes) { Ok(()) } else { Err(STOPPED) } }
+/// Reading takes time, not memory, so a long read counts as one step.
+fn read(bytes: usize) -> Checked<()> { take(bytes.min(256 * 1024)) }
 
 /// Whether a load failed only because editing would be unsafe: the file is readable and stays open for viewing.
 pub(crate) fn is_view_only(reason: &str) -> bool { reason == INCOMPLETE || reason == crate::xref_resolve::AMBIGUOUS }
@@ -116,7 +124,9 @@ fn decrypt_each_string(state: &EncryptionState, id: ObjectId, value: &mut Object
 /// but not all of them.
 fn still_encrypted(buf: &[u8], data: usize, id: ObjectId, stream: &Stream, state: &EncryptionState) -> bool {
     let untouched = |rest: &[u8]| rest.strip_prefix(stream.content.as_slice()).is_some_and(|after| after[skip_ws(after, 0).min(after.len())..].starts_with(b"endstream"));
-    !stream.content.is_empty() && buf.get(data..).is_some_and(untouched) && decrypt_object(state, id, &mut Object::Stream(stream.clone())).is_err()
+    // Over the limits it counts as still encrypted. The load then reports the limit.
+    !stream.content.is_empty() && buf.get(data..).is_some_and(untouched)
+        && (take(stream.content.len().saturating_mul(2)).is_err() || decrypt_object(state, id, &mut Object::Stream(stream.clone())).is_err())
 }
 
 /// Those of the streams `ids` that lopdf could not decrypt, or whose stored bytes cannot be found to tell.
@@ -213,6 +223,7 @@ struct Entry<'a> { id: ObjectId, offset: usize, object: Option<Checked<&'a Objec
 
 fn direct_objects(document: &Document, buf: &[u8], live: &[ObjectId], encrypted: bool) -> Checked<Vec<Direct>> {
     let (mut used, mut loaded) = (live.iter().peekable(), document.objects.iter().peekable());
+    take(document.reference_table.entries.len().saturating_mul(std::mem::size_of::<Entry>() + std::mem::size_of::<Direct>()))?;
     let entries: Vec<Entry> = document.reference_table.entries.iter().filter_map(|(&number, entry)| {
         let XrefEntry::Normal { offset, generation } = *entry else { return None };
         if offset == 0 { return None; }
@@ -227,6 +238,8 @@ fn direct_objects(document: &Document, buf: &[u8], live: &[ObjectId], encrypted:
     let check = |entries: &[Entry]| entries.iter().filter_map(|entry| direct_object(buf, live, encrypted, entry, &covered).transpose()).collect::<Checked<Vec<Direct>>>();
     let threads = if entries.len() < 5_000 { 1 } else { std::thread::available_parallelism().map_or(1, usize::from).min(8) };
     if threads == 1 { return check(&entries); }
+    let budget = LoadBudget::current();
+    let check = |part: &[Entry]| match &budget { Some(budget) => budget.run(|| check(part)), None => check(part) };
     std::thread::scope(|scope| {
         let workers: Vec<_> = entries.chunks(entries.len().div_ceil(threads)).map(|part| { let check = &check; scope.spawn(move || check(part)) }).collect();
         let mut direct = Vec::with_capacity(entries.len());
@@ -251,8 +264,9 @@ fn direct_object(buf: &[u8], live: &[ObjectId], encrypted: bool, entry: &Entry, 
         let data = data + buf[data..].iter().take_while(|byte| matches!(byte, b' ' | b'\t')).count();
         data + if buf[data..].starts_with(b"\r\n") { 2 } else { usize::from(matches!(buf.get(data), Some(b'\r' | b'\n'))) }
     });
-    let read = data.unwrap_or(next) - offset;
-    if covered.fetch_add(read, Ordering::Relaxed).saturating_add(read) > buf.len() { return Err(SHARED); }
+    let length = data.unwrap_or(next) - offset;
+    read(length)?;
+    if covered.fetch_add(length, Ordering::Relaxed).saturating_add(length) > buf.len() { return Err(SHARED); }
     match object {
         Object::Stream(stream) => {
             if data.is_none() { return Err("a stream's data was not found"); }
@@ -280,6 +294,8 @@ fn reparse<'a>(buf: &[u8], direct: impl Iterator<Item = &'a Direct>) -> Checked<
     let direct: Vec<&Direct> = direct.filter(|item| item.data.is_none()).collect();
     let objects: HashMap<u32, ObjectId> = direct.iter().map(|item| (item.id.0, item.id)).collect();
     if objects.is_empty() { return Ok(BTreeMap::new()); }
+    // The copy of the spans, and an index entry for each.
+    take(direct.iter().map(|item| item.end - item.body + 48).sum())?;
     let spans = direct.iter().map(|item| (item.id.0, &buf[item.body..item.end]));
     let parsed = parse(spans)?;
     if parsed.len() != objects.len() { return Err("an object cannot be parsed from its own offset"); }
@@ -295,7 +311,7 @@ fn parse<'a>(spans: impl Iterator<Item = (u32, &'a [u8])>) -> Checked<BTreeMap<O
     let mut dictionary = Dictionary::new();
     dictionary.set("N", count); dictionary.set("First", index.len() as i64);
     let mut content = index.into_bytes(); content.append(&mut data);
-    ObjectStream::new(&Stream::new(dictionary, content)).map(|stream| stream.objects).map_err(|_| "objects cannot be parsed again")
+    crate::load_budget::parse_again(&Stream::new(dictionary, content)).ok_or("objects cannot be parsed again")
 }
 
 /// A decoded object stream and where its index says each member starts.
@@ -304,9 +320,10 @@ struct Members { content: Vec<u8>, count: usize, offsets: Vec<Option<(u32, usize
 impl Members {
     fn read(document: &Document, container: ObjectId) -> Checked<Self> {
         let stream = document.get_object(container).and_then(Object::as_stream).map_err(|_| "an object stream did not load")?;
-        let content = stream.get_plain_content_with_limit(crate::open_limits::MAX_LOAD_STREAM_DECODE_BYTES).map_err(|_| "an object stream cannot be decoded")?;
+        let content = stream.get_plain_content_with_limit(crate::load_budget::MAX_LOAD_STREAM_DECODE_BYTES).map_err(|_| "an object stream cannot be decoded")?;
         let first = stream.dict.get(b"First").and_then(Object::as_i64).ok().and_then(|first| usize::try_from(first).ok()).ok_or("an object stream has no index")?;
         let index = content.get(..first).and_then(|index| std::str::from_utf8(index).ok()).ok_or("an object stream has no index")?;
+        take(index.len().saturating_mul(12))?;
         let numbers: Vec<Option<u32>> = index.split_whitespace().map(|number| number.parse().ok()).collect();
         let offsets = numbers.chunks_exact(2).map(|pair| Some((pair[0]?, first.saturating_add(pair[1]? as usize)))).collect();
         let count = stream.dict.get(b"N").and_then(Object::as_i64).ok().and_then(|count| usize::try_from(count).ok()).ok_or("an object stream has no index")?;
@@ -327,7 +344,7 @@ fn stream_members(document: &Document, live: &[ObjectId]) -> Checked<Option<Hash
         let mut wanted = containers.remove(&id.0).unwrap_or_default();
         let used = !wanted.is_empty();
         let members = match Members::read(document, *id) { Ok(members) => members, Err(reason) if used => return Err(reason), Err(_) => { doubtful = None; continue } };
-        let mut read = 0usize;
+        let mut covered = 0usize;
         for (place, member) in members.offsets.iter().enumerate() {
             let Some((number, offset)) = *member else { continue };
             if let Some(XrefEntry::Normal { generation, .. }) = document.reference_table.get(number) {
@@ -336,8 +353,10 @@ fn stream_members(document: &Document, live: &[ObjectId]) -> Checked<Option<Hash
             // PDFium takes the member at the entry's index; lopdf takes the last one with the number.
             if !matches!(document.reference_table.get(number), Some(XrefEntry::Compressed { container, .. }) if *container == id.0) || !is_live(live, (number, 0)) { continue; }
             if wanted.remove(&number).is_none_or(|index| usize::from(index) != place) || place >= members.count { return Err("an object stream lists a member elsewhere or twice"); }
-            read = read.saturating_add(value_end(&members.content, skip_ws(&members.content, offset))?.saturating_sub(offset));
-            if read > members.content.len().saturating_mul(2) { return Err(SHARED); }
+            let length = value_end(&members.content, skip_ws(&members.content, offset))?.saturating_sub(offset);
+            read(length)?;
+            covered = covered.saturating_add(length);
+            if covered > members.content.len().saturating_mul(2) { return Err(SHARED); }
         }
     }
     if !containers.is_empty() { return Err("an object stream did not load"); }

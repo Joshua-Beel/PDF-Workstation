@@ -38,6 +38,8 @@ describe('release workflow contract', () => {
 
   it('pins every action to an immutable full commit SHA', () => {
     const uses = [...workflow.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)\s*(?:#.*)?$/gm)].map(match => match[1]);
+    // The audit workflow comes from the same commit; its own actions are pinned (workflow-action-pins.test.ts).
+    expect(uses.shift()).toBe('./.github/workflows/dependency-audit.yml');
     expect(uses).toEqual([
       'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
       'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
@@ -84,7 +86,7 @@ describe('release workflow contract', () => {
     expect(ancestor).toBeLessThan(installer.indexOf('- run: npm ci'));
     expect(installer).toContain("if ($LASTEXITCODE -ne 0) { throw 'The release tag must point to a commit that is already on origin/master.' }");
     expect(installer).toContain('git rev-parse --verify --quiet refs/remotes/origin/master');
-    expect(publish).toContain('    needs: installer\n    runs-on: windows-latest\n    permissions:\n      contents: write\n');
+    expect(publish).toContain('    needs: [audit, installer]\n    runs-on: windows-latest\n    permissions:\n      contents: write\n');
     for (const forbidden of ['actions/checkout', 'npm ', 'cargo ', 'scripts/', 'secrets.', 'node ']) expect(publish).not.toContain(forbidden);
     expect(workflow.match(/GH_TOKEN: \$\{\{ github\.token \}\}/g)).toHaveLength(1);
     const createStep = publish.indexOf('- name: Create draft release');

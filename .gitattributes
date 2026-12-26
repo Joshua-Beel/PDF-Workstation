@@ -1,5 +1,7 @@
 * text=auto
 docs/release-notes.md text eol=lf
+src-tauri/vendor/lopdf/** -text
+src-tauri/vendor/lopdf.patch -text
 *.pdf binary
 *.png binary
 *.ico binary

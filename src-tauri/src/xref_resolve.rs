@@ -30,7 +30,7 @@
 //! (see `editor.rs`), while every lopdf-backed feature (edits, saved copies, comments, forms, page labels) shows it.
 //! The resulting `reference_table` is the standard one (in-use entries only, as lopdf keeps it).
 
-use crate::open_limits::{MAX_LOAD_OBJECTS, MAX_LOAD_STREAM_DECODE_BYTES};
+use crate::load_budget::{MAX_LOAD_OBJECTS, MAX_LOAD_STREAM_DECODE_BYTES};
 use lopdf::{xref::XrefEntry, Dictionary, Document, Object, ObjectId, Stream, StringFormat};
 use std::collections::{BTreeMap, HashSet};
 
@@ -65,6 +65,8 @@ struct Budget { rows: usize, stream_bytes: usize, clean: bool }
 impl Budget {
     fn rows(&mut self, count: usize) -> Walk<()> {
         self.rows = self.rows.checked_add(count).filter(|rows| *rows <= MAX_ROWS).ok_or("too many cross-reference rows")?;
+        // The walk runs within the limits of the load, which then says which limit it was.
+        if !lopdf::LoadBudget::used(count.saturating_mul(2 * std::mem::size_of::<(u32, Entry)>())) { return Err("the limits of the load were passed"); }
         Ok(())
     }
     fn stream_bytes(&mut self, count: usize) -> Walk<()> {

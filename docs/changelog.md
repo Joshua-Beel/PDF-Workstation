@@ -2,6 +2,65 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Editing bookmarks and page labels does not remember a refusal for low memory either (SM5; branch `sm5/limits-join`, code review note). Source build and tests only; the installed app was not run.
+  - The entry below did this for Fill & Sign. An earlier entry said that page labels do not remember a limit; that was true for reading them, not for editing them. All three now use one shared check, and a lasting reason is still looked for once. A new test covers both.
+
+- Fill & Sign does not remember a refusal for low memory (SM5; branch `sm5/limits-join`, review note). Source build and tests only; the installed app was not run.
+  - **Fill & Sign:** the check whether a PDF can take marks remembers a lasting reason only. After too little memory, or another limit, choosing the tool again reads the PDF again. A new test covers it.
+  - **Test only:** `refuses_every_open_pdf_and_leaves_it_alone` failed now and then because the tests share one service. Another test left a PDF with the same file name open and deleted its folder, and saving over that name is then refused on purpose. The file in this test now has a name of its own. Saving attachments did not change.
+
+- The message about a lost OCR result no longer depends on which check runs out of memory first (SM5; branch `sm5/limits-join`). Source build and tests only; the installed app was not run.
+  - The finished searchable copy is read back before the other checks, some of which may read the original PDF again. Its test failed on the two entries below and passes now, with the tests for loads outside the limits, refused copies and searchable copies.
+
+- `sm0/integration-k` (`09b03e6`: Fill & Sign, and Compare with less memory) merged into `sm5/limits-join` (SM5). Source build and tests only; the installed app was not run.
+  - **Loading:** Fill & Sign and Compare add no PDF load of their own in the app code outside the limits. The second document Compare reads pages through is a PDFium one, which these limits do not cover, as before.
+  - **By hand:** the count of listed probes is now 39 (33 before both branches, 2 from this one and 4 from the other), `Cargo.toml` keeps the Windows features and packages of both, and the notices list has the new checksums.
+  - **Results:** 422 native tests in the areas touched passed in a debug build, among them the one that finds loads outside the limits; one failed and is settled in the entry above. The workflow script tests (20), the type check and the vendored lopdf check passed.
+
+- Too little memory for a copy, and the limit messages in the running app (SM5; branch `sm5/limits-join`). Source build; the installed app was not run.
+  - **OCR:** a searchable copy asks for the memory to read the PDF before OCR starts. If memory runs out later, the message adds that the OCR result was not kept. Keeping it for a second try is left for later.
+  - **New tests:** Save a copy and a filled form, refused for low memory, write nothing, leave a file at the target and the unsaved edits as they were, and work again afterwards. A refused searchable copy writes nothing. PDFs made from images and copies with a replaced image or text follow the same order in the code but have no such test.
+  - **Test setting, debug builds only:** with `PDF_WORKSTATION_TEST_DATA_DIR` set, `load-limits.txt` in that folder makes the memory, time and reserve limits stricter, never looser. It is not compiled into a release build.
+  - **Seen in a debug build** with its own data folder and synthetic files: an ordinary PDF and one of 2,000 pages and 241 MB open; each limit shows its message and opens nothing; a copy of a rotated page is refused for low memory and saved once the setting is gone; the notice about stored edits shows, and is gone after closing and opening the PDF again. The OCR message was not seen in the app.
+  - **Results:** tested together with the merge above.
+
+- Low memory is named as the reason, and does not last (SM5; branch `sm5/limits-join`, review notes). Source build and tests only; the installed app was not run.
+  - **Forms:** when memory runs out during the second read of a form, the message says so. It said before that objects could not be loaded within the form-loading limits.
+  - **Page labels and Attachments:** a limit is named instead of a general error, and is not remembered: asking again reads the PDF again. Before, only closing and reopening the PDF helped.
+  - **New copies:** searchable copies, filled forms, PDFs made from images, and copies with a replaced image or text are read back before they are written. With too little memory nothing is written and the message says why. Before, the file was written and its tab stayed view-only until it was opened again.
+  - **Checks:** the test that finds loads outside the limits now also reads the subfolders of `src-tauri/src`. The test of `.cargo/audit.toml` fails when an exception is past its review date.
+  - **Results:** 950 native tests around loading, forms, unlocking, attachments, page labels, combining, editing, recovery, redaction and comparing passed in a debug build, and so did the 35 isolated probes, 102 integration tests, the type check and the workflow tests. That a new copy is not written when memory runs out was checked by reading only.
+
+- Master (`d6931b7`) merged into `sm5/limits-join` (SM5). Source build and tests only; the installed app was not run.
+  - **Loading:** the changes that came in, such as deleting saved shapes and text boxes after reopening and the marks on tabs, add no load of their own outside owner unlocking. Every load in owner unlocking, and the check of the unlocked copy, runs within the limits, and the list of attachments that could not be decrypted still decides whether a copy may be made.
+  - **Messages:** a PDF whose structure or security settings cannot be read gets the newer plain sentences; a limit keeps its own message, also while unlocking.
+  - **Results:** tested together with the entry above.
+
+- A release never reuses an old security notice check (SM5; branch `sm5/limits-join`; workflow files and their tests).
+  - **Before:** "Re-run failed jobs", or a long wait for the release approval, kept the result of an earlier check.
+  - **Now:** the `installer` and `publish` jobs of `release.yml` start by comparing the check's attempt and time with their own. They stop unless it passed in the same attempt and at most a day ago, and ask for "Re-run all jobs". `docs/releases.md` says so too.
+  - **Exceptions list:** the test of `.cargo/audit.toml` now reads every line, so a `]` in a reason hides nothing, and refuses any other setting in that file.
+  - **Results:** the workflow tests passed; one runs the new step with current, old, earlier-attempt and missing values. The workflows themselves have not run on GitHub yet.
+
+- Memory, time and depth limits when opening PDFs (SM5; branch `sm5/limits-join`). Source build and tests only; the installed app was not run.
+  - **Limits:** a load stops at half of the computer's memory (at least 1.5 GiB, at most 4 GiB), after 20 seconds, at 32 objects that depend on each other, or when Windows has under 512 MiB left to give. The message says which limit it was, and for low memory asks to close other files and try again. The older limits on object count and decoded size now also cover encrypted files. A PDF over a limit is refused, not opened view-only.
+  - **How:** `src-tauri/vendor/lopdf` is lopdf 0.45.0 plus `lopdf.patch`. Each load has its own limits, and a load that is stopped returns an error, never part of a document. Every load goes through `load_budget.rs`, in its own thread pool; a test fails on any other call into lopdf's loader. Memory that several threads take at once is counted once, so a file that fits opens every time.
+  - **Checks after the load:** the cross-reference check and the comparison with the source file (`faithful_load.rs`) run within the same memory limit and the same 20 seconds. When a limit is passed there, the file is refused with that limit's message, not opened view-only.
+  - **Password-locked PDFs:** removing security with the owner password is the first full read of a locked file, so the limits for opening a file apply to it. They also cover finding out which attachments could not be decrypted; such an attachment still stops every copy.
+  - **Recovery:** a PDF that is already open, and one with saved recovery edits, are not held to the memory and time limits, so an over-limit PDF with recovery edits still opens with the offer to restore them. A failed restore leaves the record unchanged and says that the edits were kept. When there is too little memory to check a record from version 0.3.x, the PDF opens with a notice to close other files and try again; it no longer says that restoring could delete notes, or offers to set the record aside.
+  - **New copies:** Combine, Insert Pages, Replace Pages and Redact check that the result opens within the normal limits before they write it. Save a Copy is not refused for this.
+  - **Image editing:** the size of an image is checked against the pixel limit before the image is decoded.
+  - **Checks:** `scripts/vendored-lopdf.mjs` compares the copy with the published crate plus the patch and runs in CI; the third-party notices name the change; the release gate runs one limit test in a release build.
+  - **Results:** native tests around loading, forms, unlocking, combining, attachments, the PDF worker, editing, recovery, redaction, comparing and text boxes passed in a debug build, 86 around loading and its checks passed in a release build, and so did the 35 isolated probes. One timing test of Compare went 4 ms over its 2 seconds while other tests ran and passed alone. Stopped at each point of a load (spread evenly over longer loads), every sample gives the error or the same document as the published lopdf, now also with AES-128, AES-256 and a password to open the file. In a release build, files with 600,000 tagged objects, 300,000 annotations or 75 revisions open within the smallest limit (more revisions of that file pass the older limit on cross-reference rows and open view-only); the checks add at most 0.6 seconds, and the load and its checks together peak at 1.2 GiB. An 883 MiB file of large images opened 10 times out of 10 with a limit of 1.5 GiB.
+  - **Not tested:** the installed app, and any real encrypted file (the encrypted samples are made by the tests).
+
+- Rust packages with published security notices, and a check for them (SM5; branch `sm5/dependency-updates`; lockfile, notices and workflows; source build and tests).
+  - **Updated:** `cookie` 0.18.2 to 0.18.4, `rustls-webpki` 0.103.15 to 0.103.17, `serde_json` 1.0.151 to 1.0.157, `url` 2.5.8 to 2.5.9 (with `form_urlencoded` 1.2.2 to 1.2.3) and `webpki-root-certs` 1.0.9 to 1.0.12. `cargo audit` listed seven notices in these five packages and now lists none; its warnings about unmaintained, unsound or yanked packages remain.
+  - **Check:** `.github/workflows/dependency-audit.yml` runs `cargo audit` with a pinned version on pushes and pull requests, every week, and on request. It is separate from `ci.yml`, so a new notice does not hold up other work, and it fails visibly.
+  - **Releases:** `release.yml` runs the same check first and builds nothing when it fails. `.cargo/audit.toml` holds any exception, each with its reason and a review date; it is empty now. `docs/releases.md` says to run the check before the tag.
+  - **Not run:** the workflows themselves have not run on GitHub yet.
+  - **Results:** a debug build, 218 native tests around recovery, updating, unlocking, forms and the PDF worker (0 failed, 23 ignored), the notices check (369 packages, none left to review) and the workflow tests passed.
+
 - The installer check waits for the real end of an uninstall (SM1; branch `sm1/open-with`; code review W1). It looked for a process name that the current NSIS does not use, so it could compare the registry too early. It now follows the copy that the uninstaller starts, whatever its name, and fails if it does not see one. Tried with a harmless test uninstaller; the workflow itself has still not run.
   - It also fails if the update had already ended when the second PDF was opened, and changes the installed program file before the update to see that it is replaced. The update installs the same build with `/UPDATE`. A new `package-lock.json` starts the workflow too, because it can bring a new installer script.
 

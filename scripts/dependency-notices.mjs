@@ -48,6 +48,18 @@ export function vendoredDataRecords(root) {
   });
 }
 
+// Rust packages built from a changed copy in this repository. Cargo gives them no source, so it is named here.
+const modifiedPackages = {
+  'lopdf@0.45.0': { folder: 'src-tauri/vendor/lopdf', source: 'https://static.crates.io/crates/lopdf/lopdf-0.45.0.crate', modified: 'Modified by PDF Workstation. The changes are in src-tauri/vendor/lopdf.patch in the source repository; the base is the published lopdf 0.45.0.' },
+};
+
+export function packageSource(root, pkg) {
+  if (pkg.source) return { source: pkg.source };
+  const found = modifiedPackages[`${pkg.name}@${pkg.version}`];
+  if (!found || resolve(dirname(pkg.manifest_path)) !== resolve(root, found.folder)) throw new Error(`Rust package without a recorded source: ${pkg.name}@${pkg.version}.`);
+  return { source: found.source, modified: found.modified };
+}
+
 export function noticeFiles(root) {
   const found = [];
   function visit(folder) {
@@ -109,7 +121,7 @@ export function collectInventory(root) {
       }
     }
     const sourceArchive = sourceArchiveByPackage.get(`${pkg.name}@${pkg.version}`);
-    records.push({ ecosystem: 'cargo', name: pkg.name, version: pkg.version, license: pkg.license ?? null, source: pkg.source, scope: candidates.has(pkg.id) ? 'runtime-candidate' : 'build-or-auxiliary', ...(sourceArchive ? { sourceArchive } : {}), files });
+    records.push({ ecosystem: 'cargo', name: pkg.name, version: pkg.version, license: pkg.license ?? null, ...packageSource(root, pkg), scope: candidates.has(pkg.id) ? 'runtime-candidate' : 'build-or-auxiliary', ...(sourceArchive ? { sourceArchive } : {}), files });
   }
   const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
   for (const [path, entry] of Object.entries(lock.packages)) {
@@ -139,7 +151,7 @@ export function collectInventory(root) {
     packages: records.map(({ files, ...record }) => ({ ...record, notices: files.map(({ text, ...file }) => file) })),
   };
   const text = ['THIRD-PARTY DEPENDENCY NOTICES', '', inventory.coverage, '', 'Unresolved collection/review items:', ...(issues.length ? issues.map(issue => `- ${issue.package}: ${issue.issue}`) : ['- None recorded by this notice collection.']), '', ...records.flatMap(record => [
-    '='.repeat(78), `${record.ecosystem}: ${record.name}${record.version ? ` ${record.version}` : ''}`, `Declared license: ${record.license ?? 'UNKNOWN'}`, `Scope: ${record.scope}`, `Source: ${record.source ?? 'UNKNOWN'}`, '',
+    '='.repeat(78), `${record.ecosystem}: ${record.name}${record.version ? ` ${record.version}` : ''}`, `Declared license: ${record.license ?? 'UNKNOWN'}`, `Scope: ${record.scope}`, `Source: ${record.source ?? 'UNKNOWN'}`, ...(record.modified ? [record.modified] : []), '',
     ...(record.sourceArchive ? [`Packaged source archive: ${record.sourceArchive.installedResourcePath} (relative to the application's resource directory)`, `Packaged source repository path: ${record.sourceArchive.repositoryPath}`, `Official source archive: ${record.sourceArchive.url}`, `Source archive SHA-256: ${record.sourceArchive.sha256}`, ''] : []),
     ...(record.files.length ? record.files.flatMap(file => [`--- ${file.path} (SHA-256 ${file.sha256}) ---`, ...(file.provenance?.sourceCommit ? [`Upstream: ${file.provenance.url}`, `Upstream source commit: ${file.provenance.sourceCommit}`] : file.provenance?.crateCommit ? [`Upstream: ${file.provenance.url}`, `Published crate commit: ${file.provenance.crateCommit}`, `Source evidence: ${file.provenance.evidence}`] : file.provenance ? [`Upstream: ${file.provenance.url}`] : []), file.text, '']) : ['No standalone license/notice file was found in the installed package.', '']),
   ])].join('\n');

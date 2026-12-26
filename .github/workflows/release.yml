@@ -8,11 +8,16 @@ concurrency:
   group: windows-release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  audit:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dependency-audit.yml
   installer:
     runs-on: windows-2022
     environment: release
     permissions:
       contents: read
+    needs: audit
     env:
       OCR_SETUP_ROOT: target/ocr-release-setup-${{ github.run_id }}-${{ github.run_attempt }}
       RELEASE_PROOF_ROOT: target/ocr-release-build-${{ github.run_id }}-${{ github.run_attempt }}
@@ -20,6 +25,17 @@ jobs:
     outputs:
       version: ${{ steps.validate.outputs.version }}
     steps:
+      - name: Require a current security notice check
+        shell: pwsh
+        env:
+          AUDIT_ATTEMPT: ${{ needs.audit.outputs.attempt }}
+          AUDIT_FINISHED: ${{ needs.audit.outputs.finished }}
+          THIS_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $age = if ($env:AUDIT_FINISHED -cmatch '^\d{1,12}$') { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$env:AUDIT_FINISHED } else { [long]::MaxValue }
+          if (-not $env:THIS_ATTEMPT -or $env:AUDIT_ATTEMPT -cne $env:THIS_ATTEMPT -or $age -lt -300 -or $age -gt 86400) {
+            throw 'The security notice check is from an earlier attempt or more than a day old. Choose Re-run all jobs, not Re-run failed jobs.'
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
@@ -185,11 +201,22 @@ jobs:
           path: docs/release-notes.md
           if-no-files-found: error
   publish:
-    needs: installer
+    needs: [audit, installer]
     runs-on: windows-latest
     permissions:
       contents: write
     steps:
+      - name: Require a current security notice check
+        shell: pwsh
+        env:
+          AUDIT_ATTEMPT: ${{ needs.audit.outputs.attempt }}
+          AUDIT_FINISHED: ${{ needs.audit.outputs.finished }}
+          THIS_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $age = if ($env:AUDIT_FINISHED -cmatch '^\d{1,12}$') { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$env:AUDIT_FINISHED } else { [long]::MaxValue }
+          if (-not $env:THIS_ATTEMPT -or $env:AUDIT_ATTEMPT -cne $env:THIS_ATTEMPT -or $age -lt -300 -or $age -gt 86400) {
+            throw 'The security notice check is from an earlier attempt or more than a day old. Choose Re-run all jobs, not Re-run failed jobs.'
+          }
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: windows-installer

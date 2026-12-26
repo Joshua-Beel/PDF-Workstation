@@ -51,7 +51,7 @@ struct Profile { pages: Vec<Page>, xref_ids: BTreeSet<ObjectId> }
 fn load(source: &[u8]) -> Result<(Document, Profile), String> {
     if source.len() > MAX_TEXT_EDIT_INPUT { return Err("text-edit source exceeds its limit".into()); }
     exact_eof(source)?;
-    let document = Document::load_mem(source).map_err(|e| format!("text-edit source is malformed: {e}"))?;
+    let document = crate::load_budget::load(source, crate::load_budget::Purpose::Admitted, None).map_err(|e| format!("text-edit source is malformed: {e}"))?;
     let profile = validate(&document)?;
     if canonical_bytes(&document)? != source { return Err("text-edit source is not the exact canonical serialized profile".into()); }
     Ok((document, profile))
