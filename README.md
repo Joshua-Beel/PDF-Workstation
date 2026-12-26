@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The folders that separate windows leave behind are removed at the next normal start (SM1; source build).
 - A PDF opened while the app's window hangs now appears in a second window instead of an empty one (SM1; source build).
 - Searchable copy: the kept list can be brought back, Discard asks first, a fault shows as paused, every page without text is named (SM4; source build).
 - Searchable copy: a stopped PDF engine never counts against a page; other word rules re-read pages; an already saved copy finishes (SM4; source build).

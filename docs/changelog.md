@@ -2,9 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- What a separate window leaves behind is removed at the next normal start (SM1; branch `sm1/open-with-two-copies`; source build; SM7 N1 and N2 on `baa86b1`).
+  - **Removed:** the folders `webview-apart\1` to `8` that no running copy uses. Each is locked before it is removed and until it is gone, so a window that starts at that moment takes another one. Anything under another name stays, and links are never followed. The small, empty lock files stay.
+  - **What is kept until then:** in one trial with a debug build, a PDF with a marked name and marked text was opened in such a window, and a marked word was typed in two fields. After closing the window, none of the three was found in its folder; the marked name was found in the usual folder, where recent files are kept. Compressed data was not unpacked, and there is no automatic test of this.
+  - Tests cover folders in use, other names and links. The trial also removed the folder left by an earlier one.
+
 - A PDF opened from Windows while the app's window hangs no longer opens in an empty window (SM1; branch `sm1/open-with-two-copies`; source build).
   - **Before:** the second copy of the app shared one browser process (WebView2) with the first. When that process was waiting for the window that hung, the second window stayed empty and the PDF never appeared. The installer check on GitHub found it in its "two copies" case.
-  - **Now:** a copy that starts beside a window that may hang gets a browser process and a WebView2 folder of its own, `webview-apart` in the app's local data folder. It is private: nothing is kept there. When the first window says that it is closing, the usual folder is used as before.
+  - **Now:** a copy that starts beside a window that may hang gets a browser process and a WebView2 folder of its own, `webview-apart` in the app's local data folder. It is private (WebView2 InPrivate): recent files, stars and view choices are not kept. The browser still writes technical files there. When the first window says that it is closing, the usual folder is used as before.
   - **Limit:** such a second window starts without the list of recent files and the saved view choices, and does not remember its own.
   - **Installer check:** the second copy has its own debugging port, which also proves that it has its own browser. When a case fails, the log now shows whether each window answers, its kind, and what each page shows.
   - Tested with a debug build on a PC: with the first window frozen and its browser process waiting for it, the second window stayed empty before and showed the PDF after. The native tests of opening from Windows and the script tests pass; two older ones with time limits failed now and then before that (twice and once in about 20 runs; the cause is not established). The installer check has not run on GitHub with this yet.

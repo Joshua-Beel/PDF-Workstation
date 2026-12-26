@@ -89,14 +89,40 @@ const OWN_WEBVIEWS: usize = 8;
 /// is then better than no window.
 #[cfg(windows)]
 pub(crate) fn own_webview(root: &Path) -> Option<OwnWebview> {
-    use std::os::windows::fs::OpenOptionsExt;
     std::fs::create_dir_all(root).ok()?;
-    (1..=OWN_WEBVIEWS).find_map(|number| {
-        let _lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(root.join(format!("{number}.lock"))).ok()?;
-        let folder = root.join(number.to_string());
-        // A browser process that is still ending keeps its files: the next folder then.
-        match std::fs::remove_dir_all(&folder) { Err(error) if error.kind() != std::io::ErrorKind::NotFound => None, _ => Some(OwnWebview { folder, _lock }) }
-    })
+    if !is_plain_folder(root) { return None; }
+    (1..=OWN_WEBVIEWS).find_map(|number| take_empty(root, number))
+}
+
+/// Removes what copies that have ended left behind. Folders in use stay, and so does everything under another name.
+#[cfg(windows)]
+pub(crate) fn remove_left_webviews(root: &Path) {
+    if !is_plain_folder(root) { return; }
+    for number in 1..=OWN_WEBVIEWS { if root.join(number.to_string()).symlink_metadata().is_ok() { take_empty(root, number); } }
+}
+
+/// `None` when the folder is in use or is a link. A browser process that is still ending keeps its files, so it counts as in use.
+/// The lock is taken before anything is removed and is held until the folder is gone, so a copy that starts meanwhile takes another.
+#[cfg(windows)]
+fn take_empty(root: &Path, number: usize) -> Option<OwnWebview> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let _lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(root.join(format!("{number}.lock"))).ok()?;
+    let folder = root.join(number.to_string());
+    match folder.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        // Links inside the folder are removed, not followed.
+        _ => { if !is_plain_folder(&folder) { return None; } std::fs::remove_dir_all(&folder).ok()?; }
+    }
+    Some(OwnWebview { folder, _lock })
+}
+
+/// A folder that is there and is no link to another place.
+#[cfg(windows)]
+fn is_plain_folder(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    path.symlink_metadata().is_ok_and(|data| data.is_dir() && data.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
 }
 
 /// Where these folders are: beside the usual WebView2 folder, so that an uninstall that deletes the app data takes them too.
@@ -158,6 +184,32 @@ mod tests {
         drop(held);
         let all: Vec<_> = (0..OWN_WEBVIEWS - 1).map(|_| own_webview(&root).unwrap()).collect();
         assert!(own_webview(&root).is_none(), "{}", all.len());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn left_webview_folders_are_removed_but_not_those_in_use_nor_through_links() {
+        fn link(at: &Path, to: &Path) { assert!(crate::child_job::test_output(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).args([at, to])).unwrap().status.success()); }
+        let temp = tempfile::tempdir().unwrap();
+        let (root, outside) = (temp.path().join("webview-apart"), temp.path().join("outside"));
+        remove_left_webviews(&root);
+        assert!(!root.exists(), "a normal start makes nothing");
+        std::fs::create_dir_all(&outside).unwrap(); std::fs::write(outside.join("keep"), b"x").unwrap();
+        let used = own_webview(&root).unwrap();
+        for name in ["1", "2", "9", "other"] { std::fs::create_dir_all(root.join(name).join("deep")).unwrap(); }
+        link(&root.join("2").join("inside"), &outside); link(&root.join("3"), &outside);
+        remove_left_webviews(&root);
+        assert!(!root.join("2").exists() && outside.join("keep").exists());
+        for name in ["1", "3", "9", "other"] { assert!(root.join(name).exists(), "{name}"); }
+        // A link is not used either.
+        assert_eq!(own_webview(&root).unwrap().folder, root.join("2"));
+        drop(used); remove_left_webviews(&root);
+        assert!(!root.join("1").exists());
+        // The whole place is a link.
+        let elsewhere = temp.path().join("link"); link(&elsewhere, &outside); std::fs::create_dir(outside.join("1")).unwrap();
+        remove_left_webviews(&elsewhere);
+        assert!(own_webview(&elsewhere).is_none() && outside.join("1").exists() && !outside.join("1.lock").exists());
+        for made in [root.join("3"), elsewhere] { std::fs::remove_dir(made).unwrap(); }
     }
 
     #[test]

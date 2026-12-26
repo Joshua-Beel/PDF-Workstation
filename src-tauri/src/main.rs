@@ -681,7 +681,11 @@ fn main() {
                 Some(own) => { data_dirs::create_windows(app, &own.folder, true)?; app.manage(own); }
                 None => data_dirs::create_windows(app, &match usual { Some(folder) => folder, None => app.path().app_local_data_dir()? }, false)?,
             }
-        } else if let Some(folder) = usual { data_dirs::create_windows(app, &folder, false)?; }
+        } else {
+            #[cfg(windows)]
+            if let Ok(root) = data_dirs::own_webview_root(app.handle()) { std::thread::spawn(move || data_dirs::remove_left_webviews(&root)); }
+            if let Some(folder) = usual { data_dirs::create_windows(app, &folder, false)?; }
+        }
         let library = app.path().resource_dir()?.join("resources/pdfium/bin/pdfium.dll");
         let recovery_root = data_dirs::app_data_dir(app.handle())?.join("recovery");
         std::fs::create_dir_all(&recovery_root)?;
