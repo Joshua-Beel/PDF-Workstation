@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Tests that did not match the merged code (SM5; branch `sm5/integration-l-fixes`). Tests and scripts only; the app did not change.
+  - **Integration tests:** `tests/dialog_fixtures.rs` includes source files that load PDFs, but not `load_budget.rs`, so it did not build. `cargo test --locked --no-run --bins --tests` passes and all 15 programs ran.
+  - **Ignored tests:** the Compare test with long saves and opens is listed as one to run by hand. Alone it took 21 to 61 seconds on a busy PC, and it checks the app's own time limits. The list of probes that CI runs stays at 39.
+  - **Capability:** the page now imports `listen`, to hear about files opened from Windows. The capability already allowed listening and nothing more, so it stays as it was. The test now also fails if the page imports anything else from the event module or sends events.
+
 - The inventory of third-party notices was generated again after merging opening from Windows and the opening limits, which both changed `Cargo.toml` (SM0; `sm0/integration-l`). Only its checksum changed; no package was added.
 
 - The end of a comparison always reaches the PDF engine (SM5; branch `sm5/compare-test-load`; source build).

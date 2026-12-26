@@ -173,6 +173,8 @@ describe('pinned Rust toolchain', () => {
 
 const notProbes: string[] = [
   ...under('service::recovery_restart_tests', 'restart_child_a_persists_without_close', 'restart_child_b_keeps_and_undoes', 'restart_child_c_observes_tombstone', 'restart_child_marks_are_placed', 'restart_child_marks_are_restored'),
+  // 21 to 61 s, by how busy the disk is, against the app's own time limits: run it by hand after a change to Compare.
+  ...under('compare::tests', 'long_saves_and_opens_during_the_last_check_do_not_lose_the_result'),
   ...under('fill_speed_tests', 'time_to_place_marks'),
   ...under('service::fill_service_tests', 'time_of_a_whole_edit_with_signatures'),
   ...under('service::structural_refs_tests', 'timing_move_and_delete_on_a_large_file'),
