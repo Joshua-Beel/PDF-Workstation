@@ -141,7 +141,7 @@ fn step(document: &Document, action: &Dictionary, pages: &HashSet<ObjectId>) -> 
 
 /// An action with its `/Next` chain. If any step is not allowed the whole chain goes; `steps` bounds its length,
 /// so a loop ends too.
-fn action(document: &Document, value: &Object, pages: &HashSet<ObjectId>, steps: &mut usize) -> Verdict {
+pub(super) fn action(document: &Document, value: &Object, pages: &HashSet<ObjectId>, steps: &mut usize) -> Verdict {
     *steps += 1;
     if *steps > MAX_STEPS { return Verdict::Forbidden; }
     let Some(Object::Dictionary(source)) = resolve(document, value) else { return Verdict::Forbidden };

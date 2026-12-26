@@ -213,14 +213,15 @@ fn bookmark_only_edits_are_not_part_of_recovery_points() {
 }
 
 #[test]
-fn combining_a_session_with_pending_bookmark_edits_is_refused_instead_of_dropping_them() {
+fn combining_a_session_with_pending_bookmark_edits_takes_them_along() {
     let mut bytes = Vec::new(); sample().save_to(&mut bytes).unwrap();
     let mut edited = EditSession::new(bytes.clone(), 6);
     let version = edited.bookmark_view().version;
     edited.bookmark_edit(version, BookmarkOp::Add { page: 0, title: "Start".into(), after: None }).unwrap();
     let other = EditSession::new(bytes, 6);
-    let error = crate::combine::validate_sources(&edited, &other).err().unwrap();
-    assert!(error.contains("Outlines"), "{error}");
+    let output = crate::load_budget::load(&crate::combine::assemble(&edited, &other).unwrap(), crate::load_budget::Purpose::Admitted, None).unwrap();
+    let titles: Vec<String> = crate::outline_edit::read(&output).unwrap().into_iter().map(|entry| entry.title).collect();
+    assert_eq!(titles, ["Start"]);
 }
 
 #[test]

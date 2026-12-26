@@ -4,13 +4,15 @@ use std::{collections::HashSet, path::Path};
 
 #[path = "combine_annots.rs"]
 mod annots;
+#[path = "combine_bookmarks.rs"]
+mod bookmarks;
 #[path = "combine_settings.rs"]
 mod settings;
 
 const MAX_PAGES: usize = 4_096;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 // The closed list (design A2, SM7 C-1 to C-6). A key in none of these lists refuses the file.
-const CATALOG_KEYS: &[&[u8]] = &[b"Type", b"Pages", b"Version", b"Metadata", b"ViewerPreferences", b"PageLayout", b"PageMode", b"OpenAction", b"Lang", b"OutputIntents", b"Extensions"];
+const CATALOG_KEYS: &[&[u8]] = &[b"Type", b"Pages", b"Version", b"Metadata", b"ViewerPreferences", b"PageLayout", b"PageMode", b"OpenAction", b"Outlines", b"Lang", b"OutputIntents", b"Extensions"];
 const TREE_KEYS: &[&[u8]] = &[b"Type", b"Parent", b"Kids", b"Count", b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
 const PAGE_KEYS: &[&[u8]] = &[b"Type", b"Parent", b"Resources", b"Contents", b"MediaBox", b"CropBox", b"Rotate", b"BleedBox", b"TrimBox", b"ArtBox", b"UserUnit", b"Group", b"LastModified", b"Tabs", b"Annots"];
 // Another program's private data: dropped from both files and told (`strip`). It need not match what the page
@@ -50,7 +52,7 @@ pub struct Losses { pub question: Vec<String>, pub note: Vec<String> }
 pub type CopyLosses = [Losses; 2];
 
 #[derive(Default, PartialEq)]
-struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool, tag_claim: bool, form_shell: bool, links: usize, actions: usize, media: usize, redactions: usize, extras: usize, page_details: bool, lost_setting: bool, lost_opening: bool, pdf_a: bool, other_language: bool, other_colour: bool, other_extensions: bool, other_viewing: bool }
+struct Found { private_catalog: bool, private_pages: HashSet<usize>, previews: bool, program_notes: bool, tab_order: bool, tag_claim: bool, form_shell: bool, links: usize, actions: usize, media: usize, redactions: usize, extras: usize, page_details: bool, lost_setting: bool, lost_opening: bool, pdf_a: bool, other_language: bool, other_colour: bool, other_extensions: bool, other_viewing: bool, dead_bookmarks: usize, damaged_bookmarks: bool, many_bookmarks: bool }
 
 impl Found {
     /// The lists from the untouched source and from the exported copy, as one: a count is the larger of the two,
@@ -59,6 +61,7 @@ impl Found {
         self.private_catalog |= other.private_catalog; self.private_pages.extend(other.private_pages);
         self.previews |= other.previews; self.program_notes |= other.program_notes; self.tab_order |= other.tab_order;
         self.tag_claim |= other.tag_claim; self.form_shell |= other.form_shell;
+        self.dead_bookmarks = self.dead_bookmarks.max(other.dead_bookmarks); self.damaged_bookmarks |= other.damaged_bookmarks;
         self.page_details |= other.page_details; self.lost_setting |= other.lost_setting; self.lost_opening |= other.lost_opening;
         self.links = self.links.max(other.links); self.actions = self.actions.max(other.actions);
         self.media = self.media.max(other.media); self.extras = self.extras.max(other.extras); self.redactions = self.redactions.max(other.redactions);
@@ -82,6 +85,10 @@ impl Found {
             "comments carry extra details, such as attached files, that will not be in the new file.");
         ask(self.redactions, "redaction mark has not been applied. The text under it is still in the file.",
             "redaction marks have not been applied. The text under them is still in the file.");
+        ask(self.dead_bookmarks, "bookmark that leads to a page that will not be in the new file, or nowhere, will be removed.",
+            "bookmarks that lead to a page that will not be in the new file, or nowhere, will be removed.");
+        if self.damaged_bookmarks { losses.question.push("This file's bookmarks could not be read and will not be in the new file.".into()); }
+        if self.many_bookmarks { losses.question.push("There are too many bookmarks for one file, so this file's bookmarks will not be in the new file.".into()); }
         if self.pdf_a { losses.question.push("This file says it meets PDF/A. The new file may not.".into()); }
         if self.other_language { losses.question.push("The language set in this file will not be used in the new file.".into()); }
         if self.other_colour { losses.question.push("The print colour profile of this file will not be used in the new file.".into()); }
@@ -213,6 +220,7 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
         }
     }
     settings::sort(document, &pages, numbers, found)?;
+    bookmarks::sort(document, &pages, numbers, found)?;
     annots::sort(document, &pages, numbers, found)
 }
 
@@ -450,8 +458,8 @@ pub fn assemble_replacement(target: &EditSession, donor: &EditSession, start: us
 }
 
 /// No object of one file points into the other (SM7 C-34). `start` is the first number of the second file; `joined`
-/// are the new page tree and catalog, which may point into both.
-fn stays_apart(document: &Document, start: u32, joined: [ObjectId; 2]) -> Result<(), String> {
+/// are the new page tree, catalog and bookmarks, which may point into both.
+fn stays_apart(document: &Document, start: u32, joined: &HashSet<ObjectId>) -> Result<(), String> {
     for (id, object) in document.objects.iter().filter(|(id, _)| !joined.contains(id)) {
         let mut values = vec![object];
         while let Some(value) = values.pop() {
@@ -489,6 +497,7 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     // Metadata ownership follows the target/first source independently of the displayed page order.
     let mut pages = flatten_pages(&mut first)?;
     let donor = flatten_pages(&mut second)?;
+    let trees = (bookmarks::take(&first)?, bookmarks::take(&second)?);
     let mut removed = HashSet::new();
     match sequence {
         CopyOperation::Combine => pages.extend(donor),
@@ -511,6 +520,7 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     let numbers = crate::object_numbers::reserve(&mut output);
     let root = output.new_object_id();
     for id in &pages { output.get_dictionary_mut(*id).map_err(|error| error.to_string())?.set("Parent", root); }
+    let order = pages.clone();
     output.objects.insert(root, dictionary! { "Type" => "Pages", "Count" => count as i64, "Kids" => pages.into_iter().map(Object::Reference).collect::<Vec<_>>() }.into());
     let mut catalog = dictionary! { "Type" => "Catalog", "Pages" => root };
     if let Some(metadata) = metadata { catalog.set("Metadata", metadata); }
@@ -521,9 +531,12 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     // any resource or metadata reference into the page tree, so no kept object should reference a
     // replaced page or an old page-tree node; cut any such reference anyway before pruning.
     removed.extend(output.objects.iter().filter(|(id, object)| **id != root && object.as_dict().ok().and_then(|dict| dict.get(b"Type").ok()).and_then(|value| value.as_name().ok()) == Some(b"Pages".as_slice())).map(|(id, _)| *id));
+    let at = match sequence { CopyOperation::Combine => None, CopyOperation::Insert { at } => Some(at), CopyOperation::Replace { start, .. } => Some(start) };
+    let mut joined = bookmarks::join(&mut output, trees.0, trees.1, at, &order)?;
     crate::editor::remove_page_references(&mut output, removed);
     crate::pdf_load::prune_unreachable(&mut output);
-    stays_apart(&output, start, [root, catalog])?;
+    joined.extend([root, catalog]);
+    stays_apart(&output, start, &joined)?;
     let bytes = crate::object_numbers::save(&mut output, &numbers)?;
     output_size(bytes.len())?;
     check_output(&bytes)?;
@@ -741,9 +754,9 @@ mod tests {
         let mut signed = Document::load_mem(&sample()).unwrap(); signed.add_object(dictionary! { "Type" => "Sig", "ByteRange" => vec![0.into(), 1.into(), 2.into(), 3.into()] });
         let mut signed_bytes = Vec::new(); signed.save_to(&mut signed_bytes).unwrap();
         assert!(assemble_insertion(&target, &EditSession::new(signed_bytes, 6), 0).unwrap_err().contains("Signed"));
-        let mut unsupported = Document::load_mem(&sample()).unwrap(); unsupported.catalog_mut().unwrap().set("Outlines", dictionary! {});
+        let mut unsupported = Document::load_mem(&sample()).unwrap(); unsupported.catalog_mut().unwrap().set("Dests", dictionary! {});
         let mut bytes = Vec::new(); unsupported.save_to(&mut bytes).unwrap();
-        assert!(assemble_insertion(&EditSession::new(bytes, 6), &donor, 0).unwrap_err().contains("Outlines"));
+        assert!(assemble_insertion(&EditSession::new(bytes, 6), &donor, 0).unwrap_err().contains("Dests"));
         let mut large = EditSession::new(sample(), 6); large.plan.resize(MAX_PAGES - 5, large.plan[0].clone());
         assert!(validate_insertion(&target, &large, 0).unwrap_err().contains("4096"));
         let folder = tempfile::tempdir().unwrap(); let path = folder.path().join("inserted.pdf");
@@ -965,7 +978,7 @@ mod tests {
     #[test]
     fn combine_unknown_features_and_page_limits_fail_without_an_output() {
         let ordinary = EditSession::new(sample(), 6);
-        for (scope, key) in [("catalog", "Names"), ("catalog", "OCProperties"), ("catalog", "AcroForm"), ("catalog", "Outlines"), ("page", "Annots"), ("page", "StructParents"), ("tree", "UnknownInherited")] {
+        for (scope, key) in [("catalog", "Names"), ("catalog", "OCProperties"), ("catalog", "AcroForm"), ("catalog", "Dests"), ("page", "Annots"), ("page", "StructParents"), ("tree", "UnknownInherited")] {
             let mut document = Document::load_mem(&sample()).unwrap();
             if scope == "catalog" { document.catalog_mut().unwrap().set(key, dictionary! { "XFA" => 1 }); }
             else {

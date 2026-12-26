@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Combine, Insert and Replace keep the bookmarks of both files (SM3; source build).
 - Combine, Insert and Replace keep only standard entries on comments, so nothing hidden rides along, and say when something was removed (SM3; source build).
 - Combine, Insert and Replace take the first file's viewer settings, language, colour profile and extensions, and say when the second differs (SM3; source build).
 - Combine, Insert and Replace drop links to network paths however they are written, and refuse odd pointers to comments (SM3; source build).

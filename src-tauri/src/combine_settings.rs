@@ -122,7 +122,7 @@ fn print_entries<'a>(document: &'a Document, entries: &'a Dictionary, depth: usi
 }
 
 /// What `differences` compares, so that neither file has to be held while the other is read.
-pub(super) struct Settings { language: Option<Vec<u8>>, colour: Option<Vec<u8>>, extensions: Option<Vec<u8>>, viewing: [Option<Vec<u8>>; 4], pdf_a: bool }
+pub(super) struct Settings { language: Option<Vec<u8>>, colour: Option<Vec<u8>>, extensions: Option<Vec<u8>>, viewing: [Option<Vec<u8>>; 4], pdf_a: bool, bookmarks: (usize, usize) }
 
 pub(super) fn read(document: &Document) -> Result<Settings, String> {
     let catalog = document.catalog().map_err(|error| error.to_string())?;
@@ -140,7 +140,7 @@ pub(super) fn read(document: &Document) -> Result<Settings, String> {
     // PDF/A forbids a filtered metadata stream, so its claim can be read as it lies.
     let pdf_a = catalog.get(b"Metadata").ok().and_then(|value| resolve(document, value)).and_then(|value| value.as_stream().ok())
         .is_some_and(|stream| !stream.dict.has(b"Filter") && stream.content.windows(7).any(|window| window == b"pdfaid:"));
-    Ok(Settings { language: of(b"Lang"), colour: of(b"OutputIntents"), extensions: of(b"Extensions"), viewing: [of(b"ViewerPreferences"), of(b"PageLayout"), of(b"PageMode"), opening], pdf_a })
+    Ok(Settings { language: of(b"Lang"), colour: of(b"OutputIntents"), extensions: of(b"Extensions"), viewing: [of(b"ViewerPreferences"), of(b"PageLayout"), of(b"PageMode"), opening], pdf_a, bookmarks: super::bookmarks::size(document)? })
 }
 
 /// What the second file loses by the first file's settings being used, and what the first file's claim of PDF/A
@@ -148,6 +148,7 @@ pub(super) fn read(document: &Document) -> Result<Settings, String> {
 pub(super) fn differences(first: &Settings, second: &Settings, first_found: &mut Found, second_found: &mut Found) {
     let lost = |one: &Option<Vec<u8>>, other: &Option<Vec<u8>>| other.is_some() && one != other;
     first_found.pdf_a = first.pdf_a;
+    second_found.many_bookmarks = super::bookmarks::too_many(first.bookmarks, second.bookmarks);
     second_found.other_language = lost(&first.language, &second.language);
     second_found.other_colour = lost(&first.colour, &second.colour);
     second_found.other_extensions = lost(&first.extensions, &second.extensions);

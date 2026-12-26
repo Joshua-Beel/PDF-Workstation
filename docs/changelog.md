@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Combine, Insert and Replace with ordinary PDFs, fourth part: bookmarks (SM3; branch `sm3/combine-real`; source build).
+  - **Joined:** the bookmarks of both files are kept in page order; a second file's go before the first file's bookmark that follows the place where its pages go in.
+  - **Rules:** bookmark actions follow the same list as links. A bookmark to a page that will not be in the new file goes and its children move up.
+  - **Left out, and asked about:** a tree that cannot be read whole, and the second file's bookmarks when the two together are over 1,000.
+
 - Combine, Insert and Replace: only listed entries stay on a comment (SM3; code review F1, F2, N7 to N9; branch `sm3/combine-real`; source build).
   - **Entries:** a kept comment carries the standard entries of its type; anything else, such as a file attached to a highlight, is removed and asked about.
   - **Listed entries:** a comment whose appearance or other entry leads to another comment, an action or an attached file is refused.
