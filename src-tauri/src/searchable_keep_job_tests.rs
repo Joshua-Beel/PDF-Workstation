@@ -256,6 +256,8 @@ fn clean_up_takes_only_what_no_running_or_recent_job_needs() {
     assert!(!unfinished.exists() && running.folder.exists() && paused_folder.exists());
     assert!(discard(&root, &running.id).is_err());
     assert!(resume(&root, &running.id, ENGINE, None).is_err());
+    // Gone since it was listed, as when another window finished it.
+    assert_eq!(resume(&root, "0123456789abcdef01234567", ENGINE, None).err().unwrap(), GONE);
 
     assert!(resume(&root, &paused_id, "another engine", None).err().unwrap().contains("another OCR engine"));
     let base = std::fs::read(paused_folder.join(BASE)).unwrap();

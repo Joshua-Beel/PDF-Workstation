@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+## 2026-12-26 — Unfinished searchable copies stay up to date between windows
+
+- The list is read again when the window gets the focus and when it is opened after "Not now", so a copy freed by
+  ending another window shows without a restart.
+- Continue on a copy that another window has finished or discarded says that it is no longer here, not that its
+  saved work is damaged.
+
+Tested in the unit tests; two running app windows were not tried.
+
 ## 2026-12-26 — The large OCR job has one owner
 
 With a second window open, the large OCR job that makes a picture copy could be taken for an interrupted one while it

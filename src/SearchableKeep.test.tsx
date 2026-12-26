@@ -1,8 +1,11 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import SearchableKeepPanel, { age, SearchableKeepDialog, type SearchableKeepApi } from './SearchableKeep';
 import type { SearchableKeepStatus } from './bridge';
 
+const listeners: (() => void)[] = [];
+beforeEach(() => { listeners.length = 0; vi.stubGlobal('window', { addEventListener: (_: string, listener: () => void) => listeners.push(listener), removeEventListener: vi.fn() }); });
+afterEach(() => { vi.unstubAllGlobals(); });
 const status = (overrides: Partial<SearchableKeepStatus> = {}): SearchableKeepStatus => ({ available: true, job: null, kept: [], keptDays: 7, ...overrides });
 const api = (current: SearchableKeepStatus) => ({
   status: vi.fn().mockResolvedValue(current), resume: vi.fn().mockResolvedValue(null), pause: vi.fn().mockResolvedValue(current),
@@ -101,4 +104,16 @@ it('tells before starting what is kept, and stays open on a refusal', async () =
 
 it('gives the age of a kept copy in days', () => {
   expect([age(null, 0), age(86_400, 86_400_000), age(0, 86_400_000)]).toEqual(['', 'from today', 'from yesterday']);
+});
+
+it('reads the list again when the window gets the focus and when the list is opened', async () => {
+  const calls = api(status());
+  const { ui } = await mount(calls);
+  calls.status.mockResolvedValue(status({ kept: [{ id: 'a', sourceName: 'scan.pdf', takenAt: 0, tryAgain: false }] }));
+  await act(async () => { listeners.forEach(listener => listener()); });
+  expect(text(ui)).toContain('scan.pdf');
+  await act(async () => { button(ui, 'Not now').props.onClick(); });
+  calls.status.mockResolvedValue(status());
+  await act(async () => { button(ui, 'Unfinished searchable copies (1)').props.onClick(); });
+  expect(ui.toJSON()).toBeNull();
 });

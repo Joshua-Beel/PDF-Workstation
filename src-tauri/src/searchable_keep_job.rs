@@ -72,6 +72,7 @@ const ENGINE_FAILING: &str = "Text could not be recognised on page after page. T
 const NOTHING_RECOGNISED: &str = "Text could not be recognised on any page, so no copy was saved.";
 const COMPARE_EDGE: u32 = 4_096;
 
+const GONE: &str = "That searchable copy is no longer here: it was finished or discarded in another window.";
 const DAMAGED: &str = "The saved work of this searchable copy is damaged or incomplete. Discard it and start again.";
 const UNREADABLE: &str = "The saved work could not be read just now. It is kept; try again.";
 const EXISTS: &str = "That file already exists. Choose a new filename; a searchable copy never replaces a file.";
@@ -369,8 +370,10 @@ fn create(root: &Path, base: Vec<u8>, source_name: String, destination: &Path, e
 pub(crate) fn resume(root: &Path, id: &str, engine: &str, destination: Option<&Path>) -> Result<Job, String> {
     if !is_job_id(id) { return Err(DAMAGED.into()); }
     let folder = root.join(id);
-    if !folder.is_dir() { return Err(DAMAGED.into()); }
+    // Listed here, then finished or discarded elsewhere: that is not damage.
+    if !folder.is_dir() { return Err(GONE.into()); }
     let held = job_lock::take(&folder).map_err(|_| "That searchable copy is being made now.".to_owned())?;
+    if !folder.is_dir() { return Err(GONE.into()); }
     // What a cut-off run left goes before anything new is noted.
     let _ = std::fs::remove_file(folder.join(OUTPUT));
     remove_temporary(&folder);
