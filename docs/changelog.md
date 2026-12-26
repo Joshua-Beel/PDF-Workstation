@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The "Open with" installer check takes the machine as it finds it (SM1; branch `sm1/open-with-installer-fix`). Scripts and workflow only; the app and the installer did not change.
+  - **Why:** the first run on GitHub stopped before the install. The check expected its own test program to be the default for PDF files, but that machine opens PDF files with Edge, whatever the current user's `.pdf` value says.
+  - **Default app:** the check now reads the default before the install and requires the same one after the install, a second install, an update, a cancelled uninstall and an uninstall. The `.pdf` value of another program must stay unchanged too.
+  - **Our app as the default:** this is set in the `.pdf` value. If Windows keeps its own choice, the run shows a warning and only the registry value is checked. `UserChoice` is protected by Windows and is not changed.
+  - **Not covered:** a machine without any default, because that would need changes to protected or machine-wide settings. That case, and our app as the user's own choice, stay to be checked by hand.
+  - **Other assumptions removed:** each of the five cases starts from the state in which the machine was found; one that fails no longer hides the others, and the run still fails at the end. A failure logs the open windows and the text of the app's page. Slow updates of the "Open with" list and of the debugging port are waited for.
+  - The script tests pass, and the parts that only read were tried on a PC. The installer was not run there; the new version has not run on GitHub yet.
+
 - The eight ignored tests of crash recovery for bookmark and page label edits joined the list of tests that CI runs one at a time, now 47; their two child processes are listed as started by a parent (SM0; `sm0/integration-m`).
 
 - Closed two notes from the code review of `a9e3bb5` (SM5; test and comment only).

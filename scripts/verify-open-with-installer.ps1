@@ -1,7 +1,8 @@
 # Installs, updates and uninstalls the app on a GitHub-hosted machine and compares the "Open with" entries (SM7 O-27 to O-30).
 # It changes the registry of the current user, so it refuses to run anywhere else. A step that cannot be checked is an error.
-# Not covered, to be done by hand: UserChoice, which Windows protects (the default is set in Software\Classes here), a double-click
-# in Explorer, and the restart that the installer does itself, because the hosted machine runs no Explorer shell.
+# The machine is taken as it is: whatever opens a PDF before the install must open it after the install, an update and an uninstall.
+# Not covered, to be done by hand: our app as the default where Windows keeps its own choice (UserChoice is protected, and is not worked
+# around here), a double-click in Explorer, and the restart that the installer does itself, because the machine runs no Explorer shell.
 param(
     [Parameter(Mandatory = $true)][string]$ProofRoot,
     [Parameter(Mandatory = $true)][string]$SourceRevision
@@ -48,6 +49,9 @@ namespace OpenWithCheck {
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
         [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr window, int id);
         [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr first, IntPtr second);
+        [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr window, EnumProc proc, IntPtr data);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr size, StringBuilder text, uint flags, uint wait, out IntPtr result);
+        [DllImport("shell32.dll")] static extern void SHChangeNotify(int change, uint flags, IntPtr first, IntPtr second);
         [DllImport("kernel32.dll")] static extern IntPtr OpenThread(uint access, bool inherit, uint thread);
         [DllImport("kernel32.dll")] static extern uint SuspendThread(IntPtr thread);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
@@ -91,6 +95,25 @@ namespace OpenWithCheck {
             uint owner; var thread = OpenThread(2, false, GetWindowThreadProcessId(windows[0], out owner));
             if (thread == IntPtr.Zero) return false;
             try { return SuspendThread(thread) == 0; } finally { CloseHandle(thread); }
+        }
+        // Tells Windows that this script changed an association, as the installer does, and waits until it is passed on.
+        public static void AssociationsChanged() { SHChangeNotify(0x08000000, 0x1000, IntPtr.Zero, IntPtr.Zero); }
+        static string TextOf(IntPtr window) {
+            var text = new StringBuilder(512); IntPtr result;
+            SendMessageTimeoutW(window, 0x000D, (IntPtr)text.Capacity, text, 2, 500, out result);
+            return text.ToString();
+        }
+        // The texts of the visible windows of a process, for the log of a failed case.
+        public static string[] Texts(int process) {
+            var list = new List<string>();
+            EnumWindows((window, data) => {
+                uint owner; GetWindowThreadProcessId(window, out owner);
+                if (owner != (uint)process || !IsWindowVisible(window)) return true;
+                list.Add(TextOf(window));
+                EnumChildWindows(window, (child, more) => { var text = TextOf(child); if (text != "" && IsWindowVisible(child)) list.Add("  " + text); return true; }, IntPtr.Zero);
+                return true;
+            }, IntPtr.Zero);
+            return list.ToArray();
         }
         // The command that Windows would run for a PDF.
         public static string DefaultCommand() {
@@ -190,16 +213,17 @@ function Assert-Installed {
     if (-not (Test-Path -LiteralPath $UninstallKey) -or (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -cne $script:AppHash) { throw "The installed app is not the one that was built: $Step" }
     Assert-Snapshot -Before $Before -Now @(Get-Snapshot) -Installed $true -Step $Step
     Assert-Default $Default $Step
-    # The list that Windows itself makes, and the name in it.
-    $own = @([OpenWithCheck.Native]::OpenWithList() | Where-Object { $_ -match 'pdf-workstation\.exe\|' })
-    if ($own.Count -ne 1 -or $own[0] -ine "$app|PDF Workstation") { throw "Windows does not list the app once as PDF Workstation: $Step`n$($own -join "`n")" }
+    # The list that Windows itself makes, and the name in it. Windows may take a moment to renew it.
+    Wait-Until "Windows lists the app once as PDF Workstation: $Step" { $own = @(Get-OwnListed); $own.Count -eq 1 -and $own[0] -ieq "$app|PDF Workstation" } 15
     Write-Output "OPEN_WITH ok: $Step"
 }
+
+function Get-OwnListed { [OpenWithCheck.Native]::OpenWithList() | Where-Object { $_ -match 'pdf-workstation\.exe\|' } }
 
 function Assert-Default {
     param([Parameter(Mandatory = $true)][string]$Default, [Parameter(Mandatory = $true)][string]$Step)
     $now = [OpenWithCheck.Native]::DefaultCommand()
-    if ($now -cne $Default) { throw "The default app for PDF files is not as expected: $Step`n$now" }
+    if ($now -cne $Default) { throw "The default app for PDF files changed: $Step`nbefore: $Default`nnow: $now" }
 }
 
 function Get-AppProcesses { @(Get-Process -Name 'pdf-workstation' -ErrorAction SilentlyContinue) }
@@ -232,10 +256,9 @@ function Invoke-Uninstall {
     $id = $process.Id
     Complete-Setup $process $Arguments
     # The uninstaller goes on in a copy of itself, started before it ends. The name of the copy differs between NSIS versions, so it
-    # is found as the child of the first process. It ends after the entries are handled.
-    $find = { @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $id" -ErrorAction Stop).Count }
-    if ((& $find) -eq 0) { throw 'The copy of the uninstaller was not seen, so its end cannot be checked.' }
-    Wait-Until 'the uninstaller ends' { (& $find) -eq 0 } 120
+    # is found as the child of the first process. It ends after the entries are handled. A copy that is not seen has ended already:
+    # only a copy can remove uninstall.exe, which is checked next.
+    Wait-Until 'the uninstaller ends' { @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $id" -ErrorAction Stop).Count -eq 0 } 120
     if ((Test-Path -LiteralPath $uninstaller) -or (Test-Path -LiteralPath $UninstallKey)) { throw 'The uninstaller ended without removing itself and its entry.' }
     if (Test-Path -LiteralPath (Join-Path $Folder 'pdf-workstation.exe')) { throw 'The uninstaller left the program file.' }
 }
@@ -252,10 +275,14 @@ function Assert-Tabs {
     if (@(Get-AppProcesses).Count -ne 1) { throw 'Not exactly one app is running.' }
 }
 
+# The page of the app ends a moment after the app, and a new one needs the same port.
+function Wait-PortFree { Wait-Until "port $DebugPort is free" { @(Get-NetTCPConnection -State Listen -LocalPort $DebugPort -ErrorAction SilentlyContinue).Count -eq 0 } }
+
 function Close-App {
     $running = @(Get-AppProcesses)
     if ($running.Count -ne 1 -or [OpenWithCheck.Native]::CloseApp($running[0].Id) -ne 1) { throw 'Not exactly one app with one window is running.' }
     Wait-Until 'the app closes' { @(Get-AppProcesses).Count -eq 0 }
+    Wait-PortFree
 }
 
 # The app is running, so the uninstaller asks. Cancel must leave the app and its entries.
@@ -321,34 +348,74 @@ function Test-TwoCopies {
     Write-Output 'OPEN_WITH ok: two copies, no recovery offer and the data unchanged'
 }
 
-function Test-Scenario {
-    param([Parameter(Mandatory = $true)][ValidateSet('another app is the default', 'our app is the default')][string]$Scenario, [Parameter(Mandatory = $true)][string]$Installer, [Parameter(Mandatory = $true)][string[]]$Files)
-    $ours = $Scenario -ceq 'our app is the default'
-    $names = @($Files | ForEach-Object { [IO.Path]::GetFileName($_) })
-    $pdf = "HKEY_CURRENT_USER\$Classes\.pdf"
+function Set-PdfValue {
+    param([Parameter(Mandatory = $true)][AllowNull()][AllowEmptyString()]$Name)
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("$Classes\.pdf")
+    try { if ($null -eq $Name) { $key.DeleteValue('', $false) } else { $key.SetValue('', $Name) } } finally { $key.Dispose() }
+    [OpenWithCheck.Native]::AssociationsChanged()
+}
+
+# Every case starts from the state in which the machine was found, also after a case that failed half way.
+function Reset-Machine {
+    $names = 'pdf-workstation', 'uninstall', 'Un*', [IO.Path]::GetFileNameWithoutExtension($Installer)
+    Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($_.Path.StartsWith($env:LOCALAPPDATA, [StringComparison]::OrdinalIgnoreCase) -or $_.Path.StartsWith([IO.Path]::GetTempPath(), [StringComparison]::OrdinalIgnoreCase) -or $_.Path -ieq $Installer) } | Stop-Process -Force
+    Wait-Until 'the app ends' { @(Get-AppProcesses).Count -eq 0 }
+    Wait-PortFree
+    foreach ($path in @($Folders) + $Recovery + $UninstallKey + "HKCU:\$Classes\$ProgId" + "HKCU:\$Classes\$OtherProgId") {
+        # A program that was just ended can hold its files for a moment.
+        Wait-Until "removed: $path" { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue }; -not (Test-Path -LiteralPath $path) } 30
+    }
+    $list = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$Classes\.pdf\OpenWithProgids", $true)
+    if ($null -ne $list) { try { foreach ($name in $ProgId, $OtherProgId) { $list.DeleteValue($name, $false) } } finally { $list.Dispose() } }
+    Set-PdfValue $FoundValue
     $script:Root = $Folders[0]
-    if (@($Folders | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'pdf-workstation.exe') }).Count -or (Test-Path -LiteralPath $UninstallKey) -or @(Get-AppProcesses).Count -or (Test-Path -LiteralPath "HKCU:\$Classes\$ProgId")) { throw 'The machine is not fresh.' }
+}
 
+# Another program in the list and in the value of .pdf. Both have to stay. Whether Windows uses that value is up to the machine.
+function Add-OtherApp {
     [Microsoft.Win32.Registry]::SetValue("HKEY_CURRENT_USER\$Classes\$OtherProgId\shell\open\command", '', '"C:\Windows\System32\notepad.exe" "%1"')
-    [Microsoft.Win32.Registry]::SetValue("$pdf\OpenWithProgids", $OtherProgId, '')
-    [Microsoft.Win32.Registry]::SetValue($pdf, '', $OtherProgId)
-    $before = @(Get-Snapshot)
-    $default = '"C:\Windows\System32\notepad.exe" "%1"'
-    Assert-Default $default 'before the install, so this case cannot be checked'
-    Invoke-Setup $Installer "/S /D=$($Folders[0])"
-    Assert-Installed $before $default "$Scenario, install"
-    Invoke-Setup $Installer '/S'
-    Assert-Installed $before $default "$Scenario, same version again"
+    [Microsoft.Win32.Registry]::SetValue("HKEY_CURRENT_USER\$Classes\.pdf\OpenWithProgids", $OtherProgId, '')
+    Set-PdfValue $OtherProgId
+}
 
-    if ($ours) {
-        [Microsoft.Win32.Registry]::SetValue($pdf, '', $ProgId)
-        $before = @($before | ForEach-Object { if ($_ -ceq "[$pdf] '' = String:$OtherProgId") { "[$pdf] '' = String:$ProgId" } else { $_ } })
-        $default = Get-OwnCommand
-        Assert-Installed $before $default "$Scenario, chosen"
+function Assert-Uninstalled {
+    param([Parameter(Mandatory = $true)][string[]]$Before, [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Default, [Parameter(Mandatory = $true)][string]$Step)
+    Assert-Snapshot -Before $Before -Now @(Get-Snapshot) -Installed $false -Step $Step
+    if ($Default) { Assert-Default $Default $Step }
+    Wait-Until 'Windows no longer lists the app' { @(Get-OwnListed).Count -eq 0 } 15
+    # Another program still opens the PDF.
+    [OpenWithCheck.Native]::Open($Files[0], $OtherProgId)
+    $find = { @(Get-CimInstance Win32_Process -Filter "Name = 'notepad.exe'" | Where-Object { ([string]$_.CommandLine).Contains([IO.Path]::GetFileName($Files[0])) }) }
+    Wait-Until 'the other program opens the PDF' { @(& $find).Count -eq 1 }
+    foreach ($item in & $find) { Stop-Process -Id $item.ProcessId -Force }
+    Write-Output "OPEN_WITH ok: $Step"
+}
+
+function Test-Lifecycle {
+    param([Parameter(Mandatory = $true)][bool]$Ours)
+    $case = if ($Ours) { 'our app set as the default' } else { 'the default of the machine' }
+    $names = @($Files | ForEach-Object { [IO.Path]::GetFileName($_) })
+    Add-OtherApp
+    $before = @(Get-Snapshot)
+    $default = [OpenWithCheck.Native]::DefaultCommand()
+    Invoke-Setup $Installer "/S /D=$($Folders[0])"
+    Assert-Installed $before $default "$case, install"
+    Invoke-Setup $Installer '/S'
+    Assert-Installed $before $default "$case, same version again"
+
+    $class = $ProgId
+    if ($Ours) {
+        $line = "[HKEY_CURRENT_USER\$Classes\.pdf] '' = String:"
+        Set-PdfValue $ProgId
+        $before = @($before | ForEach-Object { if ($_ -ceq "$line$OtherProgId") { "$line$ProgId" } else { $_ } })
+        $now = [OpenWithCheck.Native]::DefaultCommand()
+        if ($now -ceq (Get-OwnCommand)) { $class = ''; $default = $now }
+        elseif ($now -ceq $default) { Write-Output "::warning::Windows keeps its own default app on this machine, so only the registry value is checked with our app as the default. Check the user's own choice by hand." }
+        else { throw "Windows took an app that is neither ours nor the one before: $now" }
+        Assert-Installed $before $default "$case, set"
     }
 
     # Through the entry that was written, as Explorer does it: the second file goes to the window that is open.
-    $class = if ($ours) { '' } else { $ProgId }
     [OpenWithCheck.Native]::Open($Files[0], $class); Assert-Tabs $names[0]
     [OpenWithCheck.Native]::Open($Files[1], $class); Assert-Tabs $names
     Close-App
@@ -358,7 +425,7 @@ function Test-Scenario {
     # The build is the same, so the program file is changed first to see that it is replaced.
     [IO.File]::AppendAllText((Join-Path $Root 'pdf-workstation.exe'), 'old')
     Invoke-Setup $Installer '/P /UPDATE'
-    Assert-Installed $before $default "$Scenario, update"
+    Assert-Installed $before $default "$case, update"
 
     # The start after an update gets the old arguments again. One of the files is gone by then.
     $gone = 'gone ' + [char]0x56F3 + '.pdf'
@@ -367,58 +434,83 @@ function Test-Scenario {
     Invoke-Page (@('tabs', '--text', $gone) + $names)
     Invoke-CancelledUninstall (Join-Path $Root 'uninstall.exe') $Root
     if (@(Get-AppProcesses).Count -ne 1) { throw 'The cancelled uninstall ended the app.' }
-    Assert-Installed $before $default "$Scenario, cancelled uninstall"
+    Assert-Installed $before $default "$case, cancelled uninstall"
     Close-App
 
-    if (-not $ours) {
-        Test-TwoCopies $Files[0]
-        Test-OpenDuringUpdate $Installer $Files
-        Assert-Installed $before $default 'a PDF opened during an update'
-
-        Invoke-Uninstall $Root '/S /UPDATE'
-        Assert-Snapshot -Before $before -Now @(Get-Snapshot) -Installed $true -Step 'uninstall as part of an update'
-        Write-Output 'OPEN_WITH ok: uninstall as part of an update'
-
-        # The entries belong to the last install. Removing the older folder leaves them.
-        Invoke-Setup $Installer "/S /D=$($Folders[0])"
-        Invoke-Setup $Installer "/S /D=$($Folders[1])"
-        $script:Root = $Folders[1]
-        Assert-Installed $before $default 'installed in a second folder'
-        Invoke-Uninstall $Folders[0] '/S'
-        Assert-Snapshot -Before $before -Now @(Get-Snapshot) -Installed $true -Step 'the older folder uninstalled'
-        Write-Output 'OPEN_WITH ok: the older folder uninstalled'
-    }
-
     Invoke-Uninstall $Root '/S'
-    Assert-Snapshot -Before $before -Now @(Get-Snapshot) -Installed $false -Step "$Scenario, uninstall"
-    if (-not $ours) { Assert-Default $default "$Scenario, uninstall" }
-    # Another program still opens the PDF.
-    if (@([OpenWithCheck.Native]::OpenWithList() | Where-Object { $_ -match 'pdf-workstation\.exe\|' }).Count) { throw 'Windows still lists the app after the uninstall.' }
-    [OpenWithCheck.Native]::Open($Files[0], $OtherProgId)
-    $find = { @(Get-CimInstance Win32_Process -Filter "Name = 'notepad.exe'" | Where-Object { ([string]$_.CommandLine).Contains($Files[0]) }) }
-    Wait-Until 'the other program opens the PDF' { @(& $find).Count -eq 1 }
-    foreach ($item in & $find) { Stop-Process -Id $item.ProcessId -Force }
-    Write-Output "OPEN_WITH ok: $Scenario, uninstall"
+    # Where our app was the default, Windows chooses again.
+    Assert-Uninstalled $before $(if ($class) { $default } else { '' }) "$case, uninstall"
+}
 
-    Remove-Item -LiteralPath "HKCU:\$Classes\$OtherProgId" -Recurse
-    Remove-ItemProperty -LiteralPath "HKCU:\$Classes\.pdf\OpenWithProgids" -Name $OtherProgId
-    Remove-ItemProperty -LiteralPath "HKCU:\$Classes\.pdf" -Name '(default)'
+function Test-Folders {
+    Add-OtherApp
+    $before = @(Get-Snapshot)
+    $default = [OpenWithCheck.Native]::DefaultCommand()
+    Invoke-Setup $Installer "/S /D=$($Folders[0])"
+    Invoke-Uninstall $Folders[0] '/S /UPDATE'
+    Assert-Snapshot -Before $before -Now @(Get-Snapshot) -Installed $true -Step 'uninstall as part of an update'
+    Assert-Default $default 'uninstall as part of an update'
+    Write-Output 'OPEN_WITH ok: uninstall as part of an update'
+
+    # The entries belong to the last install. Removing the older folder leaves them.
+    Invoke-Setup $Installer "/S /D=$($Folders[0])"
+    Invoke-Setup $Installer "/S /D=$($Folders[1])"
+    $script:Root = $Folders[1]
+    Assert-Installed $before $default 'installed in a second folder'
+    Invoke-Uninstall $Folders[0] '/S'
+    Assert-Snapshot -Before $before -Now @(Get-Snapshot) -Installed $true -Step 'the older folder uninstalled'
+    Assert-Default $default 'the older folder uninstalled'
+    Write-Output 'OPEN_WITH ok: the older folder uninstalled'
+    Invoke-Uninstall $Folders[1] '/S'
+    Assert-Uninstalled $before $default 'the second folder uninstalled'
+}
+
+# A case that fails does not hide the others. The run fails at the end.
+function Invoke-Case {
+    param([Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)][scriptblock]$Case)
+    Write-Output "CASE $Name"
+    try { Reset-Machine; & $Case } catch {
+        $script:failed += $Name
+        Write-Output "FAILED $Name`n$($_.Exception.Message)`n$($_.ScriptStackTrace)"
+        foreach ($process in Get-Process -Name 'pdf-workstation', 'uninstall', 'Un*', ([IO.Path]::GetFileNameWithoutExtension($Installer)) -ErrorAction SilentlyContinue) {
+            Write-Output "running: $($process.ProcessName)"
+            [OpenWithCheck.Native]::Texts($process.Id) | Select-Object -First 30
+        }
+    }
 }
 
 $proof = [IO.Path]::GetFullPath($ProofRoot)
 $receipt = Get-Content -LiteralPath (Join-Path $proof 'installer-verification.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($receipt.mode -cne 'unsigned-local-without-ocr' -or $receipt.sourceRevision -cne $SourceRevision) { throw 'The installer was not built from this source.' }
-$installer = Join-Path $proof $receipt.installer.path
-if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -cne $receipt.installer.sha256) { throw 'The installer is not the one that was built.' }
+$Installer = [IO.Path]::GetFullPath((Join-Path $proof $receipt.installer.path))
+if ((Get-FileHash -LiteralPath $Installer -Algorithm SHA256).Hash -cne $receipt.installer.sha256) { throw 'The installer is not the one that was built.' }
 $AppHash = [string]$receipt.application.sha256
 
 Initialize-Native
 $folder = Join-Path $env:RUNNER_TEMP ('open with ' + [char]0x56F3)
 [IO.Directory]::CreateDirectory($folder) | Out-Null
-$files = @('first file.pdf', ('second ' + [char]0x010D + 'aj.pdf') | ForEach-Object { Join-Path $folder $_ })
-foreach ($file in $files) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src-tauri\resources\welcome.pdf') -Destination $file }
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$DebugPort --remote-debugging-address=127.0.0.1"
+$Files = @('first file.pdf', ('second ' + [char]0x010D + 'aj.pdf') | ForEach-Object { Join-Path $folder $_ })
+foreach ($file in $Files) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src-tauri\resources\welcome.pdf') -Destination $file }
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$DebugPort --remote-debugging-address=127.0.0.1 --remote-allow-origins=* --disable-features=CalculateNativeWinOcclusion,msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
 
-Test-Scenario 'another app is the default' $installer $files
-Test-Scenario 'our app is the default' $installer $files
+# The state in which the machine was found. Only traces of our own app would spoil the check.
+if (@($Folders | Where-Object { Test-Path -LiteralPath $_ }).Count -or (Test-Path -LiteralPath $UninstallKey) -or (Test-Path -LiteralPath "HKCU:\$Classes\$ProgId") -or @(Get-AppProcesses).Count) { throw 'The app is on this machine already.' }
+if (@(Get-NetTCPConnection -State Listen -LocalPort $DebugPort -ErrorAction SilentlyContinue).Count) { throw "Port $DebugPort is in use." }
+$FoundValue = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$Classes\.pdf", '', $null)
+Write-Output "Found: default app $([OpenWithCheck.Native]::DefaultCommand())"
+Get-Snapshot | Where-Object { $_ -match "UserChoice.*'ProgId'|\\\.pdf\] '' " } | ForEach-Object { "Found: $_" }
+
+$script:failed = @()
+Invoke-Case 'install, update, cancelled uninstall, uninstall' { Test-Lifecycle $false }
+Invoke-Case 'the same with our app set as the default' { Test-Lifecycle $true }
+Invoke-Case 'an update and two folders' { Test-Folders }
+Invoke-Case 'two copies' { Add-OtherApp; Invoke-Setup $Installer "/S /D=$($Folders[0])"; Test-TwoCopies $Files[0] }
+Invoke-Case 'a PDF opened during an update' {
+    Add-OtherApp
+    $before = @(Get-Snapshot); $default = [OpenWithCheck.Native]::DefaultCommand()
+    Invoke-Setup $Installer "/S /D=$($Folders[0])"
+    Test-OpenDuringUpdate $Installer $Files
+    Assert-Installed $before $default 'a PDF opened during an update'
+}
+if ($script:failed.Count) { throw "Failed: $($script:failed -join '; ')" }
 Write-Output 'OPEN_WITH all checks passed'
