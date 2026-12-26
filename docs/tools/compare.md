@@ -33,7 +33,7 @@ A difference that a page without readable text, or a character that could not be
 
 ## Limits
 
-- 2,000 pages, 1,000,000 words and 8,000,000 characters for each file, 1 MiB of text for a page, 90 seconds for reading and 120 seconds in total. At a limit, the panel lists the pages of each file that were compared and those that were not.
+- 2,000 pages, 1,000,000 words and 8,000,000 characters for each file, 1 MiB of text for a page, 90 seconds for reading and 120 seconds in total. After that, the panel only waits to check that neither file changed. That can take longer while another file is being opened or saved, and it can be cancelled. At a limit, the panel lists the pages of each file that were compared and those that were not.
 - The first 1,000 differences are shown, and all are counted. Long passages are cut with "…".
 - When finding the exact words takes too long, a difference is shown larger than it is, and the panel says so.
 - A PDF that does not allow text extraction is refused.

@@ -2,6 +2,26 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The end of a comparison always reaches the PDF engine (SM5; branch `sm5/compare-test-load`; source build).
+  - With a full queue, for example when Cancel was pressed while the engine was busy, the request to let go of what was read was refused. The text then stayed in memory until the next comparison ended or the file was closed. It is now always accepted, like closing a file.
+  - The two questions of the last check are now queued together or not at all. Before, the first could take the only free place in a full queue again and again.
+  - The test of a comparison that uses all its time now tries again only when the engine was busy, not after any other error.
+  - Tests cover the full queue for both. They and the related comparison tests pass; not tried in the running app.
+
+- A finished comparison is no longer lost while the PDF engine is busy (SM5; branch `sm5/compare-test-load`; source build).
+  - **Before:** the check at the end, that neither file changed, gave up after 5 seconds. When another file was being opened or saved for longer, the finished result was discarded with "The PDF engine is busy. Try the comparison again."
+  - **Now:** the check waits for its turn without a limit, also when the queue of the engine is full. It ends early only on Cancel, or when the engine has stopped, which has its own message. That wording is a proposal: "The PDF engine stopped, so the result could not be checked. Restart the app and compare again."
+  - **As strict as before:** a changed or closed file still discards the result, with the same message. Both files are now asked about together, so a long wait does not come between the two questions.
+  - **Not covered:** an engine that hangs on one request looks the same as a busy one, so then the check waits until Cancel. The message about a busy engine remains for a comparison that cannot begin within 120 seconds.
+  - **Correction to the entry below:** the last check has no limit of its own any more, in the app or in the tests.
+  - **Results:** a new test, to be run alone, queues real saves and opens of a 1,500-page file just before the check. Before the fix the result was lost after 5 seconds; now it is shown after waiting 83 seconds. New tests cover a full queue, a change in either file, Cancel and a stopped engine. 368 related native tests pass beside four busy processes. Not tried in the running app; the full suites were not run.
+
+- Compare tests under load (SM5; branch `sm5/compare-test-load`; tests only, the app behaves as before).
+  - **Cause:** all tests of a run share one PDF worker, which handles one request at a time. At the end of a comparison both files are checked once more, for at most 5 seconds. In a loaded run that check waited up to 28 seconds behind the opening, saving, splitting and form copies of other tests; the longest single request took 29 seconds.
+  - **Change:** that limit is now part of the comparison's limits. The tests pass in longer ones (300 seconds for reading, 360 in total, 120 for the last check). The test of a comparison that uses all its time tries again with more time, only when the worker was too busy for the reading to begin. New tests hold the app to 90, 120 and 5 seconds, and check that a wait for a worker that never answers ends.
+  - **In the app:** the same message is possible in ordinary use. When a file is opened, saved or split just as a comparison ends, and that takes more than 5 seconds, the finished result is discarded. This is known from the code and not tried in the app; it is not changed here.
+  - **Results:** the same 364 related native tests, up to 40 at once, beside four busy processes for the first 65 seconds. With the old limit at least 8 comparison tests failed (that run was stopped early); now all 364 pass, 25 of them for the comparison. The full suites were not run.
+
 - Editing bookmarks and page labels does not remember a refusal for low memory either (SM5; branch `sm5/limits-join`, code review note). Source build and tests only; the installed app was not run.
   - The entry below did this for Fill & Sign. An earlier entry said that page labels do not remember a limit; that was true for reading them, not for editing them. All three now use one shared check, and a lasting reason is still looked for once. A new test covers both.
 

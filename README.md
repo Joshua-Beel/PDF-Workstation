@@ -128,6 +128,9 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Text read for a comparison is let go of at its end, also when the PDF engine's queue is full (SM5; source build).
+- A finished comparison is no longer lost when the PDF engine is busy with an open or a save (SM5; source build).
+- Compare tests no longer fail when the PC is busy; the time limits in the app are unchanged (SM5; tests only).
 - Editing bookmarks and page labels also asks again after a refusal for low memory (SM5; source build).
 - Fill & Sign asks again after a refusal for low memory, instead of staying refused until the PDF is opened again (SM5; source build).
 - When memory runs out after OCR, the message now always says that the OCR result was not kept (SM5; source build).

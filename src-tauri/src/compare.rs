@@ -21,6 +21,7 @@ use crate::pdf_engine::ComparableText;
 use crate::service::{CombineSource, PdfService};
 
 const CANCELLED: &str = "The comparison was cancelled.";
+const STOPPED: &str = "The PDF engine stopped, so the result could not be checked. Restart the app and compare again.";
 const MAX_CHANGES: usize = 1_000;
 const MAX_PASSAGE_CHARS: usize = 600;
 const CONTEXT_WORDS: usize = 5;
@@ -28,10 +29,8 @@ const CONTEXT_WORDS: usize = 5;
 /// words that are shown around it.
 const UNREAD_WORDS: usize = CONTEXT_WORDS;
 
-/// For the last check of the documents. It is on top of the total time, so a result that took all of it is still shown.
-const LAST_CHECK: Duration = Duration::from_secs(5);
-
 /// Every bound on one comparison. The time for reading ends first, so that what was read can still be compared.
+/// The last check of the documents is not bounded: see `unchanged`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits { pub(crate) pages: usize, pub(crate) words: usize, pub(crate) characters: usize, pub(crate) reading: Duration, pub(crate) total: Duration }
 impl Default for Limits {
@@ -112,17 +111,18 @@ impl Control {
 struct Unpark(std::thread::Thread);
 impl Wake for Unpark { fn wake(self: Arc<Self>) { self.0.unpark(); } }
 
-/// Waits for an answer from the worker, which may be busy with something long. `None` when `until` passes first.
-fn wait<T>(answer: impl Future<Output = Result<T, String>>, control: &Control, until: Instant) -> Result<Option<T>, String> {
+/// Waits for an answer from the worker, which may be busy with something long. `None` when `until` passes first; without it, there is no
+/// limit.
+fn wait<T>(answer: impl Future<Output = Result<T, String>>, control: &Control, until: Option<Instant>) -> Result<Option<T>, String> {
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut context = Context::from_waker(&waker);
     let mut answer: Pin<Box<dyn Future<Output = Result<T, String>> + '_>> = Box::pin(answer);
     loop {
         control.check()?;
         if let Poll::Ready(result) = answer.as_mut().poll(&mut context) { return result.map(Some); }
-        let now = Instant::now();
-        if now >= until { return Ok(None); }
-        std::thread::park_timeout((until - now).min(Duration::from_millis(100)));
+        let left = until.map_or(Duration::MAX, |until| until.saturating_duration_since(Instant::now()));
+        if left.is_zero() { return Ok(None); }
+        std::thread::park_timeout(left.min(Duration::from_millis(100)));
     }
 }
 
@@ -314,6 +314,22 @@ pub(crate) fn run(service: &PdfService, old: CombineSource, new: CombineSource, 
     run_steps(service, old, new, limits, control, &|_| ())
 }
 
+fn name_file(name: &str, error: String) -> String { if error == CANCELLED { error } else { format!("{name} file: {error}") } }
+
+/// The last check: neither document changed or closed. The worker can be busy for long with opening or saving another
+/// file. The result is ready by then, so this waits for its turn, and ends early only when it is cancelled or the
+/// worker has stopped. Both questions are queued together, so a long wait does not come between them.
+fn unchanged(service: &PdfService, documents: [CombineSource; 2], control: &Control) -> Result<(), String> {
+    let answers = loop {
+        control.check()?;
+        match service.queue_compare_sources(documents) { Ok(Some(answers)) => break answers, Ok(None) => std::thread::sleep(Duration::from_millis(50)), Err(_) => return Err(STOPPED.into()) }
+    };
+    for (answer, name) in answers.into_iter().zip(["Old", "New"]) {
+        wait(async { answer.await.map_err(|_| STOPPED.to_owned()) }, control, None)?.ok_or(STOPPED)?.map_err(|error| name_file(name, error))?;
+    }
+    Ok(())
+}
+
 /// Ends the reading of both files however the comparison ends.
 struct Reading<'a>(&'a PdfService, [u64; 2]);
 impl Drop for Reading<'_> { fn drop(&mut self) { for id in self.1 { self.0.end_comparison(id); } } }
@@ -327,11 +343,11 @@ fn run_steps(service: &PdfService, old: CombineSource, new: CombineSource, limit
     let _reading = Reading(service, [old.id, new.id]);
     let started = Instant::now();
     let (read_until, until) = (started + limits.reading, started + limits.total);
-    let source = |document: CombineSource, name: &str, until: Instant| wait(service.compare_source(document), control, until)
+    let source = |document: CombineSource, name: &str| wait(service.compare_source(document), control, Some(until))
         .and_then(|source| source.ok_or_else(|| "The PDF engine is busy. Try the comparison again.".to_owned()))
-        .map_err(|error| if error == CANCELLED { error } else { format!("{name} file: {error}") });
+        .map_err(|error| name_file(name, error));
     // Both permissions are known before the first page of either file is read.
-    let mut streams = [Stream::new(source(old, "Old", until)?), Stream::new(source(new, "New", until)?)];
+    let mut streams = [Stream::new(source(old, "Old")?), Stream::new(source(new, "New")?)];
     let mut keys = Keys::default();
     let mut limit = None;
     let page_count = streams.iter().map(|stream| stream.side.page_count.min(limits.pages)).sum();
@@ -339,7 +355,7 @@ fn run_steps(service: &PdfService, old: CombineSource, new: CombineSource, limit
         for (stream, document) in streams.iter_mut().zip([old, new]) {
             if stream.next >= stream.side.page_count { continue; }
             if stream.next >= limits.pages { stream.stop(); limit.get_or_insert(LimitReached::Pages); continue; }
-            let read = if Instant::now() < read_until { wait(service.compare_page(document, stream.next as u16), control, read_until)? } else { None };
+            let read = if Instant::now() < read_until { wait(service.compare_page(document, stream.next as u16), control, Some(read_until))? } else { None };
             let Some(read) = read else { limit = Some(LimitReached::Time); break 'reading };
             if !stream.add(read, &mut keys, &limits) { limit.get_or_insert(LimitReached::Text); }
         }
@@ -352,9 +368,7 @@ fn run_steps(service: &PdfService, old: CombineSource, new: CombineSource, limit
     let mut result = compare(old_stream, new_stream, &keys, control, until)?;
     result.limit = limit;
     done(Step::Compared);
-    let last = Instant::now() + LAST_CHECK;
-    source(old, "Old", last)?;
-    source(new, "New", last)?;
+    unchanged(service, [old, new], control)?;
     Ok(result)
 }
 
