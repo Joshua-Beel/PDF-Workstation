@@ -35,6 +35,10 @@ it('lists kept copies with name, age and Discard, and Continue only for a readab
   await act(async () => { button(ui, 'Continue').props.onClick(); });
   expect(calls.resume).toHaveBeenCalledWith('a', null);
   await act(async () => { button(ui, 'Discard').props.onClick(); });
+  expect(calls.discard).not.toHaveBeenCalled();
+  await act(async () => { button(ui, 'Keep it').props.onClick(); });
+  await act(async () => { button(ui, 'Discard').props.onClick(); });
+  await act(async () => { button(ui, 'Discard it').props.onClick(); });
   expect(calls.discard).toHaveBeenCalledWith('a');
   expect(ui.toJSON()).toBeNull();
 });
@@ -53,8 +57,36 @@ it('pauses or discards a running job', async () => {
   expect(text(ui)).toContain('Reading pages — 1 of 3 pages');
   await act(async () => { button(ui, 'Pause').props.onClick(); });
   await act(async () => { button(ui, 'Cancel and discard').props.onClick(); });
+  expect(calls.cancel).not.toHaveBeenCalled();
+  await act(async () => { button(ui, 'Discard it').props.onClick(); });
   expect([calls.pause.mock.calls.length, calls.cancel.mock.calls.length]).toEqual([1, 1]);
   await act(async () => { ui.unmount(); });
+});
+
+it('brings the list back after Not now, by its button and when a copy pauses', async () => {
+  const kept = [{ id: 'a', sourceName: 'scan.pdf', takenAt: 0, tryAgain: false }];
+  const calls = api(status({ kept }));
+  const { ui, openCopy } = await mount(calls);
+  await act(async () => { button(ui, 'Not now').props.onClick(); });
+  expect(text(ui)).not.toContain('scan.pdf');
+  await act(async () => { button(ui, 'Unfinished searchable copies (1)').props.onClick(); });
+  expect(text(ui)).toContain('scan.pdf');
+  await act(async () => { button(ui, 'Not now').props.onClick(); });
+  calls.status.mockResolvedValue(status({ kept, job: { id: 'a', sourceName: 'scan.pdf', destination: 'E:/out.pdf', progress: { state: 'paused', reason: 'Paused.' } } }));
+  await act(async () => { ui.update(<SearchableKeepPanel refresh={1} openCopy={openCopy} api={calls} now={() => 0} />); });
+  expect(button(ui, 'Continue')).toBeDefined();
+});
+
+it('says why a Discard failed when nothing is left to list', async () => {
+  const calls = api(status({ kept: [{ id: 'a', sourceName: 'scan.pdf', takenAt: 0, tryAgain: false }] }));
+  const { ui } = await mount(calls);
+  calls.discard.mockRejectedValue(new Error('Some files could not be removed.'));
+  calls.status.mockResolvedValue(status());
+  await act(async () => { button(ui, 'Discard').props.onClick(); });
+  await act(async () => { button(ui, 'Discard it').props.onClick(); });
+  expect(text(ui)).toContain('Some files could not be removed.');
+  await act(async () => { button(ui, 'Close').props.onClick(); });
+  expect(ui.toJSON()).toBeNull();
 });
 
 it('tells before starting what is kept, and stays open on a refusal', async () => {

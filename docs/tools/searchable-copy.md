@@ -6,10 +6,10 @@ The source build can save a new copy of a PDF that looks the same and has invisi
 
 1. Open a PDF. In the menu, choose **Make searchable copy (keep pages)…**.
 2. Read what the copy holds, choose **Choose file and start**, and pick a new name. An existing file is never replaced.
-3. A panel shows the progress. **Pause** keeps the work; **Cancel and discard** deletes it. You can keep reading.
+3. A panel shows the progress. **Pause** keeps the work; **Cancel and discard** deletes it, after asking. You can keep reading.
 4. When it says **Saved**, choose **Open copy**. The panel names the pages that received no text.
 
-A paused or interrupted copy is listed every time the app starts, with the document's name and its age. **Continue** carries on, **Continue to another file…** lets you pick another name, and **Discard** deletes it. It does not need the document to be open, and it uses the document as it was when you started.
+A paused or interrupted copy is listed every time the app starts, with the document's name and its age. **Continue** carries on, **Continue to another file…** lets you pick another name, and **Discard** deletes it, after asking. **Not now** folds the list away; the button **Unfinished searchable copies** brings it back. It does not need the document to be open, and it uses the document as it was when you started.
 
 ## What the copy holds
 

@@ -57,6 +57,8 @@ export default function SearchableKeepPanel({ refresh, openCopy, api = defaultAp
   const [status, setStatus] = useState<SearchableKeepStatus | null>(null);
   const [error, setError] = useState('');
   const [hidden, setHidden] = useState(false);
+  // What a Discard button has asked about and not yet been told to do.
+  const [asking, setAsking] = useState<string | null>(null);
   const poll = useCallback(async () => {
     try { setStatus(await api.status()); } catch (reason) { setError(message(reason)); }
   }, [api]);
@@ -68,22 +70,26 @@ export default function SearchableKeepPanel({ refresh, openCopy, api = defaultAp
     const timer = setInterval(() => void poll(), 700);
     return () => clearInterval(timer);
   }, [poll, refresh, running]);
+  // A copy that has just paused is in the list again, whatever was said to the list before.
+  const state = job?.progress.state;
+  useEffect(() => { if (state === 'paused') setHidden(false); }, [state]);
   const act = async (action: () => Promise<SearchableKeepStatus | null>) => {
-    setError('');
+    setError(''); setAsking(null);
     try { const next = await action(); if (next) setStatus(next); }
     catch (reason) { setError(message(reason)); void poll(); }
   };
   // A paused job is offered in the list, with its reason above it.
   const kept = (status?.kept ?? []).filter(entry => !running || entry.id !== job?.id);
-  const listed = hidden ? [] : kept;
-  if (!job && !listed.length) return null;
+  if (!job && !kept.length && !error) return null;
 
   const body = (current: SearchableKeepJob) => {
     const progress = current.progress;
     if (progress.state === 'running') return <>
       <p>Searchable copy of <strong>{current.sourceName || 'this document'}</strong>: {progress.phase ? phases[progress.phase] : 'Starting'}{progress.phase === 'reading' || progress.phase === 'checking' ? ` — ${progress.done.toLocaleString()} of ${progress.total.toLocaleString()} pages` : ''}…</p>
       <progress max={progress.total || 1} value={progress.done} aria-label="Searchable copy progress" />
-      <div className={s.actions}><button onClick={() => void act(api.pause)}>Pause</button><button onClick={() => void act(api.cancel)}>Cancel and discard</button></div>
+      {asking === 'running'
+        ? <Ask yes={() => void act(api.cancel)} no={() => setAsking(null)} />
+        : <div className={s.actions}><button onClick={() => void act(api.pause)}>Pause</button><button onClick={() => setAsking('running')}>Cancel and discard</button></div>}
     </>;
     const close = <button onClick={() => void act(api.dismiss)}>Close</button>;
     if (progress.state === 'saved') return <><p>Saved <strong>{current.destination}</strong>. {summaryText(progress.summary)}</p><div className={s.actions}><button onClick={() => openCopy(current.destination)}>Open copy</button>{close}</div></>;
@@ -93,25 +99,34 @@ export default function SearchableKeepPanel({ refresh, openCopy, api = defaultAp
 
   return <section className={`${s.panel} ${k.panel}`} aria-label="Searchable copy">
     {job && body(job)}
-    {listed.length > 0 && <>
-      <p>Unfinished searchable copies. Each is deleted when the app starts after {status!.keptDays} days.</p>
-      <ul className={k.list}>{listed.map(entry => <KeptRow key={entry.id} entry={entry} busy={running} now={now()} act={act} api={api} />)}</ul>
-      <div className={s.actions}><button onClick={() => setHidden(true)}>Not now</button></div>
-    </>}
-    {error && <p role="alert">{error}</p>}
+    {kept.length > 0 && (hidden
+      ? <div className={s.actions}><button onClick={() => setHidden(false)}>Unfinished searchable copies ({kept.length})</button></div>
+      : <>
+        <p>Unfinished searchable copies. Each is deleted when the app starts after {status!.keptDays} days.</p>
+        <ul className={k.list}>{kept.map(entry => <KeptRow key={entry.id} entry={entry} busy={running} now={now()} act={act} api={api} asking={asking === entry.id} ask={setAsking} />)}</ul>
+        <div className={s.actions}><button onClick={() => setHidden(true)}>Not now</button></div>
+      </>)}
+    {error && <><p role="alert">{error}</p>{!job && !kept.length && <div className={s.actions}><button onClick={() => setError('')}>Close</button></div>}</>}
   </section>;
 }
 
-function KeptRow({ entry, busy, now, act, api }: { entry: SearchableKept; busy: boolean; now: number; act: (action: () => Promise<SearchableKeepStatus | null>) => Promise<void>; api: SearchableKeepApi }) {
+function Ask({ yes, no }: { yes: () => void; no: () => void }) {
+  return <>
+    <p role="alert">Discard this searchable copy? The pages read so far are deleted.</p>
+    <div className={s.actions}><button onClick={no}>Keep it</button><button onClick={yes}>Discard it</button></div>
+  </>;
+}
+
+function KeptRow({ entry, busy, now, act, api, asking, ask }: { entry: SearchableKept; busy: boolean; now: number; act: (action: () => Promise<SearchableKeepStatus | null>) => Promise<void>; api: SearchableKeepApi; asking: boolean; ask: (id: string | null) => void }) {
   const usable = entry.sourceName !== null;
   const name = entry.sourceName ?? (entry.tryAgain ? 'Could not be read just now; it is kept' : 'Damaged or from another version');
   return <li>
     <span><strong>{name}</strong> {age(entry.takenAt, now)}</span>
-    <span className={s.actions}>
+    {asking ? <Ask yes={() => void act(() => api.discard(entry.id))} no={() => ask(null)} /> : <span className={s.actions}>
       {entry.tryAgain && <button onClick={() => void act(api.status)}>Try again</button>}
       {usable && <button disabled={busy} onClick={() => void act(() => api.resume(entry.id, null))}>Continue</button>}
       {usable && <button disabled={busy} onClick={() => void act(() => api.resume(entry.id, entry.sourceName))}>Continue to another file…</button>}
-      <button onClick={() => void act(() => api.discard(entry.id))}>Discard</button>
-    </span>
+      <button onClick={() => ask(entry.id)}>Discard</button>
+    </span>}
   </li>;
 }

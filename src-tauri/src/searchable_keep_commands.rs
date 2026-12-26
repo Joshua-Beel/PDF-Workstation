@@ -13,6 +13,7 @@ use crate::service::PdfService;
 
 pub(crate) const UNAVAILABLE: &str = "OCR is not available in this build.";
 const BUSY: &str = "A searchable copy is already being made.";
+const BROKE_OFF: &str = "The searchable copy stopped unexpectedly. It keeps the pages it has read.";
 /// Pages named in a report; the rest are only counted.
 const NAMED_PAGES: usize = 20;
 
@@ -68,7 +69,15 @@ fn summary(pages: &[PageReport]) -> Summary {
         Alone::Changed => "adding text would have changed how it looks",
         _ => "this page could not take text safely",
     };
-    let not_done: Vec<NotDone> = pages.iter().filter_map(|page| page.alone.map(|alone| NotDone { page: page.page, reason: reason(alone) })).collect();
+    // Every page that received no text is named, also one where nothing went wrong.
+    let why = |page: &PageReport| match page.alone {
+        Some(alone) => Some(reason(alone)),
+        None if page.added > 0 => None,
+        None if page.already_there > 0 => Some("its words are already searchable"),
+        None if page.covered + page.under_mark > 0 => Some("every word found was covered or marked"),
+        None => Some("no words found"),
+    };
+    let not_done: Vec<NotDone> = pages.iter().filter_map(|page| why(page).map(|reason| NotDone { page: page.page, reason })).collect();
     Summary {
         pages: pages.len(), with_text: pages.iter().filter(|page| page.added > 0).count(),
         left_out_words: pages.iter().map(|page| page.covered + page.under_mark).sum(),
@@ -130,15 +139,10 @@ impl SearchableJobs {
         std::thread::spawn(move || {
             let shown = current.clone();
             let progress = move |progress: job::Progress| held(&shown).progress = State::Running { phase: Some(progress.phase), done: progress.done, total: progress.total };
-            let ended = job::run(work, &Run { service: &inner.service, recognizer: &*recognizer, control: &control, workers: automatic_workers(), progress: &progress, at: &|_, _| {} });
+            let ended = finished(|| job::run(work, &Run { service: &inner.service, recognizer: &*recognizer, control: &control, workers: automatic_workers(), progress: &progress, at: &|_, _| {} }));
             // The engine is free again before the job is shown as ended.
             drop(recognizer);
-            held(&current).progress = match ended {
-                Ended::Saved { pages } => State::Saved { summary: summary(&pages) },
-                Ended::Paused(reason) => State::Paused { reason },
-                Ended::Cancelled(note) => State::Cancelled { note },
-                Ended::Failed { reason, .. } => State::Failed { reason },
-            };
+            held(&current).progress = ended;
         });
         Ok(())
     }
@@ -162,6 +166,37 @@ impl SearchableJobs {
         let mut active = held(&self.inner.active);
         if active.as_ref().is_some_and(|active| held(&active.current).id == id) { *active = None; }
         Ok(())
+    }
+}
+
+/// What the panel shows of a job's end. A fault in the job's thread leaves its work, so it shows as paused.
+fn finished(work: impl FnOnce() -> Ended) -> State {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(Ended::Saved { pages }) => State::Saved { summary: summary(&pages) },
+        Ok(Ended::Paused(reason)) => State::Paused { reason },
+        Ok(Ended::Cancelled(note)) => State::Cancelled { note },
+        Ok(Ended::Failed { reason, .. }) => State::Failed { reason },
+        Err(_) => State::Paused { reason: BROKE_OFF.into() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fault_in_the_job_shows_it_as_paused() {
+        let state = finished(|| panic!("simulated job fault"));
+        assert!(matches!(&state, State::Paused { reason } if reason == BROKE_OFF), "{state:?}");
+    }
+
+    #[test]
+    fn every_page_without_text_is_named() {
+        let page = |page, added, covered, already_there| PageReport { page, added, covered, already_there, ..PageReport::default() };
+        let told = summary(&[page(0, 3, 1, 0), page(1, 0, 0, 0), page(2, 0, 2, 0), page(3, 0, 0, 4)]);
+        assert_eq!(told.with_text, 1);
+        assert_eq!(told.not_done.iter().map(|page| (page.page, page.reason)).collect::<Vec<_>>(),
+            [(1, "no words found"), (2, "every word found was covered or marked"), (3, "its words are already searchable")]);
     }
 }
 

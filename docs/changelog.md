@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: window review fixes F1 to F5 (SM4; source build; tests only, the app was not run again).
+  - After Not now a button brings the list back, and a copy that pauses is listed again. Cancel and Discard ask first. A fault in the job's thread shows as paused. A failed Discard says why. Pages with no words, only covered words or existing text are named.
+
 - Searchable copy: D3, D4, D7 (SM4; source build).
   - A helper process that dies is retried once, then the job pauses; nothing is recorded against a page or refused for it. Tested with the helper on in a child process.
   - The job records the version of its word rules and reads the pages again when it differs.
