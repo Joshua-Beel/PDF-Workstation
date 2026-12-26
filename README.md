@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+2026-12-26: A searchable-copy status query that fails at start no longer raises an alert when no copy is known (source build).
 - Two checks of searchable copies that need real files or a lot of memory are listed as run by hand (SM0).
 - The folders that separate windows leave behind are removed at the next normal start (SM1; source build).
 - A PDF opened while the app's window hangs now appears in a second window instead of an empty one (SM1; source build).

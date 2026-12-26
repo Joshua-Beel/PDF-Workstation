@@ -102,3 +102,18 @@ it('tells before starting what is kept, and stays open on a refusal', async () =
 it('gives the age of a kept copy in days', () => {
   expect([age(null, 0), age(86_400, 86_400_000), age(0, 86_400_000)]).toEqual(['', 'from today', 'from yesterday']);
 });
+
+it('stays silent when the query at start fails, and tells of a failure while a copy runs', async () => {
+  const silent = api(status());
+  silent.status.mockRejectedValue(new Error('no answer'));
+  expect((await mount(silent)).ui.toJSON()).toBeNull();
+
+  vi.useFakeTimers();
+  const running = api(status({ job: { id: 'a', sourceName: 'scan.pdf', destination: 'E:/out.pdf', progress: { state: 'running', phase: 'reading', done: 1, total: 3 } } }));
+  const { ui } = await mount(running);
+  running.status.mockRejectedValue(new Error('no answer'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(700); });
+  expect(text(ui)).toContain('no answer');
+  act(() => ui.unmount());
+  vi.useRealTimers();
+});

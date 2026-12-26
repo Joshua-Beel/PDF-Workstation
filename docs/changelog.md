@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+## 2026-12-26 — No alert about searchable copies nobody asked about
+
+The panel asks for unfinished searchable copies when the app starts. When that query failed, an alert and a Close
+button showed even for someone who had never made such a copy, and nine tests of the main window, which give no
+such query, failed on the second alert. A failed query now says something only while a job or a kept copy is already
+shown; a failed action still does.
+
+Tested: the SearchableKeep and App unit tests. The app was not run.
+
 - The list of tests that CI does not run names two new ones: the pixel comparison of searchable copies over real files, and the memory measurement of a large job (SM0; `sm0/integration-n`).
 
 - What a separate window leaves behind is removed at the next normal start (SM1; branch `sm1/open-with-two-copies`; source build; SM7 N1 and N2 on `baa86b1`).
