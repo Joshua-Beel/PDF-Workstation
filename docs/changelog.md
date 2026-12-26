@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A PDF opened from Windows while the app's window hangs no longer opens in an empty window (SM1; branch `sm1/open-with-two-copies`; source build).
+  - **Before:** the second copy of the app shared one browser process (WebView2) with the first. When that process was waiting for the window that hung, the second window stayed empty and the PDF never appeared. The installer check on GitHub found it in its "two copies" case.
+  - **Now:** a copy that starts beside a window that may hang gets a browser process and a WebView2 folder of its own, `webview-apart` in the app's local data folder. It is private: nothing is kept there. When the first window says that it is closing, the usual folder is used as before.
+  - **Limit:** such a second window starts without the list of recent files and the saved view choices, and does not remember its own.
+  - **Installer check:** the second copy has its own debugging port, which also proves that it has its own browser. When a case fails, the log now shows whether each window answers, its kind, and what each page shows.
+  - Tested with a debug build on a PC: with the first window frozen and its browser process waiting for it, the second window stayed empty before and showed the PDF after. The native tests of opening from Windows and the script tests pass; two older ones with time limits failed now and then before that (twice and once in about 20 runs; the cause is not established). The installer check has not run on GitHub with this yet.
+
 - Searchable copy: window review fixes F1 to F5 (SM4; source build; tests only, the app was not run again).
   - After Not now a button brings the list back, and a copy that pauses is listed again. Cancel and Discard ask first. A fault in the job's thread shows as paused. A failed Discard says why. Pages with no words, only covered words or existing text are named.
 

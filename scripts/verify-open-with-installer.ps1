@@ -109,7 +109,8 @@ namespace OpenWithCheck {
             EnumWindows((window, data) => {
                 uint owner; GetWindowThreadProcessId(window, out owner);
                 if (owner != (uint)process || !IsWindowVisible(window)) return true;
-                list.Add(TextOf(window));
+                var kind = new StringBuilder(256); GetClassNameW(window, kind, kind.Capacity);
+                list.Add(TextOf(window) + " (" + kind + ")");
                 EnumChildWindows(window, (child, more) => { var text = TextOf(child); if (text != "" && IsWindowVisible(child)) list.Add("  " + text); return true; }, IntPtr.Zero);
                 return true;
             }, IntPtr.Zero);
@@ -264,8 +265,8 @@ function Invoke-Uninstall {
 }
 
 function Invoke-Page {
-    param([Parameter(Mandatory = $true)][string[]]$Arguments)
-    & node (Join-Path $PSScriptRoot 'installed-app-page.mjs') $Arguments[0] $DebugPort @($Arguments | Select-Object -Skip 1)
+    param([Parameter(Mandatory = $true)][string[]]$Arguments, [int]$Port = $DebugPort)
+    & node (Join-Path $PSScriptRoot 'installed-app-page.mjs') $Arguments[0] $Port @($Arguments | Select-Object -Skip 1)
     if ($LASTEXITCODE -ne 0) { throw "The installed app did not do as expected: $($Arguments[0])" }
 }
 
@@ -276,7 +277,13 @@ function Assert-Tabs {
 }
 
 # The page of the app ends a moment after the app, and a new one needs the same port.
-function Wait-PortFree { Wait-Until "port $DebugPort is free" { @(Get-NetTCPConnection -State Listen -LocalPort $DebugPort -ErrorAction SilentlyContinue).Count -eq 0 } }
+function Wait-PortFree { Wait-Until 'the ports for the pages are free' { @(Get-NetTCPConnection -State Listen -LocalPort $DebugPort, ($DebugPort + 1) -ErrorAction SilentlyContinue).Count -eq 0 } }
+
+# For the next start of the app.
+function Set-DebugPort {
+    param([Parameter(Mandatory = $true)][int]$Port)
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port --remote-debugging-address=127.0.0.1 --remote-allow-origins=* --disable-features=CalculateNativeWinOcclusion,msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
+}
 
 function Close-App {
     $running = @(Get-AppProcesses)
@@ -324,6 +331,7 @@ function Test-OpenDuringUpdate {
 }
 
 # Two real copies: the window of the first is frozen, so the second opens the file itself. The first one's recovery data stays as it is.
+# The browser of the first may wait for its frozen window, so the second has to have a browser, and here a port, of its own.
 function Test-TwoCopies {
     param([Parameter(Mandatory = $true)][string]$File)
     $name = [IO.Path]::GetFileName($File)
@@ -337,8 +345,9 @@ function Test-TwoCopies {
     $before = @(& $read)
     if (@($before | Where-Object { $_ -cmatch ' [A-F0-9]{64}$' }).Count -eq 0) { throw 'The recovery data cannot be read, so this case cannot be checked.' }
     if (-not [OpenWithCheck.Native]::FreezeWindow($first.Id)) { throw 'Could not freeze the first window.' }
+    Set-DebugPort ($DebugPort + 1)
     [OpenWithCheck.Native]::Open($File, $ProgId)
-    Invoke-Page 'tabs', '--text', 'crash-recovery data that another window or copy of the app is using', $name
+    Invoke-Page @('tabs', '--text', 'crash-recovery data that another window or copy of the app is using', $name) ($DebugPort + 1)
     if (@(Get-AppProcesses).Count -ne 2) { throw 'Not exactly two copies of the app are running.' }
     $now = @(& $read)
     if (@($before | Where-Object { $_ -cnotin $now }).Count) { throw 'The recovery data of the first copy changed.' }
@@ -368,6 +377,7 @@ function Reset-Machine {
     $list = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("$Classes\.pdf\OpenWithProgids", $true)
     if ($null -ne $list) { try { foreach ($name in $ProgId, $OtherProgId) { $list.DeleteValue($name, $false) } } finally { $list.Dispose() } }
     Set-PdfValue $FoundValue
+    Set-DebugPort $DebugPort
     $script:Root = $Folders[0]
 }
 
@@ -473,9 +483,10 @@ function Invoke-Case {
         $script:failed += $Name
         Write-Output "FAILED $Name`n$($_.Exception.Message)`n$($_.ScriptStackTrace)"
         foreach ($process in Get-Process -Name 'pdf-workstation', 'uninstall', 'Un*', ([IO.Path]::GetFileNameWithoutExtension($Installer)) -ErrorAction SilentlyContinue) {
-            Write-Output "running: $($process.ProcessName)"
+            Write-Output "running: $($process.ProcessName) $($process.Id), answers: $($process.Responding)"
             [OpenWithCheck.Native]::Texts($process.Id) | Select-Object -First 30
         }
+        foreach ($port in $DebugPort, ($DebugPort + 1)) { & node (Join-Path $PSScriptRoot 'installed-app-page.mjs') state $port }
     }
 }
 
@@ -491,11 +502,10 @@ $folder = Join-Path $env:RUNNER_TEMP ('open with ' + [char]0x56F3)
 [IO.Directory]::CreateDirectory($folder) | Out-Null
 $Files = @('first file.pdf', ('second ' + [char]0x010D + 'aj.pdf') | ForEach-Object { Join-Path $folder $_ })
 foreach ($file in $Files) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src-tauri\resources\welcome.pdf') -Destination $file }
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$DebugPort --remote-debugging-address=127.0.0.1 --remote-allow-origins=* --disable-features=CalculateNativeWinOcclusion,msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
 
 # The state in which the machine was found. Only traces of our own app would spoil the check.
 if (@($Folders | Where-Object { Test-Path -LiteralPath $_ }).Count -or (Test-Path -LiteralPath $UninstallKey) -or (Test-Path -LiteralPath "HKCU:\$Classes\$ProgId") -or @(Get-AppProcesses).Count) { throw 'The app is on this machine already.' }
-if (@(Get-NetTCPConnection -State Listen -LocalPort $DebugPort -ErrorAction SilentlyContinue).Count) { throw "Port $DebugPort is in use." }
+Wait-PortFree
 $FoundValue = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\$Classes\.pdf", '', $null)
 Write-Output "Found: default app $([OpenWithCheck.Native]::DefaultCommand())"
 Get-Snapshot | Where-Object { $_ -match "UserChoice.*'ProgId'|\\\.pdf\] '' " } | ForEach-Object { "Found: $_" }

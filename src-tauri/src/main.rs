@@ -628,7 +628,6 @@ fn main() {
     if pdf_helper::helper_mode_requested(std::env::args_os()) {
         pdf_helper::run_helper_mode();
     }
-    #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut context = tauri::generate_context!();
     #[cfg(debug_assertions)]
     let test_dirs = data_dirs::test_override().unwrap_or_else(|error| { eprintln!("{error}"); std::process::exit(2) });
@@ -637,13 +636,19 @@ fn main() {
     let arguments = open_requests::file_arguments(std::env::args_os().skip(1));
     let requests = std::sync::Arc::new(open_requests::OpenRequests::default());
     let running = std::sync::Arc::new(std::sync::OnceLock::<(tauri::AppHandle, isize)>::new());
+    #[cfg(not(windows))]
+    let apart = false;
+    #[cfg(windows)]
+    let apart;
     #[cfg(windows)]
     {
         #[cfg(debug_assertions)]
         let scope = test_dirs.as_ref().map(|dirs| dirs.app_data.clone());
         #[cfg(not(debug_assertions))]
         let scope: Option<std::path::PathBuf> = None;
-        match tauri::async_runtime::block_on(hand_over::start(&context.config().identifier, &arguments, scope.as_deref())) {
+        let start = tauri::async_runtime::block_on(hand_over::start(&context.config().identifier, &arguments, scope.as_deref()));
+        apart = start.apart();
+        match start {
             hand_over::Start::HandedOver => return,
             hand_over::Start::Run(None) => {}
             hand_over::Start::Run(Some(listener)) => {
@@ -651,17 +656,32 @@ fn main() {
                 tauri::async_runtime::spawn(listener.run(std::sync::Arc::new(move |files| {
                     let window = running.get();
                     // The handle was read before: asking the window for it would hang with the window.
-                    let taken = requests.usable(begun.elapsed(), || window.is_some_and(|(_, handle)| start_win::responds(*handle))) && requests.take_over(files);
-                    if let Some((app, _)) = window.filter(|_| taken) { open_requests::come_forward(app); }
-                    taken
+                    if !requests.usable(begun.elapsed(), || window.is_some_and(|(_, handle)| start_win::responds(*handle))) { return if requests.gone() { hand_over::Taken::Closing } else { hand_over::Taken::Hangs }; }
+                    if !requests.take_over(files) { return hand_over::Taken::Closing; }
+                    if let Some((app, _)) = window { open_requests::come_forward(app); }
+                    hand_over::Taken::Yes
                 })));
             }
         }
     }
+    if apart { data_dirs::defer_configured_windows(&mut context); }
     requests.add(arguments);
     tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(no_autofill::plugin()).manage(update_commands::PendingUpdate::default()).manage(requests.clone()).setup(move |app| {
         #[cfg(debug_assertions)]
-        if let Some(dirs) = &test_dirs { data_dirs::create_windows(app, dirs)?; }
+        let usual = test_dirs.as_ref().map(|dirs| dirs.webview.clone());
+        #[cfg(not(debug_assertions))]
+        let usual: Option<std::path::PathBuf> = None;
+        if apart {
+            #[cfg(windows)]
+            let own = data_dirs::own_webview_root(app.handle()).ok().as_deref().and_then(data_dirs::own_webview);
+            #[cfg(not(windows))]
+            let own: Option<data_dirs::OwnWebview> = None;
+            match own {
+                // Held until the app ends.
+                Some(own) => { data_dirs::create_windows(app, &own.folder, true)?; app.manage(own); }
+                None => data_dirs::create_windows(app, &match usual { Some(folder) => folder, None => app.path().app_local_data_dir()? }, false)?,
+            }
+        } else if let Some(folder) = usual { data_dirs::create_windows(app, &folder, false)?; }
         let library = app.path().resource_dir()?.join("resources/pdfium/bin/pdfium.dll");
         let recovery_root = data_dirs::app_data_dir(app.handle())?.join("recovery");
         std::fs::create_dir_all(&recovery_root)?;

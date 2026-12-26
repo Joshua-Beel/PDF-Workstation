@@ -1,8 +1,11 @@
 // Reads and presses in the installed app, through the debugging port that verify-open-with-installer.ps1 gives WebView2.
 //   tabs <port> [--text <part of the page text>] <name.pdf>...   waits for a window with exactly these PDFs as tabs and no open dialog
 //   press <port> <label>                                         presses the one enabled button with this label
+//   state <port>                                                 prints what each page shows, for the log of a failed case; never fails
 const [action, port, ...rest] = process.argv.slice(2);
 const end = Date.now() + 90_000;
+
+const seenPage = `({ tabs: [...document.querySelectorAll('button[aria-label^="Close "]')].map(item => item.getAttribute('aria-label')).filter(label => label.endsWith('.pdf')).sort(), dialog: !!document.querySelector('dialog[open]'), text: document.body.innerText })`;
 
 async function evaluate(expression) {
   const pages = (await (await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(5000) })).json()).filter(item => item.type === 'page');
@@ -32,11 +35,14 @@ if (action === 'tabs') {
   if (!rest.length) throw new Error('Give the names.');
   const wanted = JSON.stringify(rest.map(name => `Close ${name}`).sort());
   await until(async () => {
-    const seen = await evaluate(`({ tabs: [...document.querySelectorAll('button[aria-label^="Close "]')].map(item => item.getAttribute('aria-label')).filter(label => label.endsWith('.pdf')).sort(), dialog: !!document.querySelector('dialog[open]'), text: document.body.innerText })`);
+    const seen = await evaluate(seenPage);
     return seen.some(page => JSON.stringify(page.tabs) === wanted && !page.dialog && page.text.includes(text))
       || seen.map(page => `${page.tabs.length} tabs, dialog ${page.dialog}, text ${page.text.includes(text)}, page: ${page.text.replace(/\s+/g, ' ').slice(0, 600)}`).join('; ') || 'no page';
   });
 } else if (action === 'press') {
   await until(async () => (await evaluate(`(() => { const found = [...document.querySelectorAll('button')].filter(item => (item.getAttribute('aria-label') ?? item.textContent).trim() === ${JSON.stringify(rest[0])}); if (found.length !== 1 || found[0].disabled) return found.length + ' buttons, or disabled'; found[0].click(); return true; })()`))[0] ?? 'no page');
+} else if (action === 'state') {
+  const seen = await evaluate(seenPage).catch(error => [`no answer: ${error.message}`]);
+  console.log(`PAGE at ${port}: ${seen.map(page => page.tabs ? `tabs ${page.tabs.join(', ') || 'none'}; dialog ${page.dialog}; ${page.text.replace(/\s+/g, ' ').slice(0, 600)}` : page).join(' | ') || 'no page answers'}`);
 } else throw new Error('Unknown action.');
 console.log(`PAGE ${action} ok`);
