@@ -321,6 +321,43 @@ fn a_copy_that_would_not_open_is_not_named_and_low_memory_only_pauses() {
     assert!(matches!(pause_or_refuse(NO_TEXT.into()), Stop::Refuse(_)));
 }
 
+/// A job folder would hold what the owner password opened, so an unlocked document gets none.
+#[test]
+fn an_owner_unlocked_document_gets_no_job_folder() {
+    let fixture = Fixture::new(&crate::searchable_append::tests::restricted(Permissions::all()));
+    tauri::async_runtime::block_on(fixture.service.owner_unlock(fixture.id, fixture.revision, "owner".into())).unwrap();
+    let reason = start(&fixture.service, &fixture.root(), fixture.id, fixture.revision, &fixture.destination(), ENGINE).err().unwrap();
+    assert!(reason.starts_with("Save an unlocked copy first"), "{reason}");
+    assert!(!fixture.root().exists());
+}
+
+/// An attachment that was not decrypted would be copied scrambled. Such a document gets no job folder: it is
+/// refused as protected, and after an unlock by the unlock rule, which comes before the attachment rule.
+#[test]
+fn a_document_with_a_scrambled_attachment_gets_no_job_folder() {
+    let mut document = document_of(&[(INK, vec![])]);
+    let stream = document.add_object(lopdf::Stream::new(dictionary! { "Type" => "EmbeddedFile", "Params" => dictionary! { "Size" => 5 } }, b"plain".to_vec()).with_compression(false));
+    let spec = dictionary! { "Type" => "Filespec", "F" => Object::string_literal("inside.txt"), "EF" => dictionary! { "F" => stream } };
+    document.catalog_mut().unwrap().set("Names", dictionary! { "EmbeddedFiles" => dictionary! { "Names" => vec![Object::string_literal("inside.txt"), spec.into()] } });
+    document.trailer.set("ID", vec![Object::string_literal("sm4-attachment"), Object::string_literal("sm4-attachment")]);
+    let filter: std::sync::Arc<dyn lopdf::encryption::crypt_filters::CryptFilter> = std::sync::Arc::new(lopdf::encryption::crypt_filters::Aes128CryptFilter);
+    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V4 { document: &document, encrypt_metadata: true, crypt_filters: std::collections::BTreeMap::from([(b"StdCF".to_vec(), filter)]), stream_filter: b"StdCF".to_vec(), string_filter: b"StdCF".to_vec(), owner_password: "owner", user_password: "", permissions: Permissions::all() }).unwrap();
+    document.encrypt(&state).unwrap();
+    document.get_object_mut(stream).unwrap().as_stream_mut().unwrap().set_content(vec![0xA5; 40]);
+    let fixture = Fixture::new(&bytes_of(document));
+    let refused = || {
+        let reason = start(&fixture.service, &fixture.root(), fixture.id, fixture.revision, &fixture.destination(), ENGINE).err().unwrap();
+        assert!(!fixture.root().exists(), "{reason}");
+        reason
+    };
+    assert_eq!(refused(), crate::searchable_append::PROTECTED);
+    tauri::async_runtime::block_on(fixture.service.owner_unlock(fixture.id, fixture.revision, "owner".into())).unwrap();
+    assert!(refused().starts_with("Save an unlocked copy first"));
+    // The attachment really is one the app will not copy.
+    let copy = tauri::async_runtime::block_on(fixture.service.save_at(fixture.id, fixture.revision, None, fixture.folder.path().join("saved.pdf")));
+    assert!(copy.err().unwrap().contains("could not confirm"));
+}
+
 #[test]
 fn a_job_too_large_stops_while_pages_are_read() {
     let record = |text: String| Record { page: 0, words: vec![([0; 4], text)], covered: 0, under_mark: 0, already_there: 0, alone: None };

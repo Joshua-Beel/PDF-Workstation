@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: two refusal tests (SM4; tests only).
+  - An owner-unlocked document gets no job folder.
+  - Neither does one with an attachment that could not be decrypted; it is refused by the protection or unlock rule, which comes before the attachment rule.
+
 - Searchable copy: the load limits (SM4; source build).
   - The finished copy is opened with every limit of opening a file before it gets its name.
   - A refusal for low memory or a slow read pauses the job; it no longer deletes the recognised pages.
