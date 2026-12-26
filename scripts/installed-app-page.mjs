@@ -34,7 +34,7 @@ if (action === 'tabs') {
   await until(async () => {
     const seen = await evaluate(`({ tabs: [...document.querySelectorAll('button[aria-label^="Close "]')].map(item => item.getAttribute('aria-label')).filter(label => label.endsWith('.pdf')).sort(), dialog: !!document.querySelector('dialog[open]'), text: document.body.innerText })`);
     return seen.some(page => JSON.stringify(page.tabs) === wanted && !page.dialog && page.text.includes(text))
-      || seen.map(page => `${page.tabs.length} tabs, dialog ${page.dialog}, text ${page.text.includes(text)}`).join('; ') || 'no page';
+      || seen.map(page => `${page.tabs.length} tabs, dialog ${page.dialog}, text ${page.text.includes(text)}, page: ${page.text.replace(/\s+/g, ' ').slice(0, 600)}`).join('; ') || 'no page';
   });
 } else if (action === 'press') {
   await until(async () => (await evaluate(`(() => { const found = [...document.querySelectorAll('button')].filter(item => (item.getAttribute('aria-label') ?? item.textContent).trim() === ${JSON.stringify(rest[0])}); if (found.length !== 1 || found[0].disabled) return found.length + ' buttons, or disabled'; found[0].click(); return true; })()`))[0] ?? 'no page');

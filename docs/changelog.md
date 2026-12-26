@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The "Open with" installer check takes the machine as it finds it (SM1; branch `sm1/open-with-installer-fix`). Scripts and workflow only; the app and the installer did not change.
+  - **Why:** the first run on GitHub stopped before the install. The check expected its own test program to be the default for PDF files, but that machine opens PDF files with Edge, whatever the current user's `.pdf` value says.
+  - **Default app:** the check now reads the default before the install and requires the same one after the install, a second install, an update, a cancelled uninstall and an uninstall. The `.pdf` value of another program must stay unchanged too.
+  - **Our app as the default:** this is set in the `.pdf` value. If Windows keeps its own choice, the run shows a warning and only the registry value is checked. `UserChoice` is protected by Windows and is not changed.
+  - **Not covered:** a machine without any default, because that would need changes to protected or machine-wide settings. That case, and our app as the user's own choice, stay to be checked by hand.
+  - **Other assumptions removed:** each of the five cases starts from the state in which the machine was found; one that fails no longer hides the others, and the run still fails at the end. A failure logs the open windows and the text of the app's page. Slow updates of the "Open with" list and of the debugging port are waited for.
+  - The script tests pass, and the parts that only read were tried on a PC. The installer was not run there; the new version has not run on GitHub yet.
+
 - Tests that did not match the merged code (SM5; branch `sm5/integration-l-fixes`). Tests and scripts only; the app did not change.
   - **Integration tests:** `tests/dialog_fixtures.rs` includes source files that load PDFs, but not `load_budget.rs`, so it did not build. `cargo test --locked --no-run --bins --tests` passes and all 15 programs ran.
   - **Ignored tests:** the Compare test with long saves and opens is listed as one to run by hand. Alone it took 21 to 61 seconds on a busy PC, and it checks the app's own time limits. The list of probes that CI runs stays at 39.
