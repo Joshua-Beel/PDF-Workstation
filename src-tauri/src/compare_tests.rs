@@ -445,16 +445,15 @@ fn same(_: CombineSource) -> Result<Source, String> { Ok(Source { pages: 1, unsa
 #[test]
 fn the_last_check_waits_for_a_busy_worker() {
     let (service, mut worker) = PdfService::without_worker(2);
-    // One place in the queue is taken, so both questions do not fit until the worker goes on.
+    // One place in the queue is taken, so there is no place for both questions until the worker goes on.
     service.end_comparison(9);
     let started = Instant::now();
     std::thread::scope(|scope| {
         let check = scope.spawn(|| unchanged(&service, ASKED, &Control::new()));
         std::thread::sleep(Duration::from_secs(6));
         assert!(!check.is_finished());
-        // The question that did fit is dropped, and both are asked again.
-        let mut asked = Vec::new();
-        while asked.len() < 2 || asked[asked.len() - 2..] != [1, 2] { asked.extend(worker.answer(same).map(|source| source.id)); }
+        // Neither was queued alone: after the first request come both, once.
+        assert_eq!([(); 3].map(|()| worker.answer(same).map(|source| source.id)), [None, Some(1), Some(2)]);
         assert_eq!(check.join().unwrap(), Ok(()));
     });
     assert!(started.elapsed() >= Duration::from_secs(6));
@@ -537,7 +536,8 @@ fn a_comparison_that_uses_all_its_time_still_shows_a_result() {
     let result = [20, 120, 360].into_iter().find_map(|seconds| {
         let (limits, started, read) = (Limits { total: Duration::from_secs(seconds), ..patient() }, Instant::now(), std::cell::Cell::new(false));
         let result = run_steps(&service, at(&old), at(&new), limits, &Control::new(), &|step| if step == Step::Read { read.set(true); std::thread::sleep(limits.total.saturating_sub(started.elapsed()) + Duration::from_millis(50)); });
-        read.get().then(|| result.unwrap())
+        if !read.get() { assert!(result.unwrap_err().contains("engine is busy")); return None; }
+        Some(result.unwrap())
     }).expect("the reading never began");
     assert!(result.coarse && result.limit.is_none());
     assert_eq!(texts(&result), [("two three four", "2 three 4")]);

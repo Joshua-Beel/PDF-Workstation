@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The end of a comparison always reaches the PDF engine (SM5; branch `sm5/compare-test-load`; source build).
+  - With a full queue, for example when Cancel was pressed while the engine was busy, the request to let go of what was read was refused. The text then stayed in memory until the next comparison ended or the file was closed. It is now always accepted, like closing a file.
+  - The two questions of the last check are now queued together or not at all. Before, the first could take the only free place in a full queue again and again.
+  - The test of a comparison that uses all its time now tries again only when the engine was busy, not after any other error.
+  - Tests cover the full queue for both. They and the related comparison tests pass; not tried in the running app.
+
 - A finished comparison is no longer lost while the PDF engine is busy (SM5; branch `sm5/compare-test-load`; source build).
   - **Before:** the check at the end, that neither file changed, gave up after 5 seconds. When another file was being opened or saved for longer, the finished result was discarded with "The PDF engine is busy. Try the comparison again."
   - **Now:** the check waits for its turn without a limit, also when the queue of the engine is full. It ends early only on Cancel, or when the engine has stopped, which has its own message. That wording is a proposal: "The PDF engine stopped, so the result could not be checked. Restart the app and compare again."

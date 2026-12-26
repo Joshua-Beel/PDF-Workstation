@@ -1929,11 +1929,10 @@ impl PdfService {
     /// Asks about both documents of a comparison at the same moment. `None` when the queue of the worker is full: ask
     /// again later. A receiver that closes without an answer means that the worker stopped.
     pub(crate) fn queue_compare_sources(&self, sources: [CombineSource; 2]) -> Result<Option<[oneshot::Receiver<Result<crate::compare::Source, String>>; 2]>, WorkerStopped> {
-        let [first, second] = sources.map(|source| {
-            let (tx, rx) = oneshot::channel();
-            match self.sender.send(Request::CompareSource(source, tx)) { Ok(()) => Ok(Some(rx)), Err(SendRejected::Busy) => Ok(None), Err(SendRejected::Closed) => Err(WorkerStopped) }
-        });
-        Ok(first?.zip(second?).map(|(first, second)| [first, second]))
+        let ([first, second], (first_tx, first_rx), (second_tx, second_rx)) = (sources, oneshot::channel(), oneshot::channel());
+        match self.sender.send_both([Request::CompareSource(first, first_tx), Request::CompareSource(second, second_tx)]) {
+            Ok(()) => Ok(Some([first_rx, second_rx])), Err(SendRejected::Busy) => Ok(None), Err(SendRejected::Closed) => Err(WorkerStopped),
+        }
     }
     /// A service without a worker, for tests of the waiting for one. The test takes the place of the worker.
     #[cfg(test)]
@@ -2573,7 +2572,7 @@ impl RequestSender{
     }
     fn release(&self){let _=self.pending.fetch_update(std::sync::atomic::Ordering::AcqRel,std::sync::atomic::Ordering::Acquire,|n|n.checked_sub(1));}
     fn admit(&self,request:&Request)->bool{
-        if matches!(request,Request::Close(..)|Request::CancelPassword(..)|Request::EndPrint(..)){self.pending.fetch_add(1,std::sync::atomic::Ordering::AcqRel);return true}
+        if matches!(request,Request::Close(..)|Request::CancelPassword(..)|Request::EndPrint(..)|Request::CompareEnd(..)){self.pending.fetch_add(1,std::sync::atomic::Ordering::AcqRel);return true}
         self.pending.fetch_update(std::sync::atomic::Ordering::AcqRel,std::sync::atomic::Ordering::Acquire,|n|(n<self.queue_limit).then_some(n+1)).is_ok()
     }
     fn cancel_render(&self,ticket:u64)->bool{self.renders.lock().expect("render admission mutex poisoned").cancel(ticket)}
@@ -2585,6 +2584,13 @@ impl RequestSender{
         if let Some(token)=a.spare.iter().find_map(|(token,epoch)|(*epoch==key.3).then_some(*token)){if a.worker_gone(){return Err(SendRejected::Closed)}a.spare.remove(&token);a.keys.insert(key,token);a.replies.insert(token,reply);a.register(token,ticket);return Ok(())}
         let token=a.admit_new(key,ticket,reply);
         if self.inner.send(Request::AdmittedRender(id,page,width,token)).is_err(){a.take(token);return Err(SendRejected::Closed)}Ok(())
+    }
+    /// Queues both requests, or neither when there is no place for both. Not for viewer renders.
+    fn send_both(&self,requests:[Request;2])->Result<(),SendRejected>{
+        self.pending.fetch_update(std::sync::atomic::Ordering::AcqRel,std::sync::atomic::Ordering::Acquire,|n|(n+2<=self.queue_limit).then_some(n+2)).map_err(|_|SendRejected::Busy)?;
+        let mut a=self.renders.lock().expect("render admission mutex poisoned");a.epoch=a.epoch.wrapping_add(1);a.spare.clear();
+        let sent=requests.map(|request|self.inner.send(request).map_err(|error|{self.release();SendRejected::from(error)}));
+        sent.into_iter().collect()
     }
     fn send(&self,request:Request)->Result<(),SendRejected>{
         if let Request::Render(id,page,width,reply)=request{
@@ -6479,10 +6485,11 @@ mod tests {
         assert_eq!(pending(&sender),4,"a rejected request must not hold a slot");
         sender.send(Request::Render(1,0,64,oneshot::channel().0)).unwrap();assert_eq!(state.lock().unwrap().keys.len(),1,"viewer renders keep their own admission");
         sender.send(Request::Close(1,oneshot::channel().0)).unwrap();sender.send(Request::CancelPassword(2,oneshot::channel().0)).unwrap();sender.send(Request::EndPrint(3,oneshot::channel().0)).unwrap();sender.send_cleanup(Request::Close(4,oneshot::channel().0)).unwrap();
-        assert_eq!(pending(&sender),8,"cleanup is counted but never refused");
+        sender.send(Request::CompareEnd(5)).unwrap();
+        assert_eq!(pending(&sender),9,"cleanup is counted but never refused");
         let mut queue=RequestQueue{pending:sender.pending.clone(),..RequestQueue::default()};
-        let mut texts=0;for _ in 0..9{if let Request::Text(..)=queue.next(&receiver).unwrap(){texts+=1;}}
-        assert_eq!(texts,4);assert_eq!(pending(&sender),0,"every dequeued request frees its slot");assert!(receiver.try_recv().is_err());
+        let(mut texts,mut ended)=(0,0);for _ in 0..10{match queue.next(&receiver).unwrap(){Request::Text(..)=>texts+=1,Request::CompareEnd(5)=>ended+=1,_=>{}}}
+        assert_eq!((texts,ended),(4,1));assert_eq!(pending(&sender),0,"every dequeued request frees its slot");assert!(receiver.try_recv().is_err());
         for page in 0..4{sender.send(Request::TextGeometry(1,page,0,oneshot::channel().0)).unwrap();}
         assert!(matches!(sender.send(Request::Properties(1,0,oneshot::channel().0)),Err(SendRejected::Busy)));
         drop(receiver);assert!(matches!(sender.send(Request::Close(1,oneshot::channel().0)),Err(SendRejected::Closed)));assert_eq!(pending(&sender),4,"a send on a closed channel returns its slot");
