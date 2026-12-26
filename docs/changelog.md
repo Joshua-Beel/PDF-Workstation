@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: privacy text (SM4; dialog, guide, features; source build).
+  - SM7's four additions: name and path unencrypted; a whole copy may be left after a crash; only the kept copy is encrypted; not a backup.
+
 - Searchable copy: trial in the app (SM4; debug source build, own data folder, made-up pages).
   - Paused at 12 pages, closed, continued; closed again while reading at 36 pages, continued and saved, 60 of 60 pages with text. Find showed the one matching page and the highlight sat on the word.
   - A second copy was cancelled as reading began. No job folder, temporary file or engine process was left either time.

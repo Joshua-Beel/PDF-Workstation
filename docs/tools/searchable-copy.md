@@ -22,9 +22,11 @@ A paused or interrupted copy is listed every time the app starts, with the docum
 
 ## What is stored while it runs
 
-While the copy is being made or is paused, this computer keeps a full copy of the document, unsaved changes included, and the words read so far, in the app's local data folder. Both are encrypted for your Windows account. This keeps them from other accounts and from copies of the folder, not from programs running as you. While the finished file is being written it is not encrypted.
+While the copy is being made or is paused, this computer keeps a full copy of the document, unsaved changes included, and the words read so far, in the app's local data folder. Both are encrypted for your Windows account. This keeps them from other accounts and from copies of the folder, not from programs running as you. While the finished file is being written it is not encrypted. The document's name and the chosen file's path are kept unencrypted.
 
-The work is deleted when the copy is saved, cancelled or discarded. A paused one is deleted when the app next starts after 7 days. If the app is killed, a half-written file that may be left is removed the next time the app starts.
+A paused copy is not a backup: after a Windows password reset or in a new profile it may no longer be readable.
+
+The work is deleted when the copy is saved, cancelled or discarded. A paused one is deleted when the app next starts after 7 days. If the app is killed or crashes, an unencrypted file, half written or a whole copy, may be left in the folder you chose, where others can read it if the folder is shared. It is removed the next time the app starts and can reach that folder.
 
 ## Limits and refusals
 
