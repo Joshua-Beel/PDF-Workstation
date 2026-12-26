@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Searchable copy: kept work that cannot be read for a moment is kept and can be tried again, not called damaged (SM4; source build).
 - Load guard: the searchable copy's exception is now four exact lines (SM4; tests only).
 - Searchable copy: a word under a cover in the tone of its ink or background is left out (SM4; source build).
 - Searchable copy: a finished copy another program holds pauses the job instead of deleting it (SM4; source build).

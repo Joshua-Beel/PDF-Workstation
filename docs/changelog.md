@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: passing read failures (SM4; source build).
+  - A file of a kept job that another program holds gives "try again"; only wrong content is called damaged.
+
 - Load guard: narrower exception (SM4; tests only).
   - Only the four lines of the searchable copy's writer that name IncrementalDocument are allowed.
 

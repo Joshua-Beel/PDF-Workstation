@@ -365,7 +365,7 @@ fn a_base_of_several_pieces_is_read_back() {
     let path = folder.path().join(BASE);
     let base: Vec<u8> = (0..BASE_PIECE + 5).map(|at| at as u8).collect();
     write_base(&path, &base, "one").unwrap();
-    let read = |job, length| read_base(&mut File::open(&path).unwrap(), job, length);
+    let read = |job, length| read_base(&mut File::open(&path).unwrap(), job, length).unwrap();
     assert!(read("one", base.len() as u64).unwrap() == base);
     assert!(read("two", base.len() as u64).is_none() && read("one", base.len() as u64 - 1).is_none());
 }
@@ -451,6 +451,22 @@ fn a_copy_another_program_holds_pauses_the_job() {
     let job = resume(&fixture.root(), &id, ENGINE, None).unwrap();
     let ended = fixture.run(job, &Reads::new(), &JobControl::default(), &nothing);
     assert!(matches!(ended, Ended::Saved { .. }), "{ended:?}");
+}
+
+#[test]
+fn work_that_cannot_be_read_for_a_moment_is_kept_not_called_damaged() {
+    let fixture = Fixture::new(&scan(1));
+    let job = fixture.start();
+    let (id, folder) = (job.id.clone(), job.folder.clone());
+    drop(job);
+    let again = || resume(&fixture.root(), &id, ENGINE, None);
+    for name in [BASE, MANIFEST] {
+        let held = OpenOptions::new().read(true).share_mode(0).open(folder.join(name)).unwrap();
+        assert_eq!(again().err().unwrap(), UNREADABLE, "{name}");
+        assert_eq!(list(&fixture.root())[0].try_again, name == MANIFEST);
+        drop(held);
+    }
+    assert!(again().is_ok());
 }
 
 #[test]

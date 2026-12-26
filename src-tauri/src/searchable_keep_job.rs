@@ -41,7 +41,7 @@ use crate::service::{PdfService, JobDocument};
 /// The jobs' place in the local app data; no other job type looks in it.
 pub(crate) const ROOT_NAME: &str = "searchable-copy-jobs";
 /// How long a job that was paused or cut short is kept, with its copy of the document.
-pub(crate) const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const FORMAT: u32 = 1;
 /// Not `.pdf`, so that nothing previews, indexes or opens it.
 const BASE: &str = "base.bin";
@@ -66,6 +66,7 @@ const ENGINE_FAILING: &str = "Text could not be recognised on page after page. T
 const COMPARE_EDGE: u32 = 4_096;
 
 const DAMAGED: &str = "The saved work of this searchable copy is damaged or incomplete. Discard it and start again.";
+const UNREADABLE: &str = "The saved work could not be read just now. It is kept; try again.";
 const EXISTS: &str = "That file already exists. Choose a new filename; a searchable copy never replaces a file.";
 const TOO_LARGE: &str = "The searchable copy would be larger than 1 GiB. Nothing was saved.";
 const TOO_MANY_CHARACTERS: &str = "This document has more different characters than one searchable copy can hold. Nothing was saved.";
@@ -92,8 +93,10 @@ struct Manifest {
 #[derive(Debug)]
 pub(crate) struct Listed {
     pub id: String,
-    /// `None` when the job was made by another version or cannot be read; it can only be discarded.
+    /// `None` when the job was made by another version or is damaged, and can only be discarded; or when it could
+    /// not be read just now (`try_again`).
     pub source_name: Option<String>,
+    pub try_again: bool,
     pub taken_at: Option<u64>,
     pub idle: Duration,
 }
@@ -195,22 +198,25 @@ fn write_base(path: &Path, base: &[u8], job: &str) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// `None` when a piece does not open or the whole is longer than `length`.
-fn read_base(file: &mut File, job: &str, length: u64) -> Option<Vec<u8>> {
+/// `Ok(None)` when a piece is cut short or does not open, or the whole is longer than `length`. An error means only
+/// that it could not be read now.
+fn read_base(file: &mut File, job: &str, length: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let cut = |error: std::io::Error| if error.kind() == std::io::ErrorKind::UnexpectedEof { Ok(None) } else { Err(error) };
     let mut base = Vec::new();
-    base.try_reserve_exact(usize::try_from(length).ok()?).ok()?;
+    let Ok(expected) = usize::try_from(length) else { return Ok(None) };
+    base.try_reserve_exact(expected).map_err(std::io::Error::other)?;
     loop {
         let mut size = [0; 4];
         match file.read_exact(&mut size) {
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Some(base),
-            other => other.ok()?,
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(Some(base)),
+            other => other?,
         }
         let size = u32::from_le_bytes(size) as usize;
-        if size > BASE_PIECE + 64 * 1024 { return None; }
+        if size > BASE_PIECE + 64 * 1024 { return Ok(None); }
         let mut sealed = vec![0; size];
-        file.read_exact(&mut sealed).ok()?;
-        let piece = unprotect(&sealed, job)?;
-        if (base.len() + piece.len()) as u64 > length { return None; }
+        if let Err(error) = file.read_exact(&mut sealed) { return cut(error); }
+        let Some(piece) = unprotect(&sealed, job) else { return Ok(None) };
+        if (base.len() + piece.len()) as u64 > length { return Ok(None); }
         base.extend_from_slice(&piece);
     }
 }
@@ -252,9 +258,11 @@ fn idle(folder: &Path) -> Duration {
     written.and_then(|time| SystemTime::now().duration_since(time).ok()).unwrap_or(Duration::ZERO)
 }
 
-fn read_manifest(folder: &Path) -> Option<Manifest> {
-    let bytes = crate::open_limits::read_bounded(&folder.join(MANIFEST), 64 * 1024).ok()?;
-    serde_json::from_slice::<Manifest>(&bytes).ok().filter(|manifest| manifest.format == FORMAT)
+/// `Ok(None)` for one of another version or that is not a manifest. An error means only that it could not be read now.
+fn read_manifest(folder: &Path) -> std::io::Result<Option<Manifest>> {
+    let mut bytes = Vec::new();
+    File::open(folder.join(MANIFEST))?.take(64 * 1024).read_to_end(&mut bytes)?;
+    Ok(serde_json::from_slice::<Manifest>(&bytes).ok().filter(|manifest| manifest.format == FORMAT))
 }
 
 fn write_manifest(folder: &Path, manifest: &Manifest) -> std::io::Result<()> {
@@ -299,8 +307,10 @@ pub(crate) fn sweep(root: &Path) {
 /// The jobs that are not running, oldest first.
 pub(crate) fn list(root: &Path) -> Vec<Listed> {
     let mut jobs: Vec<Listed> = job_folders(root).into_iter().filter(|(_, folder)| !running(folder) && folder.join(MANIFEST).exists()).map(|(id, folder)| {
-        let manifest = read_manifest(&folder);
-        Listed { id, idle: idle(&folder), taken_at: manifest.as_ref().map(|manifest| manifest.taken_at), source_name: manifest.map(|manifest| manifest.source_name) }
+        let read = read_manifest(&folder);
+        let try_again = read.is_err();
+        let manifest = read.ok().flatten();
+        Listed { id, try_again, idle: idle(&folder), taken_at: manifest.as_ref().map(|manifest| manifest.taken_at), source_name: manifest.map(|manifest| manifest.source_name) }
     }).collect();
     jobs.sort_by(|left, right| right.idle.cmp(&left.idle));
     jobs
@@ -362,16 +372,18 @@ pub(crate) fn resume(root: &Path, id: &str, engine: &str, destination: Option<&P
     // What a cut-off run left goes before anything new is noted.
     let _ = std::fs::remove_file(folder.join(OUTPUT));
     remove_temporary(&folder);
-    let mut manifest = read_manifest(&folder).ok_or(DAMAGED)?;
+    // Only what is wrong in the files is damage. A file that another program holds for a moment can be tried again.
+    let unread = |error: std::io::Error| if error.kind() == std::io::ErrorKind::NotFound { DAMAGED.to_owned() } else { UNREADABLE.to_owned() };
+    let mut manifest = read_manifest(&folder).map_err(unread)?.ok_or(DAMAGED)?;
     if manifest.engine != engine { return Err("This searchable copy was started with another OCR engine. Discard it and start again.".into()); }
-    let mut file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(folder.join(BASE)).map_err(|_| DAMAGED)?;
+    let mut file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(folder.join(BASE)).map_err(unread)?;
     if manifest.base_bytes >= MAX_STREAM_OUTPUT_BYTES { return Err(DAMAGED.into()); }
-    let base = read_base(&mut file, id, manifest.base_bytes).ok_or(DAMAGED)?;
+    let base = read_base(&mut file, id, manifest.base_bytes).map_err(unread)?.ok_or(DAMAGED)?;
     if base.len() as u64 != manifest.base_bytes || hex(&sha256(&base)) != manifest.base_sha256 { return Err(DAMAGED.into()); }
     if let Some(destination) = destination {
         destination_problem(destination, root)?;
         manifest.destination = destination.to_string_lossy().into_owned();
-        write_manifest(&folder, &manifest).map_err(|_| DAMAGED)?;
+        write_manifest(&folder, &manifest).map_err(|_| "The new file name could not be saved. The work is kept; try again.".to_owned())?;
     }
     Ok(Job { id: id.to_owned(), folder, manifest, base: base.into(), _base_file: file, _lock: held })
 }
