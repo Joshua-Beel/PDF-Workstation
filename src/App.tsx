@@ -62,6 +62,8 @@ import { readRecentFiles, saveRecentFiles, rememberFile } from './recentFiles';
 import { useKeepFocus } from './keepFocus';
 import { restoreModalFocus } from './modalFocus';
 import { useHeldKeyGuard } from './heldKey';
+import { typing, useWaitingFiles } from './useWaitingFiles';
+import WaitingFilesNotice from './WaitingFilesNotice';
 import { useMenuKeys } from './menuKeys';
 import { autofillWarning, buildSummary, toolPlanned, toolWorks, workingSummary, workingTools } from './features';
 import s from './Workspace.module.css';
@@ -72,6 +74,7 @@ function IconButton({ icon: Icon, label, onClick, onPointerDown, disabled = fals
 }
 /** What follows once the redaction panel is left: nothing, the Select tool or the Pan tool. */
 type LeaveRedaction = 'close' | 'select' | 'pan';
+const WAITING_WHEN_CLOSING = 'PDFs from Windows are still waiting. They will not be opened.';
 const FINISH_BEFORE_CLOSING = 'Finish the current operation or dialog before closing.';
 const MARKS_KEEP_OPEN = 'Unapplied redaction marks would be lost. Create the redacted copy, or press Esc to discard the marks, before closing.';
 /** What closing would lose or interrupt. Closing the window, closing a tab and installing an update all ask `closeBlocker`. */
@@ -156,6 +159,7 @@ export default function App() {
   const [noticesOpen, setNoticesOpen] = useState(false);
   const [passwordRequest, setPasswordRequest] = useState<{ challenge: Extract<OpenResult, { status: 'password_required' }>; organize: boolean } | null>(null);
   const passwordBlocking = useRef(false);
+  const dropOpening = useRef(false);
   useEffect(() => { if (searchOpen) setBookmarksOpen(false); }, [searchOpen]);
   useEffect(() => { if (searchOpen || bookmarksOpen || !nav) { setLabelsOpen(false); setAttachmentsOpen(false); } }, [searchOpen, bookmarksOpen, nav]);
   const [menu, setMenu] = useState(false);
@@ -208,6 +212,7 @@ export default function App() {
   const retainedTextHighlightSelection = useRef<TextHighlightSelection | null>(null);
   const pointerTextHighlightSelection = useRef<TextHighlightSelection | null>(null);
   const [pendingClose, setPendingClose] = useState<number | 'window' | null>(null);
+  const [closingWithFiles, setClosingWithFiles] = useState(false);
   const [recoveryOffer, setRecoveryOffer] = useState<{ document: DocumentInfo; offer: RecoveryOffer } | null>(null);
   const [recoveryChoiceError, setRecoveryChoiceError] = useState('');
   const [recoveryLocked, setRecoveryLocked] = useState<Set<number>>(() => new Set());
@@ -226,7 +231,7 @@ export default function App() {
   const windowDiscarding = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const modalBesidesUpdates = discardMarks !== null || recoveryLocked.size > 0 || recoveryOffer !== null || pageTextOpen || pageOcrTarget !== null || searchableOcrTarget !== null || newCopyModalOpen || printOpen || propertiesOpen || noticesOpen || passwordRequest !== null || pendingClose !== null || discardDrawing !== null || discardText !== null || discardFill !== null || markWarning !== null || clearingHistory || createOpen || pageImageTarget !== null || combineOpen || insertOpen || replaceOpen || formsOpen || commentEditor !== null;
+  const modalBesidesUpdates = discardMarks !== null || recoveryLocked.size > 0 || recoveryOffer !== null || pageTextOpen || pageOcrTarget !== null || searchableOcrTarget !== null || newCopyModalOpen || printOpen || propertiesOpen || noticesOpen || passwordRequest !== null || closingWithFiles || pendingClose !== null || discardDrawing !== null || discardText !== null || discardFill !== null || markWarning !== null || clearingHistory || createOpen || pageImageTarget !== null || combineOpen || insertOpen || replaceOpen || formsOpen || commentEditor !== null;
   const modalOpen = modalBesidesUpdates || updatesOpen;
   useLayoutEffect(() => {
     if (modalOpen && !modalWasOpen.current) {
@@ -294,17 +299,20 @@ export default function App() {
     if (tab === undefined ? overlayEdits.current.size : overlayEdits.current.has(tab)) return 'sending';
     return now.documents.some(document => document.dirty && (tab === undefined || document.id === tab)) ? 'edits' : null;
   };
+  const waitingFromWindows = useRef<Pick<ReturnType<typeof useWaitingFiles>, 'waiting' | 'stop' | 'resume'>>({ waiting: () => false, stop: async () => true, resume: () => {} });
   /** Why an update cannot be installed now. `downloading` leaves out the busy state the update itself sets. */
   const updateBlocked = (downloading = false) => {
     const blocker = closeBlocker(!downloading && latest.current.busy, latest.current.dialogBesidesUpdates || dialogOnScreen('dialog[open]:not([aria-labelledby="updates-title"])'));
+    if (!blocker && waitingFromWindows.current.waiting()) return 'PDFs from Windows are waiting. Let them open, or choose not to open them, before updating.';
     return blocker && UPDATE_REFUSED[blocker];
   };
   useEffect(() => {
     if (!native) return;
     const unlisten = getCurrentWindow().onCloseRequested(event => {
       const blocker = closeBlocker(latest.current.busy, latest.current.dialogOpen || dialogOnScreen());
-      if (!blocker) return;
+      if (!blocker && !waitingFromWindows.current.waiting()) return waitingFromWindows.current.stop().then(stopped => { if (!stopped) { event.preventDefault(); setClosingWithFiles(true); } });
       event.preventDefault();
+      if (!blocker) { setClosingWithFiles(true); return; }
       if (blocker === 'locked') setNotice('Close the recovery-locked PDF before closing the window.');
       else if (blocker === 'busy' || blocker === 'sending') setNotice(FINISH_BEFORE_CLOSING);
       else if (blocker === 'refused-drawing') setDiscardDrawing('window');
@@ -597,9 +605,17 @@ export default function App() {
     }
     finally { closingDocument.current = null; setBusy(false); }
   };
+  /** Asks again when a file came in the meantime. */
+  const closeWindow = async () => {
+    if (!await waitingFromWindows.current.stop()) { setClosingWithFiles(true); return; }
+    setClosingWithFiles(false);
+    try { await getCurrentWindow().destroy(); } catch (reason) { waitingFromWindows.current.resume(); setError(String(reason)); }
+  };
   const discardAndCloseWindow = async () => {
     if (busy || closingDocument.current !== null || windowDiscarding.current) return;
     windowDiscarding.current = true;
+    // Before anything is discarded: a file that came just now is asked about first.
+    if (!await waitingFromWindows.current.stop()) { windowDiscarding.current = false; return; }
     const dirty = documents.filter(document => document.dirty).map(document => ({ id: document.id, revision: document.revision, name: document.name }));
     const discarded: typeof dirty = [];
     let currentId: number | null = null;
@@ -614,6 +630,7 @@ export default function App() {
       await getCurrentWindow().destroy();
     } catch (reason) {
       windowDiscarding.current = false;
+      waitingFromWindows.current.resume();
       const current = dirty.find(document => document.id === currentId);
       const unconfirmed = current !== undefined && recoveryCommittedReopenRequired(reason, current.id, current.revision);
       await recreateRecovery(unconfirmed ? [...discarded, current] : discarded);
@@ -632,7 +649,8 @@ export default function App() {
     // Asked for on their own: the question about edits does not mention marks.
     else if (markedAreas) { setError(''); setNotice(MARKS_KEEP_OPEN); }
     else if (documents.some(document => document.dirty)) setPendingClose('window');
-    else if (!overlayEdits.current.size) void getCurrentWindow().destroy();
+    else if (waitingFromWindows.current.waiting()) setClosingWithFiles(true);
+    else if (!overlayEdits.current.size) void closeWindow();
   };
   const confirmDiscardText = () => {
     const target = discardText;
@@ -645,7 +663,8 @@ export default function App() {
     else if (fill.holds()) setNotice(FILL_CLOSE_REFUSED);
     else if (markedAreas) { setError(''); setNotice(MARKS_KEEP_OPEN); }
     else if (documents.some(document => document.dirty)) setPendingClose('window');
-    else if (!overlayEdits.current.size) void getCurrentWindow().destroy();
+    else if (waitingFromWindows.current.waiting()) setClosingWithFiles(true);
+    else if (!overlayEdits.current.size) void closeWindow();
   };
   const confirmDiscardFill = () => {
     const target = discardFill;
@@ -658,7 +677,8 @@ export default function App() {
     else if (texts.holds()) setNotice(TEXT_CLOSE_REFUSED);
     else if (markedAreas) { setError(''); setNotice(MARKS_KEEP_OPEN); }
     else if (documents.some(document => document.dirty)) setPendingClose('window');
-    else if (!overlayEdits.current.size) void getCurrentWindow().destroy();
+    else if (waitingFromWindows.current.waiting()) setClosingWithFiles(true);
+    else if (!overlayEdits.current.size) void closeWindow();
   };
   const trackOverlayEdit = (id: number) => (sending: boolean) => {
     const count = (overlayEdits.current.get(id) ?? 0) + (sending ? 1 : -1);
@@ -737,9 +757,23 @@ export default function App() {
     catch (reason) { if (!await handleCommittedRecoveryFailure(target.id, target.revision, reason)) throw reason; }
     finally { setBusy(false); }
   };
+  const fromWindows = useWaitingFiles({
+    enabled: native,
+    ready: !starting,
+    blocked: () => {
+      // All that stops the window from closing, except edits that are safe in their own tab.
+      const blocker = closeBlocker(latest.current.busy, latest.current.dialogOpen || dialogOnScreen());
+      // A drop and a password are also covered by the busy state and the open dialog; asking twice does no harm.
+      return blocker !== null && blocker !== 'edits' || dropOpening.current || passwordBlocking.current || redactionDraft !== null || typing();
+    },
+    show: id => { if (!documents.some(document => document.id === id)) return false; activate(id); return true; },
+    accept: result => acceptOpen(result, false),
+    // An error that is on screen stays: the user may not have read it.
+    setBusy: value => { if (mounted.current) setBusy(value); },
+  });
+  waitingFromWindows.current = fromWindows;
   const reopenRef = useRef(reopen);
   reopenRef.current = reopen;
-  const dropOpening = useRef(false);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -1184,6 +1218,9 @@ export default function App() {
       <div className={s.globalActions}><IconButton icon={Search} label="Find text" disabled={!doc || busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen} active={searchOpen} onClick={() => { if (!newCopyModalOpen) { setView('document'); setOrganizing(false); searchOpen ? closeSearch() : setSearchOpen(true); } }} /><span className={s.divider} /><IconButton icon={Undo2} label="Undo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || (!doc?.can_undo && !pen.pending)} penSurface={!!pen.pending} onClick={() => { if (pen.pending) pen.undoStroke(); else void edit({ kind: 'undo' }); }} /><IconButton icon={Redo2} label="Redo" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc?.can_redo} onClick={() => void edit({ kind: 'redo' })} /><IconButton icon={Save} label="Save a copy" penSave disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => void save()} /><IconButton icon={Printer} label="Print" disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen || !doc} onClick={() => { if (!searchableOcrTarget && !newCopyModalOpen) launchPrint(); }} /><IconButton icon={Sun} label="Toggle theme" onClick={() => setDark(v => !v)} /><IconButton icon={CircleHelp} label="Build information" onClick={() => setNotice(buildSummary(ocr.available))} /><button className={s.openButton} onClick={() => void open()} disabled={busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen}><FolderOpen size={16} /> {busy ? 'Working…' : 'Open a file'}</button></div>
     </div>
     {(error || notice || lostDrawing) && <div className={`${s.banner} ${error || lostDrawing ? s.error : ''}`} data-pen-passthrough="" role={error || lostDrawing ? 'alert' : 'status'}><span>{[error || notice, lostDrawing].filter(Boolean).join(' ')}</span>{error && showsQuarantineFolder(error) && <button onClick={revealQuarantine}>Show quarantine folder</button>}<IconButton icon={X} label="Dismiss message" onClick={() => { setError(''); setNotice(''); setLostDrawing(''); }} /></div>}
+    {fromWindows.failure && <div className={`${s.banner} ${s.error} ${s.failedFiles}`} data-pen-passthrough="" role="alert"><span>{fromWindows.failure}</span><IconButton icon={X} label="Dismiss message about files from Windows" onClick={fromWindows.dismiss} /></div>}
+    <WaitingFilesNotice files={fromWindows.files} reading={fromWindows.reading} cancel={fromWindows.cancel} />
+    {closingWithFiles && <ConfirmDialog title="Close without opening them?" message={WAITING_WHEN_CLOSING} confirmLabel="Close" onCancel={() => setClosingWithFiles(false)} onConfirm={() => void closeWindow()} />}
     {startWait && <div className={s.banner} role="status">Getting crash recovery ready. This usually takes less than 15 seconds.</div>}
     <NoCrashRecoveryStatus className={s.banner} hiddenClassName={s.visuallyHidden} notice={onScreen === undefined ? undefined : unprotectedDocs[onScreen]?.notice} others={documents.filter(document => document.id !== onScreen && lacksRecovery(document)).map(document => document.name)} partly={documents.filter(document => document.id !== onScreen && partlyLacksRecovery(document)).map(document => document.name)} />
     {doc && recoveryBlockedDocs[doc.id] && <RecoveryBlockedBanner className={s.banner} notice={recoveryBlockedDocs[doc.id].notice} busy={busy} setAside={() => void setAside(doc.id)} showFolder={revealQuarantine} />}
@@ -1220,6 +1257,6 @@ export default function App() {
     {discardFill !== null && <ConfirmDialog title={discardFill === 'text' ? 'Discard this text?' : 'Discard unsaved edits?'} message="The text you are typing has not been added and will be lost. Your original PDF has not been modified." confirmLabel={discardFill === 'text' ? 'Discard text' : 'Discard and close'} onCancel={() => setDiscardFill(null)} onConfirm={confirmDiscardFill} />}
     {markWarning !== null && <ConfirmDialog title="Save this copy?" message={markWarning.message} confirmLabel="Save anyway" onCancel={() => markWarning.answer(false)} onConfirm={() => markWarning.answer(true)} />}
     {discardText !== null && <ConfirmDialog title={discardText === 'box' ? 'Discard this text box?' : 'Discard unsaved edits?'} message="The text box you are typing has not been added and will be lost. Your original PDF has not been modified." confirmLabel={discardText === 'box' ? 'Discard text box' : 'Discard and close'} onCancel={() => setDiscardText(null)} onConfirm={confirmDiscardText} />}
-    {recoveryLocked.size > 0 ? (() => { const locked = documents.find(document => recoveryLocked.has(document.id)); return locked ? <ConfirmDialog title="Recovery confirmation failed" message="This PDF is locked because an edit may already be saved in recovery. Close it, then reopen the source PDF and choose Keep recovered edits or Open original." confirmLabel="Retry closing tab" onCancel={() => setError('Close this recovery-locked PDF before continuing.')} onConfirm={() => void close(locked.id)} /> : null; })() : pendingClose !== null && <ConfirmDialog title="Discard unsaved edits?" message="Edits that are not in a saved copy will be lost. Save a copy before closing to keep your changes. Your original PDF has not been modified." confirmLabel="Discard and close" onCancel={() => setPendingClose(null)} onConfirm={() => { const pending = pendingClose; if (pending === 'window') void discardAndCloseWindow(); else { setPendingClose(null); void close(pending, true); } }} />}
+    {recoveryLocked.size > 0 ? (() => { const locked = documents.find(document => recoveryLocked.has(document.id)); return locked ? <ConfirmDialog title="Recovery confirmation failed" message="This PDF is locked because an edit may already be saved in recovery. Close it, then reopen the source PDF and choose Keep recovered edits or Open original." confirmLabel="Retry closing tab" onCancel={() => setError('Close this recovery-locked PDF before continuing.')} onConfirm={() => void close(locked.id)} /> : null; })() : pendingClose !== null && <ConfirmDialog title="Discard unsaved edits?" message={`Edits that are not in a saved copy will be lost. Save a copy before closing to keep your changes. Your original PDF has not been modified.${pendingClose === 'window' && fromWindows.files.length ? ` ${WAITING_WHEN_CLOSING}` : ''}`} confirmLabel="Discard and close" onCancel={() => setPendingClose(null)} onConfirm={() => { const pending = pendingClose; if (pending === 'window') void discardAndCloseWindow(); else { setPendingClose(null); void close(pending, true); } }} />}
   </div>;
 }

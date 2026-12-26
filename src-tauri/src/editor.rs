@@ -1,3 +1,4 @@
+use crate::load_budget::LoadFailure;
 use lopdf::{dictionary, Document, Object, ObjectId};
 use serde::Deserialize;
 use std::{collections::{HashSet, VecDeque}, io::Write, path::Path};
@@ -240,9 +241,11 @@ impl EditSession {
         self.revision = snapshot.revision; self.next_note = snapshot.next_note;
         locked(&self.placed).take();
     }
+    /// For tests. The app parses first, so that a limit is an error there and not a view-only tab.
+    #[cfg(test)]
     pub fn new(source: impl Into<SourceBytes>, count: usize) -> Self {
         let source = source.into();
-        let parsed = crate::pdf_load::load(&source).map_err(|error| error.to_string());
+        let parsed = crate::pdf_load::load_admitted(&source).map_err(|error| error.to_string());
         Self::opened(source, parsed, count, None)
     }
     /// A session for a source already parsed by `pdf_load::load_for_open`, so an open parses it once.
@@ -317,26 +320,40 @@ impl EditSession {
     pub fn overlay_guard(&self) -> Result<(), String> {
         if self.overlay_pending() { Err("Save a copy with your bookmark and page-label edits first, or discard them.".into()) } else { Ok(()) }
     }
-    fn load_labels(&mut self) {
-        if self.labels.loaded() { return; }
+    /// `Err` when a limit, such as too little memory just now, stopped the load; that is not remembered.
+    fn load_labels(&mut self) -> Result<(), String> {
+        if self.labels.loaded() { return Ok(()); }
         let count = self.source_page_count;
-        let result = self.load_source().and_then(|document| { check_supported(&document, false, false)?; crate::page_labels::read_ranges(&document, count) });
+        let result = self.supported_source()?.and_then(|document| crate::page_labels::read_ranges(&document, count));
         self.labels.load(result, count);
+        Ok(())
     }
-    pub fn label_view(&mut self) -> crate::page_label_edit::EditView { self.load_labels(); self.labels.view(&self.plan) }
+    pub fn label_view(&mut self) -> crate::page_label_edit::EditView {
+        let limit = self.load_labels().err();
+        let mut view = self.labels.view(&self.plan);
+        if limit.is_some() { view.reason = limit; }
+        view
+    }
     pub fn label_edit(&mut self, version: u64, op: crate::page_label_edit::LabelOp) -> Result<crate::page_label_edit::EditView, String> {
-        self.load_labels();
+        self.load_labels()?;
         self.labels.apply(version, op, &self.plan)?;
         Ok(self.labels.view(&self.plan))
     }
-    fn load_outline(&mut self) {
-        if self.outline.loaded() { return; }
-        let result = self.load_source().and_then(|document| { check_supported(&document, false, false)?; crate::outline_edit::read(&document) });
+    /// As `load_labels`.
+    fn load_outline(&mut self) -> Result<(), String> {
+        if self.outline.loaded() { return Ok(()); }
+        let result = self.supported_source()?.and_then(|document| crate::outline_edit::read(&document));
         self.outline.load(result);
+        Ok(())
     }
-    pub fn bookmark_view(&mut self) -> crate::outline_edit::EditView { self.load_outline(); self.outline.view(&self.plan) }
+    pub fn bookmark_view(&mut self) -> crate::outline_edit::EditView {
+        let limit = self.load_outline().err();
+        let mut view = self.outline.view(&self.plan);
+        if limit.is_some() { view.reason = limit; }
+        view
+    }
     pub fn bookmark_edit(&mut self, version: u64, op: crate::outline_edit::BookmarkOp) -> Result<crate::outline_edit::EditView, String> {
-        self.load_outline();
+        self.load_outline()?;
         self.outline.apply(version, op, &self.plan)?;
         Ok(self.outline.view(&self.plan))
     }
@@ -673,9 +690,15 @@ impl EditSession {
     }
     /// The mark `id` and the plan page that holds it.
     pub(crate) fn fill(&self, id: &str) -> Result<(usize, &crate::fill_items::FillItem), String> { self.find_fill(id).map(|(page, position)| (page, &self.plan[page].fills[position])) }
-    /// Why no page of this PDF can take marks. The source does not change, so it is looked for once.
-    pub(crate) fn fill_reason(&self) -> Option<&str> {
-        self.fill_reason.get_or_init(|| self.load_numbered().and_then(|(document, _)| { check_supported(&document, false, false)?; crate::fill_write::refuse_document(&document) }).err()).as_deref()
+    /// Why no page of this PDF can take marks. The source does not change, so it is looked for once. A limit, such as
+    /// too little memory just now, is not remembered, so asking again reads the source again.
+    pub(crate) fn fill_reason(&self) -> Option<String> {
+        if let Some(reason) = self.fill_reason.get() { return reason.clone(); }
+        let reason = match self.supported_source() {
+            Ok(document) => document.and_then(|document| crate::fill_write::refuse_document(&document)).err(),
+            Err(limit) => return Some(limit),
+        };
+        self.fill_reason.get_or_init(|| reason).clone()
     }
     fn find_fill(&self, id: &str) -> Result<(usize, usize), String> {
         self.plan.iter().enumerate()
@@ -798,29 +821,41 @@ impl EditSession {
             self.history_bytes -= snapshot_bytes(&snapshot);
         }
     }
+    /// The source, or why its content cannot be edited, which stays true. The outer `Err` is a limit that stopped the load,
+    /// such as too little memory just now: say it, do not remember it.
+    fn supported_source(&self) -> Result<Result<Document, String>, String> {
+        match self.numbered() {
+            Ok((document, _)) => Ok(check_supported(&document, false, false).map(|()| document)),
+            Err(LoadFailure::Limit(message)) => Err(message),
+            Err(LoadFailure::Parse(message)) => Ok(Err(message)),
+        }
+    }
     fn load_source(&self) -> Result<Document, String> { self.load_numbered().map(|(document, _)| document) }
     /// The source as loaded, for work that copies none of its objects. Anything that edits or saves uses `load_numbered`.
-    fn load_checked(&self) -> Result<Document, String> {
+    fn load_checked(&self) -> Result<Document, String> { self.checked().map_err(|error| error.to_string()) }
+    fn checked(&self) -> Result<Document, LoadFailure> {
         #[cfg(test)]
         LOADED.with(|count| count.set(count.get() + 1));
-        let document = crate::pdf_load::load(&self.source).map_err(|e| e.to_string())?;
-        if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be edited in this build.".into()); }
+        let refused = |message: &str| Err(LoadFailure::Parse(message.into()));
+        let document = crate::pdf_load::load_admitted(&self.source)?;
+        if document.is_encrypted() || document.encryption_state.is_some() { return refused("Encrypted PDFs cannot be edited in this build."); }
         let pages = document.get_pages();
         if pages.len() != self.source_page_count {
-            return Err("The PDF engines disagree about the source page count. Editing and export are blocked to preserve the document.".into());
+            return refused("The PDF engines disagree about the source page count. Editing and export are blocked to preserve the document.");
         }
         if pages.values().collect::<HashSet<_>>().len() != pages.len() {
-            return Err("The PDF repeats a page object in its page tree. Editing and export are blocked to avoid changing other pages.".into());
+            return refused("The PDF repeats a page object in its page tree. Editing and export are blocked to avoid changing other pages.");
         }
         Ok(document)
     }
     /// The source, numbered so that nothing added to it takes a number the source uses or refers to (`object_numbers`).
-    fn load_numbered(&self) -> Result<(Document, crate::object_numbers::ObjectNumbers), String> {
-        let mut document = self.load_checked()?;
+    fn load_numbered(&self) -> Result<(Document, crate::object_numbers::ObjectNumbers), String> { self.numbered().map_err(|error| error.to_string()) }
+    fn numbered(&self) -> Result<(Document, crate::object_numbers::ObjectNumbers), LoadFailure> {
+        let mut document = self.checked()?;
         // An unused object above the ceiling is pruned from every copy; a used one would refuse the save, so it refuses the edit.
         let above = |id: &ObjectId| id.0 > crate::object_numbers::CEILING;
         if document.objects.keys().next_back().is_some_and(above) && crate::pdf_load::reachable(&document).iter().any(|id| above(id) && document.objects.contains_key(id)) {
-            return Err(crate::object_numbers::TOO_HIGH.into());
+            return Err(LoadFailure::Parse(crate::object_numbers::TOO_HIGH.into()));
         }
         let numbers = crate::object_numbers::reserve(&mut document);
         Ok((document, numbers))

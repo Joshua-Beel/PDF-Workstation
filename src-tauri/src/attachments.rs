@@ -9,6 +9,7 @@
 //! - `save` decodes it with a strict, size-capped decoder (lopdf's own returns partial output for damaged data) into
 //!   a temporary file beside the target, writes the Mark of the Web, and renames it into place.
 use flate2::{Decompress, FlushDecompress, Status};
+use crate::pdf_load::LoadFailure;
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use serde::Serialize;
 use std::{
@@ -436,7 +437,8 @@ pub(crate) fn protection_for_copy(document: &Document, source: &[u8], undecrypte
     let mut unproven: HashSet<ObjectId> = streams.into_iter().filter(|id| undecrypted.contains(id) || {
         let stream = document.objects.get(id).and_then(|object| object.as_stream().ok()).filter(|_| protection.decrypted.as_ref().is_some_and(|decrypted| decrypted.contains(id)));
         stream.is_none_or(|stream| filters(document, stream).map_or(true, |filters| !filters.is_empty()
-            && decode(stream.content.clone(), &filters, PROOF_BYTES, &mut io::sink()).is_err_and(|error| error != decode_message(over_limit(), PROOF_BYTES))))
+            // Over the limits of the unlock nothing is proven, and the unlock reports the limit.
+            && (!lopdf::LoadBudget::used(stream.content.len()) || decode(stream.content.clone(), &filters, PROOF_BYTES, &mut io::sink()).is_err_and(|error| error != decode_message(over_limit(), PROOF_BYTES)))))
     }).collect();
     if unproven.is_empty() { return protection; }
     let count = unproven.len();
@@ -473,17 +475,25 @@ impl SessionAttachments {
     pub(crate) fn copy_guard(&self) -> Result<(), String> {
         self.unlocked.as_ref().and_then(|protection| protection.copy_refused.clone()).map_or(Ok(()), Err)
     }
-    fn parse(&self, source: &[u8]) -> Result<(Document, Protection), String> {
-        let document = crate::pdf_load::load(source).map_err(|error| error.to_string())?;
-        let protection = self.unlocked.clone().unwrap_or_else(|| protection(&document, source));
+    fn parse(&self, source: &[u8]) -> Result<(Document, Protection), LoadFailure> {
+        let document = crate::pdf_load::load_admitted(source)?;
+        if let Some(protection) = &self.unlocked { return Ok((document, protection.clone())); }
+        let protection = crate::load_budget::limited(source, crate::load_budget::Purpose::Admitted, || Ok(protection(&document, source)))?;
         Ok((document, protection))
     }
-    /// Parses the source once; page edits do not change it.
+    /// Parses the source once; page edits do not change it. A limit, such as too little memory just now, is not
+    /// remembered, so asking again reads the source again.
     pub(crate) fn list(&self, source: &[u8]) -> Result<AttachmentList, String> {
-        self.listed.get_or_init(|| self.parse(source).and_then(|(document, protection)| list(&document, &protection))).clone()
+        if let Some(listed) = self.listed.get() { return listed.clone(); }
+        let listed = match self.parse(source) {
+            Ok((document, protection)) => list(&document, &protection),
+            Err(LoadFailure::Limit(message)) => return Err(message),
+            Err(LoadFailure::Parse(message)) => Err(message),
+        };
+        self.listed.get_or_init(|| listed).clone()
     }
     pub(crate) fn take(&self, source: &[u8], id: &str) -> Result<Attachment, String> {
-        let (document, protection) = self.parse(source)?;
+        let (document, protection) = self.parse(source).map_err(|error| error.to_string())?;
         take(document, &protection, id)
     }
 }

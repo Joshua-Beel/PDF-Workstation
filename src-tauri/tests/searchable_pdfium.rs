@@ -1,3 +1,6 @@
+#[path = "../src/load_budget.rs"]
+#[allow(dead_code)]
+mod load_budget;
 #[path = "../src/searchable_ocr.rs"]
 mod searchable_ocr;
 #[path = "../src/searchable_pdf.rs"]

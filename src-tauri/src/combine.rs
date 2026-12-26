@@ -205,7 +205,7 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
 /// The finished file holds only listed keys on its catalog, page tree and pages, and none of the dropped ones.
 fn check_output(bytes: &[u8]) -> Result<(), String> {
     const LEFT: &str = "The new file still holds something that should have been left out. No output was written.";
-    let document = Document::load_mem(bytes).map_err(|error| error.to_string())?;
+    let document = crate::load_budget::load(bytes, crate::load_budget::Purpose::Admitted, None).map_err(|error| error.to_string())?;
     let only = |dictionary: &Dictionary, allowed: &[&[u8]]| dictionary.iter().all(|(key, _)| allowed.contains(&key.as_slice()));
     if !only(document.catalog().map_err(|error| error.to_string())?, CATALOG_KEYS) { return Err(LEFT.into()); }
     for object in document.objects.values() {
@@ -293,8 +293,6 @@ fn opaque_graph<'a>(document: &'a Document, value: &'a Object, page_graph: &Hash
     Ok(())
 }
 
-/// The exported copy of one source, without what is dropped, and the list of that: from the untouched source and
-/// from the copy. `kept` says which pages of the copy go into the new file; refusals look at every page.
 /// The page-graph test, with the pointers to pages that `annots::sort` has checked out of its way.
 fn sorted_shape(document: &mut Document) -> Result<(), String> {
     let saved = annots::hide_page_pointers(document);
@@ -303,10 +301,12 @@ fn sorted_shape(document: &mut Document) -> Result<(), String> {
     shape
 }
 
+/// The exported copy of one source, without what is dropped, and the list of that: from the untouched source and
+/// from the copy. `kept` says which pages of the copy go into the new file; refusals look at every page.
 fn checked_document(session: &EditSession, label: &str, kept: &dyn Fn(usize) -> bool) -> Result<(Document, Losses), String> {
     let failed = |error: String| format!("{label} PDF: {error}");
     let bytes = session.export(None).map_err(failed)?;
-    let mut original = crate::pdf_load::load(&session.source).map_err(|error| failed(error.to_string()))?;
+    let mut original = crate::pdf_load::load_admitted(&session.source).map_err(|error| failed(error.to_string()))?;
     // Before anything is dropped, so dropping never turns a refused file into an accepted one.
     if original.is_encrypted() || original.encryption_state.is_some() { return Err(failed("Encrypted PDFs cannot be edited in this build.".into())); }
     if crate::signed_guard::is_signed(&original) { return Err(failed("Signed or certified PDFs cannot be edited in this build; signatures must remain intact.".into())); }
@@ -317,7 +317,7 @@ fn checked_document(session: &EditSession, label: &str, kept: &dyn Fn(usize) -> 
     }
     strip(&mut original, &numbers, &mut found).map_err(failed)?;
     sorted_shape(&mut original).map_err(failed)?;
-    let mut document = Document::load_mem(&bytes).map_err(|error| failed(error.to_string()))?;
+    let mut document = crate::load_budget::load(&bytes, crate::load_budget::Purpose::Admitted, None).map_err(|error| failed(error.to_string()))?;
     let numbers = (0..session.plan.len()).map(|index| kept(index).then_some(index)).collect::<Vec<_>>();
     let mut exported = Found::default();
     strip(&mut document, &numbers, &mut exported).map_err(failed)?;
