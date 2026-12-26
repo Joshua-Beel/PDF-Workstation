@@ -129,16 +129,19 @@ fn written_as_integer(value: f32) -> Option<i64> {
 fn digest(value: &Object, free: &[&[u8]]) -> Digest { Fingerprint::default().of(value, free) }
 fn dictionary_digest(dict: &Dictionary, free: &[&[u8]]) -> Digest { let mut print = Fingerprint::default(); print.dictionary(b'd', dict, free); print.flush(); print.hasher.finalize().into() }
 
-/// Runs `work` over parts of `items` on a few threads.
+/// Runs `work` over parts of `items` on this thread and a few more. If one cannot be started, the others do its share.
 fn in_parts<T: Sync, R: Send>(items: &[T], work: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
     let threads = if items.len() < 256 { 1 } else { std::thread::available_parallelism().map_or(1, usize::from).min(8) };
     if threads == 1 { return vec![work(items)]; }
     // Small parts, so that a few large streams do not leave one thread with all the work.
     let parts: Vec<&[T]> = items.chunks(items.len().div_ceil(threads * 16)).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let run = || { let mut done = Vec::new(); while let Some(part) = parts.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { done.push(work(part)); } done };
     std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(|| { let mut done = Vec::new(); while let Some(part) = parts.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { done.push(work(part)); } done })).collect();
-        workers.into_iter().flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+        let workers: Vec<_> = (1..threads).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, &run).ok()).collect();
+        let mut done = run();
+        for worker in workers { done.extend(worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))); }
+        done
     })
 }
 
@@ -189,8 +192,25 @@ impl Walk<'_> {
     }
 }
 
-fn entries<'a>(document: &'a Document, page: &'a Dictionary) -> &'a [Object] {
-    page.get(b"Annots").ok().and_then(|value| document.dereference(value).ok()).and_then(|(_, value)| value.as_array().ok()).map_or(&[], Vec::as_slice)
+/// The annotation list of a page, and the object that holds it, at the end of any chain of references.
+fn list<'a>(document: &'a Document, page: &'a Dictionary) -> (Option<ObjectId>, &'a [Object]) {
+    page.get(b"Annots").ok().and_then(|value| document.dereference(value).ok()).and_then(|(id, value)| Some((id, value.as_array().ok()?.as_slice()))).unwrap_or((None, &[]))
+}
+fn entries<'a>(document: &'a Document, page: &'a Dictionary) -> &'a [Object] { list(document, page).1 }
+
+/// Goes through the annotation lists of pages. Pages may share a list, so each is given once, and its entries count
+/// as values.
+#[derive(Default)]
+struct Lists { given: HashSet<ObjectId>, values: usize }
+
+impl Lists {
+    /// The entries of the page's list if no page before it had the same one, or `None` past the limit.
+    fn next<'a>(&mut self, document: &'a Document, page: &'a Dictionary, max_values: usize) -> Option<&'a [Object]> {
+        let (holder, entries) = list(document, page);
+        if holder.is_some_and(|id| !self.given.insert(id)) { return Some(&[]); }
+        self.values += entries.len();
+        (self.values <= max_values).then_some(entries)
+    }
 }
 
 /// A dictionary of the source and the keys the plan may change in it.
@@ -281,16 +301,17 @@ impl Expected {
         let mut annotations: Vec<ObjectId> = Vec::new();
         let mut apart = page_ids.clone();
         apart.insert(root);
+        let mut lists = Lists::default();
         for (edit, page) in edits.iter().zip(&pages) {
             let Object::Dictionary(page) = object(source, *page) else { return Err(PAGE) };
-            for entry in entries(source, page) {
+            for entry in lists.next(source, page, limits.values).ok_or(Fault::TooLarge)? {
                 let Object::Reference(id) = entry else { continue };
                 if apart.insert(*id) && !(edit.annotated && own.contains(id)) { annotations.push(*id); }
             }
         }
         let bookmarks: Vec<(ObjectId, &Entry)> = planned.outline.into_iter().flatten().filter_map(|entry| Some((entry.origin?, entry))).collect();
         apart.extend(bookmarks.iter().map(|(id, _)| *id));
-        let mut walk = Walk { source, apart, met: HashSet::new(), seen: HashSet::new(), order: Vec::new(), visited: Visited::default(), limits };
+        let mut walk = Walk { source, apart, met: HashSet::new(), seen: HashSet::new(), order: Vec::new(), visited: Visited { objects: 0, values: lists.values }, limits };
 
         let mut free: Vec<&'static [u8]> = Vec::new();
         if planned.outline.is_some() { free.push(b"Outlines"); }
@@ -487,6 +508,7 @@ impl TagLinks {
     fn linked(&self, document: &Document, annotation: &Dictionary) -> Option<Linked> {
         if !self.tagged { return None; }
         let Ok(appearance) = annotation.get(b"AP") else { return None };
+        if self.values.get() > MAX_VALUES { return Some(Linked::Unchecked); }
         let Some(tree) = self.tree.get_or_init(|| tree_references(document, MAX_OBJECTS, MAX_VALUES)) else { return Some(Linked::Unchecked) };
         let mut roots = Vec::new();
         if self.scan(appearance, &mut roots) { return Some(Linked::Tagged); }
@@ -543,9 +565,12 @@ fn tree_references(document: &Document, max_objects: usize, max_values: usize) -
         }
     }
     let mut outside: HashSet<ObjectId> = document.get_pages().into_values().collect();
-    let listed: Vec<ObjectId> = outside.iter().filter_map(|page| document.get_dictionary(*page).ok()).flat_map(|page| entries(document, page)).filter_map(|entry| entry.as_reference().ok()).collect();
-    outside.extend(listed);
-    let mut walk = Walk { referred: HashSet::new(), entered: HashSet::new(), outside, queue: Vec::new(), values: 0, max_values };
+    let mut lists = Lists::default();
+    for page in outside.iter().copied().collect::<Vec<_>>() {
+        let Ok(page) = document.get_dictionary(page) else { continue };
+        outside.extend(lists.next(document, page, max_values)?.iter().filter_map(|entry| entry.as_reference().ok()));
+    }
+    let mut walk = Walk { referred: HashSet::new(), entered: HashSet::new(), outside, queue: Vec::new(), values: lists.values, max_values };
     if !walk.value(document.catalog().ok()?.get(b"StructTreeRoot").ok()?, true) { return None; }
     while let Some(id) = walk.queue.pop() {
         if walk.entered.len() > max_objects || !walk.value(object(document, id), true) { return None; }

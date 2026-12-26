@@ -422,6 +422,36 @@ fn a_malformed_tag_root_is_kept_as_it_is() {
     }
 }
 
+/// Pages may share an annotation list. Both walks go through it once, however many pages do and whatever leads to it,
+/// and count its entries: 2,000 pages with one list of 5,000 are not 10,000,000 entries.
+#[test]
+fn a_shared_annotation_list_is_walked_once() {
+    const PAGES: usize = 2_000;
+    const ENTRIES: usize = 5_000;
+    let (mut document, parts) = tagged_document(ShapeKind::Square);
+    let nodes = get(&document, parts.pages[0]).get(b"Parent").unwrap().as_reference().unwrap();
+    let list: Vec<Object> = (0..ENTRIES).map(|_| document.add_object(dictionary! { "Subtype" => "Link" }).into()).collect();
+    let list = document.add_object(list);
+    let chain = document.add_object(Object::Reference(list));
+    let kids: Vec<Object> = parts.pages.iter().map(|page| (*page).into()).chain((0..PAGES).map(|index| document.add_object(dictionary! { "Type" => "Page", "Parent" => nodes, "Annots" => if index % 2 == 0 { list } else { chain } }).into())).collect();
+    let pages = document.get_dictionary_mut(nodes).unwrap();
+    pages.set("Count", kids.len() as i64); pages.set("Kids", kids);
+    let count = document.get_pages().len();
+    assert_eq!(count, PAGES + 2);
+
+    // The tag tree itself is small.
+    assert!(tree_references(&document, MAX_OBJECTS, ENTRIES + 1_000).is_some(), "the list is walked once");
+    assert!(tree_references(&document, MAX_OBJECTS, ENTRIES).is_none(), "its entries count");
+    assert_eq!(TagLinks::of(&document).restyle_refusal(&document, get(&document, parts.shape)), None);
+
+    let plan: Vec<PageSpec> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), shape_patches: Vec::new(), text_boxes: Vec::new(), text_patches: Vec::new(), fills: Vec::new() }).collect();
+    let planned = Planned { plan: &plan, annotated: false, outline: None, labels: false };
+    let within = |values| Expected::within(&document, &planned, Visited { objects: MAX_OBJECTS, values }).map(|expected| expected.visited.values);
+    let values = within(MAX_VALUES).unwrap();
+    assert!((ENTRIES..10 * (ENTRIES + PAGES)).contains(&values), "{values}");
+    assert_eq!(within(ENTRIES - 1), Err(Fault::TooLarge));
+}
+
 /// Condition 14's sizes: a tree at the object limit, one very large `/Nums`, many shapes sharing one look, and much
 /// page content. Each file is saved in a process of its own, so that the peak memory is that of the save.
 #[cfg(windows)]
@@ -532,6 +562,8 @@ fn census_edits(bytes: &[u8], source: &Document, pages: &[ObjectId]) -> Vec<Stri
 /// T0 of the tagged-comments design: a read-only census over a folder of real PDFs. Prints fixed labels and counts
 /// only, never a file name, path or anything from a file.
 /// `SM5_TAGGED_CENSUS_DIR=<folder> cargo test --release --bins tagged_census -- --ignored --nocapture`
+/// With `SM5_TAGGED_CENSUS_SAMPLE=<files to leave out>,<tagged files wanted>,<minutes>` it leaves out the first files in
+/// folder order and takes the others in a fixed random order until it has enough tagged ones or the time is up.
 #[test]
 #[ignore = "manual read-only census: set SM5_TAGGED_CENSUS_DIR"]
 fn tagged_census_real_files() {
@@ -600,8 +632,8 @@ fn tagged_census_real_files() {
     let Ok(folder) = std::env::var("SM5_TAGGED_CENSUS_DIR") else { return };
     let started = Instant::now();
     let mut pending = vec![std::path::PathBuf::from(folder)];
-    let (mut counts, mut files): (BTreeMap<String, usize>, usize) = (BTreeMap::new(), 0);
-    let mut tagged: Vec<Found> = Vec::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut found_files = Vec::new();
     while let Some(folder) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else { *counts.entry("unreadable folder".into()).or_insert(0) += 1; continue };
         for entry in entries.flatten() {
@@ -609,25 +641,40 @@ fn tagged_census_real_files() {
             if crate::comments::lockdown_tests::is_reparse_point(&metadata) { continue; }
             let path = entry.path();
             if metadata.is_dir() { pending.push(path); continue; }
-            if !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")) { continue; }
-            files += 1;
-            if files % 500 == 0 { println!("progress: {files} files, {:?}", started.elapsed()); }
-            if metadata.len() > 512 << 20 { *counts.entry("skipped: over 512 MiB".into()).or_insert(0) += 1; continue; }
-            let (sender, receiver) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let mut bytes = Vec::new();
-                let read = std::fs::File::open(&path).and_then(|file| file.take(512 << 20).read_to_end(&mut bytes)).is_ok();
-                let _ = sender.send(if read { inspect(bytes) } else { Some(Found { labels: vec!["unreadable file".into()], ..Found::default() }) });
-            });
-            match receiver.recv_timeout(Duration::from_secs(180)) {
-                Ok(None) => *counts.entry("not tagged".into()).or_insert(0) += 1,
-                Ok(Some(found)) => { for label in &found.labels { *counts.entry(label.clone()).or_insert(0) += 1; } if found.labels.iter().any(|label| label == "tagged") { tagged.push(found); } }
-                Err(_) => *counts.entry("skipped: over 3 minutes or stopped".into()).or_insert(0) += 1,
-            }
+            if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")) { found_files.push((path, metadata.len())); }
         }
     }
-    println!("tagged census: {files} PDF files, {:?}", started.elapsed());
-    for (label, count) in counts { println!("  {label}: {count}"); }
+    let sample: Option<Vec<u64>> = std::env::var("SM5_TAGGED_CENSUS_SAMPLE").ok().map(|sample| sample.split(',').map(|number| number.parse().unwrap()).collect());
+    let (wanted, limit) = match sample.as_deref() { None => (usize::MAX, Duration::MAX), Some([_, wanted, minutes]) => (*wanted as usize, Duration::from_secs(minutes * 60)), Some(_) => panic!("SM5_TAGGED_CENSUS_SAMPLE takes three numbers") };
+    if let Some(sample) = &sample {
+        let all = found_files.len();
+        let mut order: Vec<_> = found_files.into_iter().enumerate().skip(sample[0] as usize).collect();
+        order.sort_by_key(|(index, _)| Sha256::digest(index.to_le_bytes()));
+        found_files = order.into_iter().map(|(_, file)| file).collect();
+        println!("sample: from {} of {all} PDF files, in random order", found_files.len());
+    }
+    let mut tagged: Vec<Found> = Vec::new();
+    let mut files = 0;
+    let totals = |files: usize, counts: &BTreeMap<String, usize>| { println!("tagged census: {files} PDF files, {:?}", started.elapsed()); for (label, count) in counts { println!("  {label}: {count}"); } };
+    for (path, length) in found_files {
+        if tagged.len() >= wanted || started.elapsed() > limit { break; }
+        files += 1;
+        // Often, so that a stopped run keeps what it found.
+        if files % 100 == 0 { totals(files, &counts); }
+        if length > 512 << 20 { *counts.entry("skipped: over 512 MiB".into()).or_insert(0) += 1; continue; }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let read = std::fs::File::open(&path).and_then(|file| file.take(512 << 20).read_to_end(&mut bytes)).is_ok();
+            let _ = sender.send(if read { inspect(bytes) } else { Some(Found { labels: vec!["unreadable file".into()], ..Found::default() }) });
+        });
+        match receiver.recv_timeout(Duration::from_secs(180)) {
+            Ok(None) => *counts.entry("not tagged".into()).or_insert(0) += 1,
+            Ok(Some(found)) => { for label in &found.labels { *counts.entry(label.clone()).or_insert(0) += 1; } if found.labels.iter().any(|label| label == "tagged") { tagged.push(found); } }
+            Err(_) => *counts.entry("skipped: over 3 minutes or stopped".into()).or_insert(0) += 1,
+        }
+    }
+    totals(files, &counts);
     let spread = |name: &str, mut values: Vec<f64>| { values.sort_by(f64::total_cmp); if let (Some(last), count) = (values.last(), values.len()) { println!("  {name}: median {:.3}, 95th percentile {:.3}, largest {last:.3}", values[count / 2], values[count * 95 / 100]); } };
     let of = |value: fn(&Found) -> f64| tagged.iter().map(value).collect::<Vec<_>>();
     spread("objects the tag tree refers to", of(|found| found.tree as f64));

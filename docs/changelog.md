@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Tagged PDFs: fixes from the reviews of `2890beb` (SM5; branch `sm5/tagged-comments`; source build).
+  - **Bounded work:** pages can share one annotation list. The look-up of what the tags refer to, and the check on a copy, now go through such a list once instead of once per page, and its entries count towards the limit of 10,000,000 values. A test with 2,002 pages, 2,000 of them sharing 5,000 entries, checks the work done on both paths.
+  - The check now also hashes on the thread it runs on, so it finishes if Windows cannot start more threads.
+  - The census of real files can take a random sample, and prints its totals as it goes.
+  - **Real PDFs (read only):** 4,607 files, 431 of them tagged, with each edit alone and all together. No edit was refused and every copy kept everything: page rotation, a note, a drawing, a shape, a text box, a mark and crop on all 431; bookmarks on 28. Very few files had another app's shape or text box: one shape was moved and restyled and one text box was moved, and none had its text or colours changed. Page labels were not edited. Four files over 512 MiB were left out and two did not load. It ran in two parts: 1,827 files before the fixes above, stopped early with its counts read from the paused program, and the other 2,780 with them.
+  - Native tests (432, release build) pass for the check, comments, recovery, forms, bookmarks, marks and split.
+
 - **Comments on tagged PDFs** (SM5; branch `sm5/tagged-comments`; source build). Covered by automated tests, not tried in the running app.
   - **What changed:** a PDF with accessibility tags takes notes, highlights, drawings, shapes and text boxes. Other apps' shapes and text boxes in it can be changed too. New comments are not added to the tags. The Comments panel says this once, for every tagged PDF that takes comments: "This PDF has accessibility tags. New comments are not tagged."
   - **Still refused:** signed, encrypted, page-label and article-thread files and real forms, tagged or not. The message no longer names tagged PDFs. Moving, deleting, extracting, splitting and combining the pages of a tagged file are refused before and after a comment, after undo, after a restore and after reopening.
