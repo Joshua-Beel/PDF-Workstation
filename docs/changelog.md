@@ -2,6 +2,47 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The installer check waits for the real end of an uninstall (SM1; branch `sm1/open-with`; code review W1). It looked for a process name that the current NSIS does not use, so it could compare the registry too early. It now follows the copy that the uninstaller starts, whatever its name, and fails if it does not see one. Tried with a harmless test uninstaller; the workflow itself has still not run.
+  - It also fails if the update had already ended when the second PDF was opened, and changes the installed program file before the update to see that it is replaced. The update installs the same build with `/UPDATE`. A new `package-lock.json` starts the workflow too, because it can bring a new installer script.
+
+- PDFs from Windows that could not be opened stay named (SM1; branch `sm1/open-with`; source build; code review F1). Files of one selection arrive one after another, and the message about a later one replaced the message about an earlier one. They now have a message of their own that lists all of them until the user dismisses it; other work and other errors do not remove it. Known limit: if only the page has crashed while its window still answers, a later start still hands its files to it.
+
+- A workflow that proves the installer's "Open with" entries on a GitHub machine (SM1; branch `sm1/open-with`; SM7 O-30). **It has not run yet:** it needs GitHub, and the installer is never run on a developer's PC.
+  - **When:** `open-with-installer-check.yml` runs by hand, and when the installer hooks, the app's configuration or its own scripts change. It builds an unsigned installer with `build-installer.ps1`, with a read-only token and no secrets.
+  - **What:** `verify-open-with-installer.ps1` compares the registry, the default app and Windows' own "Open with" list after an install, the same version again, an update, a cancelled uninstall and an uninstall, once with another app as the default and once with ours. Install folders and file names have spaces and non-Latin letters. A second install folder and an uninstall during an update are covered too.
+  - **The installed app** is started through the entry, with a second PDF, with the old arguments and a missing file after an update, during an update, and as two real copies with recovery data (O-27).
+  - **Errors, not skips:** a step that cannot be checked fails. The script refuses to run outside a GitHub-hosted machine.
+  - **By hand:** the user's own choice of default app, which Windows protects; a double-click in Explorer; and the restart that the installer does itself, because that machine has no Explorer.
+  - **Tried locally, without the installer:** the registry comparison, the "Open with" list, the dialog buttons on a harmless test window, and two copies of a debug build.
+
+- A window whose page never came up gets no PDFs from a later start (SM1; branch `sm1/open-with`; source build; security review). If the page has not asked for its files within a minute of the start, the later start opens them itself. Before, only the window's thread was asked, which answers even when nothing can be shown.
+
+- The installer adds the app to "Open with" for PDF files (SM1; branch `sm1/open-with`; source build; third part of opening a PDF from Windows). **The installer has only been compiled so far, never run:** install, update and uninstall still have to be proven on a throw-away machine.
+  - **Entries.** `src-tauri/installer/open-with.nsh` writes, for the current user only, the app's own file type and one value in the "Open with" list of `.pdf`, on every install and update. It never sets the default app for PDFs: that stays the user's choice.
+  - **Uninstall.** They are removed after the files are gone, not during an update, and only if they point to the folder that is uninstalled. The uninstaller of an older version does not know them and leaves them behind.
+  - **A window that hangs** gets no more files. Before the first window accepts files, its thread has to answer within a second; if it does not, the second start opens them itself. While the app is still starting this is not asked, for at most a minute.
+  - **Less rights.** The pipe is closed to programs with less rights than the app, such as sandboxed ones, and both sides also compare that level before a path is sent.
+
+- PDFs from Windows: fixes from the code review (SM1; branch `sm1/open-with`; source build).
+  - **One tab for one file.** Whether a file is open already was asked before its turn, so a file reached by two paths, or opened by the user in the meantime, could open twice. The PDF worker now compares again at the moment of opening and answers with the tab that shows it.
+  - **Errors stay.** A file that opened by itself removed an error on screen that the user may not have read. It now stays, and the list of files that failed follows it.
+  - **Waiting.** What stops the window from closing now also makes a file wait, so new tools are covered: Fill & Sign is. Each state has a test: 14 cases, and removing a condition fails one unless another condition covers the same state.
+  - **Notice.** It is also shown while the app is still starting, and closing then asks. When the app waits for a server and not for the user, it says so. If the list of waiting files cannot be read, that is reported.
+
+- A second start hands its PDFs to the window that is already open (SM1; branch `sm1/open-with`; source build; second part of opening a PDF from Windows). Without a file it brings that window to the front. The installer does not add the app to "Open with" yet.
+  - The first start listens on a named pipe (`hand_over.rs`) that only the same Windows user can connect to, and no other computer. Both sides check that the other process has the same user, session, rights and program file before a path is sent. The app started as administrator keeps to its own window.
+  - A message holds a version and at most 32 whole paths, 256 KiB in all, exactly as Windows spells them. Anything else is refused as a whole. It cannot carry a command.
+  - The second start ends only when the first one answers that the files are in its queue. With no answer within 5 seconds, a failed check or a refusal, it opens the files itself in its own window. A file can then be open twice, but it is not lost. It does the same when it was given more than 32 files, or something that is not a PDF, which it names itself.
+  - Once the window has decided to close or to install an update it takes no more files. A file that arrives just before is asked about first.
+  - All unsafe code for this is in `start_win.rs`.
+
+- The app opens PDFs it is started with (SM1; branch `sm1/open-with`; source build; first part of opening a PDF from Windows). A path given at the start, as Explorer does, opens in a tab. The installer does not add the app to "Open with" yet, and a second start still opens a second window; both follow.
+  - Files wait in a queue in Rust (`open_requests.rs`), at most 32. Only whole paths ending in `.pdf` are taken; options are ignored. The page asks for a file by its number: it cannot name a path or add a file.
+  - Each file goes through the same path check, size limits and loader as Open. Network paths are allowed, as for a file picked in the Open dialog, and the server is first contacted when it is that file's turn. A slow server does not hold up the next file.
+  - Files open one at a time, and only when nothing else is going on: no dialog, running work, redaction marks, drawing, text being typed, password or recovery question is closed or answered. A notice names what waits and can cancel it, also while a dialog is open. Closing the window or installing an update with files waiting asks or refuses first.
+  - A file that is already open shows its tab, also by another path (Windows file number, or the same path in other spelling). Files that fail are listed in one message and do not stop the others.
+  - At its start the app leaves the folder it was started in and takes the current folder out of the DLL search, so a DLL beside a downloaded PDF is not loaded and the folder is not kept in use.
+
 - Tests only: two script checks that quote the interface source follow the page number box without autofill and the text selection rule with Fill & Sign (SM0; `sm0/integration-k`). The product did not change.
 
 - Compare files and Fill & Sign: two gaps from joining them (SM3; branch `sm3/compare-join-fix`; source build).

@@ -383,7 +383,16 @@ pub async fn install_update<R: Runtime>(app: AppHandle<R>, update: UpdateKey) ->
     let worker = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = worker.state::<PendingUpdate>();
-        install_confirmed(&state, &update, &worker.package_info().version, |version| ask_to_install(owner, version), |pending, bytes| pending.restart_after_install(true).install(&bytes).map_err(|error| error.to_string()))
+        let files = worker.state::<std::sync::Arc<crate::open_requests::OpenRequests>>();
+        let confirm = |version: &str| {
+            if !ask_to_install(owner, version)? { return Ok(false); }
+            // A file can come while the question is open. From here on, a later start opens its files itself.
+            if files.stop(&[]) { Ok(true) } else { Err("PDFs from Windows are waiting. Let them open, or choose not to open them, before updating.".into()) }
+        };
+        let result = install_confirmed(&state, &update, &worker.package_info().version, confirm, |pending, bytes| pending.restart_after_install(true).install(&bytes).map_err(|error| error.to_string()));
+        // Still here: nothing was installed.
+        files.resume();
+        result
     })
     .await
     .map_err(|error| InstallError::from(error.to_string()))?

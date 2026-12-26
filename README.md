@@ -128,6 +128,14 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The installer check waits for the real end of an uninstall (SM1; not run yet).
+- PDFs from Windows that could not be opened stay listed until the message is dismissed (SM1; source build).
+- A workflow checks install, update and uninstall of the "Open with" entries on a GitHub machine; not run yet (SM1).
+- A later start opens its PDFs itself when the first window never came up (SM1; source build).
+- The installer adds the app to "Open with" for PDFs without becoming the default; not yet proven on a real install (SM1; source build).
+- A PDF from Windows opens in one tab only, waits for every tool in use, and leaves errors on screen (SM1; source build).
+- A second start opens its PDFs in the window that is already open, or in its own when that one does not answer (SM1; source build; not in the installer yet).
+- The app opens PDFs given to it at the start, one tab each, and says which ones wait or failed (SM1; source build; not in the installer yet).
 - Tests only: two script checks follow the interface source after the Fill & Sign and autofill merge (SM0).
 - Compare says that text typed with Fill & Sign is compared, and a file with unsaved comments or marks needs less memory too (SM3; source build).
 - Comparing encrypted files that open without a password also needs less memory (SM1; source build).
