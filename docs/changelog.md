@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Compare files and Fill & Sign: two gaps from joining them (SM3; branch `sm3/compare-join-fix`; source build).
+  - **Wording:** the panel and the guide still said that marks are never compared. They now say that text typed with Fill & Sign, typed signatures included, is compared by its words, and that comments, text boxes, ticks, crosses, dots and drawn or picture signatures are not.
+  - **Memory:** a file with unsaved comments, text boxes or marks was read through the document used for display, which then kept the data of every page. It now uses the short-lived document as well, which is closed when the comparison ends, is cancelled or fails. The memory was not measured for such a file.
+  - **Not affected:** print, OCR and page pictures load the same marked document. Only its source buffer is held differently, and only the comparison uses that.
+  - **Results:** 30 native comparison tests, one at a time, with a new one for a file with unsaved marks; the separate probe that prints, recognizes, redacts, exports and compares a marked page; 30 interface tests in 4 files; `npx tsc --noEmit` clean. Not tried in the running app; the full suites were not run.
+
 - Comparing encrypted files that open without a password also needs less memory (SM1; branch `sm1/compare-memory-2`; source build). Every encrypted file was read through the open document, because opening it a second time can need the password and the password is not kept. A file that only restricts what is allowed opens without one, so it now uses the short-lived document too, also when it was opened with the owner password. Whether text may be extracted is still decided by the open document, before every page.
   - A file that asks for a password on opening still keeps the data of every page that was read, until it is closed. It is tried once for each comparison, then read directly.
   - What it would take for those: keep the password in memory while the file is open, and clear it on close. Today the app drops it after opening; only the unused helper process path keeps it. That is a security decision. A decrypted copy in memory would double the size of the file and hold its content unprotected.

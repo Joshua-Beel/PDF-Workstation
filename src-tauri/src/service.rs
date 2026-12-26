@@ -180,6 +180,8 @@ enum Request {
     CompareSource(CombineSource, Reply<crate::compare::Source>),
     ComparePage(CombineSource, u16, Reply<crate::compare::PageRead>),
     CompareEnd(u64),
+    #[cfg(test)]
+    ComparisonReaders(u64, Reply<(bool, bool)>),
     Bookmarks(u64, u64, Reply<BookmarkList>),
     BookmarkEdit(u64, u64, Option<(u64, crate::outline_edit::BookmarkOp)>, Reply<BookmarkEditResult>),
     PageLabels(u64, u64, Reply<crate::page_labels::DocumentPageLabels>),
@@ -1183,7 +1185,12 @@ impl PdfService {
                         let result = comparison_session(&sessions, documents.get(&source.id).map(|document| &**document), source).map(|session| crate::compare::Source { pages: session.plan.len(), unsaved: session.dirty() });
                         let _ = reply.send(result);
                     }
-                    Request::CompareEnd(id) => { if let Some(document) = documents.get(&id) { document.end_comparison(); } }
+                    Request::CompareEnd(id) => {
+                        if let Some(document) = documents.get(&id) { document.end_comparison(); }
+                        if let Some((_, document)) = note_documents.get(&id) { document.end_comparison(); }
+                    }
+                    #[cfg(test)]
+                    Request::ComparisonReaders(id, reply) => { let _ = reply.send(Ok((documents.get(&id).is_some_and(|document| document.has_reader()), note_documents.get(&id).is_some_and(|(_, document)| document.has_reader())))); }
                     Request::ComparePage(source, page, reply) => {
                         if reply.is_closed() { continue; }
                         let result = (|| {
@@ -1908,6 +1915,11 @@ impl PdfService {
     }
     /// Lets go of what reading `id` for a comparison kept. Nothing to do when it is closed.
     pub(crate) fn end_comparison(&self, id: u64) { let _ = self.sender.send(Request::CompareEnd(id)); }
+    /// Whether the opened file, and the document with its unsaved marks, have a short-lived reader now.
+    #[cfg(test)]
+    pub(crate) fn comparison_readers(&self, id: u64) -> (bool, bool) {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::ComparisonReaders(id, tx)).unwrap(); rx.blocking_recv().unwrap().unwrap()
+    }
     pub(crate) async fn compare_page(&self, source: CombineSource, page: u16) -> Result<crate::compare::PageRead, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::ComparePage(source, page, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
@@ -2198,7 +2210,8 @@ fn load_note_document<'a>(engine: &'a Engine, original: &std::rc::Rc<EngineDoc<'
     match session.note_source(plan)? {
         None => Ok(original.clone()),
         Some(bytes) => {
-            let document = engine.load_from_vec(bytes, None).map_err(|error| error.to_string())?;
+            // With its own bytes, so that a comparison reads it through a short-lived document too.
+            let document = engine.load_shared(&bytes.into(), None).map_err(|error| error.to_string())?;
             if document.page_sizes()?.len() != original.page_count() { return Err("Comment rendering changed the source page count. The edit was rejected.".into()); }
             Ok(std::rc::Rc::new(document))
         }

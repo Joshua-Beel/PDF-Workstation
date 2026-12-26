@@ -9,7 +9,7 @@ The source build can compare the text of the pages in two open PDFs and list wha
 3. Choose **Compare text**. You can keep reading while it runs, and you can cancel.
 4. Each difference shows the old and new text with a few words around it. Choose a page button to go to that page in that file.
 
-Unsaved page changes, such as deleted, moved or cropped pages, are included, and the panel says so. Comments, text boxes and other marks added on top of a page are not compared, saved or not. If you edit or close either file, the result is discarded; compare again. Going to Home, All tools or Organize pages, or marking areas to redact, also ends the result.
+Unsaved page changes, such as deleted, moved or cropped pages, are included, and the panel says so. Text typed with **Fill & Sign**, typed signatures included, is compared by its words, saved or not. Comments, text boxes and other marks added on top of a page are not compared, saved or not. If you edit or close either file, the result is discarded; compare again. Going to Home, All tools or Organize pages, or marking areas to redact, also ends the result.
 
 ## What counts
 
@@ -20,7 +20,7 @@ Unsaved page changes, such as deleted, moved or cropped pages, are included, and
 
 ## What the result does not cover
 
-- Text typed with **Fill & Sign** is compared by its words, not its place. Comments, text boxes and other marks added on top of a page, such as ticks, crosses, dots and signatures, are not compared, in this app or another one. Words in a text box can differ without any sign of it.
+- Text typed with **Fill & Sign**, typed signatures included, is compared by its words, not its place. Comments, text boxes and other marks added on top of a page, such as ticks, crosses, dots and drawn or picture signatures, are not compared, in this app or another one. Words in a text box can differ without any sign of it.
 - Pictures, drawings and form entries are not compared.
 - A page can look different from the text stored in it, and only the stored text is compared. Check important pages yourself.
 - A scanned page has no text until OCR adds it. Pages without text are listed as not compared.

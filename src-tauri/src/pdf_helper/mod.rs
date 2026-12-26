@@ -215,6 +215,12 @@ macro_rules! dispatch {
     };
 }
 
+#[cfg(test)]
+impl SelectedDocument<'_> {
+    /// The helper process has no short-lived reader.
+    pub(crate) fn has_reader(&self) -> bool { match self { Self::InProcess(document) => document.has_reader(), #[cfg(windows)] Self::Remote(_) => false } }
+}
+
 impl EngineDocument for SelectedDocument<'_> {
     fn page_count(&self) -> usize {
         dispatch!(self, document => document.page_count())
