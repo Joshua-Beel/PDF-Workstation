@@ -574,10 +574,10 @@ impl PdfService {
                             ensure_active()?;
                             let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
                             let original = documents.get(&id).ok_or("Document is closed")?;
+                            // Read first, since the checks below may read the source again, and before the file is written: when there is too little memory, nothing is written, instead of a tab that stays view-only.
+                            let parsed = crate::pdf_load::load_for_admitted(&prepared.bytes).map_err(|error| format!("{error} The OCR result was not kept, so OCR has to run again."))?;
                             let page_count = checked_searchable_ocr_request(session, original, revision)?;
                             if page_count != prepared.pages.len() || prepared.expected_characters.len() != page_count { return Err("Searchable OCR output no longer matches the source document.".into()); }
-                            // Read before the file is written: when there is too little memory, nothing is written, instead of a tab that stays view-only.
-                            let parsed = crate::pdf_load::load_for_admitted(&prepared.bytes).map_err(|error| format!("{error} The OCR result was not kept, so OCR has to run again."))?;
                             crate::searchable_pdf::verify_searchable_pdf(&prepared.bytes, &prepared.pages)?;
                             ensure_active()?;
                             let engine = pdfium.as_ref().map_err(Clone::clone)?;

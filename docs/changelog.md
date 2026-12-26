@@ -2,10 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The message about a lost OCR result no longer depends on which check runs out of memory first (SM5; branch `sm5/limits-join`). Source build and tests only; the installed app was not run.
+  - The finished searchable copy is read back before the other checks, some of which may read the original PDF again. Its test failed on the two entries below and passes now, with the tests for loads outside the limits, refused copies and searchable copies.
+
 - `sm0/integration-k` (`09b03e6`: Fill & Sign, and Compare with less memory) merged into `sm5/limits-join` (SM5). Source build and tests only; the installed app was not run.
   - **Loading:** Fill & Sign and Compare add no PDF load of their own in the app code outside the limits. The second document Compare reads pages through is a PDFium one, which these limits do not cover, as before.
   - **By hand:** the count of listed probes is now 39 (33 before both branches, 2 from this one and 4 from the other), `Cargo.toml` keeps the Windows features and packages of both, and the notices list has the new checksums.
-  - **Results:** in the entry above.
+  - **Results:** 422 native tests in the areas touched passed in a debug build, among them the one that finds loads outside the limits; one failed and is settled in the entry above. The workflow script tests (20), the type check and the vendored lopdf check passed.
 
 - Too little memory for a copy, and the limit messages in the running app (SM5; branch `sm5/limits-join`). Source build; the installed app was not run.
   - **OCR:** a searchable copy asks for the memory to read the PDF before OCR starts. If memory runs out later, the message adds that the OCR result was not kept. Keeping it for a second try is left for later.
