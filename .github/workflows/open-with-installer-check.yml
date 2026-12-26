@@ -6,6 +6,7 @@ on:
     branches: [master]
     paths:
       - src-tauri/installer/**
+      - package-lock.json
       - src-tauri/tauri.conf.json
       - scripts/build-installer.ps1
       - scripts/verify-open-with-installer.ps1
@@ -15,6 +16,7 @@ on:
     branches: [master]
     paths:
       - src-tauri/installer/**
+      - package-lock.json
       - src-tauri/tauri.conf.json
       - scripts/build-installer.ps1
       - scripts/verify-open-with-installer.ps1

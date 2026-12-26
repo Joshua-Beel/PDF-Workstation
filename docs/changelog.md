@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The installer check waits for the real end of an uninstall (SM1; branch `sm1/open-with`; code review W1). It looked for a process name that the current NSIS does not use, so it could compare the registry too early. It now follows the copy that the uninstaller starts, whatever its name, and fails if it does not see one. Tried with a harmless test uninstaller; the workflow itself has still not run.
+  - It also fails if the update had already ended when the second PDF was opened, and changes the installed program file before the update to see that it is replaced. The update installs the same build with `/UPDATE`. A new `package-lock.json` starts the workflow too, because it can bring a new installer script.
+
 - PDFs from Windows that could not be opened stay named (SM1; branch `sm1/open-with`; source build; code review F1). Files of one selection arrive one after another, and the message about a later one replaced the message about an earlier one. They now have a message of their own that lists all of them until the user dismisses it; other work and other errors do not remove it. Known limit: if only the page has crashed while its window still answers, a later start still hands its files to it.
 
 - A workflow that proves the installer's "Open with" entries on a GitHub machine (SM1; branch `sm1/open-with`; SM7 O-30). **It has not run yet:** it needs GitHub, and the installer is never run on a developer's PC.

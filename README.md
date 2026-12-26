@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The installer check waits for the real end of an uninstall (SM1; not run yet).
 - PDFs from Windows that could not be opened stay listed until the message is dismissed (SM1; source build).
 - A workflow checks install, update and uninstall of the "Open with" entries on a GitHub machine; not run yet (SM1).
 - A later start opens its PDFs itself when the first window never came up (SM1; source build).

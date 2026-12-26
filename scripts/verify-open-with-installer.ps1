@@ -228,9 +228,15 @@ function Invoke-Setup {
 function Invoke-Uninstall {
     param([Parameter(Mandatory = $true)][string]$Folder, [Parameter(Mandatory = $true)][string]$Arguments)
     $uninstaller = Join-Path $Folder 'uninstall.exe'
-    Invoke-Setup $uninstaller $Arguments
-    # The uninstaller goes on in a copy of itself, which ends after the entries are handled.
-    Wait-Until 'the uninstaller ends' { -not (Test-Path -LiteralPath $uninstaller) -and -not (Test-Path -LiteralPath $UninstallKey) -and @(Get-Process -Name 'Un_*' -ErrorAction SilentlyContinue).Count -eq 0 } 120
+    $process = Start-Setup $uninstaller $Arguments
+    $id = $process.Id
+    Complete-Setup $process $Arguments
+    # The uninstaller goes on in a copy of itself, started before it ends. The name of the copy differs between NSIS versions, so it
+    # is found as the child of the first process. It ends after the entries are handled.
+    $find = { @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $id" -ErrorAction Stop).Count }
+    if ((& $find) -eq 0) { throw 'The copy of the uninstaller was not seen, so its end cannot be checked.' }
+    Wait-Until 'the uninstaller ends' { (& $find) -eq 0 } 120
+    if ((Test-Path -LiteralPath $uninstaller) -or (Test-Path -LiteralPath $UninstallKey)) { throw 'The uninstaller ended without removing itself and its entry.' }
     if (Test-Path -LiteralPath (Join-Path $Folder 'pdf-workstation.exe')) { throw 'The uninstaller left the program file.' }
 }
 
@@ -277,6 +283,7 @@ function Test-OpenDuringUpdate {
     Wait-Until 'the installer ends the running app' { @(Get-AppProcesses).Count -eq 0 } 120
     $named = $null
     try { [OpenWithCheck.Native]::Open($Files[1], $ProgId) } catch { $named = $_.Exception.GetBaseException().Message }
+    if ($process.HasExited) { throw 'The installer had ended before the PDF was opened, so this case was not checked.' }
     if ($named) { Write-Output "Windows reported: $named" }
     # Abort (3), Retry (4), Ignore (5): a file of the app is in use.
     $script:asked = $false
@@ -348,6 +355,8 @@ function Test-Scenario {
 
     # An update has to write the entries again, not only leave them. These are the arguments of the updater, without the restart.
     [Microsoft.Win32.Registry]::SetValue("HKEY_CURRENT_USER\$Classes\$ProgId\shell\open\command", '', '"C:\old\pdf-workstation.exe" "%1"')
+    # The build is the same, so the program file is changed first to see that it is replaced.
+    [IO.File]::AppendAllText((Join-Path $Root 'pdf-workstation.exe'), 'old')
     Invoke-Setup $Installer '/P /UPDATE'
     Assert-Installed $before $default "$Scenario, update"
 
