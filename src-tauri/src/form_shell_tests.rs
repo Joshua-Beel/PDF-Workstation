@@ -208,9 +208,10 @@ fn page_edits_on_a_shell_stay_refused() {
         assert!(session.export(Some(&[0])).is_err(), "{when}: extract");
         assert!(crate::split::prepare_and_publish(session, folder.path(), std::ffi::OsStr::new("parts"), 1, |_, _| Ok(())).is_err(), "{when}: split");
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "{when}: split left files");
-        assert!(crate::combine::validate_sources(session, &plain).is_err() && crate::combine::validate_sources(&plain, session).is_err(), "{when}: combine");
-        assert!(crate::combine::validate_insertion(session, &plain, 0).is_err() && crate::combine::validate_insertion(&plain, session, 0).is_err(), "{when}: insert");
-        assert!(crate::combine::validate_replacement(session, &plain, 0, 1).is_err() && crate::combine::validate_replacement(&plain, session, 0, 1).is_err(), "{when}: replace");
+        // A copy made from two files takes the pages and leaves the empty form behind.
+        assert!(crate::combine::validate_sources(session, &plain).is_ok() && crate::combine::validate_sources(&plain, session).is_ok(), "{when}: combine");
+        assert!(crate::combine::validate_insertion(session, &plain, 0).is_ok() && crate::combine::validate_insertion(&plain, session, 0).is_ok(), "{when}: insert");
+        assert!(crate::combine::validate_replacement(session, &plain, 0, 1).is_ok() && crate::combine::validate_replacement(&plain, session, 0, 1).is_ok(), "{when}: replace");
     };
     let mut session = EditSession::new(bytes(&mut full_shell(true)), 6);
     check(&mut session, "before");

@@ -53,7 +53,7 @@ export default function ReplacePagesDialog({ documents, activeId, initialRange, 
     <label>First target page <input autoComplete="off" aria-label="First target page" inputMode="numeric" value={firstPage} disabled={working} onChange={event => { setFirstPage(event.target.value); setError(''); }} /></label>
     <label>Target pages to replace <input autoComplete="off" aria-label="Target pages to replace" inputMode="numeric" value={pageCount} disabled={working} onChange={event => { setPageCount(event.target.value); setError(''); }} /></label>
     <p className={s.preview}>{typeof preview === 'string' ? preview : `${preview.donor.name} (${preview.donor.pages.length} pages) replaces ${pageRange(preview.start, preview.count)} in ${preview.target.name} (${preview.target.pages.length} pages): ${preview.outputPages} pages.`} The range must stay within pages 1–{targetPages}.</p>
-    <p>The target PDF’s document metadata is copied as-is, even when every target page is replaced. Metadata is not merged or invented, and both source PDFs stay unchanged.</p>
+    <p>The target PDF’s document metadata is copied as-is, even when every target page is replaced. Metadata is not merged or invented, and both source PDFs stay unchanged. Title and author come from the open file.</p>
     {error && <p role="alert">{error}</p>}
     {working && <p role="status">Choosing an output location and validating the new PDF…</p>}
     <div className={s.actions}><button disabled={working} onClick={close}>Cancel</button><button className={s.confirm} disabled={working} onClick={() => void submit()}>Replace pages</button></div>

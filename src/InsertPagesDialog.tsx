@@ -53,7 +53,7 @@ export default function InsertPagesDialog({ documents, activeId, busy, insert, c
     <label>Pages to insert <select aria-label="Donor PDF" value={donorId} disabled={working} onChange={event => select(setDonorId, event.target.value)}>{documents.map(document => <option key={document.id} value={document.id}>{document.name} ({document.pages.length} pages)</option>)}</select></label>
     <label>Insertion boundary <input autoComplete="off" aria-label="Insertion boundary" inputMode="numeric" value={boundary} disabled={working} onChange={event => { setBoundary(event.target.value); setError(''); }} /></label>
     <p className={s.preview}>{typeof preview === 'string' ? preview : `${preview.donor.name} (${preview.donor.pages.length} pages) goes ${position(preview.at, preview.target.pages.length)} in ${preview.target.name} (${preview.target.pages.length} pages): ${preview.pages} pages.`} Boundaries run from 0 before the first page to {targetPages} after the last page.</p>
-    <p>The target PDF’s document metadata is copied as-is. Metadata is not merged or invented, and both source PDFs stay unchanged.</p>
+    <p>The target PDF’s document metadata is copied as-is. Metadata is not merged or invented, and both source PDFs stay unchanged. Title and author come from the open file.</p>
     {error && <p role="alert">{error}</p>}
     {working && <p role="status">Choosing an output location and validating the new PDF…</p>}
     <div className={s.actions}><button disabled={working} onClick={close}>Cancel</button><button className={s.confirm} disabled={working} onClick={() => void submit()}>Insert pages</button></div>

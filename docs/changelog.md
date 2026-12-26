@@ -2,6 +2,76 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Removed pages: a page's content streams are joined with a space, as PDFium joins them, so a comment left open cannot hide a picture the page draws (SM3; code review N18; branch `sm3/combine-real`; source build).
+
+- Merge of master `fe303b5` into `sm3/combine-real` (SM3; source build): both sides kept; the check that draws real files before and after the clean-up is run by hand.
+
+- Removed pages: nothing a kept page draws can be taken for unused (SM3; code review F5, F6, N15, N16; SM7 T-3; branch `sm3/combine-real`; source build).
+  - Only lists held by a page, form, pattern, Type 3 font or form default are cleaned, and only entries of the right kind. A key that merely has the same name is left alone.
+  - Every list stays whole when any drawing holds something that might be read otherwise than PDFium reads it: a picture named by text, the bytes 80 or FF outside text, a picture written into the instructions, a compressed stream cut short, and the like. The warning in Organize pages covers this.
+  - A colour profile packed by several filters keeps the numbers that unpack it.
+
+- Removed pages: more is left out, and the warning says what can stay (SM3; SM7 T-1, T-2; branch `sm3/combine-real`; source build).
+  - Patterns and named properties that only removed pages used now leave with their pictures. Fonts in a shared list stay.
+  - In Replace, a name the new pages use no longer keeps a replaced page's picture of the same name.
+  - The sentence in Organize pages and the guide now covers fonts, other parts and headings in the bookmarks.
+
+- Combine, Insert and Replace: review fixes for bookmarks and settings (SM3; code review F3, F4, N11 to N14; branch `sm3/combine-real`; source build).
+  - **Bookmarks:** the second file's go between the first file's top-level bookmarks by page, so a chapter stays whole. A bookmark to a removed page goes even when a script follows the jump. Too many or too deep trees are told as that, and bookmarks already deleted in the session are not counted.
+  - **Settings:** the print colour profile and extension details keep listed words and numbers only; anything else in them is removed and asked about. A different language is now noted after saving instead of asked, and capitals do not count. A page shown on opening that is named by number is kept.
+
+- Delete, Extract, Split and Replace: pictures of removed pages leave the file (SM3; SM7 R-3; branch `sm3/combine-real`; source build).
+  - **Before:** where pages share one list of pictures, a copy without a page still carried that page's pictures, not shown.
+  - **Now:** a list entry goes when no drawing left in the file names it, with what only it held. One shared step serves all four commands.
+  - **Left as they are:** tagged PDFs, and files with drawing instructions that cannot be read whole. The Organize pages panel and its guide say so.
+
+- Combine, Insert and Replace: the description of a linked file may hold only text (SM3; SM7 S-1; branch `sm3/combine-real`; source build).
+
+- Combine, Insert and Replace: a tagged file is refused by its own reason (SM3; branch `sm3/combine-real`; source build). A tag tree that points at links made the message speak of comments.
+
+- Combine, Insert and Replace with ordinary PDFs, fourth part: bookmarks (SM3; branch `sm3/combine-real`; source build).
+  - **Joined:** the bookmarks of both files are kept in page order; a second file's go before the first file's bookmark that follows the place where its pages go in.
+  - **Rules:** bookmark actions follow the same list as links. A bookmark to a page that will not be in the new file goes and its children move up.
+  - **Left out, and asked about:** a tree that cannot be read whole, and the second file's bookmarks when the two together are over 1,000.
+
+- Combine, Insert and Replace: only listed entries stay on a comment (SM3; code review F1, F2, N7 to N9; branch `sm3/combine-real`; source build).
+  - **Entries:** a kept comment carries the standard entries of its type; anything else, such as a file attached to a highlight, is removed and asked about.
+  - **Listed entries:** a comment whose appearance or other entry leads to another comment, an action or an attached file is refused.
+  - **Links:** a link that names its page by number now opens that page in the new file, and a reply to a removed link loses its pointer whatever the order of the list.
+
+- Combine, Insert and Replace with ordinary PDFs, third part: settings of the document (SM3; branch `sm3/combine-real`; source build).
+  - **Kept:** viewer settings, page layout and mode, the page shown on opening, language, print colour profile and PDF extension details of the first (or target) file.
+  - **Told:** a different language or colour profile in the second file, and a first file that says it meets PDF/A, are asked about before saving; other differences are noted after saving.
+  - **Dropped:** anything but going to a page that would run on opening, settings that are not on the list, and the details stored about single pages (page `/Metadata`).
+  - **Windows:** all three say that title and author come from the first (or open) file.
+
+- Combine, Insert and Replace: two gaps in the link and comment rules closed (SM3; SM7 R-1, R-2; branch `sm3/combine-real`; source build).
+  - **Paths:** a link to another PDF is kept only with a path that is relative however it is written: UTF-8 behind its mark is now decoded, and a path holding `//` or starting with a space is dropped.
+  - **Comments:** a file in which anything but the page's comment list or a comment's popup, parent or reply entry points to a comment is refused, so a dropped or removed comment cannot travel along.
+
+- Merge of the integration branch (515ca17) into the Combine, Insert and Replace work (SM3; branch `sm3/combine-real`; source build).
+  - **Limits:** the loads this work added (the two source checks and the check of the finished file) go through the limited loader; `no_load_goes_around_the_limits` passes.
+
+- Combine, Insert and Replace with ordinary PDFs, second part: comments, links and empty forms (SM3; branch `sm3/combine-real`; source build).
+  - **Comments:** text, shape, markup, stamp, ink, caret, popup, redaction and watermark annotations are carried over with their popups and replies. Other media and unknown types are left out. Attached files and form fields still refuse.
+  - **Links and actions:** only going to a page of the same file, `http`, `https` and `mailto` addresses, next, previous, first and last page, and another PDF named by a plain relative path are kept. Anything else is removed, as is a whole chain that holds it, and page and document actions that run by themselves. Links to replaced pages are removed.
+  - **Empty forms:** a form with no fields and no widgets is left out and noted after saving.
+  - **Telling:** removed links, actions and media and unapplied redaction marks are counted in the question before saving.
+  - **Private data (SM7 C-37):** `/PieceInfo` is now removed from every stream, pictures and untyped drawings included, under the same question. An empty value no longer brings up the question.
+  - **Tests and guide:** inherited and nested resources, deleted pages, and the question for Insert and Replace are covered; the Organize Pages guide says what is taken and what is left out.
+  - **Guards:** a popup, reply or other pointer to another page still refuses; the finished file is run through the same rules again and nothing may be left to remove; no object of one file may point into the other.
+
+- Combine, Insert and Replace: files that only claim to have tags, and the warning names (SM3; source build).
+  - **Tags:** `/MarkInfo` with nothing but true or false settings, and a page's `/StructParents` number, are left out of a file whose catalog has no `/StructTreeRoot` key at all, and noted after saving. Any tag tree, even an empty or unreadable one, still refuses.
+  - **Names:** when both files have the same name, the hidden-mark lines say "First file" and "Second file" too.
+  - **Speed:** a check reads and exports each file once instead of twice.
+
+- Combine, Insert and Replace with ordinary PDFs, first part (SM3; branch `sm3/combine-real`; source build).
+  - **Now accepted:** a page tab order (`/Tabs` with R, C, S, A or W, kept), an empty comment list, stored page previews (`/Thumb`), other programs' private data (`/PieceInfo` on pages, the catalog and form drawings; `/ADBE_FillSignInfo`) and `/ITXT`. All but the tab order are left out of the new file.
+  - **Why left out:** such data need not match what the page shows now, so it could carry old or removed content into the new file.
+  - **Telling:** private data is asked about before the save dialog, in the same question as the hidden-mark warnings, with a page count and the tab's file name. Previews, `/ITXT` and an unknown tab order are noted after saving. The command takes the agreed lines, computes them again and saves nothing if they differ.
+  - **Unchanged:** every key not listed still refuses, as do signed and encrypted files, which are checked before anything is left out. The finished file is checked against the list before it is written.
+  - **Not tried:** the running app; the full test suites.
 ## 2026-12-26 — Large OCR actions name their job
 
 Cancel confirmed just as a window's job was saved could fall on another window's paused job and delete its work. The

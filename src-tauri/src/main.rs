@@ -159,6 +159,7 @@ mod ocr_build;
 mod ocr_test_support;
 #[cfg(all(test, windows))]
 mod viewer_perf;
+mod unused_pictures;
 use service::{DocumentInfo, PdfService};
 use tauri::{Manager, State};
 
@@ -586,25 +587,39 @@ async fn split_document(app: tauri::AppHandle, service: State<'_, PdfService>, i
     }).await
 }
 
+/// What Combine, Insert Pages or Replace Pages would leave out, asked about before the save dialog. `replaced` is
+/// the target range of Replace Pages.
 #[tauri::command]
-async fn combine_documents(app: tauri::AppHandle, service: State<'_, PdfService>, first: service::CombineSource, second: service::CombineSource) -> Result<Option<service::SavedCopy>, String> {
-    service.check_combine(first, second).await?;
+async fn copy_losses(service: State<'_, PdfService>, first: service::CombineSource, second: service::CombineSource, replaced: Option<(usize, usize)>) -> Result<combine::CopyLosses, String> {
+    match replaced { Some((start, count)) => service.check_replacement(first, second, start, count).await, None => service.check_combine(first, second).await }
+}
+
+/// The lines the person agreed to must be the lines that apply now. No list means nothing was agreed to.
+fn agreed(losses: &combine::CopyLosses, accepted: Option<[Vec<String>; 2]>) -> Result<(), String> {
+    let accepted = accepted.unwrap_or_default();
+    if losses.iter().zip(&accepted).all(|(now, accepted)| now.question == *accepted) { Ok(()) }
+    else { Err("What would be left out of the new file has changed. Nothing was saved. Try again.".into()) }
+}
+
+#[tauri::command]
+async fn combine_documents(app: tauri::AppHandle, service: State<'_, PdfService>, first: service::CombineSource, second: service::CombineSource, accepted: Option<[Vec<String>; 2]>) -> Result<Option<service::SavedCopy>, String> {
+    agreed(&service.check_combine(first, second).await?, accepted)?;
     let window = app.get_webview_window("main").ok_or("Application window is unavailable")?;
     let path = tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().set_parent(&window).set_title("Save combined PDF as a new file").add_filter("PDF documents", &["pdf"]).set_file_name("combined.pdf").save_file()).await.map_err(|error| error.to_string())?;
     match path { Some(path) => service.combine(first, second, path).await.map(Some), None => Ok(None) }
 }
 
 #[tauri::command]
-async fn insert_pages_copy(app: tauri::AppHandle, service: State<'_, PdfService>, target: service::CombineSource, donor: service::CombineSource, at: usize) -> Result<Option<service::SavedCopy>, String> {
-    service.check_insertion(target, donor, at).await?;
+async fn insert_pages_copy(app: tauri::AppHandle, service: State<'_, PdfService>, target: service::CombineSource, donor: service::CombineSource, at: usize, accepted: Option<[Vec<String>; 2]>) -> Result<Option<service::SavedCopy>, String> {
+    agreed(&service.check_insertion(target, donor, at).await?, accepted)?;
     let window = app.get_webview_window("main").ok_or("Application window is unavailable")?;
     let path = tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().set_parent(&window).set_title("Save PDF with inserted pages as a new file").add_filter("PDF documents", &["pdf"]).set_file_name("inserted-pages.pdf").save_file()).await.map_err(|error| error.to_string())?;
     match path { Some(path) => service.insert_pages_copy(target, donor, at, path).await.map(Some), None => Ok(None) }
 }
 
 #[tauri::command]
-async fn replace_pages_copy(app: tauri::AppHandle, service: State<'_, PdfService>, target: service::CombineSource, donor: service::CombineSource, start: usize, count: usize) -> Result<Option<service::SavedCopy>, String> {
-    service.check_replacement(target, donor, start, count).await?;
+async fn replace_pages_copy(app: tauri::AppHandle, service: State<'_, PdfService>, target: service::CombineSource, donor: service::CombineSource, start: usize, count: usize, accepted: Option<[Vec<String>; 2]>) -> Result<Option<service::SavedCopy>, String> {
+    agreed(&service.check_replacement(target, donor, start, count).await?, accepted)?;
     let window = app.get_webview_window("main").ok_or("Application window is unavailable")?;
     let path = tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().set_parent(&window).set_title("Save PDF with replaced pages as a new file").add_filter("PDF documents", &["pdf"]).set_file_name("replaced-pages.pdf").save_file()).await.map_err(|error| error.to_string())?;
     match path { Some(path) => service.replace_pages_copy(target, donor, start, count, path).await.map(Some), None => Ok(None) }
@@ -621,6 +636,21 @@ async fn fill_form_copy(app: tauri::AppHandle, service: State<'_, PdfService>, i
     let window = app.get_webview_window("main").ok_or("Application window is unavailable")?;
     let path = tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().set_parent(&window).set_title("Save filled form as a new PDF").add_filter("PDF documents", &["pdf"]).set_file_name("filled-form.pdf").save_file()).await.map_err(|error| error.to_string())?;
     match path { Some(path) => service.fill_form_copy(id, revision, values, path).await.map(Some), None => Ok(None) }
+}
+
+#[cfg(test)]
+mod agreed_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_list_that_was_agreed_to_saves() {
+        let losses = |first: &[&str], second: &[&str]| [first, second].map(|lines| combine::Losses { question: lines.iter().map(|line| line.to_string()).collect(), note: vec!["told after".into()] });
+        let accepted = |first: &[&str], second: &[&str]| Some([first, second].map(|lines| lines.iter().map(|line| line.to_string()).collect()));
+        assert!(agreed(&losses(&[], &[]), None).is_ok() && agreed(&losses(&["a"], &[]), accepted(&["a"], &[])).is_ok());
+        for (now, was) in [(losses(&["a"], &[]), None), (losses(&["a"], &[]), accepted(&[], &[])), (losses(&[], &[]), accepted(&["a"], &[])), (losses(&[], &["a"]), accepted(&["a"], &[])), (losses(&["a"], &[]), accepted(&["b"], &[]))] {
+            assert!(agreed(&now, was).unwrap_err().contains("has changed"));
+        }
+    }
 }
 
 fn main() {
@@ -744,6 +774,6 @@ fn main() {
         app.manage(text_edit_commands::TextReplacementSelections::default());
         app.manage(recovery_commands::RecoveryCommands::default());
         Ok(())
-    }).invoke_handler(tauri::generate_handler![open_requests::waiting_files, open_requests::check_waiting_file, open_requests::open_waiting_file, open_requests::cancel_waiting_files, open_requests::stop_taking_files, open_requests::take_files_again, no_autofill::autofill_off_failed, recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, searchable_keep_status, start_searchable_keep, resume_searchable_keep, pause_searchable_keep, cancel_searchable_keep, dismiss_searchable_keep, discard_searchable_keep, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment, compare::compare_documents, compare::comparison_progress, compare::cancel_comparison, document_marks, check_marks, place_mark, update_mark, delete_mark, choose_signature_picture, signature_picture_preview, forget_signature_picture])
+    }).invoke_handler(tauri::generate_handler![open_requests::waiting_files, open_requests::check_waiting_file, open_requests::open_waiting_file, open_requests::cancel_waiting_files, open_requests::stop_taking_files, open_requests::take_files_again, no_autofill::autofill_off_failed, recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, copy_losses, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, searchable_keep_status, start_searchable_keep, resume_searchable_keep, pause_searchable_keep, cancel_searchable_keep, dismiss_searchable_keep, discard_searchable_keep, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment, compare::compare_documents, compare::comparison_progress, compare::cancel_comparison, document_marks, check_marks, place_mark, update_mark, delete_mark, choose_signature_picture, signature_picture_preview, forget_signature_picture])
       .run(context).expect("Desktop application failed");
 }

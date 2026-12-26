@@ -261,11 +261,11 @@ enum Request {
     DurableComment(u64, u64, CommentMutation, u32, Reply<DocumentInfo>),
     Save(u64, Option<Vec<usize>>, PathBuf, Reply<SavedCopy>),
     Split(u64, u64, usize, PathBuf, Reply<crate::split::SplitOutput>),
-    CheckCombine(CombineSource, CombineSource, Reply<()>),
+    CheckCombine(CombineSource, CombineSource, Reply<crate::combine::CopyLosses>),
     Combine(CombineSource, CombineSource, PathBuf, Reply<ReplyLease<SavedCopy>>),
-    CheckInsertion(CombineSource, CombineSource, usize, Reply<()>),
+    CheckInsertion(CombineSource, CombineSource, usize, Reply<crate::combine::CopyLosses>),
     InsertPages(CombineSource, CombineSource, usize, PathBuf, Reply<ReplyLease<SavedCopy>>),
-    CheckReplacement(CombineSource, CombineSource, usize, usize, Reply<()>),
+    CheckReplacement(CombineSource, CombineSource, usize, usize, Reply<crate::combine::CopyLosses>),
     ReplacePages(CombineSource, CombineSource, usize, usize, PathBuf, Reply<ReplyLease<SavedCopy>>),
     CreateCopy(CombineSource, CombineSource, CopyOperation, PathBuf, Reply<ReplyLease<SavedCopy>>),
 }
@@ -1806,17 +1806,17 @@ impl PdfService {
                     }
                     Request::CheckCombine(first, second, reply) => {
                         if reply.is_closed() { continue; }
-                        let result = combine_sessions(&sessions, first, second).and_then(|(first, second)| crate::combine::validate_sources(first, second).map(|_| ()));
+                        let result = combine_sessions(&sessions, first, second).and_then(|(first, second)| crate::combine::inspect(first, second, CopyOperation::Combine).map(|checked| checked.1));
                         let _ = reply.send(result);
                     }
                     Request::CheckInsertion(target, donor, at, reply) => {
                         if reply.is_closed() { continue; }
-                        let result = insertion_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::validate_insertion(target, donor, at).map(|_| ()));
+                        let result = insertion_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::inspect(target, donor, CopyOperation::Insert { at }).map(|checked| checked.1));
                         let _ = reply.send(result);
                     }
                     Request::CheckReplacement(target, donor, start, count, reply) => {
                         if reply.is_closed() { continue; }
-                        let result = replacement_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::validate_replacement(target, donor, start, count).map(|_| ()));
+                        let result = replacement_sessions(&sessions, target, donor).and_then(|(target, donor)| crate::combine::inspect(target, donor, CopyOperation::Replace { start, count }).map(|checked| checked.1));
                         let _ = reply.send(result);
                     }
                     Request::Combine(..) | Request::InsertPages(..) | Request::ReplacePages(..) => unreachable!(),
@@ -2381,19 +2381,19 @@ impl PdfService {
     pub async fn split(&self, id: u64, revision: u64, pages_per_file: usize, folder: PathBuf) -> Result<crate::split::SplitOutput, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::Split(id, revision, pages_per_file, folder, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
-    pub async fn check_combine(&self, first: CombineSource, second: CombineSource) -> Result<(), String> {
+    pub async fn check_combine(&self, first: CombineSource, second: CombineSource) -> Result<crate::combine::CopyLosses, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::CheckCombine(first, second, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     pub async fn combine(&self, first: CombineSource, second: CombineSource, path: PathBuf) -> Result<SavedCopy, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::Combine(first, second, path, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?.map(ReplyLease::accept)
     }
-    pub async fn check_insertion(&self, target: CombineSource, donor: CombineSource, at: usize) -> Result<(), String> {
+    pub async fn check_insertion(&self, target: CombineSource, donor: CombineSource, at: usize) -> Result<crate::combine::CopyLosses, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::CheckInsertion(target, donor, at, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     pub async fn insert_pages_copy(&self, target: CombineSource, donor: CombineSource, at: usize, path: PathBuf) -> Result<SavedCopy, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::InsertPages(target, donor, at, path, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?.map(ReplyLease::accept)
     }
-    pub async fn check_replacement(&self, target: CombineSource, donor: CombineSource, start: usize, count: usize) -> Result<(), String> {
+    pub async fn check_replacement(&self, target: CombineSource, donor: CombineSource, start: usize, count: usize) -> Result<crate::combine::CopyLosses, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::CheckReplacement(target, donor, start, count, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     pub async fn replace_pages_copy(&self, target: CombineSource, donor: CombineSource, start: usize, count: usize, path: PathBuf) -> Result<SavedCopy, String> {
@@ -3022,7 +3022,7 @@ mod tests {
     macro_rules! accepted_reply_values {
         ($($value:ty),* $(,)?) => { $(impl TestReplyValue for $value { type Accepted = Self; fn accept(self) -> Self { self } })* };
     }
-    accepted_reply_values!((), crate::fill_input::MarkList, crate::fill_input::MarkCheck, crate::freetext_input::TextBoxValues, Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, crate::redaction_job::RedactionPlan, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields);
+    accepted_reply_values!((), crate::fill_input::MarkList, crate::fill_input::MarkCheck, crate::freetext_input::TextBoxValues, Vec<u8>, Vec<u64>, Vec<Option<String>>, String, DocumentInfo, SavedCopy, OpenResult, RecoveredDocument, PrintSnapshotInfo, PrintBitmap, PageImagePreflight, crate::redaction_job::RedactionPlan, SearchableOcrPreflight, PageImageReceipt, BookmarkList, BookmarkEditResult, PageLabelEditResult, RenderWork, BookmarkWork, OcrWork, OcrWorkerState, crate::ocr::OcrPageRaster, crate::image_edit::ImageEditTargetInfo, TextReplacementInspection, crate::page_labels::DocumentPageLabels, crate::document_properties::DocumentProperties, crate::text_geometry::PageTextGeometry, crate::split::SplitOutput, crate::comments::CommentList, crate::comments::AnnotationList, crate::forms::FormFields, crate::combine::CopyLosses);
     fn call<T: TestReplyValue>(service: &PdfService, request: impl FnOnce(Reply<T>) -> Request) -> Result<T::Accepted, String> {
         let (tx, rx) = oneshot::channel(); service.sender.send(request(tx)).unwrap(); rx.blocking_recv().unwrap().map(TestReplyValue::accept)
     }
@@ -3675,7 +3675,7 @@ mod tests {
             let copy = folder.path().join(format!("text-mixed-corpus-{count}.pdf")); info = call(&service, |reply| Request::Save(info.id, None, copy.clone(), reply)).unwrap().document; assert!(info.dirty); let reopened = call(&service, |reply| Request::Open(copy, reply)).unwrap(); assert_eq!(reopened.pages.len(), count - 1); assert_eq!(serde_json::to_value(call(&service, |reply| Request::Annotations(reopened.id, 0, reply)).unwrap().annotations).unwrap(), serde_json::to_value(&expected.annotations).unwrap()); assert_eq!(comments_png(&service, reopened.id, (count - 2) as u16, 600), pixels);
             let extracted = folder.path().join(format!("text-extracted-{count}.pdf")); call(&service, |reply| Request::Save(info.id, Some(vec![0, count - 2]), extracted.clone(), reply)).unwrap(); let extracted = call(&service, |reply| Request::Open(extracted, reply)).unwrap(); let annotations = call(&service, |reply| Request::Annotations(extracted.id, 0, reply)).unwrap(); assert_eq!(annotations.annotations.len(), 2); assert!(annotations.annotations.iter().any(|value| value.id == text_id && value.page == 1)); assert_eq!(comments_png(&service, extracted.id, 1, 600), pixels);
             let split = call(&service, |reply| Request::Split(info.id, info.revision, count.div_ceil(3), folder.path().join(format!("text-split-{count}")), reply)).unwrap(); let mut ids = Vec::new(); for file in split.files { let part = call(&service, |reply| Request::Open(file.path, reply)).unwrap(); ids.extend(call(&service, |reply| Request::Annotations(part.id, 0, reply)).unwrap().annotations.into_iter().map(|value| value.id)); call(&service, |reply| Request::Close(part.id, reply)).unwrap(); } assert_eq!(ids.len(), 3); assert!(ids.contains(&text_id)); assert!(call(&service, |reply| Request::Edit(info.id, PageEdit::Move { from: 0, to: 0 }, reply)).unwrap().dirty);
-            let donor = call(&service, |reply| Request::Open(root.join("resources/welcome.pdf"), reply)).unwrap(); for result in [call(&service, |reply| Request::CheckCombine(combine_source(&info), combine_source(&donor), reply)), call(&service, |reply| Request::CheckInsertion(combine_source(&info), combine_source(&donor), 0, reply)), call(&service, |reply| Request::CheckReplacement(combine_source(&info), combine_source(&donor), 0, 1, reply))] { assert!(result.unwrap_err().contains("Annots")); }
+            let donor = call(&service, |reply| Request::Open(root.join("resources/welcome.pdf"), reply)).unwrap(); for result in [call(&service, |reply| Request::CheckCombine(combine_source(&info), combine_source(&donor), reply)), call(&service, |reply| Request::CheckInsertion(combine_source(&info), combine_source(&donor), 0, reply)), call(&service, |reply| Request::CheckReplacement(combine_source(&info), combine_source(&donor), 0, 1, reply))] { assert!(result.is_ok()); }
             info = call(&service, |reply| Request::Edit(info.id, PageEdit::Delete { pages: vec![count - 2] }, reply)).unwrap(); assert!(!call(&service, |reply| Request::Annotations(info.id, info.revision, reply)).unwrap().annotations.iter().any(|value| value.id == text_id)); info = call(&service, |reply| Request::Edit(info.id, PageEdit::Undo, reply)).unwrap(); assert_eq!(comments_png(&service, info.id, (count - 2) as u16, 600), pixels);
             for id in [info.id, reopened.id, extracted.id, donor.id] { call(&service, |reply| Request::Close(id, reply)).unwrap(); } assert_eq!(std::fs::read(path).unwrap(), source);
         }
@@ -3746,7 +3746,7 @@ mod tests {
             let split = call(&service, |reply| Request::Split(info.id, info.revision, count.div_ceil(3), folder.path().join(format!("mixed-split-{count}")), reply)).unwrap(); let mut ids = Vec::new();
             for file in split.files { let part = call(&service, |reply| Request::Open(file.path.clone(), reply)).unwrap(); for annotation in call(&service, |reply| Request::Annotations(part.id, 0, reply)).unwrap().annotations { ids.push(annotation.id); } call(&service, |reply| Request::Close(part.id, reply)).unwrap(); }
             assert_eq!(ids.len(), 2); assert!(ids.contains(&highlight) && ids.contains(&note)); assert!(call(&service, |reply| Request::Edit(info.id, PageEdit::Move { from: 0, to: 0 }, reply)).unwrap().dirty, "Save a Copy must preserve the original dirty session");
-            let donor = call(&service, |reply| Request::Open(root.join("resources/welcome.pdf"), reply)).unwrap(); assert!(call(&service, |reply| Request::CheckCombine(combine_source(&info), combine_source(&donor), reply)).unwrap_err().contains("Annots")); assert!(call(&service, |reply| Request::CheckInsertion(combine_source(&info), combine_source(&donor), 0, reply)).unwrap_err().contains("Annots")); assert!(call(&service, |reply| Request::CheckReplacement(combine_source(&info), combine_source(&donor), 0, 1, reply)).unwrap_err().contains("Annots"));
+            let donor = call(&service, |reply| Request::Open(root.join("resources/welcome.pdf"), reply)).unwrap(); assert!(call(&service, |reply| Request::CheckCombine(combine_source(&info), combine_source(&donor), reply)).is_ok()); assert!(call(&service, |reply| Request::CheckInsertion(combine_source(&info), combine_source(&donor), 0, reply)).is_ok()); assert!(call(&service, |reply| Request::CheckReplacement(combine_source(&info), combine_source(&donor), 0, 1, reply)).is_ok());
             info = call(&service, |reply| Request::Edit(info.id, PageEdit::Delete { pages: vec![count - 2] }, reply)).unwrap(); assert!(!call(&service, |reply| Request::Annotations(info.id, info.revision, reply)).unwrap().annotations.iter().any(|value| value.id == highlight)); info = call(&service, |reply| Request::Edit(info.id, PageEdit::Undo, reply)).unwrap(); assert!(call(&service, |reply| Request::Annotations(info.id, info.revision, reply)).unwrap().annotations.iter().any(|value| value.id == highlight));
             for id in [info.id, reopened.id, extracted.id, donor.id] { call(&service, |reply| Request::Close(id, reply)).unwrap(); } assert_eq!(std::fs::read(path).unwrap(), source);
         }
@@ -3844,9 +3844,9 @@ mod tests {
                 assert_eq!(ids.len(), 2); assert!(ids.contains(&first_id));
             }
             let donor = call(&service, |reply| Request::Open(root.join("resources/welcome.pdf"), reply)).unwrap();
-            assert!(call(&service, |reply| Request::CheckCombine(combine_source(&info), combine_source(&donor), reply)).unwrap_err().contains("Annots"));
-            assert!(call(&service, |reply| Request::CheckInsertion(combine_source(&info), combine_source(&donor), 0, reply)).unwrap_err().contains("Annots"));
-            assert!(call(&service, |reply| Request::CheckReplacement(combine_source(&info), combine_source(&donor), 0, 1, reply)).unwrap_err().contains("Annots"));
+            assert!(call(&service, |reply| Request::CheckCombine(combine_source(&info), combine_source(&donor), reply)).is_ok());
+            assert!(call(&service, |reply| Request::CheckInsertion(combine_source(&info), combine_source(&donor), 0, reply)).is_ok());
+            assert!(call(&service, |reply| Request::CheckReplacement(combine_source(&info), combine_source(&donor), 0, 1, reply)).is_ok());
             let deleted_page = count - 2; info = call(&service, |reply| Request::Edit(info.id, PageEdit::Delete { pages: vec![deleted_page] }, reply)).unwrap(); assert!(!call(&service, |reply| Request::Comments(info.id, info.revision, reply)).unwrap().notes.iter().any(|note| note.id == first_id));
             info = call(&service, |reply| Request::Edit(info.id, PageEdit::Undo, reply)).unwrap(); assert!(call(&service, |reply| Request::Comments(info.id, info.revision, reply)).unwrap().notes.iter().any(|note| note.id == first_id));
             for id in [info.id, reopened.id, extracted.id, donor.id] { call(&service, |reply| Request::Close(id, reply)).unwrap(); }

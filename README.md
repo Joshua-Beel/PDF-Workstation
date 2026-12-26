@@ -128,6 +128,22 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Removing pages reads a page drawn in several parts as it is drawn, so no picture it shows is taken for unused (SM3; source build).
+- Merge: master (large OCR jobs, kept searchable copies) joins the Combine work (SM3; source build).
+- Removing pages cleans only real resource lists, and leaves every list whole when a drawing could be read two ways (SM3; source build).
+- Removing pages also drops patterns and named properties only they used, and the warning now covers fonts and headings (SM3; source build).
+- Combine, Insert and Replace keep chapters in place when bookmarks are joined, and drop anything extra held in document settings (SM3; source build).
+- Delete, Extract, Split and Replace leave out pictures that only the removed pages showed, where that can be told for certain (SM3; source build).
+- Combine, Insert and Replace keep only text in the description of a linked file (SM3; source build).
+- Combine, Insert and Replace name accessibility tags as the reason when they refuse a tagged file (SM3; source build).
+- Combine, Insert and Replace keep the bookmarks of both files (SM3; source build).
+- Combine, Insert and Replace keep only standard entries on comments, so nothing hidden rides along, and say when something was removed (SM3; source build).
+- Combine, Insert and Replace take the first file's viewer settings, language, colour profile and extensions, and say when the second differs (SM3; source build).
+- Combine, Insert and Replace drop links to network paths however they are written, and refuse odd pointers to comments (SM3; source build).
+- Merge: the opening limits, open-from-Windows and Compare fixes join the Combine, Insert and Replace work, whose new loads are within the limits (SM3; source build).
+- Combine, Insert and Replace keep comments and ordinary links, leave out an empty form, and say which links, scripts and media they remove (SM3; source build).
+- Combine, Insert and Replace drop a claim of accessibility tags from a file that has no tag tree, and name files alike in every warning (SM3; source build).
+- Combine, Insert and Replace accept files with a tab order, an empty comment list or other programs' private data, and say what they leave out (SM3; source build).
 2026-12-26: Cancel, Resume, Save in parts and Save elsewhere of a large OCR job act only on the job they were pressed for (source build).
 2026-12-26: The list of unfinished searchable copies is read again when the window gets the focus, and a copy finished elsewhere is no longer called damaged (source build).
 2026-12-26: A large OCR job (picture copy) running in one window can no longer be resumed, discarded or cleaned up from another (source build).

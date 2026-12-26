@@ -18,6 +18,7 @@ async function mount({ documents = [document(1, 5, 4), document(2, 2, 7)], activ
 it('uses current revisions and previews shorter, longer, and whole-target replacements', async () => {
   const { ui, replace, close } = await mount();
   expect(JSON.stringify(ui.toJSON())).toContain('even when every target page is replaced');
+  expect(JSON.stringify(ui.toJSON())).toContain('Title and author come from the open file.');
   expect(JSON.stringify(ui.toJSON())).toContain('pages 2–3');
   act(() => field(ui, 'First target page').props.onChange({ target: { value: '1' } }));
   act(() => field(ui, 'Target pages to replace').props.onChange({ target: { value: '4' } }));

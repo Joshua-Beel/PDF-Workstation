@@ -1,0 +1,381 @@
+use super::super::{assemble, assemble_insertion, assemble_replacement, check_output, inspect, CopyOperation, Losses};
+use crate::editor::EditSession;
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
+use std::path::Path;
+
+const MARKER: &str = "SM3DROPPED42";
+const DEAD: &str = "lead to a page that will not be in the new file, or nowhere, will be removed.";
+
+fn sample() -> Document { Document::load(Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf")).unwrap() }
+
+fn session(mut document: Document) -> EditSession {
+    let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
+    let pages = document.get_pages().len();
+    EditSession::new(bytes, pages)
+}
+
+fn plain() -> EditSession { session(sample()) }
+
+fn text(value: &str) -> Object { Object::string_literal(value) }
+
+fn uri(address: &str) -> Dictionary { dictionary! { "S" => "URI", "URI" => text(address) } }
+
+fn comment(kind: &str, contents: &str) -> Dictionary {
+    dictionary! { "Type" => "Annot", "Subtype" => kind, "Rect" => vec![10.into(), 10.into(), 40.into(), 40.into()], "Contents" => text(contents) }
+}
+
+fn link(contents: &str, action: Dictionary) -> Dictionary { let mut link = comment("Link", contents); link.set("A", action); link }
+
+fn list(document: &mut Document, page: u32, comments: Vec<ObjectId>) {
+    let page = document.get_pages()[&page];
+    document.get_dictionary_mut(page).unwrap().set("Annots", comments.into_iter().map(Object::Reference).collect::<Vec<_>>());
+}
+
+/// The sample with links and comments on page 1. What must not reach a new file carries the marker.
+fn busy() -> Document {
+    let mut document = sample();
+    let pages = document.get_pages();
+    let goto = |page: u32| dictionary! { "S" => "GoTo", "D" => vec![pages[&page].into(), "Fit".into()] };
+    let script = dictionary! { "S" => "JavaScript", "JS" => text(MARKER) };
+    let launch = dictionary! { "S" => "Launch", "F" => text(MARKER) };
+    let mut chained = goto(2); chained.set("Next", launch.clone());
+    let mut followed = uri("https://example.test/followed"); followed.set("Next", vec![dictionary! { "S" => "Named", "N" => "NextPage" }.into()]);
+    let kind = document.add_object(Object::Name(b"Launch".to_vec()));
+    let looped = document.new_object_id();
+    document.objects.insert(looped, dictionary! { "S" => "URI", "URI" => text("https://example.test/loop"), "Next" => looped }.into());
+    let remote = |file: &str| dictionary! { "S" => "GoToR", "F" => text(file), "D" => vec![0.into(), "Fit".into()] };
+    let mut by_dest = comment("Link", "to page five"); by_dest.set("Dest", vec![pages[&5].into(), "Fit".into()]);
+    let mut record = comment("Link", "record"); record.set("A", goto(2)); record.set("PA", uri(&format!("file:///{MARKER}")));
+    let mut automatic = comment("Square", "square"); automatic.set("AA", dictionary! { "E" => script.clone() });
+    let mut named = comment("Link", MARKER); named.set("Dest", text("chapter"));
+    let links = vec![
+        link("to page three", goto(3)),
+        by_dest,
+        link("web", uri("HTTPS://example.test/kept")),
+        link("mail", uri("mailto:someone@example.test")),
+        link("followed", followed),
+        link("other file", remote("annex/b.pdf")),
+        record,
+        automatic,
+        link(MARKER, uri(&format!("javascript:{MARKER}"))),
+        link(MARKER, uri(&format!("file://server/{MARKER}"))),
+        link(MARKER, launch),
+        link(MARKER, script.clone()),
+        link(MARKER, chained),
+        link(MARKER, dictionary! { "S" => kind, "F" => text(MARKER) }),
+        link(MARKER, remote(&format!("\\\\server\\{MARKER}.pdf"))),
+        link(MARKER, remote(&format!("/C/{MARKER}.pdf"))),
+        link(MARKER, remote(&format!("http://example.test/{MARKER}.pdf"))),
+        link(MARKER, dictionary! { "S" => "SubmitForm", "F" => text(MARKER) }),
+        link(MARKER, dictionary! { "S" => "Named", "N" => "Print" }),
+        named,
+    ];
+    let mut ids: Vec<ObjectId> = links.into_iter().map(|link| document.add_object(link)).collect();
+    ids.push(document.add_object(link("loop", dictionary! { "S" => "URI", "URI" => text("https://example.test/loop"), "Next" => looped })));
+    let note = document.new_object_id(); let popup = document.new_object_id(); let reply = document.new_object_id();
+    let mut first = comment("Text", "first note"); first.set("P", pages[&4]); first.set("Popup", popup);
+    let mut window = comment("Popup", "window"); window.set("Parent", note);
+    let mut second = comment("Text", "a reply"); second.set("IRT", note);
+    for (id, value) in [(note, first), (popup, window), (reply, second)] { document.objects.insert(id, value.into()); }
+    let sound = document.add_object(Stream::new(dictionary! {}, MARKER.as_bytes().to_vec()));
+    let mut noise = comment("Sound", MARKER); noise.set("Sound", sound);
+    let noise = document.add_object(noise);
+    let redact = document.add_object(comment("Redact", "marked"));
+    ids.extend([note, popup, reply, noise, redact]);
+    list(&mut document, 1, ids);
+    document.get_dictionary_mut(pages[&2]).unwrap().set("AA", dictionary! { "O" => script.clone() });
+    document.catalog_mut().unwrap().set("AA", dictionary! { "WC" => script });
+    document
+}
+
+fn comments_on(document: &Document, page: ObjectId) -> Vec<(ObjectId, &Dictionary)> {
+    let Ok(list) = document.get_dictionary(page).unwrap().get(b"Annots") else { return Vec::new() };
+    document.dereference(list).unwrap().1.as_array().unwrap().iter().map(|entry| { let id = entry.as_reference().unwrap(); (id, document.get_dictionary(id).unwrap()) }).collect()
+}
+
+fn said(comment: &Dictionary) -> &str { std::str::from_utf8(comment.get(b"Contents").unwrap().as_str().unwrap()).unwrap() }
+
+fn holds(bytes: &[u8], marker: &str) -> bool {
+    let found = |data: &[u8]| data.windows(marker.len()).any(|window| window == marker.as_bytes());
+    found(bytes) || Document::load_mem(bytes).unwrap().objects.values().any(|object| matches!(object, Object::Stream(stream) if found(&stream.decompressed_content().unwrap_or_else(|_| stream.content.clone()))))
+}
+
+/// Checks the comments of `busy` in an output where its first page is page `at` and its pages 3 and 5 are
+/// `third` and `fifth` (all from 0).
+fn check_kept(bytes: &[u8], at: usize, third: usize, fifth: usize) {
+    assert!(!holds(bytes, MARKER));
+    assert!(check_output(bytes).is_ok());
+    let output = Document::load_mem(bytes).unwrap();
+    let pages = output.get_pages().into_values().collect::<Vec<_>>();
+    let comments = comments_on(&output, pages[at]);
+    let named: Vec<&str> = comments.iter().map(|(_, comment)| said(comment)).collect();
+    assert_eq!(named, ["to page three", "to page five", "web", "mail", "followed", "other file", "record", "square", "first note", "window", "a reply", "marked"]);
+    let by = |contents: &str| comments.iter().find(|(_, comment)| said(comment) == contents).unwrap();
+    let action = |contents: &str| by(contents).1.get(b"A").unwrap().as_dict().unwrap();
+    let target = |array: &Object| array.as_array().unwrap()[0].as_reference().unwrap();
+    assert_eq!(target(action("to page three").get(b"D").unwrap()), pages[third]);
+    assert_eq!(target(by("to page five").1.get(b"Dest").unwrap()), pages[fifth]);
+    assert_eq!(action("web").get(b"URI").unwrap().as_str().unwrap(), b"HTTPS://example.test/kept");
+    assert!(action("followed").has(b"Next"));
+    assert_eq!(action("other file").get(b"F").unwrap().as_str().unwrap(), b"annex/b.pdf");
+    assert!(by("record").1.has(b"A") && !by("record").1.has(b"PA"));
+    assert!(!by("square").1.has(b"AA"));
+    let (note, first) = by("first note");
+    assert_eq!(first.get(b"P").unwrap().as_reference().unwrap(), pages[at], "/P names the page it is on");
+    assert_eq!(first.get(b"Popup").unwrap().as_reference().unwrap(), by("window").0);
+    assert_eq!(by("window").1.get(b"Parent").unwrap().as_reference().unwrap(), *note);
+    assert_eq!(by("a reply").1.get(b"IRT").unwrap().as_reference().unwrap(), *note);
+    assert!(!output.catalog().unwrap().has(b"AA"));
+    assert!(pages.iter().all(|page| !output.get_dictionary(*page).unwrap().has(b"AA")));
+}
+
+#[test]
+fn links_and_comments_are_kept_or_dropped_by_the_list_on_every_side_of_every_command() {
+    let busy = session(busy());
+    let plain = plain();
+    check_kept(&assemble(&busy, &plain).unwrap(), 0, 2, 4);
+    check_kept(&assemble(&plain, &busy).unwrap(), 6, 8, 10);
+    check_kept(&assemble_insertion(&busy, &plain, 1).unwrap(), 0, 8, 10);
+    check_kept(&assemble_insertion(&plain, &busy, 3).unwrap(), 3, 5, 7);
+    check_kept(&assemble_replacement(&busy, &plain, 5, 1).unwrap(), 0, 2, 4);
+    check_kept(&assemble_replacement(&plain, &busy, 1, 2).unwrap(), 1, 3, 5);
+    let lost = inspect(&busy, &plain, CopyOperation::Combine).unwrap().1;
+    assert_eq!(lost[1], Losses::default());
+    assert_eq!(lost[0].question, [
+        "1 link that leads to a page that will not be in the new file, or nowhere, will be removed.".to_string(),
+        "16 links or actions that this app does not carry over, such as ones that run a program or a script, will be removed.".to_string(),
+        "1 comment or media item of a kind this app does not carry over will not be in the new file.".to_string(),
+        "1 redaction mark has not been applied. The text under it is still in the file.".to_string(),
+    ]);
+    assert!(lost[0].note.is_empty());
+}
+
+#[test]
+fn replace_takes_nothing_from_a_removed_page_and_removes_links_to_it() {
+    let busy = session(busy());
+    let plain = plain();
+    // Pages 3 to 5 are replaced: both page links of page 1 now lead nowhere.
+    let output = assemble_replacement(&busy, &plain, 2, 3).unwrap();
+    let pages = Document::load_mem(&output).unwrap();
+    let named: Vec<String> = comments_on(&pages, pages.get_pages()[&1]).iter().map(|(_, comment)| said(comment).to_string()).collect();
+    assert!(!named.iter().any(|contents| contents == "to page three" || contents == "to page five"));
+    let lost = inspect(&busy, &plain, CopyOperation::Replace { start: 2, count: 3 }).unwrap().1;
+    assert_eq!(lost[0].question[0], format!("3 links that {DEAD}"));
+    // The page with all the comments is replaced: none of them, and none of their text, is in the file.
+    let output = assemble_replacement(&busy, &plain, 0, 1).unwrap();
+    for part in [MARKER, "first note", "a reply", "example.test"] { assert!(!holds(&output, part), "{part}"); }
+    assert_eq!(inspect(&busy, &plain, CopyOperation::Replace { start: 0, count: 1 }).unwrap().1[0].question,
+        ["2 links or actions that this app does not carry over, such as ones that run a program or a script, will be removed."]);
+}
+
+#[test]
+fn pointers_to_other_pages_and_waiting_kinds_are_refused() {
+    let plain = plain();
+    let refused = |change: &dyn Fn(&mut Document)| {
+        let mut document = sample();
+        change(&mut document);
+        let source = session(document);
+        for (first, second) in [(&source, &plain), (&plain, &source)] {
+            assert!(assemble(first, second).is_err() && assemble_insertion(first, second, 1).is_err() && assemble_replacement(first, second, 0, 1).is_err());
+        }
+    };
+    for key in ["IRT", "Popup", "Parent"] {
+        refused(&|document| {
+            let elsewhere = document.add_object(comment("Text", "on page two"));
+            let mut here = comment("Text", "on page one"); here.set(key, elsewhere);
+            let here = document.add_object(here);
+            list(document, 1, vec![here]); list(document, 2, vec![elsewhere]);
+        });
+        refused(&|document| {
+            let page = document.get_pages()[&2];
+            let mut here = comment("Text", "points at a page"); here.set(key, page);
+            let here = document.add_object(here);
+            list(document, 1, vec![here]);
+        });
+    }
+    refused(&|document| { let shared = document.add_object(comment("Text", "twice")); list(document, 1, vec![shared]); list(document, 2, vec![shared]); });
+    for kind in ["FileAttachment", "Widget"] {
+        refused(&|document| { let item = document.add_object(comment(kind, "waits")); list(document, 1, vec![item]); });
+    }
+    // Anything else that points at a page, from a comment that is otherwise fine.
+    refused(&|document| {
+        let page = document.get_pages()[&2];
+        let mut odd = comment("Text", "odd"); odd.set("Measure", page);
+        let odd = document.add_object(odd);
+        list(document, 1, vec![odd]);
+    });
+}
+
+#[test]
+fn a_network_path_is_never_taken_for_a_relative_one() {
+    let marked = |mark: &[u8], text: &str| [mark, text.as_bytes()].concat();
+    let wide = |text: &str| { let mut bytes = vec![0xfe, 0xff]; for unit in text.encode_utf16() { bytes.extend(unit.to_be_bytes()); } bytes };
+    let network = format!("//server/{MARKER}.pdf");
+    let paths = [
+        marked(&[0xef, 0xbb, 0xbf], &network), marked(&[0xef, 0xbb, 0xbf], &format!("/{MARKER}.pdf")),
+        marked(&[0xef, 0xbb, 0xbf], &format!("\\\\server\\{MARKER}.pdf")), wide(&network),
+        marked(&[0xff, 0xfe], &network), marked(b" ", &network), marked(b"a", &network),
+        marked(&[0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf], &network),
+    ];
+    let plain = plain();
+    for path in paths {
+        for key in ["F", "UF", ""] {
+            let value = Object::String(path.clone(), lopdf::StringFormat::Hexadecimal);
+            let file: Object = if key.is_empty() { value } else {
+                let mut specification = dictionary! { "Type" => "Filespec", "F" => text("annex/b.pdf") };
+                specification.set(key, value);
+                specification.into()
+            };
+            let mut document = sample();
+            let item = document.add_object(link("away", dictionary! { "S" => "GoToR", "F" => file, "D" => vec![0.into(), "Fit".into()] }));
+            list(&mut document, 1, vec![item]);
+            let source = session(document);
+            let output = Document::load_mem(&assemble(&source, &plain).unwrap()).unwrap();
+            assert!(comments_on(&output, output.get_pages()[&1]).is_empty(), "{key} {path:?}");
+            assert_eq!(inspect(&source, &plain, CopyOperation::Combine).unwrap().1[0].question.len(), 1);
+        }
+    }
+    // A relative path behind the UTF-8 mark stays.
+    let mut document = sample();
+    let file = Object::String(marked(&[0xef, 0xbb, 0xbf], "annex/b.pdf"), lopdf::StringFormat::Hexadecimal);
+    let item = document.add_object(link("near", dictionary! { "S" => "GoToR", "F" => file, "D" => vec![0.into(), "Fit".into()] }));
+    list(&mut document, 1, vec![item]);
+    assert_eq!(inspect(&session(document), &plain, CopyOperation::Combine).unwrap().1[0], Losses::default());
+}
+
+#[test]
+fn a_comment_is_reached_only_through_its_page_and_its_partners() {
+    let plain = plain();
+    for dropped_link in [false, true] {
+        for from_resources in [false, true] {
+            let mut document = sample();
+            let pages = document.get_pages();
+            let target = document.add_object(if dropped_link { link(MARKER, dictionary! { "S" => "Launch", "F" => text(MARKER) }) } else { comment("Text", MARKER) });
+            let mut odd = comment("Text", "odd");
+            // A listed key and an unlisted one.
+            if !from_resources { odd.set("Extra", target); odd.set("Measure", target); }
+            let odd = document.add_object(odd);
+            if from_resources {
+                let mut resources = crate::editor::inherited(&document, pages[&1], b"Resources").unwrap().unwrap().as_dict().unwrap().clone();
+                resources.set("Properties", dictionary! { "Odd" => dictionary! { "Held" => vec![target.into()] } });
+                document.get_dictionary_mut(pages[&1]).unwrap().set("Resources", resources);
+            }
+            list(&mut document, 1, vec![odd]);
+            list(&mut document, 2, vec![target]);
+            let source = session(document);
+            // Page 2, with the comment the pointer leads to, is replaced.
+            // Refused by whichever check meets it first.
+            let why = if from_resources { "points to a comment" } else { "leads to another comment" };
+            assert!(assemble_replacement(&source, &plain, 1, 1).unwrap_err().contains(why));
+            assert!(assemble(&source, &plain).unwrap_err().contains(why));
+        }
+    }
+}
+
+#[test]
+fn a_tagged_file_with_a_link_is_refused_by_its_tags() {
+    let mut document = sample();
+    let linked = document.add_object(link("go", uri("https://example.test/a")));
+    list(&mut document, 1, vec![linked]);
+    let element = document.add_object(dictionary! { "S" => "Link", "K" => dictionary! { "Type" => "OBJR", "Obj" => linked } });
+    let tree = document.add_object(dictionary! { "Type" => "StructTreeRoot", "K" => element });
+    document.catalog_mut().unwrap().set("StructTreeRoot", tree);
+    let error = inspect(&session(document), &plain(), CopyOperation::Combine).unwrap_err();
+    assert!(error.contains("catalog feature /StructTreeRoot"), "{error}");
+}
+
+#[test]
+fn nothing_rides_along_on_a_kept_comment() {
+    let plain = plain();
+    // The code review's three cases: a removed page's comment, a script on an unlisted link, an attached file.
+    let mut document = sample();
+    let away = document.add_object(comment("Text", MARKER));
+    let script = document.add_object(link("unlisted", dictionary! { "S" => "JavaScript", "JS" => text(MARKER) }));
+    let file = document.add_object(Stream::new(dictionary! { "Type" => "EmbeddedFile" }, MARKER.as_bytes().to_vec()));
+    let specification = document.add_object(dictionary! { "Type" => "Filespec", "F" => text("x.txt"), "EF" => dictionary! { "F" => file } });
+    let mut first = comment("Text", "points away"); first.set("Extra", away);
+    let mut second = comment("Text", "holds a script"); second.set("Extra", script);
+    let mut third = comment("Highlight", "holds a file"); third.set("FS", specification); third.set("StructParent", 4);
+    let ids = vec![document.add_object(first), document.add_object(second), document.add_object(third)];
+    list(&mut document, 1, ids);
+    list(&mut document, 3, vec![away]);
+    let source = session(document);
+    let output = assemble_replacement(&source, &plain, 2, 1).unwrap();
+    assert!(!holds(&output, MARKER));
+    let kept = Document::load_mem(&output).unwrap();
+    for (_, comment) in comments_on(&kept, kept.get_pages()[&1]) { for key in ["Extra", "FS", "StructParent"] { assert!(!comment.has(key.as_bytes()), "{key}"); } }
+    assert_eq!(inspect(&source, &plain, CopyOperation::Replace { start: 2, count: 1 }).unwrap().1[0].question, ["3 comments carry extra details, such as attached files, that will not be in the new file."]);
+    // Under a listed key such things refuse the file.
+    for held in [dictionary! { "Type" => "Filespec", "EF" => Dictionary::new() }, uri("https://example.test/x"), dictionary! { "S" => "JavaScript", "JS" => text("x") }, comment("Text", "unlisted")] {
+        let mut document = sample();
+        let held = document.add_object(held);
+        let appearance = document.add_object(Stream::new(dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 1.into(), 1.into()], "Resources" => dictionary! { "Properties" => dictionary! { "Held" => held } } }, Vec::new()));
+        let mut odd = comment("Stamp", "odd"); odd.set("AP", dictionary! { "N" => appearance });
+        let odd = document.add_object(odd);
+        list(&mut document, 1, vec![odd]);
+        assert!(assemble(&session(document), &plain).unwrap_err().contains("leads to another comment, an action or an attached file"));
+    }
+}
+
+#[test]
+fn a_reply_to_a_removed_link_and_a_link_by_page_number_come_out_right() {
+    let plain = plain();
+    for reply_first in [false, true] {
+        let mut document = sample();
+        let gone = document.add_object(link(MARKER, dictionary! { "S" => "Launch", "F" => text("x") }));
+        let mut reply = comment("Text", "reply"); reply.set("IRT", gone);
+        let reply = document.add_object(reply);
+        let mut numbered = comment("Link", "numbered"); numbered.set("Dest", vec![2.into(), "Fit".into()]);
+        let numbered = document.add_object(numbered);
+        let mut ids = vec![gone, reply, numbered];
+        if reply_first { ids.swap(0, 1); }
+        list(&mut document, 1, ids);
+        let output = assemble(&session(document), &plain).unwrap();
+        assert!(!holds(&output, MARKER));
+        let kept = Document::load_mem(&output).unwrap();
+        let pages = kept.get_pages();
+        let comments = comments_on(&kept, pages[&1]);
+        assert_eq!(comments.len(), 2);
+        assert!(comments.iter().all(|(_, comment)| !comment.has(b"IRT")));
+        let to = comments.iter().find(|(_, comment)| said(comment) == "numbered").unwrap().1.get(b"Dest").unwrap().as_array().unwrap()[0].as_reference().unwrap();
+        assert_eq!(to, pages[&3]);
+    }
+}
+
+#[test]
+fn an_empty_form_is_dropped_and_noted() {
+    let mut document = sample();
+    document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => Vec::<Object>::new(), "DA" => text("/Helv 0 Tf") });
+    let shell = session(document);
+    let plain = plain();
+    for output in [assemble(&shell, &plain).unwrap(), assemble(&plain, &shell).unwrap(), assemble_insertion(&shell, &plain, 0).unwrap(), assemble_replacement(&plain, &shell, 0, 1).unwrap()] {
+        assert!(!Document::load_mem(&output).unwrap().catalog().unwrap().has(b"AcroForm"));
+    }
+    let lost = inspect(&shell, &plain, CopyOperation::Combine).unwrap().1;
+    assert_eq!((lost[0].question.len(), lost[0].note.clone()), (0, vec!["An empty form with no fields was left out.".to_string()]));
+}
+
+#[test]
+fn a_reference_to_nothing_never_reaches_into_the_other_file() {
+    let mut document = sample();
+    let past = (document.max_id + 3, 0);
+    let mut odd = comment("Text", "odd"); odd.set("Extra", past);
+    let odd = document.add_object(odd);
+    assert!(!document.objects.contains_key(&past));
+    list(&mut document, 1, vec![odd]);
+    // Refused, or the reference is emptied: never an object of the other file.
+    if let Ok(bytes) = assemble(&session(document), &plain()) {
+        let output = Document::load_mem(&bytes).unwrap();
+        let first = output.get_pages()[&1];
+        assert!(!comments_on(&output, first)[0].1.has(b"Extra"));
+    }
+}
+
+#[test]
+fn a_finished_file_with_a_forbidden_action_is_not_written() {
+    let mut document = sample();
+    let item = document.add_object(link("run", dictionary! { "S" => "Launch", "F" => text("x") }));
+    list(&mut document, 1, vec![item]);
+    let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
+    assert!(check_output(&bytes).unwrap_err().contains("should have been left out"));
+}
