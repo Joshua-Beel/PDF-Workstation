@@ -197,6 +197,8 @@ const notProbes: string[] = [
   ...under('recovery_owner::tests', 'owner_child_holds_a_claim'),
   ...under('recovery_store::process_tests', 'store_process_child'),
   ...under('searchable_ocr_job::tests', 'real_engine_creates_searchable_copies_that_pdfium_extracts', 'scan_pages_save_through_the_searchable_copy_path'),
+  ...under('searchable_append::tests', 'real_files_keep_every_pixel'),
+  ...under('searchable_keep_job::tests', 'memory_of_a_job_over_a_large_document'),
   ...under('large_ocr_job::tests', 'private_bytes_stay_flat_on_a_large_job'),
   ...under('large_ocr_commands::tests', 'real_engine_large_job_publishes_a_searchable_copy'),
   ...under('ocr_process::tests', 'verified_engine_recognizes_the_owned_known_text_fixture', 'verified_engine_accepts_a_deterministic_near_input_cap_page'),

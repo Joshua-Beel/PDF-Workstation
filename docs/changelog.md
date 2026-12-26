@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The list of tests that CI does not run names two new ones: the pixel comparison of searchable copies over real files, and the memory measurement of a large job (SM0; `sm0/integration-n`).
+
 - What a separate window leaves behind is removed at the next normal start (SM1; branch `sm1/open-with-two-copies`; source build; SM7 N1 and N2 on `baa86b1`).
   - **Removed:** the folders `webview-apart\1` to `8` that no running copy uses. Each is locked before it is removed and until it is gone, so a window that starts at that moment takes another one. Anything under another name stays, and links are never followed. The small, empty lock files stay.
   - **What is kept until then:** in one trial with a debug build, a PDF with a marked name and marked text was opened in such a window, and a marked word was typed in two fields. After closing the window, none of the three was found in its folder; the marked name was found in the usual folder, where recent files are kept. Compressed data was not unpacked, and there is no automatic test of this.
