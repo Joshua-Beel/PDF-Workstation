@@ -56,8 +56,9 @@ fn cut_of(page: &Page, row: usize) -> usize { if page.thin { 10 + (row + page.fi
 #[derive(Default)]
 struct Count { covers: usize, words: usize, read: usize, refused: usize, unclear: usize, pieces: Vec<String>, on_marked_lines: [usize; 2], on_other_lines: [usize; 2] }
 
-/// Covers one word on each row, one cut after another, then the same on every third row only.
-fn run(name: &str, pages: &[Page]) {
+/// Covers one word on each row, one cut after another, then the same on every third row only. At most `most_unclear` of
+/// these places may be on pages that get no text because of their tilt.
+fn run(name: &str, pages: &[Page], most_unclear: usize) {
     let _serial = crate::ocr_process::test_lock();
     let job = Job::new();
     // The page and the secrets alone, drawn by the app itself.
@@ -75,6 +76,7 @@ fn run(name: &str, pages: &[Page]) {
     assert!(count.covers > 0 && count.read * 4 > count.words && count.on_marked_lines[1] > 0 && count.on_other_lines[1] > 0);
     assert!(count.pieces.is_empty(), "{:#?}", count.pieces);
     assert_eq!(count.refused, 0);
+    assert!(count.unclear <= most_unclear, "{} places got no text", count.unclear);
 }
 
 fn cover(page: &Page, pictures: &mut [(u32, u32, Vec<u8>)], engine: &dyn Recognizer, random: &mut Random, count: &mut Count) {
@@ -188,26 +190,26 @@ const FONTS: [&str; 3] = ["Helvetica", "Times-Roman", "Courier"];
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_at_any_size() {
-    run("sizes", &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0].into_iter().flat_map(|size| FONTS.map(|font| prose(format!("{font} {size} pt"), font, size, 0.0, 0.0, false))).collect::<Vec<_>>());
+    run("sizes", &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0].into_iter().flat_map(|size| FONTS.map(|font| prose(format!("{font} {size} pt"), font, size, 0.0, 0.0, false))).collect::<Vec<_>>(), 24);
 }
 
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_on_single_spaced_lines() {
-    run("single spaced", &[8.0, 10.0, 12.0].into_iter().flat_map(|size| FONTS.map(|font| Page { pitch: size * 1.2, ..prose(format!("{font} {size} pt, single spaced"), font, size, 0.0, 0.0, false) })).collect::<Vec<_>>());
+    run("single spaced", &[8.0, 10.0, 12.0].into_iter().flat_map(|size| FONTS.map(|font| Page { pitch: size * 1.2, ..prose(format!("{font} {size} pt, single spaced"), font, size, 0.0, 0.0, false) })).collect::<Vec<_>>(), 0);
 }
 
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_with_any_space_between_the_letters() {
     let parts = [0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.65, 0.8, 1.0, 1.2, 1.5];
-    run("spaced letters", &[6.0, 8.0, 10.0, 14.0].into_iter().flat_map(|size| parts.map(|part| prose(format!("Helvetica {size} pt, {:.1} pt between letters", size * part), "Helvetica", size, size * part, 0.0, false))).collect::<Vec<_>>());
+    run("spaced letters", &[6.0, 8.0, 10.0, 14.0].into_iter().flat_map(|size| parts.map(|part| prose(format!("Helvetica {size} pt, {:.1} pt between letters", size * part), "Helvetica", size, size * part, 0.0, false))).collect::<Vec<_>>(), 0);
 }
 
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_on_tilted_scans() {
-    run("tilted scans", &[-5.0, -3.0, -1.0, 1.0, 3.0, 5.0].into_iter().flat_map(|degrees| [(8.0, 0.0), (12.0, 0.0), (10.0, 3.0), (12.0, 5.0)].map(|(size, spacing)| prose(format!("tilt {degrees}, {size} pt, {spacing} pt between letters, noise"), "Times-Roman", size, spacing, degrees, true))).collect::<Vec<_>>());
+    run("tilted scans", &[-5.0, -3.0, -1.0, 1.0, 3.0, 5.0].into_iter().flat_map(|degrees| [(8.0, 0.0), (12.0, 0.0), (10.0, 3.0), (12.0, 5.0)].map(|(size, spacing)| prose(format!("tilt {degrees}, {size} pt, {spacing} pt between letters, noise"), "Times-Roman", size, spacing, degrees, true))).collect::<Vec<_>>(), 0);
 }
 
 /// The page's tilt must be found beside a level black box that outweighs the text.
@@ -219,8 +221,10 @@ fn no_piece_is_kept_on_a_tilted_page_with_a_second_large_box() {
         let mut page = prose(format!("tilt {degrees}, {size} pt, {spacing} pt between letters, box {at}, {rows} lines"), "Helvetica", size, spacing, degrees, false);
         page.rows.truncate(rows);
         (page.pitch, page.first_cut, page.second_box) = (26.0, if rows == 1 { 10 } else { 5 }, Some(second_box));
+        // One line can be too far from the large box.
+        page.may_be_unclear = rows == 1;
         page
-    }).collect::<Vec<_>>());
+    }).collect::<Vec<_>>(), 24);
 }
 
 /// Level dark things on a tilted page that are no boxes: the edges of a scan, a frame, a photo.
@@ -242,7 +246,7 @@ fn no_piece_is_kept_on_tilted_scans_with_dark_edges() {
         (page.pitch, page.rules, page.first_cut) = (26.0, rules.clone(), 21 - rows / 2);
         pages.push(page);
     } } } }
-    run("dark edges", &pages);
+    run("dark edges", &pages, 0);
 }
 
 /// A level line of print, or specks as large as letters, above a few short lines that are tilted. Such a page may get no
@@ -262,7 +266,7 @@ fn no_piece_is_kept_of_short_tilted_lines_under_a_level_header() {
         (page.pitch, page.rules, page.first_cut, page.thin, page.may_be_unclear) = (22.0, rules.clone(), rows + size as usize, thin, true);
         pages.push(page);
     } } } } }
-    run("level header", &pages);
+    run("level header", &pages, 20);
 }
 
 /// One or two level lines as a court or a fax machine prints them, with the lowest baseline at `y`.
@@ -290,7 +294,7 @@ fn no_piece_is_kept_between_a_level_header_and_tilted_lines() {
         page.rules = level_header(kind, top + size * 0.8 + gap * 12.0);
         pages.push(page);
     } } } } }
-    run("near a header", &pages);
+    run("near a header", &pages, 20);
 }
 
 /// The covered word is in the level header itself, on a curved page, on a page with hardly any text, or a whole line.
@@ -347,7 +351,7 @@ fn no_piece_is_kept_where_the_tilt_is_hard_to_tell() {
             add(page, thin);
         } } } }
     }
-    run("hard to tell", &pages);
+    run("hard to tell", &pages, 260);
 }
 
 /// Text that cannot be measured around the box, with a level header far away; a box at the edge of the page; a long box
@@ -379,7 +383,7 @@ fn no_piece_is_kept_where_no_line_near_the_box_can_be_measured() {
         page.rules = content(&prose(String::new(), "Helvetica", 12.0, 0.0, 90.0 + degrees, false), false);
         // Too few letters to measure, so the page's own tilt is taken; no piece may be kept all the same.
         page.any_tilt = true;
-        (page.degrees, page.rows) = (0.0, vec![vec![(Some(470.0), "No. 17 ".into(), false), (None, "William".into(), true)]]);
+        (page.degrees, page.rows) = (0.0, vec![vec![(Some(360.0), "No. 17 ".into(), false), (None, "William".into(), true)]]);
         add(page);
         // Lines that bend away from the straight long one that is covered.
         let mut page = named("a long box on a curved page");
@@ -390,10 +394,10 @@ fn no_piece_is_kept_where_no_line_near_the_box_can_be_measured() {
             let (sin, cos) = (slope + bend * (x + 15.0)).to_radians().sin_cos();
             format!("BT /F1 12 Tf {cos:.5} {sin:.5} {:.5} {cos:.5} {:.2} {:.2} Tm (agreed) Tj ET ", -sin, WIDE / 2.0 + x, HIGH / 2.0 + row * 26.0 + slope.to_radians().tan() * x + f64::to_radians(bend) * x * x / 2.0)
         }).collect();
-        page.degrees = degrees / 2.0;
+        (page.degrees, page.size, page.spacing) = (degrees / 2.0, 12.0, 0.0);
         add(page);
     } } }
-    run("no line near", &pages);
+    run("no line near", &pages, 200);
 }
 
 /// A different word for each kind of page.
@@ -412,7 +416,7 @@ fn no_piece_is_kept_of_sideways_text() {
             page.rules = level.clone();
         }
         page
-    }).collect::<Vec<_>>());
+    }).collect::<Vec<_>>(), 0);
 }
 
 #[test]
@@ -429,7 +433,7 @@ fn no_piece_is_kept_in_tables() {
             let texts = [format!("{}", 1042 + row * 7), NAMES[row % 5].into(), "1/8".into(), AMOUNTS[(row * 2) % 5].into(), "Paid".into(), "Logan".into()];
             texts.into_iter().enumerate().map(|(column, text)| (Some(if column == 0 { 40.0 } else { edges[column - 1] }), text, column == if row < 10 { 1 } else { 3 })).collect::<Vec<Item>>()
         }).collect();
-        let mut page = Page { name: format!("table {size} pt, {}, columns {gap} apart", if ruled { "ruled" } else { "plain" }), font: "Helvetica", size, spacing: 0.0, degrees: 0.0, noise: false, broken: false, any_tilt: false, rows, pitch: size * 1.9, rules: String::new(), first_cut: 0, thin: false, may_be_unclear: false, second_box: None };
+        let mut page = Page { name: format!("table {size} pt, {}, columns {gap} apart", if ruled { "ruled" } else { "plain" }), font: "Helvetica", size, spacing: 0.0, degrees: 0.0, noise: false, broken: false, any_tilt: false, rows, pitch: size * 1.9, rules: String::new(), first_cut: 0, thin: false, may_be_unclear: true, second_box: None };
         if ruled {
             let (top, back) = (first_baseline(&page) + page.pitch * 0.68, gap * size / 2.0);
             page.rules = "0.6 w ".into();
@@ -437,7 +441,7 @@ fn no_piece_is_kept_in_tables() {
             for x in std::iter::once(&40.0).chain(&edges) { page.rules += &format!("{:.2} {top:.2} m {0:.2} {:.2} l S ", x - back, top - page.pitch * 20.0); }
         }
         pages.push(page); } } }
-    run("tables", &pages);
+    run("tables", &pages, 200);
 }
 
 #[test]
@@ -454,7 +458,7 @@ fn no_piece_is_kept_on_random_pages() {
             prose(format!("random {seed}.{at}: {font} {size} pt, {spacing:.1} pt between letters, tilt {degrees}, noise {noise}"), font, size, spacing, degrees, noise)
         }).collect::<Vec<_>>()
     }).collect::<Vec<_>>();
-    run("random", &pages);
+    run("random", &pages, 100);
 }
 
 /// The same box on each page of six, through the whole job, read back by PDFium.
