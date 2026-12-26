@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: docs (SM4; docs only).
+  - New guide docs/tools/searchable-copy.md, a features entry and a privacy sentence on what is stored while a copy is made.
+
 - Searchable copy: lockdown test (SM4; tests only).
   - A hostile file goes through a searchable copy; the copy keeps its actions, and the form-handle lockdown check runs on the copy.
 

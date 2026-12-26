@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Searchable copy: guide, privacy text and features list (SM4; docs; source build only).
 - Searchable copy: the lockdown test also covers a copy made this way: its actions are kept and none runs in the app's engine (SM4; tests only).
 - Make searchable copy (keep pages): menu item, dialog, progress panel and the list of unfinished copies (SM4; source build, app not run).
 - Searchable copy: kept work that cannot be read for a moment is kept and can be tried again, not called damaged (SM4; source build).
