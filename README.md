@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Searchable copy: a word under a cover in the tone of its ink or background is left out (SM4; source build).
 - Searchable copy: a finished copy another program holds pauses the job instead of deleting it (SM4; source build).
 - Searchable copy: a failing OCR engine pauses the job, and its failures are tried again on resume (SM4; source build).
 - Searchable copy: a half copy left by a crash goes at the next start and at resume; clean-up runs at every start (SM4; source build).

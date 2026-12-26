@@ -87,6 +87,30 @@ fn only_words_the_reader_can_see_are_added() {
 }
 
 #[test]
+fn a_cover_in_the_tone_of_the_ink_or_its_ground_hides_the_word() {
+    in_child("PDFWS_SEARCHABLE_TONE", "searchable_read::tests::a_cover_in_the_tone_of_the_ink_or_its_ground_hides_the_word", "tone-ran", |engine| {
+        // (the colour under the ink, the ink's colour, what lies over it)
+        let cases: [(&str, &str, Option<&str>, bool); 6] = [
+            ("0.5 g", "1 g", Some("0.5 g 0 0 100 32 re f"), false),
+            ("0 0 1 rg", "1 g", Some("0 0 1 rg 0 0 100 32 re f"), false),
+            ("1 g", "0.5 g", Some("0.5 g 0 0 100 32 re f"), false),
+            ("1 g", "0.85 g", Some("0.8 g 0 0 100 32 re f"), false),
+            ("1 g", "0.5 g", Some("0.5 g 0 0 45 32 re f"), false),
+            ("0.5 g", "1 g", None, true),
+        ];
+        let contents: Vec<String> = cases.iter().map(|(ground, ink, _, _)| format!("{ground} 90 666 100 32 re f {}", INK.replacen("0 g", ink, 1))).collect();
+        let pages: Vec<(&str, Vec<(&str, Object)>)> = contents.iter().map(|content| (content.as_str(), vec![])).collect();
+        let mut document = document_of(&pages);
+        for (page, (_, _, cover, _)) in cases.iter().enumerate() { if cover.is_some() { annotate(&mut document, page, "Square", *cover); } }
+        let (reading, _) = read(engine, &bytes_of(document), |_| vec![word(100.0, 100.0)]);
+        for (page, (ground, ink, cover, kept)) in cases.iter().enumerate() {
+            let report = reading.report[page];
+            assert_eq!((report.added, report.covered), if *kept { (1, 0) } else { (0, 1) }, "{ink} on {ground} under {cover:?}: {report:?}");
+        }
+    });
+}
+
+#[test]
 fn hidden_and_cropped_content_is_not_read() {
     in_child("PDFWS_SEARCHABLE_HIDDEN", "searchable_read::tests::hidden_and_cropped_content_is_not_read", "hidden-ran", |engine| {
         let layered = format!("/OC /oc0 BDC {INK} EMC");
