@@ -469,6 +469,43 @@ fn work_that_cannot_be_read_for_a_moment_is_kept_not_called_damaged() {
     assert!(again().is_ok());
 }
 
+/// The app's side: one job at a time, its end shown, and the kept ones listed and discarded.
+#[test]
+fn the_app_runs_one_job_and_lists_what_it_keeps() {
+    use crate::searchable_keep_commands::{Engine, Recognizer, SearchableJobs, State};
+    let fixture = Fixture::new(&scan(2));
+    let wait = |jobs: &SearchableJobs| {
+        while jobs.is_running() { std::thread::sleep(Duration::from_millis(50)); }
+        jobs.status()
+    };
+    let jobs_with = |fails: bool| {
+        let engine: Engine = Box::new(move |_| Ok(Box::new(Reads { fails, ..Reads::new() }) as Recognizer));
+        SearchableJobs::new(fixture.service.clone(), fixture.root(), ENGINE.into(), Some(engine))
+    };
+    let broken = jobs_with(true);
+    broken.start(fixture.id, fixture.revision, &fixture.destination()).unwrap();
+    let status = wait(&broken);
+    assert!(matches!(&status.job.as_ref().unwrap().progress, State::Paused { reason } if reason == ENGINE_FAILING), "{status:?}");
+    assert_eq!((status.kept.len(), status.kept_days), (1, 7));
+
+    let jobs = jobs_with(false);
+    jobs.resume(&status.kept[0].id, None).unwrap();
+    let status = wait(&jobs);
+    let Some(State::Saved { summary }) = status.job.as_ref().map(|job| &job.progress) else { panic!("{status:?}") };
+    assert_eq!((summary.pages, summary.with_text, summary.not_done_count, status.kept.len()), (2, 2, 0, 0));
+    jobs.dismiss();
+    assert!(jobs.status().job.is_none());
+
+    // A refused start leaves nothing behind, and no job shown.
+    assert!(jobs.start(fixture.id, fixture.revision, &fixture.destination()).is_err());
+    assert!(jobs.status().job.is_none() && !jobs.is_running());
+    std::fs::remove_file(fixture.destination()).unwrap();
+    broken.start(fixture.id, fixture.revision, &fixture.destination()).unwrap();
+    let kept = wait(&broken).kept;
+    broken.discard(&kept[0].id).unwrap();
+    assert!(broken.status().kept.is_empty() && broken.status().job.is_none());
+}
+
 #[test]
 fn a_job_too_large_stops_while_pages_are_read() {
     let record = |text: String| Record { page: 0, words: vec![([0; 4], text)], covered: 0, under_mark: 0, already_there: 0, alone: None };

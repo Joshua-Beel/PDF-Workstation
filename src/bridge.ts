@@ -44,6 +44,22 @@ export const ocrCapability = () => invoke<OcrCapability>('ocr_capability');
 export const recognizePageOcr = (request: OcrRequest) => invoke<OcrReceipt>('recognize_page_ocr', request);
 export const cancelPageOcr = (requestId: string) => invoke<OcrCancelAck>('cancel_page_ocr', { requestId });
 export type SearchableOcrCopyRequest = { requestId: string; documentId: number; revision: number };
+export type SearchableKeepSummary = { pages: number; withText: number; leftOutWords: number; notDone: { page: number; reason: string }[]; notDoneCount: number };
+export type SearchableKeepJob = { id: string; sourceName: string; destination: string; progress:
+  | { state: 'running'; phase: 'reading' | 'writing' | 'checking' | 'saving' | null; done: number; total: number }
+  | { state: 'saved'; summary: SearchableKeepSummary }
+  | { state: 'paused'; reason: string }
+  | { state: 'failed'; reason: string }
+  | { state: 'cancelled'; note: string | null } };
+export type SearchableKept = { id: string; sourceName: string | null; takenAt: number | null; tryAgain: boolean };
+export type SearchableKeepStatus = { available: boolean; job: SearchableKeepJob | null; kept: SearchableKept[]; keptDays: number };
+export const searchableKeepStatus = () => invoke<SearchableKeepStatus>('searchable_keep_status');
+export const startSearchableKeep = (documentId: number, revision: number, name: string) => invoke<SearchableKeepStatus | null>('start_searchable_keep', { documentId, revision, name });
+export const resumeSearchableKeep = (id: string, name: string | null) => invoke<SearchableKeepStatus | null>('resume_searchable_keep', { id, name });
+export const pauseSearchableKeep = () => invoke<SearchableKeepStatus>('pause_searchable_keep');
+export const cancelSearchableKeep = () => invoke<SearchableKeepStatus>('cancel_searchable_keep');
+export const dismissSearchableKeep = () => invoke<SearchableKeepStatus>('dismiss_searchable_keep');
+export const discardSearchableKeep = (id: string) => invoke<SearchableKeepStatus>('discard_searchable_keep', { id });
 export const createSearchableOcrCopy = (request: SearchableOcrCopyRequest) => invoke<SavedCopy | null>('create_searchable_ocr_copy', request);
 export type LargeOcrPauseReason = { kind: 'user' } | { kind: 'sizeLimit' } | { kind: 'engineFailing' | 'document' | 'disk' | 'publish'; message: string };
 export type LargeOcrPageReport = { page: number; outcome: 'text' | 'imageOnly' | 'placeholder'; issue: 'none' | 'timedOut' | 'engineStopped' | 'engineOutputRefused' | 'renderFailed' | 'tooManyCharacters' | 'internalError'; reducedResolution: boolean; droppedWords: number };

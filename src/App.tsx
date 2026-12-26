@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Undo2, Redo2 } from 'lucide-react';
 import { ArrowDownToLine, ArrowUpRight, Bookmark, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, CircleHelp, Combine, File, FileCheck2, FileDiff, FileImage, FileOutput, FilePenLine, FilePlus2, Files, FolderOpen, Hand, Highlighter, Home, LayoutGrid, List, Maximize, Menu, MessageSquare, Minimize2, Minus, MoreHorizontal, MousePointer2, PanelLeftClose, Pencil, Plus, Printer, RotateCw, Save, ScanLine, Search, Shapes, ShieldCheck, Signature, SlidersHorizontal, Star, Sun, TextCursorInput, Type, X, ZoomIn, ZoomOut, type LucideIcon } from 'lucide-react';
-import { closeDocument, cancelPasswordRequest, engineStarted, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
+import { closeDocument, cancelPasswordRequest, engineStarted, native, openDocument, reopenDocument, checkpointRecovery, restoreRecovery, keepRecoveredEdits, openOriginal, editPages, saveCopy, splitDocument, cropPages, resetCrops, combineDocuments, insertPagesCopy, replacePagesCopy, documentFormFields, fillFormCopy, documentAnnotations, documentPageLabels, createPdfFromImage, chooseImagePdfSources, createPdfFromImages, cancelImagePdfSources, inspectImageReplacementTarget, replacePdfImageCopy, cancelImageReplacement, inspectTextReplacementTarget, replacePdfTextCopy, cancelTextReplacement, exportPageImage, redactDocument, createComment, updateComment, deleteComment, createHighlight, createTextHighlight, updateHighlight, deleteHighlight, createSearchableOcrCopy, cancelPageOcr, startLargeOcr, startSearchableKeep, ocrCapability as getOcrCapability, type Annotation, type CommentRect, type CropInsets, type CreatePdfOptions, type DocumentAnnotations, type DocumentFormFields, type FormPatch, type ImageReplacementTarget, type TextReplacementTarget, type OcrCapability, type OpenResult, type PageImageExport, type PageImageExportRequest, type RasterRedactionRect, type SplitOutput, type SavedCopy, type RecoveryOffer } from './bridge';
 import { checkMarks, discardRecovery, documentMarks, setAsideRecovery, showQuarantineFolder, type MarkNotice, type RecoveryBlocked } from './bridge';
 import { recoveryCommittedReopenRequired } from './recoveryErrors';
 import { clampPage, olderReply, toolGroups, type DocumentInfo, type PageEdit } from './model';
@@ -20,6 +20,7 @@ import PageText from './PageText';
 import PageOcrDialog, { type PageOcrTarget } from './PageOcrDialog';
 import SearchableOcrDialog from './SearchableOcrDialog';
 import LargeOcrPanel from './LargeOcrPanel';
+import SearchableKeepPanel, { SearchableKeepDialog } from './SearchableKeep';
 import { validateSearchableOcrCapability, type SearchableOcrTarget } from './searchableOcr';
 import PasswordDialog from './PasswordDialog';
 import PrintDialog from './PrintDialog';
@@ -154,6 +155,8 @@ export default function App() {
   const [ocr, setOcr] = useState<OcrCapability>(() => unavailableOcr(native ? 'Checking OCR availability…' : 'OCR is unavailable in the browser preview.'));
   const [searchableOcrTarget, setSearchableOcrTarget] = useState<SearchableOcrTarget | null>(null);
   const [largeOcrRefresh, setLargeOcrRefresh] = useState(0);
+  const [keepTarget, setKeepTarget] = useState<{ id: number; revision: number; name: string } | null>(null);
+  const [keepRefresh, setKeepRefresh] = useState(0);
   const [printOpen, setPrintOpen] = useState(false);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [noticesOpen, setNoticesOpen] = useState(false);
@@ -231,7 +234,7 @@ export default function App() {
   const windowDiscarding = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const modalBesidesUpdates = discardMarks !== null || recoveryLocked.size > 0 || recoveryOffer !== null || pageTextOpen || pageOcrTarget !== null || searchableOcrTarget !== null || newCopyModalOpen || printOpen || propertiesOpen || noticesOpen || passwordRequest !== null || closingWithFiles || pendingClose !== null || discardDrawing !== null || discardText !== null || discardFill !== null || markWarning !== null || clearingHistory || createOpen || pageImageTarget !== null || combineOpen || insertOpen || replaceOpen || formsOpen || commentEditor !== null;
+  const modalBesidesUpdates = discardMarks !== null || recoveryLocked.size > 0 || recoveryOffer !== null || pageTextOpen || pageOcrTarget !== null || searchableOcrTarget !== null || keepTarget !== null || newCopyModalOpen || printOpen || propertiesOpen || noticesOpen || passwordRequest !== null || closingWithFiles || pendingClose !== null || discardDrawing !== null || discardText !== null || discardFill !== null || markWarning !== null || clearingHistory || createOpen || pageImageTarget !== null || combineOpen || insertOpen || replaceOpen || formsOpen || commentEditor !== null;
   const modalOpen = modalBesidesUpdates || updatesOpen;
   useLayoutEffect(() => {
     if (modalOpen && !modalWasOpen.current) {
@@ -1050,6 +1053,12 @@ export default function App() {
     setMenu(false); setOrganizing(false); closeSearch(); setBookmarksOpen(false);
     setSearchableOcrTarget({ documentId: doc.id, revision: doc.revision });
   };
+  const launchSearchableKeep = () => {
+    if (!doc || busy || redactionDraft || pageOcrTarget || newCopyModalOpen || closingDocument.current !== null || searchableCapabilityError) return;
+    if (textInTheWay()) return;
+    setMenu(false); setError('');
+    setKeepTarget({ id: doc.id, revision: doc.revision, name: doc.name });
+  };
   const launchLargeOcr = async () => {
     if (!doc || busy || redactionDraft || pageOcrTarget || newCopyModalOpen || closingDocument.current !== null || searchableCapabilityError) return;
     if (textInTheWay()) return;
@@ -1164,6 +1173,7 @@ export default function App() {
       <button disabled={!doc || busy || !!redactionDraft || !!searchableOcrTarget || newCopyModalOpen} onClick={() => void launchImageReplacement()}>Replace full-page image in a new copy…</button>
       <button disabled={!doc || busy || !!redactionDraft || !!searchableOcrTarget || multiImageOpen || !!imageReplacementTarget || !!textReplacementTarget} onClick={() => void launchTextReplacement()}>Replace strict text in a new copy…</button>
       <button disabled={!doc || busy || !!redactionDraft || newCopyModalOpen || !ocr.available} onClick={launchPageOcr} title={ocr.available ? 'Recognize text on the current page in English' : ocr.reason || 'OCR is unavailable in this build.'}>Recognize current page…</button>
+      <button disabled={!doc || busy || !!redactionDraft || newCopyModalOpen || !!searchableCapabilityError} onClick={launchSearchableKeep} title={searchableCapabilityError || 'Save a copy with the same pages and searchable text.'}>Make searchable copy (keep pages)…</button>
       <button disabled={!doc || busy || !!redactionDraft || newCopyModalOpen || !!searchableCapabilityError || (doc?.pages.length ?? 0) > ocr.searchablePdfMaxPages} onClick={launchSearchableOcr} title={searchableCapabilityError || ((doc?.pages.length ?? 0) > ocr.searchablePdfMaxPages ? `Searchable OCR is limited to ${ocr.searchablePdfMaxPages} pages.` : 'Create a fixed-150-DPI searchable copy in this verified opt-in build.')}>Create searchable OCR copy…</button>
       {(doc?.pages.length ?? 0) > ocr.searchablePdfMaxPages && <button disabled={!doc || busy || !!redactionDraft || newCopyModalOpen || !!searchableCapabilityError} onClick={() => void launchLargeOcr()} title={searchableCapabilityError || 'Create a searchable copy of a large document (up to 10,000 pages). OCR runs in the background; you can keep reading.'}>Create searchable OCR copy (large document)…</button>}
       <button disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { setMenu(false); launchOrganizer(); }}>Organize pages</button>
@@ -1178,6 +1188,8 @@ export default function App() {
     {pageTextOpen && doc && <PageText key={`${doc.id}-${doc.revision}-${page}`} document={doc} page={page} close={() => setPageTextOpen(false)} />}
     {pageOcrTarget && <PageOcrDialog key={`${pageOcrTarget.id}-${pageOcrTarget.revision}-${pageOcrTarget.page}`} target={pageOcrTarget} setBusy={setBusy} close={() => setPageOcrTarget(null)} />}
     {searchableOcrTarget && <SearchableOcrDialog key={`${searchableOcrTarget.documentId}-${searchableOcrTarget.revision}`} capability={searchableCapability} target={searchableOcrTarget} createRequestId={() => crypto.randomUUID()} create={createSearchableCopy} cancel={cancelPageOcr} opened={copy => opened(copy.document, false)} close={() => setSearchableOcrTarget(null)} />}
+    {keepTarget && <SearchableKeepDialog start={async () => { const started = await startSearchableKeep(keepTarget.id, keepTarget.revision, keepTarget.name); if (started) setKeepRefresh(value => value + 1); return started !== null; }} close={() => setKeepTarget(null)} />}
+    {native && <SearchableKeepPanel refresh={keepRefresh} openCopy={path => void reopen(path)} />}
     {native && <LargeOcrPanel document={doc ? { id: doc.id, revision: doc.revision } : null} refresh={largeOcrRefresh} openCopy={path => void reopen(path)} />}
     {passwordRequest && <PasswordDialog key={passwordRequest.challenge.request_id} challenge={passwordRequest.challenge} onOpened={info => { passwordBlocking.current = false; opened(info, passwordRequest.organize); setPasswordRequest(null); }} onClose={() => { passwordBlocking.current = false; setPasswordRequest(null); }} onRefused={message => { passwordBlocking.current = false; setPasswordRequest(null); setError(message); }} />}
     {printOpen && doc && <PrintDialog document={doc} page={page} setBusy={setBusy} close={() => setPrintOpen(false)} />}

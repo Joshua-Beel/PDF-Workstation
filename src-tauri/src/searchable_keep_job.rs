@@ -41,7 +41,7 @@ use crate::service::{PdfService, JobDocument};
 /// The jobs' place in the local app data; no other job type looks in it.
 pub(crate) const ROOT_NAME: &str = "searchable-copy-jobs";
 /// How long a job that was paused or cut short is kept, with its copy of the document.
-const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub(crate) const KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const FORMAT: u32 = 1;
 /// Not `.pdf`, so that nothing previews, indexes or opens it.
 const BASE: &str = "base.bin";
@@ -109,6 +109,11 @@ pub(crate) struct Job {
     base: SourceBytes,
     _base_file: File,
     _lock: File,
+}
+
+impl Job {
+    pub(crate) fn source_name(&self) -> &str { &self.manifest.source_name }
+    pub(crate) fn destination(&self) -> &str { &self.manifest.destination }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
