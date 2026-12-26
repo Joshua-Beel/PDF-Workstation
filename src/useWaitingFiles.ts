@@ -46,7 +46,6 @@ type Options = {
   show: (document: number) => boolean;
   accept: (result: OpenResult) => void;
   setBusy: (busy: boolean) => void;
-  report: (message: string) => void;
 };
 
 /** Opens the PDFs that Windows asked for, one at a time and only when nothing else is going on. Never closes or answers anything. */
@@ -59,14 +58,14 @@ export function useWaitingFiles(options: Options) {
   const [reading, setReading] = useState(true);
   const checks = useRef(new Map<number, Check>());
   const opening = useRef(false);
+  /** Kept until the user dismisses the message: files of one selection arrive one after another. */
   const failures = useRef<Failure[]>([]);
   const unnamed = useRef(0);
+  const unread = useRef('');
+  const [failure, setFailure] = useState('');
   const change = useCallback((next: WaitingFile[]) => { list.current = next; setFiles(next); }, []);
-  const settle = useCallback(() => {
-    const message = failureText(failures.current, unnamed.current);
-    if (message) now.current.report(message);
-    if (!list.current.length && !opening.current) { failures.current = []; unnamed.current = 0; }
-  }, []);
+  const settle = useCallback(() => setFailure([unread.current, failureText(failures.current, unnamed.current)].filter(Boolean).join(' ')), []);
+  const dismiss = useCallback(() => { failures.current = []; unnamed.current = 0; unread.current = ''; setFailure(''); }, []);
   const drop = useCallback((id: number, reason?: unknown) => {
     const file = list.current.find(item => item.id === id);
     checks.current.delete(id);
@@ -85,7 +84,7 @@ export function useWaitingFiles(options: Options) {
       if (waiting.refused.length || waiting.tooMany.length || waiting.unnamed) settle();
     } catch (reason) {
       // Outside the desktop app nothing waits.
-      if ((globalThis as { isTauri?: boolean }).isTauri) now.current.report(`PDFs from Windows could not be opened. ${String(reason)}`);
+      if ((globalThis as { isTauri?: boolean }).isTauri) { unread.current = `PDFs from Windows could not be opened. ${String(reason)}`; settle(); }
     }
   }, [change, settle]);
   const step = useCallback(() => {
@@ -158,5 +157,5 @@ export function useWaitingFiles(options: Options) {
     return stopped !== false;
   }, [refresh]);
   const resume = useCallback(() => { void (async () => takeFilesAgain())().catch(() => {}); }, []);
-  return { stop, resume, files, reading, waiting: useCallback(() => list.current.length > 0, []), cancel, refresh };
+  return { stop, resume, files, reading, failure, dismiss, waiting: useCallback(() => list.current.length > 0, []), cancel, refresh };
 }

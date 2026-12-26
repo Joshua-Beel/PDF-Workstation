@@ -78,14 +78,36 @@ it('shows the tab of a file that was opened after the check, and says so when th
   expect(text()).toContain('A file from Windows could not be opened. 3.pdf: Its tab is closed. Open it again.');
 });
 
-it('keeps an error the user may not have read, and adds its own after it', async () => {
+it('names every file that failed until the user dismisses the message', async () => {
+  list([]); await mount(); await pass(500);
+  vi.mocked(openWaitingFile).mockImplementation(async id => { if (id !== 3) throw `Reason ${id}.`; return opens(id); });
+  const arrive = async (id: number) => { list(waits(id)); await act(async () => { app.look!(); }); list([]); await pass(1000); };
+  await arrive(1);
+  expect(text()).toContain('"A file from Windows could not be opened. 1.pdf: Reason 1."');
+  await arrive(2); await arrive(3);
+  const both = '"2 files from Windows could not be opened. 1.pdf: Reason 1. 2.pdf: Reason 2."';
+  expect(shown()).toEqual([3]);
+  expect(text()).toContain(both);
+  // The user goes on working, and something else fails.
+  vi.mocked(openDocument).mockRejectedValueOnce('Another error.');
+  await act(async () => { button('Open a file')!.props.onClick(); });
+  expect(text()).toContain('"Another error."');
+  expect(text()).toContain(both);
+  act(() => ui.root.findAllByProps({ 'aria-label': 'Dismiss message about files from Windows' })[0].props.onClick());
+  expect(text()).not.toContain('from Windows');
+  await arrive(4);
+  expect(text()).toContain('"A file from Windows could not be opened. 4.pdf: Reason 4."');
+});
+
+it('keeps an error the user may not have read beside its own', async () => {
   list([]); await mount(); await pass(500);
   vi.mocked(openDocument).mockRejectedValueOnce('The copy could not be saved.');
   await act(async () => { button('Open a file')!.props.onClick(); });
   list(waits(1, 2, 3)); vi.mocked(openWaitingFile).mockImplementation(async id => { if (id > 1) throw 'Damaged.'; return opens(id); });
   await act(async () => { app.look!(); }); await pass(3000);
   expect(shown()).toEqual([1]);
-  expect(text()).toContain('"The copy could not be saved. 2 files from Windows could not be opened. 2.pdf, 3.pdf: Damaged."');
+  expect(text()).toContain('"The copy could not be saved."');
+  expect(text()).toContain('"2 files from Windows could not be opened. 2.pdf, 3.pdf: Damaged."');
 });
 
 it('says when the list of waiting files cannot be read', async () => {

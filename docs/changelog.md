@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- PDFs from Windows that could not be opened stay named (SM1; branch `sm1/open-with`; source build; code review F1). Files of one selection arrive one after another, and the message about a later one replaced the message about an earlier one. They now have a message of their own that lists all of them until the user dismisses it; other work and other errors do not remove it. Known limit: if only the page has crashed while its window still answers, a later start still hands its files to it.
+
 - A workflow that proves the installer's "Open with" entries on a GitHub machine (SM1; branch `sm1/open-with`; SM7 O-30). **It has not run yet:** it needs GitHub, and the installer is never run on a developer's PC.
   - **When:** `open-with-installer-check.yml` runs by hand, and when the installer hooks, the app's configuration or its own scripts change. It builds an unsigned installer with `build-installer.ps1`, with a read-only token and no secrets.
   - **What:** `verify-open-with-installer.ps1` compares the registry, the default app and Windows' own "Open with" list after an install, the same version again, an update, a cancelled uninstall and an uninstall, once with another app as the default and once with ours. Install folders and file names have spaces and non-Latin letters. A second install folder and an uninstall during an update are covered too.
