@@ -2,6 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Dark scan edges no longer hide the tilt of a redacted page (SM2, code review of `b019981`; `sm2/redact-tilt-edges`; source build).** The running app was not exercised.
+  - **The gap:** the boxes did not count when the tilt was measured, but other dark, level things did. Beside the black edge of a scan, a frame or a photo, three lines tilted 4.5 degrees were taken for level, and the review's experiment kept a piece in 4 of 240 covers. The half-degree result in the R2 entry below holds only for its own pages.
+  - **The change:** only what can be letters is measured now. Left out are ink in the outer 1/40 of the page, dark edges with the crumbs beside them, anything that hangs together over 1/8 of the page, bars and dashes. Each letter counts by its size, not by its ink. Ordinary OCR measures as before.
+  - **Not clear:** a marked page gets no text and is named in the review, like one tilted too far, when a direction more than 3 degrees away fits about equally well, or when fewer than ten letters lie beside a long shape.
+  - **Results** with the real engine, on made-up pages: 1,120 covers on pages with dark edges on one, two and four sides, a frame or a photo, at 0, 1.6, -3 and 4.5 degrees, kept no piece, and every page kept its other text. The review's layout: 240 covers, no piece. The eight older sets: 3,930 covers, no piece, no page refused, and ordinary words lost about as often as before. The release gate passed.
+  - **Pages that lose all their text:** none of the made-up pages up to 5 degrees, as before. Of 800 real scans and photos of pages, measured without boxes, 5 would lose it; before it was 4. In one half of them, 35 of 400 measured more than a degree differently than before; seen by eye, nearly all of these now lie straight, and at least one curved page does not.
+  - **Not solved:** a dense band of level specks away from the page's edge can still outweigh a few lines of text. Two text columns set half a line apart measure up to 1.2 degrees off, as before; 145 such covers kept no piece.
+  - **Tests:** the new cover test, two unit tests, and one older test page whose lines were slanted instead of turned is corrected. TypeScript check, 80 front-end and script tests, 265 native tests and 70 integration tests passed. The full suites and the large OCR job's tests were not run.
+
 - The redaction guide warns against putting a redacted page back into the original with Replace or Combine and treating the result as redacted (SM0; `sm0/integration-o`; docs only).
 
 - Merge of master (`fe303b5`) into `sm2/redact-searchable` (SM2; source build). Both sides are kept.

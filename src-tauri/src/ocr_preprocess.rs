@@ -301,7 +301,8 @@ fn otsu(pixels: &[u8]) -> u8 {
 /// The angle within ±5 degrees at which the page's rows are sharpest. A best
 /// angle on the search limit is treated as no reliable estimate.
 fn estimate_skew_degrees(gray: &Gray, is_cancelled: &dyn Fn() -> bool) -> Result<f64, String> {
-    let Rows::At { coarse, fine } = sharpest_rows(gray, MAX_DESKEW_DEGREES, is_cancelled)? else { return Ok(0.0) };
+    let Ink::Points(points, width, height) = all_ink(gray, is_cancelled)? else { return Ok(0.0) };
+    let Rows { coarse, fine, .. } = sharpest_rows(points, width, height, MAX_DESKEW_DEGREES, is_cancelled)?;
     // A fine angle that runs into the limit is as unreliable as a coarse one.
     Ok(if coarse.abs() >= MAX_DESKEW_DEGREES || fine.abs() > MAX_DESKEW_DEGREES - 0.125 { 0.0 } else { fine })
 }
@@ -314,8 +315,10 @@ const PAPER: u8 = 230;
 pub(crate) enum Tilt { Degrees(f64), Unclear }
 
 /// Measures the tilt of a page (P6) beside its `covered` areas (left, top, right, bottom in pixels). The boxes are
-/// level whatever the text does, so for this they count as paper. Text may lie in any direction: the angle is the one
-/// to the nearest quarter turn. `Unclear`: more than 5 degrees, too dark to tell, or too large once straightened.
+/// level whatever the text does, and so are the dark edges of a scan, frames, lines and photos: only what can be
+/// letters is measured. Text may lie in any direction: the angle is the one to the nearest quarter turn.
+/// `Unclear`: more than 5 degrees, too dark or too few letters beside a long shape to tell, two directions that fit
+/// about equally well, or too large once straightened.
 pub(crate) fn tilt_beside(p6: &[u8], covered: &[[usize; 4]]) -> Result<Tilt, String> {
     let never = || false;
     let (width, height, rgb) = split_p6(p6)?;
@@ -324,61 +327,214 @@ pub(crate) fn tilt_beside(p6: &[u8], covered: &[[usize; 4]]) -> Result<Tilt, Str
     // The grain of a page with hardly any text is not text.
     for value in &mut gray.pixels { if *value > PAPER { *value = 255; } }
     for &[left, top, right, bottom] in covered { for y in top..bottom { gray.pixels[y * width + left..y * width + right].fill(255); } }
-    let degrees = match sharpest_rows(&gray, 90.0, &never)? { Rows::TooLittle => 0.0, Rows::TooDark => return Ok(Tilt::Unclear), Rows::At { fine, .. } => fine - 90.0 * (fine / 90.0).round() };
+    let letters = letters(&gray)?;
+    let found = if letters.count >= FEW_LETTERS {
+        let rows = sharpest_rows(letters.points, letters.width, letters.height, 90.0, &never)?;
+        if rows.has_rival() { return Ok(Tilt::Unclear); }
+        rows.fine
+    } else if letters.others {
+        return Ok(Tilt::Unclear);
+    } else {
+        match all_ink(&gray, &never)? { Ink::TooLittle => 0.0, Ink::TooDark => return Ok(Tilt::Unclear), Ink::Points(points, width, height) => sharpest_rows(points, width, height, 90.0, &never)?.fine }
+    };
+    let degrees = to_quarter_turn(found);
     // A page of exactly 5 degrees can measure a little more.
     let fits = degrees.abs() < MIN_DESKEW_DEGREES || (degrees.abs() <= MAX_DESKEW_DEGREES + 0.125 && Skew::for_page(degrees, width, height).is_some());
     Ok(if fits { Tilt::Degrees(degrees) } else { Tilt::Unclear })
 }
 
-/// `TooLittle` and `TooDark`: not enough ink, or too much, to say anything.
-enum Rows { TooLittle, TooDark, At { coarse: f64, fine: f64 } }
+/// The angle to the nearest quarter turn.
+fn to_quarter_turn(degrees: f64) -> f64 { degrees - 90.0 * (degrees / 90.0).round() }
 
-/// Projection-profile skew estimate on the Otsu ink of a reduced image: the
-/// angle within ±`limit` degrees whose rotated row histogram is sharpest.
-fn sharpest_rows(gray: &Gray, limit: f64, is_cancelled: &dyn Fn() -> bool) -> Result<Rows, String> {
+/// Fewer letters than this say nothing about a page that also holds a long shape.
+const FEW_LETTERS: usize = 10;
+/// Ink smaller than this, in pixels, is a dot.
+const LETTER_SIZE: usize = 7;
+/// The edge zone of a page: a part of its longer side.
+const EDGE_PART: usize = 40;
+/// Ink that hangs together over this part of the page's longer side is no letter or word, but on a small page only from
+/// this many pixels.
+const LONG: (usize, usize) = (8, 160);
+/// The same for ink that is large both ways.
+const LARGE: (usize, usize) = (20, 65);
+/// The same for a straight bar.
+const BAR: (usize, usize) = (40, 32);
+
+/// A row of dark pixels, `from..to`, and the piece of ink it belongs to.
+struct Run { y: usize, from: usize, to: usize, piece: usize }
+
+#[derive(Clone)]
+struct Piece { left: usize, top: usize, right: usize, bottom: usize, area: usize }
+
+/// What can be letters on a page, thinned to at most 1000 pixels each way. Every point carries a weight, so that a
+/// letter counts by its size and not by its ink. `others`: a long shape was left out.
+struct Letters { count: usize, others: bool, points: Vec<(f32, f32, f64)>, width: usize, height: usize }
+
+fn letters(gray: &Gray) -> Result<Letters, String> {
+    let (width, height) = (gray.width, gray.height);
+    let threshold = otsu(&gray.pixels);
+    let mut runs: Vec<Run> = Vec::new();
+    // Pieces that turn out to be one point to the lowest number among them.
+    let mut same: Vec<usize> = Vec::new();
+    fn first(same: &mut [usize], mut piece: usize) -> usize {
+        while same[piece] != piece { same[piece] = same[same[piece]]; piece = same[piece]; }
+        piece
+    }
+    let mut above = 0..0;
+    for y in 0..height {
+        let row = &gray.pixels[y * width..(y + 1) * width];
+        let (start, mut at, mut x) = (runs.len(), above.start, 0);
+        while x < width {
+            if row[x] > threshold { x += 1; continue; }
+            let from = x;
+            while x < width && row[x] <= threshold { x += 1; }
+            // Corners touch too.
+            while at < above.end && runs[at].to < from { at += 1; }
+            let mut piece = None;
+            let mut next = at;
+            while next < above.end && runs[next].from <= x {
+                let other = first(&mut same, runs[next].piece);
+                piece = Some(piece.map_or(other, |piece: usize| { let (low, high) = (piece.min(other), piece.max(other)); same[high] = low; low }));
+                next += 1;
+            }
+            let piece = piece.unwrap_or_else(|| { same.push(same.len()); same.len() - 1 });
+            runs.try_reserve(1).map_err(|_| "Could not allocate the bounded OCR image.".to_owned())?;
+            runs.push(Run { y, from, to: x, piece });
+        }
+        above = start..runs.len();
+    }
+    let mut pieces = vec![Piece { left: width, top: height, right: 0, bottom: 0, area: 0 }; same.len()];
+    for run in &mut runs {
+        run.piece = first(&mut same, run.piece);
+        let piece = &mut pieces[run.piece];
+        (piece.left, piece.top) = (piece.left.min(run.from), piece.top.min(run.y));
+        (piece.right, piece.bottom) = (piece.right.max(run.to), piece.bottom.max(run.y + 1));
+        piece.area += run.to - run.from;
+    }
+    let longest = width.max(height);
+    let edge = longest / EDGE_PART;
+    let in_zone = |piece: &Piece| piece.left < edge || piece.top < edge || piece.right + edge > width || piece.bottom + edge > height;
+    let size = |piece: &Piece| (piece.right.saturating_sub(piece.left), piece.bottom.saturating_sub(piece.top));
+    let over = |length: usize, (part, pixels): (usize, usize)| length > (longest / part).max(pixels);
+    let is_long = |piece: &Piece| { let (wide, high) = size(piece); over(wide.max(high), LONG) || over(wide.min(high), LARGE) };
+    // A dark edge ends in crumbs, which lie as level as the edge does.
+    let edges = pieces.iter().map(|piece| in_zone(piece) && is_long(piece)).collect::<Vec<_>>();
+    let crumbs = if edges.contains(&true) { Some(near(&runs, &edges, width, height, edge)?) } else { None };
+    let is_crumb = |piece: &Piece| {
+        let (x, y) = ((piece.left + piece.right) / 2, (piece.top + piece.bottom) / 2);
+        x.min(width - x).min(y).min(height - y) < 3 * edge && crumbs.as_ref().is_some_and(|near| near[y * width + x] > 0)
+    };
+    let mut others = false;
+    let mut count = 0;
+    let weights = pieces.iter().map(|piece| {
+        let (wide, high) = size(piece);
+        let long_side = wide.max(high);
+        if piece.area == 0 || long_side < LETTER_SIZE { return 0.0; }
+        let full = piece.area * 5 > wide * high * 4;
+        if is_long(piece) || (full && over(long_side, BAR)) { others = true; return 0.0; }
+        // A flat full piece is a dash.
+        if (full && wide > 2 * high) || in_zone(piece) || is_crumb(piece) { return 0.0; }
+        count += 1;
+        long_side as f64 / piece.area as f64
+    }).collect::<Vec<_>>();
+    let step = longest.div_ceil(1000).max(1);
+    let mut points = Vec::new();
+    for run in runs.iter().filter(|run| run.y % step == 0 && weights[run.piece] > 0.0) {
+        for x in (run.from.next_multiple_of(step)..run.to).step_by(step) { points.push(((x / step) as f32, (run.y / step) as f32, weights[run.piece])); }
+    }
+    Ok(Letters { count, others, points, width: width.div_ceil(step), height: height.div_ceil(step) })
+}
+
+/// The pixels at most `reach` from a piece that is marked, both across and down.
+fn near(runs: &[Run], marked: &[bool], width: usize, height: usize, reach: usize) -> Result<Vec<u8>, String> {
+    let mut wider = alloc(width * height, 0)?;
+    for run in runs.iter().filter(|run| marked[run.piece]) { wider[run.y * width + run.from.saturating_sub(reach)..run.y * width + (run.to + reach).min(width)].fill(1); }
+    let mut out = alloc(width * height, 0)?;
+    // How many of the rows within reach are marked in each column.
+    let mut counts = vec![0_usize; width];
+    for y in 0..height + reach {
+        if y < height { for (count, value) in counts.iter_mut().zip(&wider[y * width..(y + 1) * width]) { *count += usize::from(*value); } }
+        if y > 2 * reach { for (count, value) in counts.iter_mut().zip(&wider[(y - 2 * reach - 1) * width..(y - 2 * reach) * width]) { *count -= usize::from(*value); } }
+        if y >= reach { for (value, count) in out[(y - reach) * width..(y - reach + 1) * width].iter_mut().zip(&counts) { *value = u8::from(*count > 0); } }
+    }
+    Ok(out)
+}
+
+/// `TooLittle` and `TooDark`: not enough ink, or too much, to say anything.
+enum Ink { TooLittle, TooDark, Points(Vec<(f32, f32, f64)>, usize, usize) }
+
+/// The Otsu ink of a reduced image.
+fn all_ink(gray: &Gray, is_cancelled: &dyn Fn() -> bool) -> Result<Ink, String> {
     let threshold = otsu(&gray.pixels);
     let step = gray.width.max(gray.height).div_ceil(1000).max(1);
     let mut points = Vec::new();
     for (index, y) in (0..gray.height).step_by(step).enumerate() {
         check(is_cancelled, index)?;
         for x in (0..gray.width).step_by(step) {
-            if gray.pixels[y * gray.width + x] <= threshold { points.push(((x / step) as f32, (y / step) as f32)); }
+            if gray.pixels[y * gray.width + x] <= threshold { points.push(((x / step) as f32, (y / step) as f32, 1.0)); }
         }
     }
-    let reduced_width = gray.width.div_ceil(step) as f32;
-    let reduced_height = gray.height.div_ceil(step) as f32;
-    if points.len() < 200 { return Ok(Rows::TooLittle); }
-    if points.len() as f32 > 0.5 * reduced_width * reduced_height { return Ok(Rows::TooDark); }
+    let (width, height) = (gray.width.div_ceil(step), gray.height.div_ceil(step));
+    if points.len() < 200 { return Ok(Ink::TooLittle); }
+    if points.len() as f32 > 0.5 * width as f32 * height as f32 { return Ok(Ink::TooDark); }
+    Ok(Ink::Points(points, width, height))
+}
+
+/// The sharpest angle in steps of 0.25 degrees and closer up, and the score of each step.
+struct Rows { coarse: f64, fine: f64, scores: Vec<(f64, f64)> }
+
+impl Rows {
+    /// Whether a direction of its own, more than 3 degrees from the best one, fits about as well. Quarter turns do
+    /// not count.
+    fn has_rival(&self) -> bool {
+        let mut sorted = self.scores.iter().map(|score| score.1).collect::<Vec<_>>();
+        sorted.sort_by(f64::total_cmp);
+        let usual = sorted[sorted.len() / 2];
+        let best = sorted[sorted.len() - 1] - usual;
+        (0..self.scores.len()).any(|at| {
+            let (angle, score) = self.scores[at];
+            let is_top = (at == 0 || score >= self.scores[at - 1].1) && self.scores.get(at + 1).is_none_or(|next| score >= next.1);
+            is_top && to_quarter_turn(angle - self.coarse).abs() > 3.0 && score - usual > 0.96 * best
+        })
+    }
+}
+
+/// Projection-profile skew estimate on weighted points: the angle within
+/// ±`limit` degrees whose rotated row histogram is sharpest.
+fn sharpest_rows(mut points: Vec<(f32, f32, f64)>, width: usize, height: usize, limit: f64, is_cancelled: &dyn Fn() -> bool) -> Result<Rows, String> {
+    let (reduced_width, reduced_height) = (width as f32, height as f32);
     if points.len() > DESKEW_SAMPLE_LIMIT {
         let keep = points.len().div_ceil(DESKEW_SAMPLE_LIMIT);
         points = points.into_iter().step_by(keep).collect();
     }
     let (centre_x, centre_y) = (reduced_width / 2.0, reduced_height / 2.0);
     let bins = reduced_width.hypot(reduced_height) as usize + 2;
-    let mut profile = vec![0_u32; bins];
+    let mut profile = vec![0.0_f64; bins];
     let mut score = |degrees: f64| -> f64 {
-        profile.iter_mut().for_each(|value| *value = 0);
+        profile.iter_mut().for_each(|value| *value = 0.0);
         let (sin, cos) = degrees.to_radians().sin_cos();
         let (sin, cos, offset) = (sin as f32, cos as f32, bins as f32 / 2.0);
-        for (x, y) in &points {
+        for (x, y, weight) in &points {
             let row = -sin * (x - centre_x) + cos * (y - centre_y) + offset;
-            if row >= 0.0 && (row as usize) < bins { profile[row as usize] += 1; }
+            if row >= 0.0 && (row as usize) < bins { profile[row as usize] += weight; }
         }
-        profile.iter().map(|count| f64::from(*count).powi(2)).sum()
+        profile.iter().map(|sum| sum.powi(2)).sum()
     };
-    let mut search = |from: f64, to: f64, increment: f64| -> Result<f64, String> {
+    let mut search = |from: f64, to: f64, increment: f64| -> Result<(f64, Vec<(f64, f64)>), String> {
         if is_cancelled() { return Err("OCR was cancelled".into()); }
         let (mut best_score, mut best_angle) = (f64::MIN, 0.0_f64);
         let steps = ((to - from) / increment).round() as i32;
+        let mut scores = Vec::with_capacity(steps as usize + 1);
         for index in 0..=steps {
             let angle = from + f64::from(index) * increment;
             let value = score(angle);
+            scores.push((angle, value));
             if value > best_score || (value == best_score && angle.abs() < best_angle.abs()) { (best_score, best_angle) = (value, angle); }
         }
-        Ok(best_angle)
+        Ok((best_angle, scores))
     };
-    let coarse = search(-limit, limit, 0.25)?;
-    Ok(Rows::At { coarse, fine: search(coarse - 0.25, coarse + 0.25, 0.05)? })
+    let (coarse, scores) = search(-limit, limit, 0.25)?;
+    Ok(Rows { coarse, fine: search(coarse - 0.25, coarse + 0.25, 0.05)?.0, scores })
 }
 
 /// Bilinear resample through `skew` onto its canvas; areas from outside the
@@ -472,6 +628,48 @@ mod tests {
         // Rows of dashes that run down the page instead of across it.
         let down = p6(900, 1200, |x, y| if (60..840).contains(&x) && (60..1140).contains(&y) && x % 36 < 12 && y % 22 < 16 { 20 } else { 235 });
         assert_eq!(tilt_beside(&down, &[]).unwrap(), Tilt::Degrees(0.0));
+    }
+
+    #[test]
+    fn dark_edges_and_long_shapes_do_not_hide_the_tilt_of_the_page() {
+        // Three lines of text near the middle of the page, and something dark and level that outweighs them.
+        let page = |degrees: f64, dark: &dyn Fn(usize, usize) -> bool| {
+            let lines = skewed_lines(900, 1200, degrees);
+            let lines = &lines[lines.len() - 900 * 1200 * 3..];
+            let turned = Skew::same_canvas(-degrees, 900, 1200);
+            p6(900, 1200, |x, y| if dark(x, y) { 10 } else if (540.0..648.0).contains(&turned.to_page(x as f64 + 0.5, y as f64 + 0.5).1) { lines[(y * 900 + x) * 3] } else { 235 })
+        };
+        // The edges are uneven and end in crumbs.
+        let deep = |at: usize, from_side: usize, deep: usize| from_side < deep + at / 24 * 7 % 5 || (from_side < deep + 25 && at % 14 < 8 && from_side % 12 < 7);
+        let bottom = |x: usize, y: usize| deep(x, 1199 - y, 40);
+        let left = |x: usize, y: usize| deep(y, x, 20);
+        let four = |x: usize, y: usize| bottom(x, y) || left(x, y) || deep(x, y, 24) || deep(y, 899 - x, 24);
+        let frame = |x: usize, y: usize| (50..850).contains(&x) && (50..1150).contains(&y) && !((54..846).contains(&x) && (54..1146).contains(&y));
+        let photo = |x: usize, y: usize| (500..840).contains(&x) && (100..340).contains(&y);
+        let dashes = |x: usize, y: usize| (60..840).contains(&x) && x % 40 < 26 && [100, 101, 102, 103, 1000, 1001, 1002, 1003].contains(&y);
+        let two = |x: usize, y: usize| bottom(x, y) || left(x, y);
+        let things: [(&str, &dyn Fn(usize, usize) -> bool); 7] = [("one edge", &bottom), ("a side edge", &left), ("two edges", &two), ("four edges", &four), ("a frame", &frame), ("a photo", &photo), ("dashed lines", &dashes)];
+        for (name, dark) in things {
+            for degrees in [-3.0, 0.0, 1.6, 4.5] {
+                let found = tilt_beside(&page(degrees, dark), &[]).unwrap();
+                assert!(matches!(found, Tilt::Degrees(found) if (found - degrees).abs() <= 0.3), "{name}: applied {degrees}, found {found:?}");
+            }
+            assert_eq!(tilt_beside(&page(8.0, dark), &[]).unwrap(), Tilt::Unclear, "{name}");
+            // Nothing beside the shape to measure. Dashes are short.
+            let alone = tilt_beside(&p6(900, 1200, |x, y| if dark(x, y) { 10 } else { 235 }), &[]).unwrap();
+            assert_eq!(alone, if name == "dashed lines" { Tilt::Degrees(0.0) } else { Tilt::Unclear }, "{name} alone");
+        }
+    }
+
+    #[test]
+    fn a_page_with_two_directions_is_unclear() {
+        // As much text at 4 degrees as at -4.
+        let lines = skewed_lines(900, 1200, -4.0);
+        let line = |x: usize, y: usize| lines[lines.len() - 900 * 1200 * 3 + (y * 900 + x) * 3];
+        let one = p6(900, 1200, |x, y| if y < 600 { line(x, y) } else { 235 });
+        assert!(matches!(tilt_beside(&one, &[]).unwrap(), Tilt::Degrees(found) if (found + 4.0).abs() <= 0.3));
+        // The lower half is the upper one upside down in a mirror.
+        assert_eq!(tilt_beside(&p6(900, 1200, |x, y| line(x, y.min(1199 - y))), &[]).unwrap(), Tilt::Unclear);
     }
 
     #[test]

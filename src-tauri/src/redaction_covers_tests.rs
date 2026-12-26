@@ -216,6 +216,28 @@ fn no_piece_is_kept_on_a_tilted_page_with_a_second_large_box() {
     }).collect::<Vec<_>>());
 }
 
+/// Level dark things on a tilted page that are no boxes: the edges of a scan, a frame, a photo.
+#[test]
+#[ignore = "needs the OCR engine (see the top of this file)"]
+fn no_piece_is_kept_on_tilted_scans_with_dark_edges() {
+    // Uneven, as a scanner leaves them: `deep` points or a little more, in steps along the side.
+    let side = |side: usize, deep: usize| (0..26).map(|step| {
+        let (from, deep) = (step * 24, deep + (step * 7 + side) % 5);
+        match side { 0 => format!("{from} 0 24 {deep} re f "), 1 => format!("0 {from} {deep} 24 re f "), 2 => format!("{from} {} 24 {deep} re f ", HIGH as usize - deep), _ => format!("{} {from} {deep} 24 re f ", WIDE as usize - deep) }
+    }).collect::<String>();
+    let things = [("bottom edge", side(0, 14)), ("deep bottom edge", side(0, 50)), ("left edge", side(1, 10)), ("two edges", side(0, 20) + &side(1, 8)), ("four edges", (0..4).map(|at| side(at, 12)).collect()),
+        ("frame", "2 w 20 20 584 464 re S 20 440 584 44 re S ".into()), ("photo", "0.3 g 400 340 190 130 re f 0 g ".into())];
+    let mut pages = Vec::new();
+    for degrees in [0.0, 1.6, -3.0, 4.5] { for (thing, rules) in &things { for (size, spacing) in [(12.0, 0.0), (14.0, 12.0)] { for (rows, noise) in [(3, false), (3, true), (9, true)] {
+        let mut page = prose(format!("{thing}, tilt {degrees}, {size} pt, {spacing} pt between letters, {rows} lines, noise {noise}"), "Helvetica", size, spacing, degrees, noise);
+        page.rows.truncate(rows);
+        // The row in the middle gets the thin box at the foot of the word.
+        (page.pitch, page.rules, page.first_cut) = (26.0, rules.clone(), 21 - rows / 2);
+        pages.push(page);
+    } } } }
+    run("dark edges", &pages);
+}
+
 /// Whole pages on their side, and a sideways note between two columns of level text.
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
