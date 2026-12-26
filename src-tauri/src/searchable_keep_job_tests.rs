@@ -13,16 +13,16 @@ const INK: &str = "0 g 104 676 8 12 re f 118 676 8 12 re f 132 676 8 12 re f 146
 const WORD_ROW: &str = "5\t1\t1\t1\t1\t1\t209\t209\t160\t40\t95\tQopal";
 
 /// Reads `Qopal` on every page, or fails on all of them.
-struct Reads { fails: bool, calls: AtomicUsize }
+struct Reads { fails: bool, calls: AtomicUsize, failing: std::ops::Range<usize> }
 
 impl Reads {
-    fn new() -> Self { Self { fails: false, calls: AtomicUsize::new(0) } }
+    fn new() -> Self { Self { fails: false, calls: AtomicUsize::new(0), failing: 0..0 } }
 }
 
 impl PageRecognizer for Reads {
     fn recognize_tsv(&self, p6: &[u8], _: &OcrCancellation) -> Result<(String, Skew), PageError> {
-        self.calls.fetch_add(1, Ordering::AcqRel);
-        if self.fails { return Err(PageError::Page(crate::searchable_pdf_stream::PageIssue::EngineStopped, "stopped".into())); }
+        let call = self.calls.fetch_add(1, Ordering::AcqRel);
+        if self.fails || self.failing.contains(&call) { return Err(PageError::Page(crate::searchable_pdf_stream::PageIssue::EngineStopped, "stopped".into())); }
         let mut parts = p6.split(|byte| byte.is_ascii_whitespace()).skip(1).map(|part| std::str::from_utf8(part).unwrap());
         let (width, height) = (parts.next().unwrap(), parts.next().unwrap());
         let rows = [
@@ -164,12 +164,6 @@ fn nothing_is_saved_when_no_page_keeps_text_or_an_untouched_page_differs() {
     assert!(pages.iter().all(|page| page.alone == Some(Alone::Changed)), "{pages:?}");
     assert!(!fixture.destination().exists());
     assert_eq!(fixture.folders(), 0);
-
-    let failing = Reads { fails: true, calls: AtomicUsize::new(0) };
-    let ended = fixture.run(fixture.start(), &failing, &JobControl::default(), &nothing);
-    let Ended::Failed { reason, pages } = ended else { panic!("{ended:?}") };
-    assert_eq!((reason.as_str(), failing.calls.load(Ordering::Acquire)), (NO_TEXT, 4));
-    assert!(pages.iter().all(|page| page.alone == Some(Alone::Recognition)));
 
     // Page 2 loses its text to the first difference; untouched, a difference on it is not forgiven.
     let second = AtomicUsize::new(0);
@@ -411,6 +405,36 @@ fn a_temporary_file_left_by_a_crash_goes_at_the_next_start_and_at_resume() {
     std::fs::write(&away, b"a whole copy").unwrap();
     sweep(&root);
     assert!(!away.exists() && !folder.exists());
+}
+
+#[test]
+fn a_broken_engine_pauses_the_job_and_its_failures_are_not_kept() {
+    let failing = || Reads { fails: true, ..Reads::new() };
+    let fixture = Fixture::new(&scan(8));
+    let recognizer = failing();
+    let ended = fixture.run(fixture.start(), &recognizer, &JobControl::default(), &nothing);
+    assert!(matches!(&ended, Ended::Paused(reason) if reason == ENGINE_FAILING), "{ended:?}");
+    // Five pages, two tries each, and the page read beside the fifth.
+    assert_eq!(recognizer.calls.load(Ordering::Acquire), 12);
+    let id = list(&fixture.root())[0].id.clone();
+    let job = resume(&fixture.root(), &id, ENGINE, None).unwrap();
+    let ended = fixture.run(job, &Reads::new(), &JobControl::default(), &nothing);
+    let Ended::Saved { pages } = ended else { panic!("{ended:?}") };
+    assert!(pages.iter().all(|page| page.added == 1), "{pages:?}");
+    std::fs::remove_file(fixture.destination()).unwrap();
+
+    // Fewer pages than five, none recognised: the job is still kept.
+    let fixture = Fixture::new(&scan(2));
+    let ended = fixture.run(fixture.start(), &failing(), &JobControl::default(), &nothing);
+    assert!(matches!(&ended, Ended::Paused(reason) if reason == ENGINE_FAILING), "{ended:?}");
+    assert_eq!(fixture.folders(), 1);
+
+    // One bad page among good ones is reported and the copy saved.
+    let fixture = Fixture::new(&scan(3));
+    let one = Reads { failing: 0..2, ..Reads::new() };
+    let ended = run(fixture.start(), &Run { service: &fixture.service, recognizer: &one, control: &JobControl::default(), workers: 1, progress: &|_| {}, at: &nothing });
+    let Ended::Saved { pages } = ended else { panic!("{ended:?}") };
+    assert_eq!((pages[0].alone, pages[1].added, pages[2].added), (Some(Alone::Recognition), 1, 1), "{pages:?}");
 }
 
 #[test]

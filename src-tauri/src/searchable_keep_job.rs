@@ -60,6 +60,9 @@ const BASE_PIECE: usize = 32 * 1024 * 1024;
 /// The most of a journal that is read: more than the words of any job that is accepted.
 const MAX_JOURNAL_BYTES: u64 = 256 * 1024 * 1024;
 const ATTEMPTS: u32 = 2;
+/// This many pages in a row that cannot be recognised mean the engine is broken, and the job pauses.
+const FAILURES_IN_A_ROW: usize = 5;
+const ENGINE_FAILING: &str = "Text could not be recognised on page after page. The job is paused and keeps the pages it has read.";
 const COMPARE_EDGE: u32 = 4_096;
 
 const DAMAGED: &str = "The saved work of this searchable copy is damaged or incomplete. Discard it and start again.";
@@ -517,6 +520,7 @@ fn read_pages(job: &Job, run: &Run<'_>, shown: &Loaded<'_>, facts: &[Result<Page
     let mut added = Added::default();
     for record in done.values() { added.count(record, job.manifest.base_bytes)?; }
     let waiting: Vec<usize> = (0..total).filter(|page| !done.contains_key(page)).collect();
+    let mut failed_in_a_row = 0;
     for pages in waiting.chunks(run.workers.max(1)) {
         checkpoint(run)?;
         (run.progress)(Progress { phase: Phase::Reading, done: done.len(), total });
@@ -543,13 +547,27 @@ fn read_pages(job: &Job, run: &Run<'_>, shown: &Loaded<'_>, facts: &[Result<Page
         for record in records {
             let record = record?;
             added.count(&record, job.manifest.base_bytes)?;
-            journal.append(&record).map_err(journal_failed)?;
+            // A page that could not be recognised is not kept: a resumed job tries it again.
+            if record.alone == Some(Alone::Recognition) {
+                failed_in_a_row += 1;
+            } else {
+                if record.alone.is_none() { failed_in_a_row = 0; }
+                journal.append(&record).map_err(journal_failed)?;
+            }
             let page = record.page;
             done.insert(page, record);
             (run.at)(Stage::Read(page), &mut Vec::new());
+            if failed_in_a_row >= FAILURES_IN_A_ROW {
+                journal.sync().map_err(journal_failed)?;
+                return Err(Stop::Pause(ENGINE_FAILING.into()));
+            }
         }
     }
     journal.sync().map_err(journal_failed)?;
+    // Nothing recognised at all is the engine's fault until shown otherwise, so the job is kept.
+    if done.values().any(|record| record.alone == Some(Alone::Recognition)) && !done.values().any(|record| record.alone.is_none()) {
+        return Err(Stop::Pause(ENGINE_FAILING.into()));
+    }
     Ok(done)
 }
 
