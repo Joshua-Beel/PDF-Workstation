@@ -191,7 +191,7 @@ const FONTS: [&str; 3] = ["Helvetica", "Times-Roman", "Courier"];
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_at_any_size() {
-    run("sizes", &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0].into_iter().flat_map(|size| FONTS.map(|font| prose(format!("{font} {size} pt"), font, size, 0.0, 0.0, false))).collect::<Vec<_>>(), 150);
+    run("sizes", &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0].into_iter().flat_map(|size| FONTS.map(|font| prose(format!("{font} {size} pt"), font, size, 0.0, 0.0, false))).collect::<Vec<_>>(), 80);
 }
 
 #[test]
@@ -204,7 +204,7 @@ fn no_piece_is_kept_on_single_spaced_lines() {
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_with_any_space_between_the_letters() {
     let parts = [0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.65, 0.8, 1.0, 1.2, 1.5];
-    run("spaced letters", &[6.0, 8.0, 10.0, 14.0].into_iter().flat_map(|size| parts.map(|part| prose(format!("Helvetica {size} pt, {:.1} pt between letters", size * part), "Helvetica", size, size * part, 0.0, false))).collect::<Vec<_>>(), 350);
+    run("spaced letters", &[6.0, 8.0, 10.0, 14.0].into_iter().flat_map(|size| parts.map(|part| prose(format!("Helvetica {size} pt, {:.1} pt between letters", size * part), "Helvetica", size, size * part, 0.0, false))).collect::<Vec<_>>(), 20);
 }
 
 #[test]
@@ -408,7 +408,7 @@ fn no_piece_is_kept_where_no_line_near_the_box_can_be_measured() {
         (page.degrees, page.size, page.spacing) = (degrees / 2.0, 12.0, 0.0);
         add(page);
     } } }
-    run("no line near", &pages, 240);
+    run("no line near", &pages, 280);
 }
 
 

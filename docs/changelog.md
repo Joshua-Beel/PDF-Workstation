@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **A line of text far from a box no longer sets the tilt (SM2, SM7 note L-1 and the code review of `8ad3720`; `sm2/redact-tilt-local`; source build).** The running app was not exercised.
+  - **The change:** the nearest line of at least eight letters must lie within 1/30 of the page's longer side above or below a box (0.37 inch on a letter page), or within 1/6 beside it. Otherwise the marked page gets no searchable text and is named in the review. Before, there was no limit.
+  - **Pages that lose all their text:** of 800 real pages, with one box at four places each, 390 of 3,200 (before 180); with all four boxes, 240 of 800 (before 97). Pages with little text around the boxes, and tables with short cells, lose it most often: in the made-up tables, 397 of 648 covers.
+  - **Results** with the real engine, on made-up pages, no piece kept. The new set has broken letters, short names, only "By:" before the name, a box at the page's edge, a long box on a curved page, and a short heading across a sideways page: 117 covers, and 267 places on pages without text. The other sets were run again: 7,107 covers. What is under a box still changes nothing in the copy.
+  - **Tests:** the new cover test, a unit test for the distance, and a limit of places without text for every set. In the older test pages a line now lies near each box. TESTS
+
 - **The tilt of a redacted page is measured near the boxes (SM2, SM7 finding E-1 and its seven conditions; `sm2/redact-tilt-local`; source build).** The running app was not exercised.
   - **The change:** letters are joined to lines, and each line near a box is measured by itself, long lines in parts. The page is straightened by the middle between the smallest and the largest of these tilts. A line then counts as level with a box within the largest difference that is left plus half a degree. Before, one tilt was measured for the whole page. Ordinary OCR measures as before.
   - **No text:** a marked page gets none, and is named in the review, when no line of at least eight letters lies near a box, when a line near a box is more than 4 degrees off the angle used, or when that angle is over 5 degrees. This holds for pages with hardly any text too. An empty page still counts as level.
@@ -9,7 +15,7 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **Results** with the real engine, on made-up pages, no piece kept: 864 covers under a level header (9 pieces before), 1,512 with the header one, two or five lines away, 702 in the header itself, on curved pages, on single lines and across whole lines. The older sets: 4,992 covers. The reviewer's layouts: 1,024 covers. What is under a box still changes nothing in the copy.
   - **Pages that lose all their text:** of 800 real pages, with one box at four places each, 180 of 3,200; with all four boxes, 97 of 800. Before, measured without boxes, it was 5 of 800. Most have lines at clearly different angles. Letters below 6 points can be too small to measure.
   - **More words left out:** on neighbouring lines, 271 of 503 words on single-spaced pages with many boxes (before 110) and 262 of 1,633 in tables (before 138).
-  - **Time:** at most 0.9 seconds a page in a debug build, also with 256 boxes on the largest page.
+  - **Time** in a test build: at most 0.8 seconds on the real pages, and 0.9 with 256 boxes on the largest page. The code review's worst made-up pages, full of letters or specks and with 256 boxes, took 2.3 to 5.5 seconds.
   - **Tests:** three new cover tests, and unit tests for the lines near a box and for long boxes. TypeScript check, 80 front-end and script tests, 266 native tests and 70 integration tests passed. The full suites and the large OCR job's tests were not run.
 
 - **Dark scan edges no longer hide the tilt of a redacted page (SM2, code review of `b019981`; `sm2/redact-tilt-edges`; source build).** The running app was not exercised.
