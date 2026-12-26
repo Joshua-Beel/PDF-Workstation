@@ -1434,7 +1434,7 @@ impl PdfService {
                             let document = documents.get(&id).ok_or("Document is closed")?;
                             let marks = session.plan.iter().enumerate().filter(|(_, spec)| !spec.fills.is_empty())
                                 .flat_map(|(page, spec)| crate::fill_input::listed(crate::pdf_engine::planned_frame(&**document, spec).ok().as_ref(), page, spec)).collect();
-                            Ok(crate::fill_input::MarkList { document_id: id, revision, reason: if check { session.fill_reason().map(str::to_owned) } else { None }, unprotected: session.owner_unlocked(), marks })
+                            Ok(crate::fill_input::MarkList { document_id: id, revision, reason: if check { session.fill_reason() } else { None }, unprotected: session.owner_unlocked(), marks })
                         })();
                         let _ = reply.send(result);
                     }

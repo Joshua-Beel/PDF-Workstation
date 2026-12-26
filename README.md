@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Fill & Sign asks again after a refusal for low memory, instead of staying refused until the PDF is opened again (SM5; source build).
 - When memory runs out after OCR, the message now always says that the OCR result was not kept (SM5; source build).
 - Merge: Fill & Sign and the lighter Compare files, together with the memory, time and depth limits when opening PDFs (SM5; source build).
 - A searchable copy checks memory before OCR starts, and says so when memory runs out after it; the limit messages were seen in a running debug build (SM5; source build).

@@ -25,6 +25,19 @@ fn counted<T>(work: impl FnOnce() -> T) -> (T, usize, usize) { let (read, loaded
 const DRAWN: &[u8] = b"q 0 0 20 20 re f Q";
 const OPEN: &[u8] = b"q 0 0 20 20 re f";
 
+/// Too little memory just now is said and not remembered; an answer that cannot change is.
+#[test]
+fn too_little_memory_for_marks_is_said_and_not_remembered() {
+    let session = session(&[b"q 1 0 0 1 7 7 cm Q"]);
+    let short = crate::load_budget::lowered::no_memory_left(&session.source);
+    for _ in 0..2 { let reason = session.fill_reason().unwrap(); assert!(reason.starts_with("There is not enough memory right now"), "{reason}"); }
+    assert!(session.proposed_fill(0, BOX, 0, [0.0; 3], tick()).unwrap_err().starts_with("There is not enough memory right now"));
+    drop(short);
+    assert_eq!(counted(|| session.fill_reason()), (None, 0, 1), "asked again");
+    assert_eq!(counted(|| session.fill_reason()), (None, 0, 0));
+    assert!(session.proposed_fill(0, BOX, 0, [0.0; 3], tick()).is_ok());
+}
+
 /// Save, extract and the check of a recovered plan read every marked page again. Placing and its preview read a page
 /// once, and load the file once.
 #[test]
