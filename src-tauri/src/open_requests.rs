@@ -5,9 +5,9 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Emitter, Manager, State};
 use crate::open_path::OpenOrigin;
 use crate::service::{OpenResult, PdfService};
 
@@ -57,7 +57,19 @@ pub(crate) fn is_whole_pdf_path(path: &Path) -> bool {
 struct Waiting { id: u64, path: PathBuf }
 
 #[derive(Default)]
-struct Requests { next: u64, waiting: VecDeque<Waiting>, refused: Vec<String>, too_many: Vec<String>, unnamed: usize }
+struct Requests { next: u64, waiting: VecDeque<Waiting>, refused: Vec<String>, too_many: Vec<String>, unnamed: usize, closing: bool }
+
+impl Requests {
+    fn add(&mut self, arguments: FileArguments) {
+        for path in arguments.files {
+            if self.waiting.iter().any(|waiting| waiting.path == path) { continue; }
+            if self.waiting.len() < MAX_WAITING { self.next += 1; let id = self.next; self.waiting.push_back(Waiting { id, path }); }
+            else if self.too_many.len() < MAX_REFUSED_NAMES { self.too_many.push(shown_name(&path)); }
+            else { self.unnamed += 1; }
+        }
+        for name in arguments.refused { if self.refused.len() < MAX_REFUSED_NAMES { self.refused.push(name); } else { self.unnamed += 1; } }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct OpenRequests(Mutex<Requests>);
@@ -75,16 +87,24 @@ pub(crate) enum CheckedFile { Gone, Ready, Open { document: u64 } }
 impl OpenRequests {
     fn lock(&self) -> MutexGuard<'_, Requests> { self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) }
 
-    pub(crate) fn add(&self, arguments: FileArguments) {
+    pub(crate) fn add(&self, arguments: FileArguments) { self.lock().add(arguments); }
+    /// The files of a later start. False once the app has decided to close or to update: that start then opens them itself (SM7 O-8).
+    pub(crate) fn take_over(&self, files: Vec<PathBuf>) -> bool {
         let mut requests = self.lock();
-        for path in arguments.files {
-            if requests.waiting.iter().any(|waiting| waiting.path == path) { continue; }
-            if requests.waiting.len() < MAX_WAITING { requests.next += 1; let id = requests.next; requests.waiting.push_back(Waiting { id, path }); }
-            else if requests.too_many.len() < MAX_REFUSED_NAMES { requests.too_many.push(shown_name(&path)); }
-            else { requests.unnamed += 1; }
-        }
-        for name in arguments.refused { if requests.refused.len() < MAX_REFUSED_NAMES { requests.refused.push(name); } else { requests.unnamed += 1; } }
+        if requests.closing { return false; }
+        requests.add(FileArguments { files, refused: Vec::new() });
+        true
     }
+    /// Takes no more files, unless one waits that is not among `known`: the user was not asked about that one.
+    pub(crate) fn stop(&self, known: &[u64]) -> bool {
+        let mut requests = self.lock();
+        if requests.waiting.iter().any(|waiting| !known.contains(&waiting.id)) { return false; }
+        requests.closing = true;
+        true
+    }
+    /// The window is gone.
+    pub(crate) fn close(&self) { self.lock().closing = true; }
+    pub(crate) fn resume(&self) { self.lock().closing = false; }
     fn list(&self) -> WaitingFiles {
         let mut requests = self.lock();
         let (refused, too_many, unnamed) = (std::mem::take(&mut requests.refused), std::mem::take(&mut requests.too_many), std::mem::take(&mut requests.unnamed));
@@ -118,14 +138,26 @@ impl OpenRequests {
     }
 }
 
+/// Shows the window and tells the page to look. The event carries nothing.
+pub(crate) fn come_forward(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") { let _ = window.unminimize(); let _ = window.show(); let _ = window.set_focus(); }
+    let _ = app.emit("files-from-windows", ());
+}
+
 #[tauri::command]
-pub(crate) fn waiting_files(requests: State<'_, OpenRequests>) -> WaitingFiles { requests.list() }
+pub(crate) fn waiting_files(requests: State<'_, Arc<OpenRequests>>) -> WaitingFiles { requests.list() }
 #[tauri::command]
-pub(crate) async fn check_waiting_file(service: State<'_, PdfService>, requests: State<'_, OpenRequests>, id: u64) -> Result<CheckedFile, String> { requests.check(&service, id).await }
+pub(crate) async fn check_waiting_file(service: State<'_, PdfService>, requests: State<'_, Arc<OpenRequests>>, id: u64) -> Result<CheckedFile, String> { requests.check(&service, id).await }
 #[tauri::command]
-pub(crate) async fn open_waiting_file(service: State<'_, PdfService>, requests: State<'_, OpenRequests>, id: u64) -> Result<Option<OpenResult>, String> { requests.open(&service, id).await }
+pub(crate) async fn open_waiting_file(service: State<'_, PdfService>, requests: State<'_, Arc<OpenRequests>>, id: u64) -> Result<Option<OpenResult>, String> { requests.open(&service, id).await }
 #[tauri::command]
-pub(crate) fn cancel_waiting_files(requests: State<'_, OpenRequests>, ids: Vec<u64>) { requests.cancel(&ids); }
+pub(crate) fn cancel_waiting_files(requests: State<'_, Arc<OpenRequests>>, ids: Vec<u64>) { requests.cancel(&ids); }
+
+/// Before the window closes. False when a file came that the page did not know of.
+#[tauri::command]
+pub(crate) fn stop_taking_files(requests: State<'_, Arc<OpenRequests>>, known: Vec<u64>) -> bool { requests.stop(&known) }
+#[tauri::command]
+pub(crate) fn take_files_again(requests: State<'_, Arc<OpenRequests>>) { requests.resume(); }
 
 #[cfg(test)]
 #[path = "open_requests_tests.rs"]

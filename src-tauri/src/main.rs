@@ -7,6 +7,8 @@ mod pdf_helper;
 mod open_path;
 mod open_requests;
 #[cfg(windows)]
+mod hand_over;
+#[cfg(windows)]
 mod start_win;
 mod no_autofill;
 mod open_limits;
@@ -545,6 +547,29 @@ fn main() {
     let test_dirs = data_dirs::test_override().unwrap_or_else(|error| { eprintln!("{error}"); std::process::exit(2) });
     #[cfg(debug_assertions)]
     if test_dirs.is_some() { data_dirs::defer_configured_windows(&mut context); }
+    let arguments = open_requests::file_arguments(std::env::args_os().skip(1));
+    let requests = std::sync::Arc::new(open_requests::OpenRequests::default());
+    let running = std::sync::Arc::new(std::sync::OnceLock::<tauri::AppHandle>::new());
+    #[cfg(windows)]
+    {
+        #[cfg(debug_assertions)]
+        let scope = test_dirs.as_ref().map(|dirs| dirs.app_data.clone());
+        #[cfg(not(debug_assertions))]
+        let scope: Option<std::path::PathBuf> = None;
+        match tauri::async_runtime::block_on(hand_over::start(&context.config().identifier, &arguments, scope.as_deref())) {
+            hand_over::Start::HandedOver => return,
+            hand_over::Start::Run(None) => {}
+            hand_over::Start::Run(Some(listener)) => {
+                let (requests, running) = (requests.clone(), running.clone());
+                tauri::async_runtime::spawn(listener.run(std::sync::Arc::new(move |files| {
+                    let taken = requests.take_over(files);
+                    if let Some(app) = running.get().filter(|_| taken) { open_requests::come_forward(app); }
+                    taken
+                })));
+            }
+        }
+    }
+    requests.add(arguments);
     tauri::Builder::default().plugin(tauri_plugin_updater::Builder::new().build()).plugin(no_autofill::plugin()).manage(update_commands::PendingUpdate::default()).setup(move |app| {
         #[cfg(debug_assertions)]
         if let Some(dirs) = &test_dirs { data_dirs::create_windows(app, dirs)?; }
@@ -575,9 +600,12 @@ fn main() {
         app.manage(compare::Comparisons::default());
         app.manage(service);
         app.manage(open_path::OpenPathGrants::default());
-        let requests = open_requests::OpenRequests::default();
-        requests.add(open_requests::file_arguments(std::env::args_os().skip(1)));
-        app.manage(requests);
+        if let Some(window) = app.get_webview_window("main") {
+            let requests = requests.clone();
+            window.on_window_event(move |event| if matches!(event, tauri::WindowEvent::Destroyed) { requests.close(); });
+        }
+        app.manage(requests.clone());
+        let _ = running.set(app.handle().clone());
         if let Some(window) = app.get_webview_window("main") {
             let handle = app.handle().clone();
             window.on_window_event(move |event| {
@@ -594,6 +622,6 @@ fn main() {
         app.manage(text_edit_commands::TextReplacementSelections::default());
         app.manage(recovery_commands::RecoveryCommands::default());
         Ok(())
-    }).invoke_handler(tauri::generate_handler![open_requests::waiting_files, open_requests::check_waiting_file, open_requests::open_waiting_file, open_requests::cancel_waiting_files, no_autofill::autofill_off_failed, recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment, compare::compare_documents, compare::comparison_progress, compare::cancel_comparison])
+    }).invoke_handler(tauri::generate_handler![open_requests::waiting_files, open_requests::check_waiting_file, open_requests::open_waiting_file, open_requests::cancel_waiting_files, open_requests::stop_taking_files, open_requests::take_files_again, no_autofill::autofill_off_failed, recovery_commands::checkpoint_recovery, recovery_commands::restore_recovery, recovery_commands::keep_recovered_edits, recovery_commands::open_original, recovery_commands::discard_recovery, recovery_commands::set_aside_recovery, recovery_commands::show_quarantine_folder, read_update_attempt, write_update_attempt, clear_update_attempt, update_commands::check_for_update, update_commands::download_update, update_commands::install_update, update_commands::release_update, document_form_fields, fill_form_copy, open_document, reopen_document, engine_started, open_example, render_page, cancel_render, export_page_image, retry_pdf_engine, close_document, edit_pages, crop_page, crop_pages, reset_crops, create_pdf_from_image, choose_image_pdf_sources, create_pdf_from_images, cancel_image_pdf_sources, inspect_image_replacement_target, replace_pdf_image_copy, cancel_image_replacement, inspect_text_replacement_target, replace_pdf_text_copy, cancel_text_replacement, create_comment, update_comment, delete_comment, document_comments, document_annotations, create_highlight, create_text_highlight, update_highlight, delete_highlight, create_drawing, delete_drawing, move_drawing, restyle_drawing, create_shape, update_shape, delete_shape, move_other_shape, restyle_other_shape, create_text_box, update_text_box, delete_text_box, move_other_text_box, edit_other_text_box, other_text_box, save_copy, redaction_job::redact_document, redaction_job::redaction_progress, redaction_job::cancel_redaction, split_document, combine_documents, insert_pages_copy, replace_pages_copy, page_text, page_text_geometry, document_bookmarks, edit_bookmarks, edit_page_labels, document_page_labels, document_properties, dependency_notices, unlock_document, owner_unlock_document, cancel_password_request, ocr_capability, recognize_page_ocr, create_searchable_ocr_copy, cancel_page_ocr, large_ocr_status, start_large_ocr, resume_large_ocr, save_large_ocr_in_parts, relocate_large_ocr, pause_large_ocr, cancel_large_ocr, dismiss_large_ocr, print_commands::print_document, print_commands::cancel_print, document_attachments, save_attachment, compare::compare_documents, compare::comparison_progress, compare::cancel_comparison])
       .run(context).expect("Desktop application failed");
 }

@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A second start opens its PDFs in the window that is already open, or in its own when that one does not answer (SM1; source build; not in the installer yet).
 - The app opens PDFs given to it at the start, one tab each, and says which ones wait or failed (SM1; source build; not in the installer yet).
 - Comparing encrypted files that open without a password also needs less memory (SM1; source build).
 - Moving a text box with the arrow keys no longer scrolls the page between two moves (SM1; source build).

@@ -275,18 +275,18 @@ export default function App() {
     if (tab === undefined ? overlayEdits.current.size : overlayEdits.current.has(tab)) return 'sending';
     return now.documents.some(document => document.dirty && (tab === undefined || document.id === tab)) ? 'edits' : null;
   };
-  const waitingFromWindows = useRef<() => boolean>(() => false);
+  const waitingFromWindows = useRef<Pick<ReturnType<typeof useWaitingFiles>, 'waiting' | 'stop' | 'resume'>>({ waiting: () => false, stop: async () => true, resume: () => {} });
   /** Why an update cannot be installed now. `downloading` leaves out the busy state the update itself sets. */
   const updateBlocked = (downloading = false) => {
     const blocker = closeBlocker(!downloading && latest.current.busy, latest.current.dialogBesidesUpdates || dialogOnScreen('dialog[open]:not([aria-labelledby="updates-title"])'));
-    if (!blocker && waitingFromWindows.current()) return 'PDFs from Windows are waiting. Let them open, or choose not to open them, before updating.';
+    if (!blocker && waitingFromWindows.current.waiting()) return 'PDFs from Windows are waiting. Let them open, or choose not to open them, before updating.';
     return blocker && UPDATE_REFUSED[blocker];
   };
   useEffect(() => {
     if (!native) return;
     const unlisten = getCurrentWindow().onCloseRequested(event => {
       const blocker = closeBlocker(latest.current.busy, latest.current.dialogOpen || dialogOnScreen());
-      if (!blocker && !waitingFromWindows.current()) return;
+      if (!blocker && !waitingFromWindows.current.waiting()) return waitingFromWindows.current.stop().then(stopped => { if (!stopped) { event.preventDefault(); setClosingWithFiles(true); } });
       event.preventDefault();
       if (!blocker) { setClosingWithFiles(true); return; }
       if (blocker === 'locked') setNotice('Close the recovery-locked PDF before closing the window.');
@@ -576,9 +576,17 @@ export default function App() {
     }
     finally { closingDocument.current = null; setBusy(false); }
   };
+  /** Asks again when a file came in the meantime. */
+  const closeWindow = async () => {
+    if (!await waitingFromWindows.current.stop()) { setClosingWithFiles(true); return; }
+    setClosingWithFiles(false);
+    try { await getCurrentWindow().destroy(); } catch (reason) { waitingFromWindows.current.resume(); setError(String(reason)); }
+  };
   const discardAndCloseWindow = async () => {
     if (busy || closingDocument.current !== null || windowDiscarding.current) return;
     windowDiscarding.current = true;
+    // Before anything is discarded: a file that came just now is asked about first.
+    if (!await waitingFromWindows.current.stop()) { windowDiscarding.current = false; return; }
     const dirty = documents.filter(document => document.dirty).map(document => ({ id: document.id, revision: document.revision, name: document.name }));
     const discarded: typeof dirty = [];
     let currentId: number | null = null;
@@ -593,6 +601,7 @@ export default function App() {
       await getCurrentWindow().destroy();
     } catch (reason) {
       windowDiscarding.current = false;
+      waitingFromWindows.current.resume();
       const current = dirty.find(document => document.id === currentId);
       const unconfirmed = current !== undefined && recoveryCommittedReopenRequired(reason, current.id, current.revision);
       await recreateRecovery(unconfirmed ? [...discarded, current] : discarded);
@@ -610,8 +619,8 @@ export default function App() {
     // Asked for on their own: the question about edits does not mention marks.
     else if (markedAreas) { setError(''); setNotice(MARKS_KEEP_OPEN); }
     else if (documents.some(document => document.dirty)) setPendingClose('window');
-    else if (waitingFromWindows.current()) setClosingWithFiles(true);
-    else if (!overlayEdits.current.size) void getCurrentWindow().destroy();
+    else if (waitingFromWindows.current.waiting()) setClosingWithFiles(true);
+    else if (!overlayEdits.current.size) void closeWindow();
   };
   const confirmDiscardText = () => {
     const target = discardText;
@@ -623,8 +632,8 @@ export default function App() {
     else if (pen.holds()) setNotice(DRAWING_CLOSE_REFUSED);
     else if (markedAreas) { setError(''); setNotice(MARKS_KEEP_OPEN); }
     else if (documents.some(document => document.dirty)) setPendingClose('window');
-    else if (waitingFromWindows.current()) setClosingWithFiles(true);
-    else if (!overlayEdits.current.size) void getCurrentWindow().destroy();
+    else if (waitingFromWindows.current.waiting()) setClosingWithFiles(true);
+    else if (!overlayEdits.current.size) void closeWindow();
   };
   const trackOverlayEdit = (id: number) => (sending: boolean) => {
     const count = (overlayEdits.current.get(id) ?? 0) + (sending ? 1 : -1);
@@ -677,7 +686,7 @@ export default function App() {
     setBusy: value => { if (!mounted.current) return; if (value) setError(''); setBusy(value); },
     report: message => { if (mounted.current) setError(message); },
   });
-  waitingFromWindows.current = fromWindows.waiting;
+  waitingFromWindows.current = fromWindows;
   const reopenRef = useRef(reopen);
   reopenRef.current = reopen;
   useEffect(() => {
@@ -1109,7 +1118,7 @@ export default function App() {
     </div>
     {(error || notice || lostDrawing) && <div className={`${s.banner} ${error || lostDrawing ? s.error : ''}`} data-pen-passthrough="" role={error || lostDrawing ? 'alert' : 'status'}><span>{[error || notice, lostDrawing].filter(Boolean).join(' ')}</span>{error && showsQuarantineFolder(error) && <button onClick={revealQuarantine}>Show quarantine folder</button>}<IconButton icon={X} label="Dismiss message" onClick={() => { setError(''); setNotice(''); setLostDrawing(''); }} /></div>}
     <WaitingFilesNotice files={fromWindows.files} cancel={fromWindows.cancel} />
-    {closingWithFiles && <ConfirmDialog title="Close without opening them?" message={WAITING_WHEN_CLOSING} confirmLabel="Close" onCancel={() => setClosingWithFiles(false)} onConfirm={() => { setClosingWithFiles(false); void getCurrentWindow().destroy(); }} />}
+    {closingWithFiles && <ConfirmDialog title="Close without opening them?" message={WAITING_WHEN_CLOSING} confirmLabel="Close" onCancel={() => setClosingWithFiles(false)} onConfirm={() => void closeWindow()} />}
     {startWait && <div className={s.banner} role="status">Getting crash recovery ready. This usually takes less than 15 seconds.</div>}
     <NoCrashRecoveryStatus className={s.banner} hiddenClassName={s.visuallyHidden} notice={onScreen === undefined ? undefined : unprotectedDocs[onScreen]?.notice} others={documents.filter(document => document.id !== onScreen && lacksRecovery(document)).map(document => document.name)} partly={documents.filter(document => document.id !== onScreen && partlyLacksRecovery(document)).map(document => document.name)} />
     {doc && recoveryBlockedDocs[doc.id] && <RecoveryBlockedBanner className={s.banner} notice={recoveryBlockedDocs[doc.id].notice} busy={busy} setAside={() => void setAside(doc.id)} showFolder={revealQuarantine} />}

@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- A second start hands its PDFs to the window that is already open (SM1; branch `sm1/open-with`; source build; second part of opening a PDF from Windows). Without a file it brings that window to the front. The installer does not add the app to "Open with" yet.
+  - The first start listens on a named pipe (`hand_over.rs`) that only the same Windows user can connect to, and no other computer. Both sides check that the other process has the same user, session, rights and program file before a path is sent. The app started as administrator keeps to its own window.
+  - A message holds a version and at most 32 whole paths, 256 KiB in all, exactly as Windows spells them. Anything else is refused as a whole. It cannot carry a command.
+  - The second start ends only when the first one answers that the files are in its queue. With no answer within 5 seconds, a failed check or a refusal, it opens the files itself in its own window. A file can then be open twice, but it is not lost. It does the same when it was given more than 32 files, or something that is not a PDF, which it names itself.
+  - Once the window has decided to close or to install an update it takes no more files. A file that arrives just before is asked about first.
+  - All unsafe code for this is in `start_win.rs`.
+
 - The app opens PDFs it is started with (SM1; branch `sm1/open-with`; source build; first part of opening a PDF from Windows). A path given at the start, as Explorer does, opens in a tab. The installer does not add the app to "Open with" yet, and a second start still opens a second window; both follow.
   - Files wait in a queue in Rust (`open_requests.rs`), at most 32. Only whole paths ending in `.pdf` are taken; options are ignored. The page asks for a file by its number: it cannot name a path or add a file.
   - Each file goes through the same path check, size limits and loader as Open. Network paths are allowed, as for a file picked in the Open dialog, and the server is first contacted when it is that file's turn. A slow server does not hold up the next file.

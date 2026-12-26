@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { OpenResult } from './bridge';
-import { cancelWaitingFiles, checkWaitingFile, openWaitingFile, waitingFiles, type WaitingFile } from './waitingFilesBridge';
+import { cancelWaitingFiles, checkWaitingFile, onFilesFromWindows, openWaitingFile, stopTakingFiles, takeFilesAgain, waitingFiles, type WaitingFile } from './waitingFilesBridge';
 
 const LOOK_AGAIN = 250;
 /** A file whose server is slow lets the next one go first after this time. */
@@ -117,7 +117,14 @@ export function useWaitingFiles(options: Options) {
     void cancelWaitingFiles(ids).catch(() => {});
   }, [change, settle]);
   const { enabled } = options;
-  useEffect(() => { if (enabled) void refresh(); }, [enabled, refresh]);
+  useEffect(() => {
+    if (!enabled) return;
+    let disposed = false;
+    let stop: (() => void) | null = null;
+    // Listens first, so that no file falls between.
+    void (async () => onFilesFromWindows(() => void refresh()))().then(unlisten => { if (disposed) unlisten(); else stop = unlisten; }, () => {}).then(refresh);
+    return () => { disposed = true; stop?.(); };
+  }, [enabled, refresh]);
   useEffect(() => {
     globalThis.document?.addEventListener?.('keydown', noteKey, true);
     return () => globalThis.document?.removeEventListener?.('keydown', noteKey, true);
@@ -129,5 +136,13 @@ export function useWaitingFiles(options: Options) {
     const timer = setInterval(step, LOOK_AGAIN);
     return () => clearInterval(timer);
   }, [some, step]);
-  return { files, waiting: useCallback(() => list.current.length > 0, []), cancel, refresh };
+  /** True when the window may close: no more files are taken, and the user knows of all that wait. */
+  const stop = useCallback(async () => {
+    let stopped: unknown = true;
+    try { stopped = await stopTakingFiles(list.current.map(file => file.id)); } catch { /* Nothing waits outside the desktop app. */ }
+    if (stopped === false) await refresh();
+    return stopped !== false;
+  }, [refresh]);
+  const resume = useCallback(() => { void (async () => takeFilesAgain())().catch(() => {}); }, []);
+  return { stop, resume, files, waiting: useCallback(() => list.current.length > 0, []), cancel, refresh };
 }

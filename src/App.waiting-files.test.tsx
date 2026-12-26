@@ -5,13 +5,13 @@ import type { OpenResult } from './bridge';
 import type { DocumentInfo } from './model';
 import { failureText, typing } from './useWaitingFiles';
 import { waitingText } from './WaitingFilesNotice';
-import { cancelWaitingFiles, checkWaitingFile, openWaitingFile, waitingFiles, type WaitingFile } from './waitingFilesBridge';
+import { cancelWaitingFiles, checkWaitingFile, openWaitingFile, stopTakingFiles, waitingFiles, type WaitingFile } from './waitingFilesBridge';
 
 type CloseEvent = { preventDefault: () => void };
-const app = vi.hoisted(() => ({ close: null as null | ((event: CloseEvent) => void), destroy: vi.fn(), started: null as null | (() => void), holdStart: false }));
+const app = vi.hoisted(() => ({ close: null as null | ((event: CloseEvent) => void), destroy: vi.fn(), started: null as null | (() => void), holdStart: false, look: null as null | (() => void) }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => ({ destroy: app.destroy, onCloseRequested: vi.fn((handler: (event: CloseEvent) => void) => { app.close = handler; return Promise.resolve(() => {}); }) }) }));
 vi.mock('./bridge', () => ({ native: true, engineStarted: vi.fn(() => app.holdStart ? new Promise<void>(done => { app.started = done; }) : Promise.resolve()), openDocument: vi.fn(), reopenDocument: vi.fn(), closeDocument: vi.fn(), cancelPasswordRequest: vi.fn(), openOriginal: vi.fn(), documentPageLabels: vi.fn(), createPdfFromImage: vi.fn(), ocrCapability: vi.fn().mockRejectedValue(new Error('none')) }));
-vi.mock('./waitingFilesBridge', () => ({ waitingFiles: vi.fn(), checkWaitingFile: vi.fn(), openWaitingFile: vi.fn(), cancelWaitingFiles: vi.fn() }));
+vi.mock('./waitingFilesBridge', () => ({ waitingFiles: vi.fn(), checkWaitingFile: vi.fn(), openWaitingFile: vi.fn(), cancelWaitingFiles: vi.fn(), stopTakingFiles: vi.fn(), takeFilesAgain: vi.fn(), onFilesFromWindows: vi.fn(async (look: () => void) => { app.look = look; return () => {}; }) }));
 vi.mock('./Viewer', () => ({ default: ({ document }: { document: DocumentInfo }) => <div data-viewed-document={document.id} /> }));
 vi.mock('./LargeOcrPanel', () => ({ default: () => null }));
 vi.mock('./PasswordDialog', () => ({ default: ({ onClose }: { onClose: () => void }) => <button onClick={onClose}>Cancel password</button> }));
@@ -36,6 +36,7 @@ beforeEach(() => {
   vi.mocked(checkWaitingFile).mockResolvedValue({ state: 'ready' });
   vi.mocked(openWaitingFile).mockImplementation(async id => opens(id));
   vi.mocked(cancelWaitingFiles).mockResolvedValue();
+  vi.mocked(stopTakingFiles).mockResolvedValue(true);
 });
 afterEach(() => { act(() => ui?.unmount()); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -126,8 +127,29 @@ it('asks before the window closes with files waiting', async () => {
   act(() => button('Cancel')!.props.onClick());
   expect(app.destroy).not.toHaveBeenCalled();
   act(() => app.close!({ preventDefault }));
-  act(() => button('Close')!.props.onClick());
+  // One more file comes before the answer: the user has not been asked about it.
+  vi.mocked(stopTakingFiles).mockResolvedValueOnce(false); list(waits(1, 2));
+  await act(async () => { button('Close')!.props.onClick(); });
+  expect(stopTakingFiles).toHaveBeenLastCalledWith([1]);
+  expect(app.destroy).not.toHaveBeenCalled();
+  expect(text()).toContain('They will not be opened.');
+  await act(async () => { button('Close')!.props.onClick(); });
+  expect(stopTakingFiles).toHaveBeenLastCalledWith([1, 2]);
   expect(app.destroy).toHaveBeenCalledOnce();
+});
+
+it('opens a file that comes while the app runs, and keeps the window open for one that comes as it closes', async () => {
+  list([]); await mount(); await pass(500);
+  list(waits(1)); await act(async () => { app.look!(); }); await pass(600);
+  expect(order()).toEqual([1]);
+  list([]); const preventDefault = vi.fn();
+  await act(async () => { await app.close!({ preventDefault }); });
+  expect(preventDefault).not.toHaveBeenCalled();
+  vi.mocked(checkWaitingFile).mockImplementation(() => new Promise(() => {}));
+  vi.mocked(stopTakingFiles).mockResolvedValueOnce(false); list(waits(2));
+  await act(async () => { await app.close!({ preventDefault }); });
+  expect(preventDefault).toHaveBeenCalledOnce();
+  expect(text()).toContain('They will not be opened.');
 });
 
 it('says that waiting files will not open when unsaved edits are discarded too', async () => {

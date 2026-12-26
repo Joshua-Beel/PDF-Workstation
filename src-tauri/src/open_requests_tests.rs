@@ -38,6 +38,20 @@ fn at_most_32_wait_in_order_without_repeats_and_the_rest_are_named_once() {
     assert_eq!(requests.take(list.files[0].id), None);
 }
 
+#[test]
+fn nothing_is_taken_once_the_app_closes_and_no_file_is_forgotten() {
+    let requests = OpenRequests::default();
+    assert!(requests.take_over(vec![r"C:\a.pdf".into()]));
+    // The page did not know of it, so the user was not asked.
+    assert!(!requests.stop(&[]));
+    assert!(requests.take_over(vec![r"C:\b.pdf".into()]));
+    let known = ids(&requests);
+    assert!(requests.stop(&known) && !requests.take_over(vec![r"C:\c.pdf".into()]));
+    assert_eq!(ids(&requests), known);
+    requests.resume();
+    assert!(requests.take_over(vec![r"C:\c.pdf".into()]));
+}
+
 fn service() -> PdfService { PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll")) }
 fn wait<T>(future: impl std::future::Future<Output = T>) -> T { tauri::async_runtime::block_on(future) }
 fn ids(requests: &OpenRequests) -> Vec<u64> { requests.list().files.iter().map(|file| file.id).collect() }
@@ -80,7 +94,7 @@ fn a_waiting_file_opens_by_its_number_and_one_that_is_open_is_found_by_any_path(
 #[test]
 fn the_page_cannot_add_a_file_or_use_the_origin_of_windows() {
     let commands = include_str!("open_requests.rs").split("#[tauri::command]").skip(1).map(|text| text.lines().find(|line| line.contains("fn ")).unwrap()).collect::<Vec<_>>();
-    assert_eq!(commands.len(), 4);
+    assert_eq!(commands.len(), 6);
     for command in commands { assert!(!command.contains("String,") && !command.contains("path") && !command.contains("PathBuf"), "{command}"); }
     assert!(!include_str!("main.rs").contains("OpenOrigin::Windows"));
 }
