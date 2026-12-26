@@ -5,14 +5,14 @@ import s from './LargeOcrPanel.module.css';
 export type LargeOcrApi = {
   status: () => Promise<LargeOcrStatus>;
   pause: () => Promise<LargeOcrStatus>;
-  cancel: (keepSavedParts: boolean) => Promise<LargeOcrStatus>;
-  resume: (documentId: number, revision: number) => Promise<LargeOcrStatus>;
+  cancel: (job: string, keepSavedParts: boolean) => Promise<LargeOcrStatus>;
+  resume: (job: string, documentId: number, revision: number) => Promise<LargeOcrStatus>;
   dismiss: () => Promise<LargeOcrStatus>;
-  relocate: (documentId: number | null, revision: number | null) => Promise<LargeOcrStatus | null>;
-  saveInParts: (documentId: number | null, revision: number | null) => Promise<LargeOcrStatus>;
+  relocate: (job: string, documentId: number | null, revision: number | null) => Promise<LargeOcrStatus | null>;
+  saveInParts: (job: string, documentId: number | null, revision: number | null) => Promise<LargeOcrStatus>;
 };
 
-const defaultApi: LargeOcrApi = { status: () => largeOcrStatus(), pause: () => pauseLargeOcr(), cancel: keepSavedParts => cancelLargeOcr(keepSavedParts), resume: (documentId, revision) => resumeLargeOcr(documentId, revision), dismiss: () => dismissLargeOcr(), relocate: (documentId, revision) => relocateLargeOcr(documentId, revision), saveInParts: (documentId, revision) => saveLargeOcrInParts(documentId, revision) };
+const defaultApi: LargeOcrApi = { status: () => largeOcrStatus(), pause: () => pauseLargeOcr(), cancel: (job, keepSavedParts) => cancelLargeOcr(job, keepSavedParts), resume: (job, documentId, revision) => resumeLargeOcr(job, documentId, revision), dismiss: () => dismissLargeOcr(), relocate: (job, documentId, revision) => relocateLargeOcr(job, documentId, revision), saveInParts: (job, documentId, revision) => saveLargeOcrInParts(job, documentId, revision) };
 
 export function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
@@ -61,7 +61,8 @@ function reportText(report: LargeOcrPageReport[]): string {
 export default function LargeOcrPanel({ document, refresh, openCopy, api = defaultApi }: { document: { id: number; revision: number } | null; refresh: number; openCopy: (path: string) => void; api?: LargeOcrApi }) {
   const [status, setStatus] = useState<LargeOcrStatus | null>(null);
   const [error, setError] = useState('');
-  const [confirming, setConfirming] = useState(false);
+  // The job a confirmation was opened for, so that it cannot answer for another.
+  const [confirming, setConfirming] = useState('');
   // A pause can take a while on a slow disk; the button says it was accepted.
   const [pausing, setPausing] = useState(false);
   const [announced, setAnnounced] = useState('');
@@ -105,23 +106,23 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
     <p>Already saved:</p>
     <ul className={s.parts}>{job.parts.map(part => <li key={part.path}><strong>{fileName(part.path)}</strong> — {partRange(part)}</li>)}</ul>
   </>;
-  const discard = confirming
-    ? <div className={s.actions}><span>Discard progress? These parts are already saved and will stay as an incomplete set: {savedNames}. The remaining pages will not be saved.</span><button onClick={() => setConfirming(false)}>Keep progress</button><button onClick={() => { setConfirming(false); void act(() => api.cancel(true)); }}>Discard anyway</button></div>
+  const discard = confirming === job.job
+    ? <div className={s.actions}><span>Discard progress? These parts are already saved and will stay as an incomplete set: {savedNames}. The remaining pages will not be saved.</span><button onClick={() => setConfirming('')}>Keep progress</button><button onClick={() => { setConfirming(''); void act(() => api.cancel(job.job, true)); }}>Discard anyway</button></div>
     : null;
-  const discardButton = <button onClick={() => hasSaved ? setConfirming(true) : void act(() => api.cancel(false))}>Discard progress</button>;
+  const discardButton = <button onClick={() => hasSaved ? setConfirming(job.job) : void act(() => api.cancel(job.job, false))}>Discard progress</button>;
   let body: JSX.Element;
   if (job.running) {
     body = <>
       <p>Searchable OCR · <strong>{job.sourceName}</strong> — {progress.state === 'finalising' ? 'Checking the copy…' : <>{done}{progress.secondsLeft !== null && <> · {timeLeft(progress.secondsLeft)}</>}</>}</p>
       <progress max={progress.pageCount} value={progress.pagesDone} aria-label="Searchable OCR progress" />
       {progress.issues > 0 && <p>{progress.issues} page{progress.issues === 1 ? '' : 's'} could not be fully read so far.</p>}
-      {progress.sizeWarning && !progress.inParts && <div className={s.actions}><span role="alert">The copy is on course to be larger than 1 GiB, the largest file PDF Workstation can open. OCR will pause if it reaches that size, or you can save it in parts of up to 1 GiB each.</span><button onClick={() => void act(() => api.saveInParts(null, null))}>Save in parts</button></div>}
+      {progress.sizeWarning && !progress.inParts && <div className={s.actions}><span role="alert">The copy is on course to be larger than 1 GiB, the largest file PDF Workstation can open. OCR will pause if it reaches that size, or you can save it in parts of up to 1 GiB each.</span><button onClick={() => void act(() => api.saveInParts(job.job, null, null))}>Save in parts</button></div>}
       {progress.inParts && <p>Saving in parts of up to 1 GiB each{progress.part > 1 ? `; writing part ${progress.part}` : ' if needed'}.</p>}
-      {confirming
+      {confirming === job.job
         ? <div className={s.actions}><span>{hasSaved
             ? `Cancel OCR? These parts are already saved and will stay as an incomplete set: ${savedNames}. The remaining pages will not be saved. The source document is unchanged.`
-            : `Cancel OCR? The ${progress.pagesDone.toLocaleString()} finished pages will be discarded and no file will be saved. The source document is unchanged.`}</span><button onClick={() => setConfirming(false)}>Keep running</button><button onClick={() => { setConfirming(false); void act(() => api.cancel(hasSaved)); }}>Cancel OCR</button></div>
-        : <div className={s.actions}><button disabled={pausing} onClick={pause}>{pausing ? 'Pausing…' : 'Pause'}</button><button onClick={() => setConfirming(true)}>Cancel</button></div>}
+            : `Cancel OCR? The ${progress.pagesDone.toLocaleString()} finished pages will be discarded and no file will be saved. The source document is unchanged.`}</span><button onClick={() => setConfirming('')}>Keep running</button><button onClick={() => { setConfirming(''); void act(() => api.cancel(job.job, hasSaved)); }}>Cancel OCR</button></div>
+        : <div className={s.actions}><button disabled={pausing} onClick={pause}>{pausing ? 'Pausing…' : 'Pause'}</button><button onClick={() => setConfirming(job.job)}>Cancel</button></div>}
     </>;
   } else if (progress.state === 'published' && job.parts.length > 0) {
     body = <>
@@ -145,7 +146,7 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
       <p>{pauseText(job.pauseReason, job)}</p>
       <p>The parts will be saved next to <strong>{job.destination}</strong>.</p>
       <div className={s.actions}>
-        <button disabled={!document} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.saveInParts(document.id, document.revision))}>Save in parts</button>
+        <button disabled={!document} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.saveInParts(job.job, document.id, document.revision))}>Save in parts</button>
         {discardButton}
       </div>
       {discard}
@@ -156,8 +157,8 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
       <p>{progress.inParts ? <>The copy is being saved in parts next to <strong>{job.destination}</strong>.</> : <>The copy will be saved as <strong>{job.destination}</strong>.</>}</p>
       {savedList}
       <div className={s.actions}>
-        <button disabled={!document} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.resume(document.id, document.revision))}>Resume</button>
-        {!hasSaved && <button onClick={() => void act(async () => (await api.relocate(document?.id ?? null, document?.revision ?? null)) ?? await api.status())}>Save elsewhere…</button>}
+        <button disabled={!document} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.resume(job.job, document.id, document.revision))}>Resume</button>
+        {!hasSaved && <button onClick={() => void act(async () => (await api.relocate(job.job, document?.id ?? null, document?.revision ?? null)) ?? await api.status())}>Save elsewhere…</button>}
         {discardButton}
       </div>
       {discard}

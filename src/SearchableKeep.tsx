@@ -59,11 +59,12 @@ export default function SearchableKeepPanel({ refresh, openCopy, api = defaultAp
   const [hidden, setHidden] = useState(false);
   // What a Discard button has asked about and not yet been told to do.
   const [asking, setAsking] = useState<string | null>(null);
-  // A query nobody asked for raises an alert only about a copy already shown: not for someone who never used this.
-  const known = useRef(false);
-  known.current = Boolean(status?.job || status?.kept.length);
+  // A failed query is silent only while no copy has been started or found: not for someone who never used this.
+  const atStart = useRef(refresh);
+  const quiet = useRef(true);
+  quiet.current = refresh === atStart.current && !status?.job && !status?.kept.length;
   const poll = useCallback(async () => {
-    try { setStatus(await api.status()); } catch (reason) { if (known.current) setError(message(reason)); }
+    try { setStatus(await api.status()); } catch (reason) { if (!quiet.current) setError(message(reason)); }
   }, [api]);
   const job = status?.job ?? null;
   const running = job?.progress.state === 'running';
@@ -73,6 +74,12 @@ export default function SearchableKeepPanel({ refresh, openCopy, api = defaultAp
     const timer = setInterval(() => void poll(), 700);
     return () => clearInterval(timer);
   }, [poll, refresh, running]);
+  // Another window may have finished a copy, or let one go, while this one was in the background.
+  useEffect(() => {
+    const read = () => void poll();
+    window.addEventListener('focus', read);
+    return () => window.removeEventListener('focus', read);
+  }, [poll]);
   // A copy that has just paused is in the list again, whatever was said to the list before.
   const state = job?.progress.state;
   useEffect(() => { if (state === 'paused') setHidden(false); }, [state]);
@@ -103,7 +110,7 @@ export default function SearchableKeepPanel({ refresh, openCopy, api = defaultAp
   return <section className={`${s.panel} ${k.panel}`} aria-label="Searchable copy">
     {job && body(job)}
     {kept.length > 0 && (hidden
-      ? <div className={s.actions}><button onClick={() => setHidden(false)}>Unfinished searchable copies ({kept.length})</button></div>
+      ? <div className={s.actions}><button onClick={() => { setHidden(false); void poll(); }}>Unfinished searchable copies ({kept.length})</button></div>
       : <>
         <p>Unfinished searchable copies. Each is deleted when the app starts after {status!.keptDays} days.</p>
         <ul className={k.list}>{kept.map(entry => <KeptRow key={entry.id} entry={entry} busy={running} now={now()} act={act} api={api} asking={asking === entry.id} ask={setAsking} />)}</ul>

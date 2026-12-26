@@ -2,6 +2,39 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+## 2026-12-26 — Large OCR actions name their job
+
+Cancel confirmed just as a window's job was saved could fall on another window's paused job and delete its work. The
+panel now sends the id of the job it shows with Cancel, Resume, Save in parts and Save elsewhere, and each acts on that
+job only, under its lock; a question opened about one job cannot answer for another. A discard that could not remove the
+saved progress says so. A failed searchable-copy query is now silent only at app start, not after a copy was started.
+
+Tested in the unit tests; two running app windows were not tried.
+
+## 2026-12-26 — Unfinished searchable copies stay up to date between windows
+
+- The list is read again when the window gets the focus and when it is opened after "Not now", so a copy freed by
+  ending another window shows without a restart.
+- Continue on a copy that another window has finished or discarded says that it is no longer here, not that its
+  saved work is damaged.
+
+Tested in the unit tests; two running app windows were not tried.
+
+## 2026-12-26 — The large OCR job has one owner
+
+With a second window open, the large OCR job that makes a picture copy could be taken for an interrupted one while it
+was still running in the first window: the second offered to resume or discard it, and Discard could delete its working
+files. It now has the same lock as a kept searchable copy (`job_lock.rs`, shared by both): the window that runs a job
+holds a file beside the job's folder, which Windows removes when the process ends, also when it is killed.
+
+- A job held by another window is not listed, and Resume, Save elsewhere, Discard and the clean-up at start leave it
+  alone. A job that was listed here and then taken up elsewhere answers "That OCR job is running in another window."
+- A paused job can be continued from either window, one at a time. Resume and Discard act on the job the panel shows.
+- A second window may now start its own large OCR job while the first one runs.
+- A job saved by an earlier version has no lock file and opens as before.
+
+Tested with a held lock standing in for the other window; two running app windows were not tried.
+
 ## 2026-12-26 — No alert about searchable copies nobody asked about
 
 The panel asks for unfinished searchable copies when the app starts. When that query failed, an alert and a Close

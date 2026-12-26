@@ -126,6 +126,8 @@ mod searchable_keep_job;
 #[cfg(windows)]
 mod searchable_keep_commands;
 #[cfg(windows)]
+mod job_lock;
+#[cfg(windows)]
 mod large_ocr_job;
 #[cfg(windows)]
 mod large_ocr_parts;
@@ -244,25 +246,25 @@ async fn start_large_ocr(app: tauri::AppHandle, jobs: State<'_, large_ocr_comman
 }
 #[cfg(windows)]
 #[tauri::command]
-async fn resume_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, document_id: u64, revision: u64) -> Result<large_ocr_commands::LargeOcrStatus, String> {
+async fn resume_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, job: String, document_id: u64, revision: u64) -> Result<large_ocr_commands::LargeOcrStatus, String> {
     let source = large_ocr_source(&jobs, document_id, revision).await?;
     let jobs = jobs.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || jobs.resume(document_id, revision, source, false)).await.map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || jobs.resume(&job, document_id, revision, source, false)).await.map_err(|error| error.to_string())?
 }
 #[cfg(windows)]
 #[tauri::command]
-async fn save_large_ocr_in_parts(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, document_id: Option<u64>, revision: Option<u64>) -> Result<large_ocr_commands::LargeOcrStatus, String> {
+async fn save_large_ocr_in_parts(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, job: String, document_id: Option<u64>, revision: Option<u64>) -> Result<large_ocr_commands::LargeOcrStatus, String> {
     let document = match (document_id, revision) {
         (Some(document_id), Some(revision)) if !jobs.is_running() => Some((document_id, revision, large_ocr_source(&jobs, document_id, revision).await?)),
         _ => None,
     };
     let jobs = jobs.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || jobs.save_in_parts(document)).await.map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || jobs.save_in_parts(&job, document)).await.map_err(|error| error.to_string())?
 }
 #[cfg(windows)]
 #[tauri::command]
-async fn relocate_large_ocr(app: tauri::AppHandle, jobs: State<'_, large_ocr_commands::LargeOcrJobs>, document_id: Option<u64>, revision: Option<u64>) -> Result<Option<large_ocr_commands::LargeOcrStatus>, String> {
-    let saved = jobs.saved_destination().ok_or("There is no saved OCR progress to resume.")?;
+async fn relocate_large_ocr(app: tauri::AppHandle, jobs: State<'_, large_ocr_commands::LargeOcrJobs>, job: String, document_id: Option<u64>, revision: Option<u64>) -> Result<Option<large_ocr_commands::LargeOcrStatus>, String> {
+    let saved = jobs.saved_destination(&job).ok_or("There is no saved OCR progress to resume.")?;
     let window = app.get_webview_window("main").ok_or("Application window is unavailable")?;
     let suggested = saved.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let path = tauri::async_runtime::spawn_blocking(move || rfd::FileDialog::new().set_parent(&window).set_title("Save the searchable OCR copy elsewhere").add_filter("PDF documents", &["pdf"]).set_file_name(suggested).save_file()).await.map_err(|error| error.to_string())?;
@@ -272,14 +274,14 @@ async fn relocate_large_ocr(app: tauri::AppHandle, jobs: State<'_, large_ocr_com
         _ => None,
     };
     let jobs = jobs.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || jobs.relocate(path, document)).await.map_err(|error| error.to_string())?.map(Some)
+    tauri::async_runtime::spawn_blocking(move || jobs.relocate(&job, path, document)).await.map_err(|error| error.to_string())?.map(Some)
 }
 #[cfg(windows)]
 #[tauri::command]
 fn pause_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>) -> large_ocr_commands::LargeOcrStatus { jobs.pause(); jobs.status() }
 #[cfg(windows)]
 #[tauri::command]
-fn cancel_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, keep_saved_parts: Option<bool>) -> Result<large_ocr_commands::LargeOcrStatus, String> { jobs.cancel(keep_saved_parts.unwrap_or(false))?; Ok(jobs.status()) }
+fn cancel_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, job: String, keep_saved_parts: Option<bool>) -> Result<large_ocr_commands::LargeOcrStatus, String> { jobs.cancel(&job, keep_saved_parts.unwrap_or(false))?; Ok(jobs.status()) }
 #[cfg(windows)]
 #[tauri::command]
 fn dismiss_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>) -> large_ocr_commands::LargeOcrStatus { jobs.dismiss(); jobs.status() }

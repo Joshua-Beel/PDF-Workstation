@@ -128,6 +128,9 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+2026-12-26: Cancel, Resume, Save in parts and Save elsewhere of a large OCR job act only on the job they were pressed for (source build).
+2026-12-26: The list of unfinished searchable copies is read again when the window gets the focus, and a copy finished elsewhere is no longer called damaged (source build).
+2026-12-26: A large OCR job (picture copy) running in one window can no longer be resumed, discarded or cleaned up from another (source build).
 2026-12-26: A searchable-copy status query that fails at start no longer raises an alert when no copy is known (source build).
 - The test of cancelling a comparison no longer times its own preparation; Cancel itself was not slow (SM5; tests only).
 - Two checks of searchable copies that need real files or a lot of memory are listed as run by hand (SM0).

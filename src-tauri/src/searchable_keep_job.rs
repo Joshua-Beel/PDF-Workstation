@@ -22,8 +22,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GENERIC_READ, GENERIC_WRITE, HANDLE};
-use windows::Win32::Storage::FileSystem::{FileRenameInfo, SetFileInformationByHandle, DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_READ};
+use windows::Win32::Storage::FileSystem::{FileRenameInfo, SetFileInformationByHandle, DELETE, FILE_SHARE_READ};
 
+use crate::job_lock;
 use crate::editor::SourceBytes;
 use crate::large_ocr_commands::TesseractRecognizer;
 use crate::large_ocr_job::{displayed_words, JobControl, KeepAwake, PageError, PageRecognizer, PauseReason};
@@ -71,6 +72,7 @@ const ENGINE_FAILING: &str = "Text could not be recognised on page after page. T
 const NOTHING_RECOGNISED: &str = "Text could not be recognised on any page, so no copy was saved.";
 const COMPARE_EDGE: u32 = 4_096;
 
+const GONE: &str = "That searchable copy is no longer here: it was finished or discarded in another window.";
 const DAMAGED: &str = "The saved work of this searchable copy is damaged or incomplete. Discard it and start again.";
 const UNREADABLE: &str = "The saved work could not be read just now. It is kept; try again.";
 const EXISTS: &str = "That file already exists. Choose a new filename; a searchable copy never replaces a file.";
@@ -179,15 +181,6 @@ fn check_space(folder: &Path, needed: u64) -> Result<(), String> {
 fn is_job_id(name: &str) -> bool { name.len() == 24 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) }
 
 fn seconds_now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs()) }
-
-/// Held by one process at a time and deleted by Windows when the handle closes, also when the app is killed.
-fn lock(path: &Path) -> std::io::Result<File> {
-    OpenOptions::new().write(true).create(true).truncate(false).access_mode(GENERIC_WRITE.0 | DELETE.0).share_mode(0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0).open(path)
-}
-
-fn running(folder: &Path) -> bool {
-    match File::open(folder.with_extension("lock")) { Ok(_) => false, Err(error) => error.kind() != std::io::ErrorKind::NotFound }
-}
 
 /// The document and the words read from it are kept encrypted for the Windows user, as crash recovery keeps marks
 /// and signatures. It keeps them from other accounts and from copies of the folder, not from this user's programs.
@@ -303,7 +296,7 @@ fn job_folders(root: &Path) -> Vec<(String, PathBuf)> {
 /// beside its destination, goes now.
 pub(crate) fn sweep(root: &Path) {
     for (_, folder) in job_folders(root) {
-        let Ok(_lock) = lock(&folder.with_extension("lock")) else { continue };
+        let Ok(_lock) = job_lock::take(&folder) else { continue };
         if !folder.join(MANIFEST).exists() || idle(&folder) > KEPT_FOR {
             remove_job(&folder);
         } else {
@@ -311,16 +304,12 @@ pub(crate) fn sweep(root: &Path) {
             remove_temporary(&folder);
         }
     }
-    let Ok(entries) = std::fs::read_dir(root) else { return };
-    for entry in entries.flatten() {
-        // Removing a held lock fails, so only those left by a power cut go.
-        if entry.file_name().to_str().and_then(|name| name.strip_suffix(".lock")).is_some_and(is_job_id) { let _ = std::fs::remove_file(entry.path()); }
-    }
+    job_lock::remove_left(root, is_job_id);
 }
 
 /// The jobs that are not running, oldest first.
 pub(crate) fn list(root: &Path) -> Vec<Listed> {
-    let mut jobs: Vec<Listed> = job_folders(root).into_iter().filter(|(_, folder)| !running(folder) && folder.join(MANIFEST).exists()).map(|(id, folder)| {
+    let mut jobs: Vec<Listed> = job_folders(root).into_iter().filter(|(_, folder)| !job_lock::held(folder) && folder.join(MANIFEST).exists()).map(|(id, folder)| {
         let read = read_manifest(&folder);
         let try_again = read.is_err();
         let manifest = read.ok().flatten();
@@ -334,7 +323,7 @@ pub(crate) fn list(root: &Path) -> Vec<Listed> {
 pub(crate) fn discard(root: &Path, id: &str) -> Result<(), String> {
     if !is_job_id(id) { return Err(DAMAGED.into()); }
     let folder = root.join(id);
-    let _lock = lock(&folder.with_extension("lock")).map_err(|_| "That searchable copy is being made now.".to_owned())?;
+    let _lock = job_lock::take(&folder).map_err(|_| "That searchable copy is being made now.".to_owned())?;
     if remove_job(&folder) { Ok(()) } else { Err(format!("Not everything could be removed.{LEFTOVER}")) }
 }
 
@@ -363,7 +352,7 @@ fn create(root: &Path, base: Vec<u8>, source_name: String, destination: &Path, e
     let unique = format!("{:?}|{}|{}", SystemTime::now(), std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let id = hex(&sha256(unique.as_bytes())[..12]);
     let folder = root.join(&id);
-    let held = lock(&folder.with_extension("lock")).map_err(failed)?;
+    let held = job_lock::take(&folder).map_err(failed)?;
     std::fs::create_dir(&folder).map_err(failed)?;
     let manifest = Manifest { format: FORMAT, base_bytes: length, base_sha256: hex(&sha256(&base)), rules: WORD_RULES, engine: engine.to_owned(), source_name, destination: destination.to_string_lossy().into_owned(), taken_at: seconds_now() };
     let written = (|| {
@@ -381,8 +370,10 @@ fn create(root: &Path, base: Vec<u8>, source_name: String, destination: &Path, e
 pub(crate) fn resume(root: &Path, id: &str, engine: &str, destination: Option<&Path>) -> Result<Job, String> {
     if !is_job_id(id) { return Err(DAMAGED.into()); }
     let folder = root.join(id);
-    if !folder.is_dir() { return Err(DAMAGED.into()); }
-    let held = lock(&folder.with_extension("lock")).map_err(|_| "That searchable copy is being made now.".to_owned())?;
+    // Listed here, then finished or discarded elsewhere: that is not damage.
+    if !folder.is_dir() { return Err(GONE.into()); }
+    let held = job_lock::take(&folder).map_err(|_| "That searchable copy is being made now.".to_owned())?;
+    if !folder.is_dir() { return Err(GONE.into()); }
     // What a cut-off run left goes before anything new is noted.
     let _ = std::fs::remove_file(folder.join(OUTPUT));
     remove_temporary(&folder);
