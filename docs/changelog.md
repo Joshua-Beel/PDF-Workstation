@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The redaction guide warns against putting a redacted page back into the original with Replace or Combine and treating the result as redacted (SM0; `sm0/integration-o`; docs only).
+
 - Merge of master (`fe303b5`) into `sm2/redact-searchable` (SM2; source build). Both sides are kept.
   - Two joins needed more than taking both sides. Each side had given the PDF helper a new request with number 23: character boxes are now 24. The text writer takes the font's name from one side and the check that keeps separators off the boxes from the other.
   - Results on the merge: TypeScript check, 420 app and script tests, 263 native tests for redaction, OCR, the PDF helper, opening limits, comparing and process locks, and 70 integration tests passed. With the real engine: 456 covers on tilted pages, with and without a second large box, kept no piece, and what is under a box changes nothing in the copy. The full test suites and the large OCR job's tests were not run.

@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The redaction guide says to share the redacted copy itself, not the original with a redacted page put back (SM0; docs only).
 - Merged master (`fe303b5`) into the searchable redaction branch (SM2; source build).
 - Redacted copies: tilt is measured without the boxes, pages over 5 degrees get no text, sideways lines count; OCR accepts pages without text (SM2 R2; source build).
 - Merged `sm0/integration-k` into the searchable redaction branch (SM2; source build).
