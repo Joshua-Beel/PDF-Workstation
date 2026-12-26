@@ -310,6 +310,18 @@ fn a_refused_document_gets_no_job_folder() {
 }
 
 #[test]
+fn a_copy_that_would_not_open_is_not_named_and_low_memory_only_pauses() {
+    assert!(opens_again(&scan(1)).is_ok());
+    assert!(matches!(opens_again(b"%PDF-1.7 no more"), Err(Stop::Refuse(_))));
+    // A file over a limit of opening: more object headers than one file may hold.
+    let mut many = scan(1);
+    many.extend("\n1 0 obj".repeat(crate::load_budget::MAX_LOAD_OBJECTS + 1).into_bytes());
+    assert!(matches!(opens_again(&many), Err(Stop::Refuse(reason)) if reason.contains("objects")));
+    assert!(matches!(pause_or_refuse(format!("{LOW_MEMORY} to read this PDF.")), Stop::Pause(_)));
+    assert!(matches!(pause_or_refuse(NO_TEXT.into()), Stop::Refuse(_)));
+}
+
+#[test]
 fn a_job_too_large_stops_while_pages_are_read() {
     let record = |text: String| Record { page: 0, words: vec![([0; 4], text)], covered: 0, under_mark: 0, already_there: 0, alone: None };
     let many: String = (0..MAX_DISTINCT_CHARACTERS as u32 + 1).filter_map(|code| char::from_u32(0x4E00 + code)).collect();

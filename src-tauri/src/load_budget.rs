@@ -62,6 +62,15 @@ impl std::fmt::Display for LoadFailure {
     }
 }
 
+/// How the refusals begin that come from how busy the computer is, not from the file.
+pub(crate) const LOW_MEMORY: &str = "There is not enough memory right now";
+const SLOW: &str = "This PDF takes more than";
+
+impl LoadFailure {
+    /// Whether the same file may well be read another time.
+    pub(crate) fn may_pass_later(&self) -> bool { matches!(self, Self::Limit(message) if message.starts_with(LOW_MEMORY) || message.starts_with(SLOW)) }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
     /// A file that is not open yet.
@@ -81,7 +90,7 @@ impl Stop {
         [Self::Objects, Self::Stream, Self::Total, Self::Overlap, Self::Memory, Self::LowMemory, Self::Time].into_iter().find(|stop| *stop as u8 == code).unwrap_or(Self::Depth)
     }
 
-    fn message(self, purpose: Purpose) -> String {
+    pub(crate) fn message(self, purpose: Purpose) -> String {
         let (task, end) = match purpose { Purpose::Open => ("opening a file", "Nothing was opened."), Purpose::Admitted => ("reading a file", "Nothing was changed.") };
         match self {
             Self::Objects => format!("This PDF has more than {} objects, over the limit for {task}. {end}", grouped(MAX_LOAD_OBJECTS)),
@@ -89,8 +98,8 @@ impl Stop {
             Self::Total => format!("The compressed parts of this PDF expand past {} MiB in total, over the limit for {task}. {end}", MAX_LOAD_DECODE_TOTAL / MIB),
             Self::Overlap => format!("This PDF has a damaged object stream whose entries overlap, which would take too much work to read. {end}"),
             Self::Memory => format!("This PDF needs too much memory, over the limit for {task} on this computer. {end}"),
-            Self::LowMemory => format!("There is not enough memory right now to read this PDF. Close other files or programs, then try again. {end}"),
-            Self::Time => format!("This PDF takes more than {} seconds to read, over the limit for {task}. {end}", MAX_LOAD_TIME.as_secs()),
+            Self::LowMemory => format!("{LOW_MEMORY} to read this PDF. Close other files or programs, then try again. {end}"),
+            Self::Time => format!("{SLOW} {} seconds to read, over the limit for {task}. {end}", MAX_LOAD_TIME.as_secs()),
             Self::Depth => format!("This PDF has objects that depend on more than {MAX_LOAD_DEPTH} others in a row, over the limit for {task}. {end}"),
         }
     }

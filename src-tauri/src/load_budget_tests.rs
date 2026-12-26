@@ -2,7 +2,7 @@
 //! says that it was stopped or gives the same document. Files are made at run time; none is stored.
 
 use crate::child_job::{self, ChildCommand, ChildSystemError, JobLimits, OutputBounds, TerminalReason, PIPE_DRAIN_GRACE};
-use crate::load_budget::{load, load_checked_within, load_within, lowered, pool_of, Limits, LoadFailure, Parse, Purpose, Refusal, Stop, MAX_LOAD_STREAM_DECODE_BYTES};
+use crate::load_budget::{load, load_checked_within, load_within, lowered, pool_of, Limits, LoadFailure, Parse, Purpose, Refusal, Stop, MAX_LOAD_STREAM_DECODE_BYTES, LOW_MEMORY};
 use lopdf::{LoadBudget, LoadOptions, LoadWatch, Stream};
 use sha2::{Digest, Sha256};
 use std::{
@@ -416,6 +416,14 @@ fn the_outcome_does_not_depend_on_the_threads() {
         assert_eq!(in_child(&format!("{threads},{LIMIT}"), &bytes, 2048 * MIB).line, expected, "{threads} threads");
         assert_eq!(in_child(&format!("{threads},{}", 32 * MIB), &bytes, 2048 * MIB).line, "Memory", "{threads} threads");
     }
+}
+
+#[test]
+fn only_a_refusal_for_a_busy_computer_may_pass_later() {
+    for (stop, expected) in [(Stop::LowMemory, true), (Stop::Time, true), (Stop::Memory, false), (Stop::Objects, false), (Stop::Total, false)] {
+        for purpose in [Purpose::Open, Purpose::Admitted] { assert_eq!(LoadFailure::Limit(stop.message(purpose)).may_pass_later(), expected, "{stop:?}"); }
+    }
+    assert!(!LoadFailure::Parse(format!("{LOW_MEMORY}.")).may_pass_later());
 }
 
 /// The app's source, subfolders included, without test-only files and items.

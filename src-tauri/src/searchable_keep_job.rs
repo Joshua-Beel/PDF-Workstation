@@ -24,6 +24,8 @@ use windows::Win32::Storage::FileSystem::{FileRenameInfo, SetFileInformationByHa
 
 use crate::editor::SourceBytes;
 use crate::large_ocr_job::{displayed_words, JobControl, KeepAwake, PageError, PageRecognizer, PauseReason};
+use crate::load_budget::LOW_MEMORY;
+use crate::open_limits::MAX_OPEN_SOURCE_BYTES;
 use crate::pdf_engine::{EngineDocument, PageTarget, RenderMode};
 use crate::searchable_append::{append_new, read, sha256, verify, Sealed, NO_TEXT};
 use crate::searchable_layer::{pages_in_order, PageWords, MAX_ADDED_BYTES};
@@ -405,7 +407,7 @@ fn run_cancelled(control: &JobControl) -> bool { control.stop_asked() == Some(tr
 struct Pages { facts: Vec<Result<PageFacts, Alone>>, units: Vec<f32> }
 
 fn pages_of(base: &[u8]) -> Result<Pages, Stop> {
-    let document = read::admitted(base).map_err(Stop::Refuse)?;
+    let document = read::admitted(base).map_err(pause_or_refuse)?;
     let ids = pages_in_order(&document).map_err(Stop::Refuse)?;
     // Each page with text gets at most a content stream and a resources object, besides the few font objects.
     if u64::from(document.max_id) + 2 * ids.len() as u64 + 64 > MAX_OBJECTS { return Err(Stop::Refuse(TOO_MANY_OBJECTS.into())); }
@@ -469,6 +471,20 @@ fn read_pages(job: &Job, run: &Run<'_>, shown: &Loaded<'_>, facts: &[Result<Page
     }
     journal.sync().map_err(journal_failed)?;
     Ok(done)
+}
+
+/// A reason that may be gone on another try pauses the job; any other ends it.
+fn pause_or_refuse(reason: String) -> Stop {
+    if reason.starts_with(crate::searchable_append::WRITE_FAILED) || reason.starts_with(LOW_MEMORY) { Stop::Pause(reason) } else { Stop::Refuse(reason) }
+}
+
+/// The finished copy must open as any file does, within the limits of opening, before it gets its name.
+fn opens_again(copy: &[u8]) -> Result<(), Stop> {
+    if copy.len() as u64 > MAX_OPEN_SOURCE_BYTES { return Err(Stop::Refuse(TOO_LARGE.into())); }
+    crate::pdf_load::would_open(copy).map_err(|failure| {
+        let reason = format!("The finished copy could not be checked by opening it, so it was not saved. {failure}");
+        if failure.may_pass_later() { Stop::Pause(reason) } else { Stop::Refuse(reason) }
+    })
 }
 
 /// The size at which a page is compared: 150 DPI, or the largest the raster limits allow.
@@ -597,9 +613,7 @@ fn work(job: &Job, run: &Run<'_>, report: &mut Vec<PageReport>) -> Result<(), St
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Stop::Pause(NOT_SAVED.into())),
             _ => {}
         }
-        let appended = append_new(&output, job.base.to_vec(), &sizes, &words).map_err(|reason| {
-            if reason.starts_with(crate::searchable_append::WRITE_FAILED) { Stop::Pause(reason) } else { Stop::Refuse(reason) }
-        })?;
+        let appended = append_new(&output, job.base.to_vec(), &sizes, &words).map_err(pause_or_refuse)?;
         for (page, reason) in appended.left_out {
             if let Some(entry) = report.get_mut(page) { (entry.added, entry.alone) = (0, Some(Alone::Layer(reason))); }
             dropped.insert(page);
@@ -607,10 +621,11 @@ fn work(job: &Job, run: &Run<'_>, report: &mut Vec<PageReport>) -> Result<(), St
         words.retain(|entry| appended.pages.contains(&entry.page));
         (run.at)(Stage::Written, &mut Vec::new());
         checkpoint(run)?;
-        let sealed = verify(&output, job.base.len(), &base_hash, &words).map_err(Stop::Refuse)?;
+        let sealed = verify(&output, job.base.len(), &base_hash, &words).map_err(pause_or_refuse)?;
+        opens_again(&sealed.bytes)?;
         (run.at)(Stage::Checked, &mut Vec::new());
         checkpoint(run)?;
-        let copy = Loaded::open(run.service, sealed.bytes.clone()).map_err(Stop::Refuse)?;
+        let copy = Loaded::open(run.service, sealed.bytes.clone()).map_err(Stop::Pause)?;
         let count = copy.work(|document| document.page_count())?;
         if count != sizes.len() { return Err(Stop::Refuse(crate::searchable_append_check::NOT_EXPECTED.into())); }
         let wrong = compare(run, &base, &copy, &units, &words)?;
