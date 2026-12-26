@@ -1,0 +1,1409 @@
+--- /dev/null
++++ b/src/budget.rs
+@@ -0,0 +1,320 @@
++//! Limits on the memory, time and nesting one load may use, set by the caller.
++//!
++//! A [`LoadBudget`] belongs to one load. The loader reports to its [`LoadWatch`] before it takes memory and as
++//! it reads input. Once the watch refuses, every later request is refused too, and the load returns
++//! [`Error::LoadStopped`]: a document is only ever returned complete.
++
++use std::cell::{Cell, RefCell};
++use std::mem::size_of;
++use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
++use std::sync::{Arc, Mutex, PoisonError};
++
++use crate::{Error, Object, ObjectId, Result, Stream};
++
++/// Decides whether a load may go on. Every `Err` holds the caller's own reason, a number from 1 to 255.
++pub trait LoadWatch: Send + Sync {
++    /// `bytes` are about to be used, or have just been read.
++    fn spend(&self, bytes: usize) -> std::result::Result<(), u8>;
++    /// One more object is about to be kept.
++    fn object(&self) -> std::result::Result<(), u8>;
++    /// The objects in `content`, the decoded data of the object stream `stream`, are about to be parsed.
++    fn object_stream(&self, stream: &Stream, content: &[u8]) -> std::result::Result<(), u8>;
++    /// An object stream passes `LoadOptions::max_decompressed_size`. `Ok` leaves it out, as a load without a budget does.
++    fn stream_too_large(&self) -> std::result::Result<(), u8>;
++    /// The reason when looking up one object needs more than `max_depth` others, each inside the last.
++    fn too_deep(&self) -> u8;
++}
++
++const SCAN: usize = 256 * 1024;
++
++struct Shared {
++    watch: Box<dyn LoadWatch>,
++    step: usize,
++    max_depth: usize,
++    stopped: AtomicU8,
++    owed: AtomicUsize,
++    /// Held from the question whether there is room until the memory is taken.
++    taking: Mutex<()>,
++}
++
++/// The limits of one load. Clones share the same state, so make a new one for each load.
++#[derive(Clone)]
++pub struct LoadBudget(Arc<Shared>);
++
++impl std::fmt::Debug for LoadBudget {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("LoadBudget")
++            .field("step", &self.0.step)
++            .field("max_depth", &self.0.max_depth)
++            .field("stopped", &self.stopped())
++            .finish_non_exhaustive()
++    }
++}
++
++impl LoadBudget {
++    /// `step` is how many bytes may add up before the watch is asked again.
++    pub fn new(watch: impl LoadWatch + 'static, step: usize, max_depth: usize) -> Self {
++        Self(Arc::new(Shared {
++            watch: Box::new(watch),
++            step: step.max(1),
++            max_depth,
++            stopped: AtomicU8::new(0),
++            owed: AtomicUsize::new(0),
++            taking: Mutex::new(()),
++        }))
++    }
++
++    /// The budget this thread works under, to pass on to threads that share its work.
++    pub fn current() -> Option<Self> {
++        current(None, |budget| Some(budget.clone()))
++    }
++
++    /// Runs `work` on this thread under this budget, so that checks made after the load count towards its limits.
++    /// Look at [`LoadBudget::stopped`] afterwards.
++    pub fn run<T>(&self, work: impl FnOnce() -> T) -> T {
++        let _scope = enter(Some(self));
++        work()
++    }
++
++    /// For the caller's own work under [`LoadBudget::run`]: `bytes` are about to be used, or have just been read.
++    /// `false` means it must stop. Without a budget the answer is always `true`.
++    pub fn used(bytes: usize) -> bool {
++        charge(bytes)
++    }
++
++    /// Why the load was stopped, if it was.
++    pub fn stopped(&self) -> Option<u8> {
++        match self.0.stopped.load(Ordering::Acquire) {
++            0 => None,
++            reason => Some(reason),
++        }
++    }
++
++    fn stop(&self, reason: u8) {
++        let _ = self
++            .0
++            .stopped
++            .compare_exchange(0, reason.max(1), Ordering::AcqRel, Ordering::Acquire);
++    }
++
++    fn allow(&self, answer: impl FnOnce(&dyn LoadWatch) -> std::result::Result<(), u8>) -> bool {
++        if self.stopped().is_some() {
++            return false;
++        }
++        match answer(&*self.0.watch) {
++            Ok(()) => true,
++            Err(reason) => {
++                self.stop(reason);
++                false
++            }
++        }
++    }
++
++    fn settle(&self, owed: usize) {
++        let total = self.0.owed.fetch_add(owed, Ordering::Relaxed).saturating_add(owed);
++        if total >= self.0.step {
++            self.0.owed.store(0, Ordering::Relaxed);
++            self.allow(|watch| watch.spend(total));
++        }
++    }
++}
++
++thread_local! {
++    static CURRENT: RefCell<Option<LoadBudget>> = const { RefCell::new(None) };
++    static STEP: Cell<usize> = const { Cell::new(usize::MAX) };
++    static OWED: Cell<usize> = const { Cell::new(0) };
++    static DEPTH: Cell<usize> = const { Cell::new(0) };
++}
++
++/// Makes a budget the current one of this thread, and puts back the previous one when dropped.
++pub(crate) struct Scope {
++    previous: Option<LoadBudget>,
++    step: usize,
++    owed: usize,
++    depth: usize,
++}
++
++pub(crate) fn enter(budget: Option<&LoadBudget>) -> Scope {
++    let step = match budget {
++        Some(budget) if budget.stopped().is_some() => 0,
++        Some(budget) => budget.0.step,
++        None => usize::MAX,
++    };
++    Scope {
++        previous: CURRENT.with(|current| current.replace(budget.cloned())),
++        step: STEP.replace(step),
++        owed: OWED.replace(0),
++        depth: DEPTH.replace(0),
++    }
++}
++
++impl Drop for Scope {
++    fn drop(&mut self) {
++        let owed = OWED.replace(self.owed);
++        DEPTH.set(self.depth);
++        let ended = CURRENT.with(|current| current.replace(self.previous.take()));
++        if let Some(budget) = ended {
++            budget.settle(owed);
++        }
++        let stopped = CURRENT.with(|current| current.borrow().as_ref().is_some_and(|budget| budget.stopped().is_some()));
++        STEP.set(if stopped { 0 } else { self.step });
++    }
++}
++
++fn current<T>(without: T, with: impl FnOnce(&LoadBudget) -> T) -> T {
++    CURRENT.with(|current| match &*current.borrow() {
++        Some(budget) => with(budget),
++        None => without,
++    })
++}
++
++fn noted(allowed: bool) -> bool {
++    if !allowed {
++        STEP.set(0);
++    }
++    allowed
++}
++
++/// Whether this thread is inside a load that has a budget.
++pub(crate) fn active() -> bool {
++    current(false, |_| true)
++}
++
++/// Counts `bytes` read or used. `false` means the load must stop.
++#[inline]
++pub(crate) fn charge(bytes: usize) -> bool {
++    let owed = OWED.get().saturating_add(bytes);
++    if owed < STEP.get() {
++        OWED.set(owed);
++        return true;
++    }
++    OWED.set(0);
++    noted(current(true, |budget| budget.allow(|watch| watch.spend(owed))))
++}
++
++/// Counts input that was read but not kept. One long read counts as one step: it takes time, not memory.
++pub(crate) fn scanned(bytes: usize) -> bool {
++    charge(bytes.min(SCAN))
++}
++
++/// Runs `take`, which allocates up to `bytes`, if there is room for them. The threads of a load do this one after
++/// another: each sees what the others have taken, once. `take` should only allocate; fill the memory afterwards.
++pub(crate) fn with_room<T>(bytes: usize, take: impl FnOnce() -> T) -> Option<T> {
++    if OWED.get().saturating_add(bytes) < STEP.get() {
++        return charge(bytes).then(take);
++    }
++    let Some(budget) = current(None, |budget| Some(budget.clone())) else {
++        return Some(take());
++    };
++    let owed = OWED.replace(0);
++    let _taking = budget.0.taking.lock().unwrap_or_else(PoisonError::into_inner);
++    noted(budget.allow(|watch| watch.spend(bytes.saturating_add(owed)))).then(take)
++}
++
++/// Makes room for `more` values.
++pub(crate) fn reserve<T>(out: &mut Vec<T>, more: usize) -> bool {
++    let needed = out.len().saturating_add(more);
++    if needed <= out.capacity() {
++        return true;
++    }
++    let capacity = needed.max(out.capacity().saturating_mul(2)).max(4);
++    let extra = capacity - out.len();
++    with_room(capacity.saturating_mul(size_of::<T>()), || out.reserve_exact(extra)).is_some()
++}
++
++pub(crate) fn push<T>(out: &mut Vec<T>, value: T) -> bool {
++    let room = reserve(out, 1);
++    if room {
++        out.push(value);
++    }
++    room
++}
++
++pub(crate) fn extend(out: &mut Vec<u8>, bytes: &[u8]) -> bool {
++    let room = reserve(out, bytes.len());
++    if room {
++        out.extend_from_slice(bytes);
++    }
++    room
++}
++
++pub(crate) fn copy(bytes: &[u8]) -> Option<Vec<u8>> {
++    let mut out = with_room(bytes.len(), || Vec::with_capacity(bytes.len()))?;
++    out.extend_from_slice(bytes);
++    Some(out)
++}
++
++/// About how much memory a value uses, with everything in it.
++pub(crate) fn size(object: &Object) -> usize {
++    let inside = match object {
++        Object::String(bytes, _) | Object::Name(bytes) => bytes.len(),
++        Object::Array(values) => values.iter().map(size).sum(),
++        Object::Dictionary(dict) => dict.iter().map(|(key, value)| key.len() + 48 + size(value)).sum(),
++        Object::Stream(stream) => {
++            stream.content.len() + stream.dict.iter().map(|(key, value)| key.len() + 48 + size(value)).sum::<usize>()
++        }
++        _ => 0,
++    };
++    size_of::<Object>() + inside
++}
++
++pub(crate) fn duplicate(object: &Object) -> Option<Object> {
++    with_room(if active() { size(object) } else { 0 }, || object.clone())
++}
++
++/// What keeping one more object costs besides its own contents: its place in the lists and maps of the load.
++pub(crate) const PER_OBJECT: usize = 2 * size_of::<(ObjectId, Object)>();
++
++/// Counts one object that is about to be kept.
++pub(crate) fn object() -> bool {
++    noted(current(true, |budget| budget.allow(|watch| watch.object())))
++}
++
++pub(crate) fn object_stream(stream: &Stream, content: &[u8]) -> bool {
++    noted(current(true, |budget| {
++        budget.allow(|watch| watch.object_stream(stream, content))
++    }))
++}
++
++pub(crate) fn stream_too_large() {
++    noted(current(true, |budget| budget.allow(|watch| watch.stream_too_large())));
++}
++
++/// One object being looked up from inside another.
++pub(crate) struct Level;
++
++pub(crate) fn level() -> Option<Level> {
++    let depth = DEPTH.get();
++    let allowed = noted(current(true, |budget| {
++        budget.allow(|watch| {
++            if depth < budget.0.max_depth {
++                Ok(())
++            } else {
++                Err(watch.too_deep())
++            }
++        })
++    }));
++    allowed.then(|| {
++        DEPTH.set(depth + 1);
++        Level
++    })
++}
++
++impl Drop for Level {
++    fn drop(&mut self) {
++        DEPTH.set(DEPTH.get().saturating_sub(1));
++    }
++}
++
++/// The error for the current load after a refusal.
++pub(crate) fn error() -> Error {
++    Error::LoadStopped(current(None, LoadBudget::stopped).unwrap_or(u8::MAX))
++}
++
++pub(crate) fn ensure_scanned(bytes: usize) -> Result<()> {
++    if scanned(bytes) { Ok(()) } else { Err(error()) }
++}
++
++pub(crate) fn ensure(bytes: usize) -> Result<()> {
++    if charge(bytes) { Ok(()) } else { Err(error()) }
++}
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -67,6 +67,9 @@
+     /// Invalid password provided for encrypted PDF.
+     #[error("invalid password for encrypted PDF")]
+     InvalidPassword,
++    /// The load was stopped by its [`crate::LoadBudget`], for the reason the caller's watch gave.
++    #[error("the load was stopped by its budget (reason {0})")]
++    LoadStopped(u8),
+     /// Missing xref entry.
+     #[error("missing xref entry")]
+     MissingXrefEntry,
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -14,6 +14,7 @@
+ mod incremental_document;
+ 
+ mod bookmarks;
++mod budget;
+ mod cmap_section;
+ mod common_data_structures;
+ mod creator;
+@@ -40,6 +41,7 @@
+ pub use object::{Dictionary, Object, ObjectId, Stream, StringFormat};
+ 
+ pub use bookmarks::Bookmark;
++pub use budget::{LoadBudget, LoadWatch};
+ pub use common_data_structures::{decode_text_string, text_string};
+ pub use destinations::Destination;
+ pub use encodings::{Encoding, encode_utf8, encode_utf16_be};
+--- a/src/load_options.rs
++++ b/src/load_options.rs
+@@ -1,4 +1,4 @@
+-use crate::Object;
++use crate::{LoadBudget, Object};
+ 
+ /// Type alias for the filter function used during PDF loading.
+ ///
+@@ -49,6 +49,9 @@
+     ///
+     /// `None` (the default) applies no limit.
+     pub max_decompressed_size: Option<usize>,
++    /// Limits on the memory, time and nesting of this one load. A load that passes them fails with
++    /// [`crate::Error::LoadStopped`]. `None` (the default) applies none.
++    pub budget: Option<LoadBudget>,
+ }
+ 
+ impl std::fmt::Debug for LoadOptions {
+@@ -58,6 +61,7 @@
+             .field("filter", &self.filter.map(|_| "fn(..)"))
+             .field("strict", &self.strict)
+             .field("max_decompressed_size", &self.max_decompressed_size)
++            .field("budget", &self.budget)
+             .finish()
+     }
+ }
+--- a/src/object.rs
++++ b/src/object.rs
+@@ -1,3 +1,4 @@
++use crate::budget;
+ use crate::encodings;
+ use crate::encodings::cmap::ToUnicodeCMap;
+ use crate::encodings::{Differences, Encoding, Glyph};
+@@ -17,6 +18,20 @@
+ #[derive(Clone, Default, PartialEq)]
+ pub struct Dictionary(IndexMap<Vec<u8>, Object>);
+ 
++/// Counts what is read through it against the budget of the current load.
++struct Counted<R>(R);
++
++impl<R: std::io::Read> std::io::Read for Counted<R> {
++    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
++        let read = self.0.read(buffer)?;
++        if budget::charge(read) {
++            Ok(read)
++        } else {
++            Err(std::io::Error::other("the load was stopped by its budget"))
++        }
++    }
++}
++
+ /// Stream object
+ /// Warning - all streams must be indirect objects, while
+ /// the stream dictionary may be a direct object
+@@ -345,6 +360,19 @@
+         Dictionary(IndexMap::new())
+     }
+ 
++    /// Sets a value while loading. `false` means there is no room for it.
++    pub(crate) fn set_loaded(&mut self, key: Vec<u8>, value: Object) -> bool {
++        let len = self.0.len();
++        if len >= 4 && len == self.0.capacity() {
++            let bytes = len.saturating_mul(2 * (size_of::<(Vec<u8>, Object)>() + 16));
++            if budget::with_room(bytes, || self.0.reserve(len)).is_none() {
++                return false;
++            }
++        }
++        self.set(key, value);
++        true
++    }
++
+     pub fn has(&self, key: &[u8]) -> bool {
+         self.0.contains_key(key)
+     }
+@@ -834,7 +862,7 @@
+     pub fn get_plain_content(&self) -> Result<Vec<u8>> {
+         match self.filters() {
+             Ok(vec) if !vec.is_empty() => self.decompressed_content(),
+-            _ => Ok(self.content.clone()),
++            _ => budget::copy(&self.content).ok_or_else(budget::error),
+         }
+     }
+ 
+@@ -849,7 +877,7 @@
+                 if self.content.len() > max_output {
+                     return Err(DecompressError::MemoryLimitExceeded { limit: max_output }.into());
+                 }
+-                Ok(self.content.clone())
++                budget::copy(&self.content).ok_or_else(budget::error)
+             }
+         }
+     }
+@@ -929,7 +957,7 @@
+                 {
+                     return Err(DecompressError::MemoryLimitExceeded { limit: max }.into());
+                 }
+-                return Ok(self.content.clone());
++                return budget::copy(&self.content).ok_or_else(budget::error);
+             }
+         };
+ 
+@@ -938,6 +966,7 @@
+ 
+         // Filters are in decoding order.
+         for filter in filters {
++            budget::ensure_scanned(input.len())?;
+             output = match filter {
+                 b"FlateDecode" => Self::decompress_zlib(input, params, limit)?,
+                 b"BrotliDecode" => Self::decompress_brotli(input, limit)?,
+@@ -952,6 +981,7 @@
+             {
+                 return Err(DecompressError::MemoryLimitExceeded { limit: max }.into());
+             }
++            budget::ensure_scanned(output.len())?;
+             input = &output;
+         }
+         Ok(output)
+@@ -967,7 +997,8 @@
+             Some(max) => input.len().saturating_mul(2).min(max.saturating_add(1)),
+             None => input.len().saturating_mul(2),
+         };
+-        let mut output = Vec::with_capacity(initial_capacity);
++        let mut output =
++            budget::with_room(initial_capacity, || Vec::with_capacity(initial_capacity)).ok_or_else(budget::error)?;
+         Self::read_capped(Decompressor::new(input, 4096), &mut output, limit)
+             .map_err(|err| Error::InvalidStream(format!("Brotli decompression failed: {err}")))?;
+         if let Some(max) = limit
+@@ -991,6 +1022,7 @@
+     /// full decompressed output.
+     fn read_capped<R: std::io::Read>(reader: R, output: &mut Vec<u8>, limit: Option<usize>) -> std::io::Result<()> {
+         use std::io::Read;
++        let reader = Counted(reader);
+         match limit {
+             Some(max) => Read::take(reader, (max as u64).saturating_add(1))
+                 .read_to_end(output)
+@@ -1057,7 +1089,8 @@
+             Some(max) => input.len().saturating_mul(2).min(max.saturating_add(1)),
+             None => input.len().saturating_mul(2),
+         };
+-        let mut output = Vec::with_capacity(initial_capacity);
++        let mut output =
++            budget::with_room(initial_capacity, || Vec::with_capacity(initial_capacity)).ok_or_else(budget::error)?;
+ 
+         if !input.is_empty()
+             && let Err(err) = Self::read_capped(ZlibDecoder::new(input), &mut output, limit)
+@@ -1215,6 +1248,7 @@
+     fn decompress_predictor(mut data: Vec<u8>, params: Option<&Dictionary>) -> Result<Vec<u8>> {
+         use crate::filters::png;
+ 
++        budget::ensure(data.len())?;
+         if let Some(params) = params {
+             let predictor = params.get(b"Predictor").and_then(Object::as_i64).unwrap_or(1);
+             if predictor == 2 {
+@@ -1224,6 +1258,7 @@
+                 let columns = max(1, params.get(b"Columns").and_then(Object::as_i64).unwrap_or(1)) as usize;
+                 let colors = max(1, params.get(b"Colors").and_then(Object::as_i64).unwrap_or(1)) as usize;
+                 let bits = max(1, params.get(b"BitsPerComponent").and_then(Object::as_i64).unwrap_or(8)) as usize;
++                budget::ensure(colors.saturating_mul(2))?;
+                 data = Self::reverse_tiff_predictor2(data, columns, colors, bits)?;
+             } else if (10..=15).contains(&predictor) {
+                 // PNG predictors 10-15. Rows are packed to a byte boundary, so a
+@@ -1236,6 +1271,7 @@
+                 let bits = max(1, params.get(b"BitsPerComponent").and_then(Object::as_i64).unwrap_or(8)) as usize;
+                 let bytes_per_row = (columns * colors * bits).div_ceil(8);
+                 let bpp = (colors * bits).div_ceil(8);
++                budget::ensure(bytes_per_row.saturating_mul(2))?;
+                 data = png::decode_frame(data.as_slice(), bpp, bytes_per_row)?;
+             }
+             Ok(data)
+--- a/src/object_stream.rs
++++ b/src/object_stream.rs
+@@ -1,5 +1,6 @@
++use crate::budget;
+ use crate::parser;
+-use crate::{Document, Error, Object, ObjectId, Result, Stream};
++use crate::{DecompressError, Document, Error, Object, ObjectId, Result, Stream};
+ use std::collections::BTreeMap;
+ use std::num::TryFromIntError;
+ use std::str::FromStr;
+@@ -51,12 +52,30 @@
+     /// decoded content if it would exceed `max_decompressed_size` bytes. `None`
+     /// means no limit (the behavior of [`ObjectStream::new`]).
+     pub fn new_with_limit(stream: &Stream, max_decompressed_size: Option<usize>) -> Result<ObjectStream> {
++        Self::read(stream, max_decompressed_size, true)
++    }
++
++    /// The same for objects a load has already counted, such as in a check made under [`crate::LoadBudget::run`]:
++    /// the memory and time are limited, and nothing is counted a second time.
++    pub fn read_again(stream: &Stream, max_decompressed_size: Option<usize>) -> Result<ObjectStream> {
++        Self::read(stream, max_decompressed_size, false)
++    }
++
++    /// `first` is false when the load has already counted the objects.
++    pub(crate) fn read(stream: &Stream, max_decompressed_size: Option<usize>, first: bool) -> Result<ObjectStream> {
+         let content = match max_decompressed_size {
+             // Object streams are decoded while the document is loaded, so
+             // enforcing the limit here bounds the memory a single stream can use.
+-            Some(max) => stream.get_plain_content_with_limit(max)?,
++            Some(max) => stream.get_plain_content_with_limit(max).inspect_err(|error| {
++                if matches!(error, Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) {
++                    budget::stream_too_large();
++                }
++            })?,
+             None => stream.get_plain_content()?,
+         };
++        if first && !budget::object_stream(stream, &content) {
++            return Err(budget::error());
++        }
+ 
+         if content.is_empty() {
+             return Ok(ObjectStream {
+@@ -75,6 +94,7 @@
+         let index_block = content.get(..first_offset).ok_or(Error::InvalidOffset(first_offset))?;
+ 
+         let numbers_str = std::str::from_utf8(index_block).map_err(|e| Error::InvalidObjectStream(e.to_string()))?;
++        budget::ensure(index_block.len().saturating_mul(4))?;
+         let numbers: Vec<_> = numbers_str
+             .split_whitespace()
+             .map(|number| u32::from_str(number).ok())
+@@ -99,6 +119,9 @@
+             while start < content.len() && content[start].is_ascii_whitespace() {
+                 start += 1;
+             }
++            if !budget::scanned(start - offset) || !budget::charge(budget::PER_OBJECT) {
++                return None;
++            }
+             if start >= content.len() {
+                 warn!("only whitespace after offset in object stream");
+                 return None;
+@@ -108,7 +131,12 @@
+             Some(((id, 0), object))
+         };
+         #[cfg(feature = "rayon")]
+-        let objects = numbers[..len].par_chunks(2).filter_map(chunks_filter_map).collect();
++        let objects = if budget::active() {
++            // One after another, so that this thread does not start an unrelated object inside this one.
++            numbers[..len].chunks(2).filter_map(chunks_filter_map).collect()
++        } else {
++            numbers[..len].par_chunks(2).filter_map(chunks_filter_map).collect()
++        };
+         #[cfg(not(feature = "rayon"))]
+         let objects = numbers[..len].chunks(2).filter_map(chunks_filter_map).collect();
+ 
+--- a/src/parser/mod.rs
++++ b/src/parser/mod.rs
+@@ -1,5 +1,6 @@
+ use super::{Dictionary, Object, ObjectId, Reader, Stream, StringFormat};
+ use crate::Error;
++use crate::budget;
+ use crate::content::*;
+ use crate::error;
+ use crate::xref::*;
+@@ -48,12 +49,73 @@
+     }
+ }
+ 
++/// The failure that ends a load whose budget is spent.
++#[cold]
++fn spent(input: ParserInput) -> nom::Err<NomError> {
++    nom::Err::Failure(NomError::from_error_kind(input, ErrorKind::TooLarge))
++}
++
++/// Runs a parser that takes a run of bytes, and counts the bytes against the budget of the load.
++fn counted<'a>(
++    mut run: impl Parser<ParserInput<'a>, Output = ParserInput<'a>, Error = NomError<'a>>,
++) -> impl FnMut(ParserInput<'a>) -> NomResult<'a, ParserInput<'a>> {
++    move |input| {
++        let (rest, taken) = run.parse(input)?;
++        if budget::scanned(taken.len()) {
++            Ok((rest, taken))
++        } else {
++            Err(spent(input))
++        }
++    }
++}
++
++/// Like `fold_many0`, but `keep` can refuse a value for want of room. Returns the input that is left.
++fn each<'a, O>(
++    mut item: impl Parser<ParserInput<'a>, Output = O, Error = NomError<'a>>, mut input: ParserInput<'a>,
++    mut keep: impl FnMut(O) -> bool,
++) -> Result<ParserInput<'a>, nom::Err<NomError<'a>>> {
++    loop {
++        match item.parse(input) {
++            Ok((rest, _)) if rest.len() == input.len() => {
++                return Err(nom::Err::Error(NomError::from_error_kind(input, ErrorKind::Many0)));
++            }
++            Ok((rest, value)) => {
++                if !keep(value) {
++                    return Err(spent(input));
++                }
++                input = rest;
++            }
++            Err(nom::Err::Error(_)) => return Ok(input),
++            Err(error) => return Err(error),
++        }
++    }
++}
++
++/// Like `many0`, with room checked before the list grows.
++fn list<'a, O>(
++    mut item: impl Parser<ParserInput<'a>, Output = O, Error = NomError<'a>>,
++) -> impl FnMut(ParserInput<'a>) -> NomResult<'a, Vec<O>> {
++    move |input| {
++        let mut out = Vec::new();
++        let rest = each(|i| item.parse(i), input, |value| budget::push(&mut out, value))?;
++        Ok((rest, out))
++    }
++}
++
+ pub(crate) fn eol(input: ParserInput) -> NomResult<ParserInput> {
+     alt((tag(&b"\r\n"[..]), tag(&b"\n"[..]), tag(&b"\r"[..]))).parse(input)
+ }
+ 
+ pub(crate) fn comment(input: ParserInput) -> NomResult<()> {
+-    map((tag(&b"%"[..]), take_while(|c: u8| !b"\r\n".contains(&c)), eol), |_| ()).parse(input)
++    map(
++        (
++            tag(&b"%"[..]),
++            counted(take_while(|c: u8| !b"\r\n".contains(&c))),
++            eol,
++        ),
++        |_| (),
++    )
++    .parse(input)
+ }
+ 
+ #[inline]
+@@ -77,12 +139,12 @@
+ }
+ 
+ fn white_space(input: ParserInput) -> NomResult<()> {
+-    map(take_while(is_whitespace), |_| ()).parse(input)
++    map(counted(take_while(is_whitespace)), |_| ()).parse(input)
+ }
+ 
+ fn space(input: ParserInput) -> NomResult<()> {
+     fold_many0(
+-        alt((map(take_while1(is_whitespace), |_| ()), comment)),
++        alt((map(counted(take_while1(is_whitespace)), |_| ()), comment)),
+         || {},
+         |_, _| (),
+     )
+@@ -90,7 +152,7 @@
+ }
+ 
+ fn integer(input: ParserInput) -> NomResult<i64> {
+-    let (i, _) = pair(opt(one_of("+-")), digit1).parse(input)?;
++    let (i, _) = pair(opt(one_of("+-")), counted(digit1)).parse(input)?;
+ 
+     let int_input = &input[..input.len() - i.len()];
+     convert_result(i64::from_str(str::from_utf8(int_input).unwrap()), i, ErrorKind::Digit)
+@@ -100,8 +162,8 @@
+     let (i, _) = pair(
+         opt(one_of("+-")),
+         alt((
+-            map((digit1, tag(&b"."[..]), digit0), |_| ()),
+-            map(pair(tag(&b"."[..]), digit1), |_| ()),
++            map((counted(digit1), tag(&b"."[..]), counted(digit0)), |_| ()),
++            map(pair(tag(&b"."[..]), counted(digit1)), |_| ()),
+         )),
+     )
+     .parse(input)?;
+@@ -132,7 +194,7 @@
+ pub(crate) fn name(input: ParserInput) -> NomResult<Vec<u8>> {
+     preceded(
+         tag(&b"/"[..]),
+-        many0(alt((
++        list(alt((
+             preceded(tag(&b"#"[..]), hex_char),
+             map_opt(take(1usize), |c: ParserInput| {
+                 if c[0] != b'#' && is_regular(c[0]) {
+@@ -171,31 +233,32 @@
+ }
+ 
+ impl InnerLiteralString<'_> {
+-    fn push(&self, output: &mut Vec<u8>) {
++    fn push(&self, output: &mut Vec<u8>) -> bool {
+         match self {
+-            InnerLiteralString::Direct(s) | InnerLiteralString::Eol(s) => output.extend_from_slice(s),
+-            InnerLiteralString::Escape(e) => output.extend(e),
+-            InnerLiteralString::Nested(n) => output.extend_from_slice(n),
++            InnerLiteralString::Direct(s) | InnerLiteralString::Eol(s) => budget::extend(output, s),
++            InnerLiteralString::Escape(e) => e.is_none_or(|byte| budget::push(output, byte)),
++            InnerLiteralString::Nested(n) => budget::extend(output, n),
+         }
+     }
+ }
+ 
+ fn inner_literal_string(depth: usize) -> impl Fn(ParserInput) -> NomResult<Vec<u8>> {
+     move |input| {
+-        fold_many0(
++        let mut out = Vec::new();
++        let rest = each(
+             alt((
+-                map(take_while1(is_direct_literal_string), InnerLiteralString::Direct),
++                map(
++                    counted(take_while1(is_direct_literal_string)),
++                    InnerLiteralString::Direct,
++                ),
+                 map(escape_sequence, InnerLiteralString::Escape),
+                 map(eol, InnerLiteralString::Eol),
+                 map(nested_literal_string(depth), InnerLiteralString::Nested),
+             )),
+-            Vec::new,
+-            |mut out: Vec<u8>, value| {
+-                value.push(&mut out);
+-                out
+-            },
+-        )
+-        .parse(input)
++            input,
++            |value| value.push(&mut out),
++        )?;
++        Ok((rest, out))
+     }
+ }
+ 
+@@ -207,8 +270,10 @@
+             map(
+                 delimited(tag(&b"("[..]), inner_literal_string(depth - 1), tag(&b")"[..])),
+                 |mut content| {
+-                    content.insert(0, b'(');
+-                    content.push(b')');
++                    if budget::reserve(&mut content, 2) {
++                        content.insert(0, b'(');
++                        content.push(b')');
++                    }
+                     content
+                 },
+             )
+@@ -239,25 +304,24 @@
+         delimited(
+             tag(&b"<"[..]),
+             terminated(
+-                fold_many0(
+-                    preceded(white_space, hex_digit),
+-                    || -> (Vec<u8>, bool) { (Vec::new(), false) },
+-                    |state, c| match state {
+-                        (mut out, false) => {
+-                            out.push(c << 4);
+-                            (out, true)
++                |input| {
++                    let mut out: Vec<u8> = Vec::new();
++                    let mut half = false;
++                    let rest = each(preceded(white_space, hex_digit), input, |c| {
++                        half = !half;
++                        if half {
++                            return budget::push(&mut out, c << 4);
+                         }
+-                        (mut out, true) => {
+-                            *out.last_mut().unwrap() |= c;
+-                            (out, false)
+-                        }
+-                    },
+-                ),
++                        *out.last_mut().unwrap() |= c;
++                        true
++                    })?;
++                    Ok((rest, out))
++                },
+                 white_space,
+             ),
+             tag(&b">"[..]),
+         ),
+-        |(bytes, _)| Object::String(bytes, StringFormat::Hexadecimal),
++        |bytes| Object::String(bytes, StringFormat::Hexadecimal),
+     )
+     .parse(input)
+ }
+@@ -278,7 +342,7 @@
+     move |input| {
+         delimited(
+             pair(tag(&b"["[..]), space),
+-            many0(_direct_object(depth)),
++            list(_direct_object(depth)),
+             tag(&b"]"[..]),
+         )
+         .parse(input)
+@@ -295,15 +359,13 @@
+ 
+ fn inner_dictionary(depth: usize) -> impl Fn(ParserInput) -> NomResult<Dictionary> {
+     move |input| {
+-        fold_many0(
++        let mut dict = Dictionary::new();
++        let rest = each(
+             pair(terminated(name, space), _direct_object(depth)),
+-            Dictionary::new,
+-            |mut dict, (key, value)| {
+-                dict.set(key, value);
+-                dict
+-            },
+-        )
+-        .parse(input)
++            input,
++            |(key, value)| dict.set_loaded(key, value),
++        )?;
++        Ok((rest, dict))
+     }
+ }
+ 
+@@ -344,6 +406,9 @@
+ fn recover_stream_length(input: ParserInput) -> Option<(ParserInput, ParserInput)> {
+     const ENDSTREAM: &[u8] = b"endstream";
+     let mut recovered = None;
++    if !budget::scanned(input.len()) {
++        return None;
++    }
+ 
+     for (position, candidate) in input.windows(ENDSTREAM.len()).enumerate() {
+         if candidate != ENDSTREAM {
+@@ -377,7 +442,7 @@
+     input: ParserInput<'a>, reader: &Reader, already_seen: &mut HashSet<ObjectId>, recover_length: bool,
+     recovery_bound: Option<usize>,
+ ) -> NomResult<'a, Object> {
+-    let (i, dict) = terminated(dictionary, (space, tag(&b"stream"[..]), space0, eol)).parse(input)?;
++    let (i, dict) = terminated(dictionary, (space, tag(&b"stream"[..]), counted(space0), eol)).parse(input)?;
+ 
+     if let Ok(length) = dict.get(b"Length").and_then(|value| {
+         if let Ok(id) = value.as_reference() {
+@@ -394,7 +459,10 @@
+             return Err(nom::Err::Failure(NomError::from_error_kind(i, ErrorKind::LengthValue)));
+         };
+         match terminated(take(length), pair(opt(eol), tag(&b"endstream"[..]))).parse(i) {
+-            Ok((remaining, data)) => Ok((remaining, Object::Stream(Stream::new(dict, data.to_vec())))),
++            Ok((remaining, data)) => match budget::copy(data) {
++                Some(data) => Ok((remaining, Object::Stream(Stream::new(dict, data)))),
++                None => Err(spent(i)),
++            },
+             Err(_) if recover_length && !reader.strict => {
+                 // The scan must not cross into a neighbouring indirect object,
+                 // so it stops at the xref-derived bound; parsing itself stays
+@@ -409,7 +477,10 @@
+                     "Stream Length is {length}, but the unambiguous object boundary gives {} bytes; using the recovered length.",
+                     data.len()
+                 );
+-                Ok((remaining, Object::Stream(Stream::new(dict, data.to_vec()))))
++                match budget::copy(data) {
++                    Some(data) => Ok((remaining, Object::Stream(Stream::new(dict, data)))),
++                    None => Err(spent(i)),
++                }
+             }
+             Err(_) => Err(nom::Err::Failure(NomError::from_error_kind(i, ErrorKind::LengthValue))),
+         }
+@@ -420,7 +491,7 @@
+ }
+ 
+ fn unsigned_int<I: FromStr>(input: ParserInput) -> NomResult<I> {
+-    map_res(digit1, |digits: ParserInput| {
++    map_res(counted(digit1), |digits: ParserInput| {
+         I::from_str(str::from_utf8(digits).unwrap())
+     })
+     .parse(input)
+@@ -457,6 +528,9 @@
+         if depth == 0 {
+             return Err(nom::Err::Failure(NomError::from_error_kind(input, ErrorKind::TooLarge)));
+         }
++        if !budget::charge(2 * size_of::<Object>()) {
++            return Err(spent(input));
++        }
+         terminated(_direct_objects(depth - 1), space).parse(input)
+     }
+ }
+@@ -559,7 +633,7 @@
+                 take_while(|c: u8| !b"\r\n".contains(&c)),
+                 pair(eol, many0_count(comment)),
+             ),
+-            |v: ParserInput| Ok::<Vec<u8>, ()>(v.to_vec()),
++            |v: ParserInput| budget::copy(v).ok_or(()),
+         )
+         .parse(input),
+     )
+@@ -587,7 +661,7 @@
+ 
+     let xref_section = pair(
+         separated_pair(unsigned_int::<usize>, tag(&b" "[..]), unsigned_int::<u32>),
+-        preceded(pair(opt(tag(&b" "[..])), eol), many0(xref_entry)),
++        preceded(pair(opt(tag(&b" "[..])), eol), list(xref_entry)),
+     );
+ 
+     delimited(
+@@ -597,6 +671,9 @@
+             || -> Xref { Xref::new(0, XrefType::CrossReferenceTable) },
+             |mut xref, ((start, _count), entries)| {
+                 let mut skipped = 0usize;
++                if !budget::charge(entries.len().saturating_mul(crate::reader::XREF_ENTRY)) {
++                    return xref;
++                }
+                 for (index, ((offset, generation), is_normal)) in entries.into_iter().enumerate() {
+                     if is_normal && let Ok(generation) = generation.try_into() {
+                         // `start` is read from the subsection header, so it is untrusted:
+--- a/src/parser_aux.rs
++++ b/src/parser_aux.rs
+@@ -1,6 +1,6 @@
+ use log::warn;
+ 
+-use crate::{Dictionary, Object, ObjectId, Stream, parser};
++use crate::{Dictionary, Object, ObjectId, Stream, budget, parser};
+ use crate::{
+     Error, Result,
+     content::{Content, Operation},
+@@ -602,6 +602,8 @@
+             return Err(ParseError::InvalidXref.into());
+         }
+ 
++        budget::ensure(index_entries.saturating_mul(crate::reader::XREF_ENTRY))?;
++
+         let mut bytes1 = vec![0_u8; field_widths[0] as usize];
+         let mut bytes2 = vec![0_u8; field_widths[1] as usize];
+         let mut bytes3 = vec![0_u8; field_widths[2] as usize];
+--- a/src/reader.rs
++++ b/src/reader.rs
+@@ -18,6 +18,7 @@
+ #[cfg(feature = "async")]
+ use tokio::pin;
+ 
++use crate::budget::{self, LoadBudget};
+ use crate::common_data_structures;
+ use crate::encryption::{self, EncryptionState};
+ use crate::error::{ParseError, XrefError};
+@@ -87,6 +88,7 @@
+             strict: options.strict,
+             max_decompressed_size: options.max_decompressed_size,
+             normal_offsets: Vec::new(),
++            budget: options.budget,
+         }
+         .read(options.filter)
+     }
+@@ -107,6 +109,7 @@
+             strict: options.strict,
+             max_decompressed_size: options.max_decompressed_size,
+             normal_offsets: Vec::new(),
++            budget: options.budget,
+         }
+         .read(options.filter)
+     }
+@@ -158,6 +161,7 @@
+             strict: false,
+             max_decompressed_size: None,
+             normal_offsets: Vec::new(),
++            budget: None,
+         }
+         .read_metadata()
+     }
+@@ -174,6 +178,7 @@
+             strict: false,
+             max_decompressed_size: None,
+             normal_offsets: Vec::new(),
++            budget: None,
+         }
+         .read_metadata()
+     }
+@@ -193,6 +198,7 @@
+             strict: false,
+             max_decompressed_size: None,
+             normal_offsets: Vec::new(),
++            budget: None,
+         }
+         .read_metadata()
+     }
+@@ -237,6 +243,7 @@
+             strict: options.strict,
+             max_decompressed_size: options.max_decompressed_size,
+             normal_offsets: Vec::new(),
++            budget: options.budget,
+         }
+         .read(options.filter)
+     }
+@@ -257,6 +264,7 @@
+             strict: options.strict,
+             max_decompressed_size: options.max_decompressed_size,
+             normal_offsets: Vec::new(),
++            budget: options.budget,
+         }
+         .read(options.filter)
+     }
+@@ -304,6 +312,7 @@
+             strict: false,
+             max_decompressed_size: None,
+             normal_offsets: Vec::new(),
++            budget: None,
+         }
+         .read_metadata()
+     }
+@@ -320,6 +329,7 @@
+             strict: false,
+             max_decompressed_size: None,
+             normal_offsets: Vec::new(),
++            budget: None,
+         }
+         .read_metadata()
+     }
+@@ -341,6 +351,7 @@
+             strict: false,
+             max_decompressed_size: None,
+             normal_offsets: Vec::new(),
++            budget: None,
+         }
+         .read_metadata()
+     }
+@@ -359,6 +370,7 @@
+             strict: false,
+             max_decompressed_size: None,
+             normal_offsets: Vec::new(),
++            budget: None,
+         }
+         .read(None)
+     }
+@@ -393,6 +405,7 @@
+             strict: false,
+             max_decompressed_size: None,
+             normal_offsets: Vec::new(),
++            budget: None,
+         }
+         .read(None)?;
+ 
+@@ -437,6 +450,7 @@
+             strict: false,
+             max_decompressed_size: None,
+             normal_offsets: Vec::new(),
++            budget: None,
+         }
+         .read(None)?;
+ 
+@@ -462,6 +476,7 @@
+             strict: false,
+             max_decompressed_size: None,
+             normal_offsets: Vec::new(),
++            budget: None,
+         }
+         .read(None)?;
+ 
+@@ -486,6 +501,8 @@
+     /// object-boundary lookups can binary-search the successor offset instead
+     /// of scanning all xref entries on each call.
+     normal_offsets: Vec<usize>,
++    /// The limits of this load. See [`crate::LoadOptions::budget`].
++    budget: Option<LoadBudget>,
+ }
+ 
+ /// Maximum allowed embedding of literal strings.
+@@ -496,9 +513,15 @@
+ /// Cap on reconstructed cross-reference entries, bounding memory on hostile inputs.
+ const MAX_RECONSTRUCTED_OBJECTS: usize = 1_000_000;
+ 
++/// About what one cross-reference entry takes in the table.
++pub(crate) const XREF_ENTRY: usize = 48;
++
+ /// Cap on how many trailing `trailer` dictionaries are inspected for a `/Root`.
+ const MAX_TRAILER_CANDIDATES: usize = 16;
+ 
++/// How many bytes a scan of the file passes before it counts them.
++const SCAN_STEP: usize = 64 * 1024;
++
+ /// PDF metadata extracted without loading the entire document.
+ /// This is useful for quickly getting basic information about large PDFs.
+ #[derive(Debug, Clone)]
+@@ -779,7 +802,18 @@
+     }
+ 
+     /// Read whole document.
+-    pub fn read(mut self, filter_func: Option<FilterFunc>) -> Result<Document> {
++    pub fn read(self, filter_func: Option<FilterFunc>) -> Result<Document> {
++        let budget = self.budget.clone();
++        let scope = budget::enter(budget.as_ref());
++        let document = self.read_document(filter_func);
++        drop(scope);
++        match budget.and_then(|budget| budget.stopped()) {
++            Some(reason) => Err(Error::LoadStopped(reason)),
++            None => document,
++        }
++    }
++
++    fn read_document(mut self, filter_func: Option<FilterFunc>) -> Result<Document> {
+         let offset = self.buffer.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
+         self.buffer = &self.buffer[offset..];
+ 
+@@ -835,6 +869,8 @@
+     }
+ 
+     fn load_encrypted_document(&mut self, _filter_func: Option<FilterFunc>) -> Result<()> {
++        budget::ensure(self.document.reference_table.entries.len().saturating_mul(48))?;
++
+         // First, extract all raw object bytes without parsing
+         let entries: Vec<_> = self
+             .document
+@@ -849,6 +885,7 @@
+         for (obj_num, entry) in entries {
+             match entry {
+                 XrefEntry::Normal { offset, .. } => {
++                    budget::ensure(budget::PER_OBJECT)?;
+                     if let Ok((obj_id, raw_bytes)) = self.extract_raw_object(offset as usize) {
+                         self.raw_objects.insert(obj_id, raw_bytes);
+                     }
+@@ -884,7 +921,12 @@
+                     continue;
+                 }
+ 
++                budget::ensure(budget::PER_OBJECT)?;
+                 if let Ok((id, mut obj)) = self.parse_raw_object(raw_bytes) {
++                    if !budget::object() {
++                        return Err(budget::error());
++                    }
++                    budget::ensure(budget::size(&obj).saturating_mul(2))?;
+                     let _ = encryption::decrypt_object(state, *obj_id, &mut obj);
+                     self.document.objects.insert(id, obj);
+                 }
+@@ -908,7 +950,11 @@
+                             for (obj_num, _index) in objects_in_stream {
+                                 let obj_id = (obj_num, 0);
+                                 if let Some(obj) = object_stream.objects.get(&obj_id) {
+-                                    self.document.objects.insert(obj_id, obj.clone());
++                                    if !budget::object() {
++                                        return Err(budget::error());
++                                    }
++                                    let copy = budget::duplicate(obj).ok_or_else(budget::error)?;
++                                    self.document.objects.insert(obj_id, copy);
+                                 }
+                             }
+                         }
+@@ -960,6 +1006,7 @@
+         let is_encrypted = self.document.trailer.get(b"Encrypt").is_ok();
+         let zero_length_streams = Mutex::new(vec![]);
+         let object_streams = Mutex::new(vec![]);
++        budget::ensure(self.document.reference_table.entries.len().saturating_mul(48))?;
+ 
+         // Build a map of which container each compressed object belongs to
+         // according to the xref. This prevents stale ObjStm copies (e.g., from
+@@ -980,6 +1027,10 @@
+         let normal_offsets = &self.normal_offsets;
+ 
+         let entries_filter_map = |(_, entry): (&_, &_)| -> Result<Option<(ObjectId, Object)>> {
++            let _scope = budget::enter(self.budget.as_ref());
++            if !budget::charge(budget::PER_OBJECT) {
++                return Ok(None);
++            }
+             if let XrefEntry::Normal { offset, .. } = *entry {
+                 // read_object now handles decryption internally
+                 let offset = offset as usize;
+@@ -1002,6 +1053,9 @@
+                         return if self.strict { Err(e) } else { Ok(None) };
+                     }
+                 };
++                if !budget::object() {
++                    return Ok(None);
++                }
+                 if let Some(filter_func) = filter_func
+                     && filter_func(object_id, &mut object).is_none()
+                 {
+@@ -1021,6 +1075,9 @@
+                         };
+                         let container_id = object_id.0;
+                         let mut object_streams = object_streams.lock().unwrap();
++                        if !budget::reserve(&mut object_streams, obj_stream.objects.len()) {
++                            return Ok(None);
++                        }
+                         if let Some(filter_func) = filter_func {
+                             let objects: BTreeMap<(u32, u16), Object> = obj_stream
+                                 .objects
+@@ -1029,6 +1086,7 @@
+                                     compressed_obj_containers
+                                         .get(obj_num)
+                                         .is_none_or(|&c| c == container_id)
++                                        && budget::object()
+                                 })
+                                 .filter_map(|(object_id, mut object)| filter_func(object_id, &mut object))
+                                 .collect();
+@@ -1038,6 +1096,7 @@
+                                 compressed_obj_containers
+                                     .get(obj_num)
+                                     .is_none_or(|&c| c == container_id)
++                                    && budget::object()
+                             }));
+                         }
+                     } else if stream.content.is_empty() {
+@@ -1077,6 +1136,7 @@
+ 
+         // Only add entries, but never replace entries
+         for (id, entry) in object_streams.into_inner().unwrap() {
++            budget::ensure(budget::PER_OBJECT)?;
+             self.document.objects.entry(id).or_insert(entry);
+         }
+ 
+@@ -1108,7 +1168,7 @@
+             return Err(Error::InvalidStream("stream extends after document end.".to_string()));
+         }
+ 
+-        stream.set_content(self.buffer[start..end].to_vec());
++        stream.set_content(budget::copy(&self.buffer[start..end]).ok_or_else(budget::error)?);
+         Ok(())
+     }
+ 
+@@ -1161,8 +1221,9 @@
+         let mut already_seen = HashSet::new();
+         let container_obj = self.get_object(container_id, &mut already_seen)?;
+         let container_stream = container_obj.as_stream()?;
+-        let object_stream = ObjectStream::new_with_limit(container_stream, self.max_decompressed_size)?;
+-        object_stream.objects.get(&id).cloned().ok_or(Error::MissingXrefEntry)
++        let object_stream = ObjectStream::read(container_stream, self.max_decompressed_size, false)?;
++        let object = object_stream.objects.get(&id).ok_or(Error::MissingXrefEntry)?;
++        budget::duplicate(object).ok_or_else(budget::error)
+     }
+ 
+     pub fn get_object(&self, id: ObjectId, already_seen: &mut HashSet<ObjectId>) -> Result<Object> {
+@@ -1171,6 +1232,8 @@
+             return Err(Error::ReferenceCycle(id));
+         }
+         already_seen.insert(id);
++        let _level = budget::level().ok_or_else(budget::error)?;
++        budget::ensure(budget::PER_OBJECT)?;
+ 
+         if let Some(entry) = self.document.reference_table.get(id.0)
+             && matches!(entry, XrefEntry::Compressed { .. })
+@@ -1191,6 +1254,7 @@
+             if let Some(enc_ref) = encrypt_ref
+                 && id != enc_ref
+             {
++                budget::ensure(budget::size(&obj).saturating_mul(2))?;
+                 encryption::decrypt_object(state, id, &mut obj).map_err(Error::Decryption)?;
+             }
+         }
+@@ -1267,6 +1331,7 @@
+         while pos < slice.len() && slice[pos].is_ascii_digit() {
+             pos += 1;
+         }
++        budget::ensure_scanned(pos)?;
+         let obj_num: u32 = std::str::from_utf8(&slice[num_start..pos])
+             .ok()
+             .and_then(|s| s.parse().ok())
+@@ -1282,6 +1347,7 @@
+         while pos < slice.len() && slice[pos].is_ascii_digit() {
+             pos += 1;
+         }
++        budget::ensure_scanned(pos)?;
+         let obj_gen: u16 = std::str::from_utf8(&slice[gen_start..pos])
+             .ok()
+             .and_then(|s| s.parse().ok())
+@@ -1291,6 +1357,7 @@
+         while pos < slice.len() && slice[pos].is_ascii_whitespace() {
+             pos += 1;
+         }
++        budget::ensure_scanned(pos)?;
+         if pos + 3 > slice.len() || &slice[pos..pos + 3] != b"obj" {
+             return Err(Error::Parse(ParseError::InvalidXref));
+         }
+@@ -1306,13 +1373,14 @@
+             }
+             end_pos += 1;
+         }
++        budget::ensure_scanned(end_pos - pos)?;
+ 
+         if end_pos > slice.len() {
+             return Err(Error::Parse(ParseError::InvalidXref));
+         }
+ 
+         // Extract raw object bytes (including header and trailer)
+-        let raw_bytes = slice[0..end_pos].to_vec();
++        let raw_bytes = budget::copy(&slice[0..end_pos]).ok_or_else(budget::error)?;
+ 
+         Ok(((obj_num, obj_gen), raw_bytes))
+     }
+@@ -1375,11 +1443,13 @@
+                 break;
+             }
+             already_seen.insert(prev);
++            budget::ensure(256)?;
+             if prev < 0 || prev as usize > self.buffer.len() {
+                 return Err(Error::Xref(XrefError::PrevStart));
+             }
+ 
+             let (prev_xref, prev_trailer) = self.xref_and_trailer_at(prev as usize)?;
++            budget::ensure(prev_xref.entries.len().saturating_mul(XREF_ENTRY))?;
+             xref.merge(prev_xref);
+ 
+             // Read xref stream in hybrid-reference file
+@@ -1390,6 +1460,7 @@
+                 }
+ 
+                 let (prev_xref, _) = self.xref_and_trailer_at(prev as usize)?;
++                budget::ensure(prev_xref.entries.len().saturating_mul(XREF_ENTRY))?;
+                 xref.merge(prev_xref);
+             }
+ 
+@@ -1423,6 +1494,7 @@
+         }
+ 
+         let mut xref = Xref::new(markers.len() as u32, XrefType::CrossReferenceTable);
++        budget::ensure(markers.len().saturating_mul(XREF_ENTRY)).ok()?;
+         for (offset, (number, generation)) in markers {
+             // Incremental updates append, so later revisions win.
+             xref.insert(number, XrefEntry::Normal { offset, generation });
+@@ -1457,7 +1529,14 @@
+         let mut oversized_number_warned = false;
+         let mut at_line_start = true;
+         let mut pos = 0;
++        let mut counted = 0;
+         while pos < buffer.len() {
++            if pos - counted >= SCAN_STEP {
++                if !budget::scanned(pos - counted) {
++                    break;
++                }
++                counted = pos;
++            }
+             // Skip raw stream data: an uncompressed payload may embed
+             // convincing `N G obj` lines whose later offsets would otherwise
+             // override the genuine entries for those object numbers.
+@@ -1474,6 +1553,9 @@
+                     at_line_start = false;
+                     continue;
+                 }
++                if !budget::scanned(buffer.len() - after_keyword) {
++                    break;
++                }
+                 // Damaged stream without terminator: fall back to the
+                 // dictionary's /Length hint so the payload cannot hide
+                 // line-start pseudo headers, while objects written after it
+@@ -1507,7 +1589,9 @@
+                         );
+                         break;
+                     }
+-                    markers.push((pos as u32, id));
++                    if !budget::push(&mut markers, (pos as u32, id)) {
++                        break;
++                    }
+                 }
+             }
+             match buffer[pos] {
+@@ -1536,7 +1620,9 @@
+         let head = &buffer[..stream_pos];
+         let obj_pos = head
+             .windows(OBJ_KEYWORD.len())
+-            .rposition(|window| window == OBJ_KEYWORD)?;
++            .rposition(|window| window == OBJ_KEYWORD);
++        budget::ensure_scanned(stream_pos - obj_pos.unwrap_or(0)).ok()?;
++        let obj_pos = obj_pos?;
+         let dict_region = &buffer[obj_pos + OBJ_KEYWORD.len()..stream_pos];
+         // Nearest `/Length` in this object's dictionary; parsing it validates
+         // that the match really is a key with an integer value.
+@@ -1590,7 +1676,7 @@
+                 .iter()
+                 .take_while(|&&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                 .count();
+-            (n > 0).then(|| &input[n..])
++            (budget::scanned(n) && n > 0).then(|| &input[n..])
+         }
+ 
+         let (number, rest) = digits(input, 10)?;
+@@ -1615,6 +1701,9 @@
+             let Some(pos) = Reader::search_substring(&self.buffer[..bound], b"trailer", 0) else {
+                 break;
+             };
++            if !budget::scanned(bound - pos) {
++                break;
++            }
+             bound = pos;
+ 
+             let after_keyword = &self.buffer[pos + b"trailer".len()..];

@@ -94,7 +94,7 @@ it('admits only one window discard loop when confirmation is invoked twice', asy
   vi.mocked(discardRecovery).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   act(() => nativeWindow.close!({ preventDefault: vi.fn() }));
   const submit = confirm().props.onClick;
-  act(() => { submit(); submit(); });
+  await act(async () => { submit(); submit(); });
   expect(discardRecovery).toHaveBeenCalledExactlyOnceWith(1, 3);
   await act(async () => finish({ documentId: 1, revision: 3 }));
   expect(vi.mocked(discardRecovery).mock.calls).toEqual([[1, 3], [2, 5]]);

@@ -34,7 +34,10 @@ fn lists_and_saves_through_the_dialog_without_touching_the_pdf() {
 #[test]
 fn refuses_every_open_pdf_and_leaves_it_alone() {
     let folder = tempfile::tempdir().unwrap(); let service = service();
-    let first = copied(folder.path(), "attachments.pdf"); let second = copied(folder.path(), "attachments-hostile.pdf");
+    // The tests share one service, and an open PDF whose folder is gone holds its file name everywhere (`is_open`).
+    // Other tests leave "attachments-hostile.pdf" open and delete its folder, so the one closed here has its own name.
+    let first = copied(folder.path(), "attachments.pdf"); let second = folder.path().join("closed-then-replaced.pdf");
+    std::fs::copy(corpus("attachments-hostile.pdf"), &second).unwrap();
     let info = open(&service, &first); let other = open(&service, &second);
     let id = list(&service, &info).unwrap().items[0].id.clone();
     for path in [&first, &second] {

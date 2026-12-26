@@ -1,3 +1,6 @@
+#[path = "../src/load_budget.rs"]
+#[allow(dead_code)]
+mod load_budget;
 #[allow(dead_code)]
 #[path = "../src/object_numbers.rs"]
 mod object_numbers;
@@ -138,4 +141,18 @@ fn rejects_fake_or_mutated_xref_streams() {
         .rposition(|window| window == b"/W[1 4 2]").unwrap();
     bytes[position..position + b"/W[1 4 2]".len()].copy_from_slice(b"/Secret/X");
     assert!(replace_flat_raster_image(&bytes, 1, &[0; 6]).is_err());
+}
+
+#[test]
+fn image_dimensions_are_checked_before_the_pixels() {
+    let (source, image_id) = fixture();
+    let mut declared = Document::load_mem(&source).unwrap();
+    let image = declared.get_object_mut(image_id).unwrap().as_stream_mut().unwrap();
+    image.dict.set("Width", 8_192); image.dict.set("Height", 4_097);
+    let mut bytes = Vec::new(); declared.save_to(&mut bytes).unwrap();
+    // The stored pixels are far too few, so decoding first would report their length instead.
+    assert!(inspect_flat_raster_image(&bytes, 1).unwrap_err().contains("aggregate pixel limit"));
+    declared.get_object_mut(image_id).unwrap().as_stream_mut().unwrap().dict.set("Height", 4_096);
+    let mut bytes = Vec::new(); declared.save_to(&mut bytes).unwrap();
+    assert!(inspect_flat_raster_image(&bytes, 1).unwrap_err().contains("length is invalid"));
 }

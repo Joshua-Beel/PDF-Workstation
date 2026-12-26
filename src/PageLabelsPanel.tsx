@@ -101,7 +101,7 @@ export default function PageLabelsPanel({ document, page = 0, close, onDocument,
           <button type="button" disabled={busy} aria-label={`Delete the range starting at page ${range.start_page + 1}`} onClick={() => void run({ kind: 'delete', start_page: range.start_page }, range.start_page === 0 ? 'Reset the first pages to plain numbers.' : `Removed the range that started at page ${range.start_page + 1}.`, true)}>Delete</button>
         </div>
       </li>)}</ul>
-      <form className={e.form} aria-label="Label pages" onSubmit={submit}>
+      <form data-draft={form.style !== 'decimal' || form.prefix !== '' || form.first !== '1' ? 'true' : undefined} className={e.form} aria-label="Label pages" onSubmit={submit}>
         <label>Start at page<input autoComplete="off" ref={startInput} type="number" min={1} max={pages} value={form.start} onChange={event => setForm({ ...form, start: event.target.value })} /></label>
         <label>Numbering<select value={form.style} onChange={event => setForm({ ...form, style: event.target.value as Form['style'] })}>{STYLES.map(style => <option key={style.value} value={style.value}>{style.text}</option>)}</select></label>
         <label>Prefix (optional)<input autoComplete="off" type="text" maxLength={MAX_PREFIX_CHARS} value={form.prefix} onChange={event => setForm({ ...form, prefix: event.target.value })} /></label>

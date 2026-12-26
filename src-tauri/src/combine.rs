@@ -98,9 +98,9 @@ fn opaque_graph(document: &Document, value: &Object, page_graph: &HashSet<Object
 
 fn checked_document(session: &EditSession, label: &str) -> Result<Document, String> {
     let bytes = session.export(None).map_err(|error| format!("{label} PDF: {error}"))?;
-    let original = crate::pdf_load::load(&session.source).map_err(|error| format!("{label} PDF: {error}"))?;
+    let original = crate::pdf_load::load_admitted(&session.source).map_err(|error| format!("{label} PDF: {error}"))?;
     supported_shape(&original).map_err(|error| format!("{label} PDF: {error}"))?;
-    let document = Document::load_mem(&bytes).map_err(|error| format!("{label} PDF: {error}"))?;
+    let document = crate::load_budget::load(&bytes, crate::load_budget::Purpose::Admitted, None).map_err(|error| format!("{label} PDF: {error}"))?;
     supported_shape(&document).map_err(|error| format!("{label} PDF: {error}"))?;
     Ok(document)
 }

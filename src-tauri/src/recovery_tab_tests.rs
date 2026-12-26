@@ -310,6 +310,37 @@ fn refused_recovery_data_is_blocked_or_set_aside_only_when_nobody_else_owns_it()
     assert_eq!(std::fs::read(&fixture.path).unwrap(), fixture.source);
 }
 
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn too_little_memory_to_check_a_record_neither_offers_nor_condemns_it() {
+    let (source, _, record) = super::recovery_absence_tests::blind_release();
+    let fixture = fixture_of(source);
+    let service = &fixture.service;
+    let set_aside = |id| direct(service, |reply| Request::SetAsideRecovery(id, reply));
+    crate::recovery_store::write_recovery(&fixture.recovery, &record).unwrap();
+    let kept = fixture.record_bytes();
+    let (viewer, offered, blocked) = open(service, &fixture.path);
+    assert_eq!((offered, blocked), (false, true));
+
+    let short = crate::load_budget::lowered::no_memory_left_once_open(&fixture.source);
+    // A tab that already offers to set the record aside asks to try again instead.
+    let error = set_aside(viewer.id).err().unwrap();
+    assert!(error.starts_with("There is not enough memory right now"), "{error}");
+    direct(service, |reply| Request::Close(viewer.id, reply)).unwrap();
+    let (tab, offered, notice) = open_explained(service, &fixture.path);
+    assert_eq!((offered, notice.as_str()), (false, crate::recovery_owner::LOW_MEMORY_NOTICE));
+    assert!(rotate(service, tab).is_err());
+    assert!(set_aside(tab).is_err());
+    assert_eq!(fixture.record_bytes(), kept);
+    direct(service, |reply| Request::Close(tab, reply)).unwrap();
+    drop(short);
+
+    // With memory again it is handled as before.
+    let (viewer, offered, blocked) = open(service, &fixture.path);
+    assert_eq!((offered, blocked), (false, true));
+    assert_eq!(set_aside(viewer.id).unwrap(), vec![viewer.id]);
+}
+
 fn welcome() -> Vec<u8> { std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/welcome.pdf")).unwrap() }
 /// Stands for another running app that is pruning: it has the lifetime lock to itself.
 fn hold_lifetime_lock_alone(recovery: &std::path::Path) -> std::io::Result<std::fs::File> {

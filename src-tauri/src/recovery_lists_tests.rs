@@ -55,6 +55,34 @@ fn survives(session: &mut EditSession) -> EditSession {
     restored
 }
 
+/// Too little memory just now is said, is not taken for a PDF without bookmarks or labels, and is not remembered.
+#[test]
+fn low_memory_neither_empties_the_lists_nor_refuses_the_record_for_good() {
+    const SHORT: &str = "There is not enough memory right now";
+    // The rule goes by the bytes of the file, and other tests read `source()` at the same time.
+    let mut document = lopdf::Document::load_mem(&source()).unwrap(); document.add_object(lopdf::Object::string_literal("low memory")); let source = bytes(document);
+    let bookmarks = |session: &mut EditSession| rename(session, "OwnA", "Typed");
+    let labels = |session: &mut EditSession| label(session, set(2, Some(Style::Decimal), "Typed-", 1));
+    for (with_bookmarks, with_labels) in [(true, false), (false, true), (true, true)] {
+        let mut session = open(&source);
+        if with_bookmarks { bookmarks(&mut session); }
+        if with_labels { labels(&mut session); }
+        let record = journaled(&session); let mut fresh = open(&source);
+        let short = crate::load_budget::lowered::no_memory_left(&source);
+        let error = crate::recovery_lists::restore(&mut fresh, record.edit_state.outline.as_ref(), record.edit_state.labels.as_ref(), PAGES).unwrap_err();
+        assert!(error.starts_with(SHORT), "{error}");
+        assert!(restore_recovery_session(&mut fresh, &record).unwrap_err().starts_with(SHORT));
+        assert!(!fresh.unsaved() && fresh.revision == 0 && !fresh.outline.loaded() && !fresh.labels.loaded());
+        drop(short);
+        // The record of a page edit made next names neither list.
+        fresh.apply(PageEdit::Rotate { pages: vec![0], clockwise: true }).unwrap();
+        let written = journaled(&fresh); assert!(written.edit_state.outline.is_none() && written.edit_state.labels.is_none());
+        let mut restored = open(&source); restore_recovery_session(&mut restored, &record).unwrap();
+        assert_eq!(shown(&mut restored), shown(&mut session));
+        assert_eq!(shown(&mut fresh), shown(&mut open(&source)), "asked again, the PDF's own lists are there");
+    }
+}
+
 #[test]
 fn edited_lists_restore_alone_together_and_beside_page_edits() {
     let source = source();

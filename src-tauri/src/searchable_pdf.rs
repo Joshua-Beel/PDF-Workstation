@@ -106,7 +106,7 @@ pub fn verify_searchable_pdf(
     if bytes.len() > MAX_SEARCHABLE_OUTPUT_BYTES {
         return Err("searchable PDF exceeds the output byte limit".to_string());
     }
-    Document::load_mem(bytes)
+    crate::load_budget::load(bytes, crate::load_budget::Purpose::Admitted, None)
         .map_err(|error| format!("searchable PDF cannot be reopened: {error}"))?;
     let canonical = assemble(expected_pages)?;
     if canonical != bytes {

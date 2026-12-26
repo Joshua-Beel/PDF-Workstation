@@ -53,13 +53,13 @@ pub(crate) fn restore(session: &mut EditSession, outline: Option<&RecoveryOutlin
 
 fn put_back(session: &mut EditSession, outline: Option<&RecoveryOutline>, labels: Option<&RecoveryLabels>, pages: usize) -> Result<(), String> {
     if let Some(record) = outline {
-        session.load_outline();
+        session.load_outline()?;
         let Some(own) = session.outline.own() else { return refused() };
         let (entries, next_uid) = bookmarks(own, record, pages)?;
         if session.outline.put_back(entries, next_uid).is_err() { return refused(); }
     }
     if let Some(record) = labels {
-        session.load_labels();
+        session.load_labels()?;
         let Some(own) = session.labels.own() else { return refused() };
         let ranges = ranges(own, record)?;
         if session.labels.put_back(ranges).is_err() { return refused(); }

@@ -140,6 +140,49 @@ fn a_restored_edit_undone_once_finishes_the_record() {
     assert!(!undone.dirty && !undone.label_edits && !fixture.record().active);
 }
 
+/// A PDF that is over the limits now still takes these edits while it is open, and gives them back. Without memory the
+/// restore fails, says that the edits were kept, and leaves the record as it was.
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn a_file_over_the_limits_still_gives_back_its_bookmark_and_label_edits() {
+    use crate::load_budget::lowered;
+    let fixture = fixture(); let service = &fixture.service; let source = std::fs::read(&fixture.path).unwrap();
+    let begin = || direct(service, |reply| Request::BeginOpen(fixture.path.clone(), reply)).map(|_| ());
+    let restore = || direct(service, |reply| Request::RestoreRecovery(fixture.recovery.clone(), fixture.path.clone(), reply));
+    let over = lowered::over_the_limit(&source); assert!(begin().unwrap_err().ends_with("Nothing was opened.")); drop(over);
+    let (info, _) = fixture.open();
+    let short = lowered::no_memory_left(&source);
+    let views = (direct(service, |reply| Request::BookmarkEdit(info.id, 0, None, reply)).unwrap().view, direct(service, |reply| Request::PageLabelEdit(info.id, 0, None, reply)).unwrap().view);
+    assert!(!views.0.editable && !views.1.editable && views.0.reason.is_some() && views.1.reason.is_some());
+    assert!(bookmark(service, info.id, add("Lost")).err().unwrap().starts_with("There is not enough memory right now"));
+    assert!(label(service, info.id, set("Lost-")).err().unwrap().starts_with("There is not enough memory right now"));
+    assert_eq!((now(service, info.id), fixture.bytes()), (0, None), "nothing was recorded");
+    drop(short);
+    let _over = lowered::over_the_limit(&source);
+    bookmark(service, info.id, add("Typed")).unwrap(); let edited = label(service, info.id, set("Typed-")).unwrap();
+    let lists = |info: &DocumentInfo| {
+        let bookmarks = direct(service, |reply| Request::BookmarkEdit(info.id, info.revision, None, reply)).unwrap().view.entries.into_iter().map(|entry| (entry.title, entry.depth, entry.page)).collect::<Vec<_>>();
+        let labels = direct(service, |reply| Request::PageLabelEdit(info.id, info.revision, None, reply)).unwrap().view.ranges.into_iter().map(|range| (range.start_page, range.prefix)).collect::<Vec<_>>();
+        (bookmarks, labels)
+    };
+    let (before, record) = (lists(&edited), fixture.bytes().unwrap());
+    assert!(before.0.iter().any(|entry| entry.0 == "Typed") && before.1.iter().any(|range| range.1 == "Typed-"));
+    direct(service, |reply| Request::Close(info.id, reply)).unwrap();
+    let short = lowered::no_memory_left(&source);
+    for error in [begin().unwrap_err(), restore().err().unwrap()] { assert!(error.ends_with("The recovered edits were kept."), "{error}"); }
+    drop(short);
+    let (offer, offered) = fixture.open(); assert!(offered, "it opens to offer its edits");
+    let short = lowered::no_memory_left(&source);
+    let error = direct(service, |reply| Request::KeepRecoveredEdits(offer.id, 0, reply)).err().unwrap(); assert!(error.ends_with("The recovered edits were kept."), "{error}");
+    drop(short);
+    assert_eq!(fixture.bytes().unwrap(), record, "the failures changed nothing");
+    let kept = direct(service, |reply| Request::KeepRecoveredEdits(offer.id, 0, reply)).unwrap().document;
+    assert_eq!((kept.revision, lists(&kept)), (edited.revision, before.clone()));
+    direct(service, |reply| Request::Close(kept.id, reply)).unwrap();
+    let restored = restore().unwrap().unwrap().accept().document;
+    assert_eq!((restored.revision, lists(&restored)), (edited.revision, before));
+}
+
 /// Fill & Sign marks, which are encrypted, and the two lists, which are not, are one record and come back together.
 #[test]
 #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
