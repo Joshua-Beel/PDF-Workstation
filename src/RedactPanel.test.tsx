@@ -112,7 +112,7 @@ it('lists each box that something continues past, and waits until they were look
   expect(button(ui, 'Create redacted copy…').props.disabled).toBe(true);
 });
 
-const LIMIT = 'Words close to a marked area are usually left out, but part of a word can remain if its letters are widely spaced. Anything outside a box stays visible and may be searchable. Make sure each box covers the whole word.';
+const LIMIT = "Lines touched by a box can't be searched in the copy. Part of a word can remain if it is on another line. Anything outside a box stays visible and may be searchable. Make sure each box covers the whole word.";
 
 it('states what can remain in the text whenever the copy is to be searchable, with or without boxes to check', () => {
   for (const edges of [[], [{ page: 0, mark: 0 }]]) {

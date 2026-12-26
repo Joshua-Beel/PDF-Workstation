@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Searchable redacted copies leave out every line that a box touches; this replaces the rule for widely spaced words (SM2 R2; source build).
 - Searchable redacted copies also leave out pieces of widely spaced words beside a box, and the app and guide state the limit that remains (SM2 R2 review fixes; source build).
 - Merged `sm0/integration-h` into the searchable redaction branch (SM2; source build).
 - Redacted copies can be made searchable again by OCR of the blacked pictures; words near a mark are left out, and boxes that something continues past are listed (SM2 R2; source build).

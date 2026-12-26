@@ -2,34 +2,28 @@
 //!
 //! The only input is a `BlackedPage`: there is no document, page number or revision here, so nothing in this file can
 //! ask the source PDF for its text, forms, comments or another render. The engine reads the very pixels the copy
-//! stores. What it reads is then thinned: a word is dropped when the box the engine found, or the taller box the writer
-//! draws, comes near a mark, and when ink inside its box runs on into a mark. A dropped word never reaches the writer,
-//! so its characters are not in the font's character map either. Losing a neighbour is acceptable; keeping a piece of a
-//! covered word is not. Letters spaced as widely as words are followed from the mark as well, but only for as far as
-//! the pixels show the spacing, so the app says that a piece of such a word can remain.
+//! stores. What it reads is then thinned: every word on a line that a mark touches is dropped, however far from the
+//! mark, and so is a word just above or below a mark or joined to one by ink. A dropped word never reaches the writer,
+//! so its characters are not in the font's character map either. Losing a whole line is acceptable; keeping a piece of
+//! a covered word is not, and no distance along the line tells the two apart.
 //!
 //! `KeptText` has private fields and `page_text` is the only thing that makes one, so the writer cannot be given text
 //! from anywhere else.
 
-use crate::ocr_preprocess::{map_words_to_page, Skew};
+use std::collections::HashMap;
+
+use crate::ocr_preprocess::{map_words_to_page, Skew, MIN_DESKEW_DEGREES};
 use crate::ocr_process::{OcrCancellation, OcrOperation, OcrProcessError, OcrProcessRunner, OCR_INPUT_LIMIT, OCR_MAX_EDGE};
 use crate::raster_redaction::{BlackedPage, RedactionPage};
 use crate::searchable_ocr::{map_words_to_display, parse_tesseract_tsv, OcrWord};
 use crate::searchable_pdf::SearchableWord;
 
-/// A word this close to a mark, in pixels, is dropped.
+/// A word this close to a mark, in pixels, is dropped: what is left above or below a mark can be read a little off.
 const MARGIN: f64 = 3.0;
-/// The margin grows with the text: a letter left over beside a mark stands a letter gap away from it.
-const MARGIN_ACROSS: f64 = 0.25;
-const MARGIN_DOWN: f64 = 0.1;
+/// The margin grows with the text.
+const MARGIN_OF_SIZE: f64 = 0.1;
 /// A leftover piece can be much smaller than its line, so a mark's own height counts too, up to this many pixels.
 const MARK_HEIGHT: f64 = 60.0;
-/// Letters spaced so widely that each looks like a word of its own are followed too: over gaps up to this many times
-/// the size of the text, and blocks of ink up to this many times as wide. A longer block is taken for an ordinary word, unless gaps over this part
-/// of the margin cut it into short ones: ordinary letters stand closer together than that.
-const SPACED_GAP: f64 = 1.5;
-const SPACED_BLOCK: f64 = 2.0;
-const SPACED_LETTERS: f64 = 0.5;
 /// A pixel this far from the page's paper colour, in any channel, counts as ink.
 const INK: u8 = 24;
 
@@ -86,7 +80,7 @@ pub(crate) struct KeptText { words: Vec<SearchableWord>, left_out: u32, blocked:
 
 impl KeptText {
     pub(crate) fn words(&self) -> &[SearchableWord] { &self.words }
-    /// How many recognised words were dropped near marks. The words themselves are gone.
+    /// How many recognised words were dropped because of the marks. The words themselves are gone.
     pub(crate) fn left_out(&self) -> u32 { self.left_out }
     /// Whether a box (left, top, width, height in points) stays off every mark.
     pub(crate) fn clear(&self, left: f64, top: f64, width: f64, height: f64) -> bool {
@@ -106,12 +100,18 @@ pub(crate) fn page_text(page: &BlackedPage, recognizer: &dyn Recognizer) -> Resu
     let (read_width, read_height) = skew.recognition_size(width, height);
     let mut parsed = parse_tesseract_tsv(table.as_bytes(), read_width, read_height).map_err(refused)?;
     drop(table);
+    let lines = lines(&parsed.words);
     map_words_to_page(&mut parsed, skew, width, height);
 
     let marks = page.marked_pixels();
-    let ink = Ink::of(page.rgb(), width as usize, height as usize, &marks);
+    let reached = ink_reached(page.rgb(), width as usize, height as usize, &marks);
+    let straight = marks.iter().map(|mark| straightened(*mark, skew)).collect::<Vec<_>>();
     let found = parsed.words.len();
-    parsed.words.retain(|word| marks.iter().all(|mark| !near(word, *mark) && !ink.runs_on(word, *mark) && !ink.spaced_out(word, *mark)) && !ink.joins(word));
+    let mut lines = lines.into_iter();
+    parsed.words.retain(|word| {
+        let on_a_marked_line = lines.next().is_none_or(|line| straight.iter().any(|mark| touches(line, *mark)));
+        !on_a_marked_line && !marks.iter().any(|mark| near(word, *mark)) && !joined(word, &reached, width as usize)
+    });
     let left_out = (found - parsed.words.len()) as u32;
     parsed.extracted_text = String::new();
     let words = map_words_to_display(&parsed, f64::from(page_width), f64::from(page_height)).map_err(refused)?.into_iter()
@@ -126,103 +126,50 @@ pub(crate) fn page_text(page: &BlackedPage, recognizer: &dyn Recognizer) -> Resu
     Ok(KeptText { words, left_out, blocked })
 }
 
+/// The line of each word, as the engine read it, before a tilted page is put back: left, top, right, bottom. It holds all
+/// words of the line and the line's own height.
+fn lines(words: &[OcrWord]) -> Vec<[f64; 4]> {
+    let line = |word: &OcrWord| (word.block, word.paragraph, word.line);
+    let mut found = HashMap::<_, [f64; 4]>::new();
+    for word in words {
+        let [left, top, right, bottom] = [word.left, word.top.min(word.line_top), word.left + word.width, (word.top + word.height).max(word.line_top + word.line_height)].map(f64::from);
+        found.entry(line(word)).and_modify(|all| *all = [all[0].min(left), all[1].min(top), all[2].max(right), all[3].max(bottom)]).or_insert([left, top, right, bottom]);
+    }
+    words.iter().map(|word| found[&line(word)]).collect()
+}
+
+/// The upright box around a mark on the picture the engine read, where lines of text run level.
+fn straightened([left, top, right, bottom]: [usize; 4], skew: Skew) -> [f64; 4] {
+    let corners = [(left, top), (right, top), (left, bottom), (right, bottom)].map(|(x, y)| skew.from_page(x as f64, y as f64));
+    corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |all, (x, y)| [all[0].min(*x), all[1].min(*y), all[2].max(*x), all[3].max(*y)])
+}
+
+/// Whether a mark lies at the height of a line, anywhere along it or beyond its ends: the engine can split one line of
+/// the page into several. A page that is tilted too little to be straightened moves the far parts up or down.
+fn touches([left, top, right, bottom]: [f64; 4], mark: [f64; 4]) -> bool {
+    let apart = (left - mark[2]).max(mark[0] - right).max(0.0);
+    let drift = apart * MIN_DESKEW_DEGREES.to_radians().tan();
+    top <= mark[3] + drift && bottom >= mark[1] - drift
+}
+
 /// Whether the word's own box or the box the writer draws (the whole line's height) meets the mark grown on every side.
-fn near(word: &OcrWord, mark: [usize; 4]) -> bool {
-    let [left, top, right, bottom] = mark;
-    let (across, down) = margins(word, mark);
+fn near(word: &OcrWord, [left, top, right, bottom]: [usize; 4]) -> bool {
+    let size = f64::from(word.line_height.max(word.height)).max(((bottom - top) as f64).min(MARK_HEIGHT));
+    let margin = (size * MARGIN_OF_SIZE).max(MARGIN);
     let (x0, x1) = (f64::from(word.left), f64::from(word.left + word.width));
     let y0 = f64::from(word.top.min(word.line_top));
     let y1 = f64::from((word.top + word.height).max(word.line_top + word.line_height));
-    x0 <= right as f64 + across && x1 >= left as f64 - across && y0 <= bottom as f64 + down && y1 >= top as f64 - down
+    x0 <= right as f64 + margin && x1 >= left as f64 - margin && y0 <= bottom as f64 + margin && y1 >= top as f64 - margin
 }
 
-/// How large the text at a mark is: the word's line, or the mark when that is higher.
-fn size(word: &OcrWord, [_, top, _, bottom]: [usize; 4]) -> f64 { f64::from(word.line_height.max(word.height)).max(((bottom - top) as f64).min(MARK_HEIGHT)) }
-
-/// How far a word must be from a mark, sideways and up or down, in pixels.
-fn margins(word: &OcrWord, mark: [usize; 4]) -> (f64, f64) {
-    let size = size(word, mark);
-    ((size * MARGIN_ACROSS).max(MARGIN), (size * MARGIN_DOWN).max(MARGIN))
+/// Whether ink that is joined to a mark lies inside the word's box.
+fn joined(word: &OcrWord, reached: &[bool], width: usize) -> bool {
+    !reached.is_empty() && (word.top as usize..(word.top + word.height) as usize).any(|y| reached[y * width + word.left as usize..y * width + (word.left + word.width) as usize].iter().any(|ink| *ink))
 }
 
-/// The ink outside the marks: all of it, and what is joined to a mark. Both are empty when the page has no marks.
-struct Ink { width: usize, height: usize, all: Vec<bool>, reached: Vec<bool> }
-
-impl Ink {
-    fn of(rgb: &[u8], width: usize, height: usize, marks: &[[usize; 4]]) -> Self {
-        let (all, reached) = ink_reached(rgb, width, height, marks);
-        Self { width, height, all, reached }
-    }
-
-    /// Whether ink that is joined to a mark lies inside the word's box.
-    fn joins(&self, word: &OcrWord) -> bool {
-        if self.reached.is_empty() { return false; }
-        (word.top as usize..(word.top + word.height) as usize).any(|y| self.reached[y * self.width + word.left as usize..y * self.width + (word.left + word.width) as usize].iter().any(|ink| *ink))
-    }
-
-    /// The rows of the word's line, if a mark lies on that line.
-    fn line(&self, word: &OcrWord, [_, top, _, bottom]: [usize; 4], down: f64) -> Option<std::ops::Range<usize>> {
-        let first = word.top.min(word.line_top) as usize;
-        let last = ((word.top + word.height).max(word.line_top + word.line_height) as usize).min(self.height);
-        (first as f64 <= bottom as f64 + down && last as f64 >= top as f64 - down).then_some(first..last)
-    }
-
-    /// Whether the word is on the same line as a mark, with no gap as wide as a space between them. The engine can read
-    /// what is left of one word as several, so a piece further along is found by following the letters from the mark.
-    fn runs_on(&self, word: &OcrWord, mark: [usize; 4]) -> bool {
-        let [left, _, right, _] = mark;
-        let (across, down) = margins(word, mark);
-        let Some(line) = self.line(word, mark, down) else { return false };
-        let (start, end) = (word.left as usize, (word.left + word.width) as usize);
-        let between = if start >= right { right..start } else if end <= left { end..left } else { return false };
-        let mut blank = 0;
-        for x in between {
-            if line.clone().any(|y| self.all[y * self.width + x]) { blank = 0; } else { blank += 1; }
-            if f64::from(blank) > across { return false; }
-        }
-        true
-    }
-
-    /// Whether the word belongs to widely spaced letters that lead away from a mark. The line's ink is taken in blocks,
-    /// parted by gaps wider than the margin, and followed outwards for as long as the gaps and the blocks stay small.
-    fn spaced_out(&self, word: &OcrWord, mark: [usize; 4]) -> bool {
-        let [left, _, right, _] = mark;
-        let ((across, down), size) = (margins(word, mark), size(word, mark));
-        let Some(line) = self.line(word, mark, down) else { return false };
-        let (start, end) = (word.left as usize, (word.left + word.width) as usize);
-        // Columns are counted outwards from the mark's edge, to either side.
-        let (rightwards, start, end, limit) = if start >= right { (true, start - right, end - right, self.width - right) } else if end <= left { (false, left - end, left - start, left) } else { return false };
-        let inked = |at: usize| { let x = if rightwards { right + at } else { left - 1 - at }; line.clone().any(|y| self.all[y * self.width + x]) };
-        let mut at = 0;
-        while at < end {
-            let from = at;
-            while at < limit && !inked(at) { at += 1; }
-            if at == limit { return false; }
-            let (block, mut block_end, gap) = (at, at + 1, (at - from) as f64);
-            // The widest stretch of the block without a gap between spaced letters.
-            let (mut stretch, mut widest) = (block, 1);
-            at = block_end;
-            while at < limit && (at - block_end) as f64 <= across {
-                if inked(at) {
-                    if (at - block_end) as f64 > across * SPACED_LETTERS { stretch = at; }
-                    block_end = at + 1;
-                    widest = widest.max(block_end - stretch);
-                }
-                at += 1;
-            }
-            at = block_end;
-            // Ink within the margin of the mark is part of the covered word, however long it is.
-            let beside = from == 0 && gap <= across;
-            if gap > size * SPACED_GAP || !beside && widest as f64 > size * SPACED_BLOCK { return false; }
-            if block < end && block_end > start { return true; }
-        }
-        false
-    }
-}
-
-/// Every ink pixel outside the marks, and those of them that are joined, pixel to pixel, to a mark.
-fn ink_reached(rgb: &[u8], width: usize, height: usize, marks: &[[usize; 4]]) -> (Vec<bool>, Vec<bool>) {
-    if marks.is_empty() { return (Vec::new(), Vec::new()); }
+/// The ink outside the marks that is joined, pixel to pixel, to a mark. Empty when the page has no marks.
+fn ink_reached(rgb: &[u8], width: usize, height: usize, marks: &[[usize; 4]]) -> Vec<bool> {
+    if marks.is_empty() { return Vec::new(); }
     let mut marked = vec![false; width * height];
     for &[left, top, right, bottom] in marks { for y in top..bottom { marked[y * width + left..y * width + right].fill(true); } }
     let paper = paper(rgb, &marked);
@@ -240,7 +187,7 @@ fn ink_reached(rgb: &[u8], width: usize, height: usize, marks: &[[usize; 4]]) ->
         for y in top..bottom { visit(left, y, &mut open); visit(right - 1, y, &mut open); }
     }
     while let Some((x, y)) = open.pop() { visit(x, y, &mut open); }
-    (ink, reached)
+    reached
 }
 
 /// The page's most usual colour outside the marks: the median of each channel.

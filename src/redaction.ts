@@ -9,7 +9,7 @@ export const SEARCHABLE_NOTE = 'Searchable by OCR. Some words may be wrong or mi
 /** What is said about the text of a copy that was just saved; empty for a copy of pictures only that nobody asked to be more. */
 export function outcomeNotice({ searchable, leftOut, imageOnly }: Extract<RedactionOutcome, { kind: 'saved' }>, asked: boolean): string {
   if (!asked) return '';
-  const left = leftOut ? ` ${leftOut.toLocaleString('en-US')} ${leftOut === 1 ? 'word' : 'words'} near marked areas ${leftOut === 1 ? 'was' : 'were'} left out.` : '';
+  const left = leftOut ? ` ${leftOut.toLocaleString('en-US')} ${leftOut === 1 ? 'word' : 'words'} on or near marked lines ${leftOut === 1 ? 'was' : 'were'} left out.` : '';
   const pictures = imageOnly.length ? ` Pages without searchable text: ${pageList(imageOnly)}.` : '';
   return `${searchable ? SEARCHABLE_NOTE : 'No searchable text was added to the redacted copy.'}${left}${pictures}`;
 }

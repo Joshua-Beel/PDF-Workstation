@@ -93,7 +93,7 @@ it('sends what the review found, shows why a copy could not be made searchable, 
   expect(marksOn(ui,0)).toBe(1);expect(JSON.stringify(ui.toJSON())).toContain('It took too long. (Page 1.)');expect(namedButton(ui,'Create a copy without searchable text…')).toBeDefined();
   await act(async()=>namedButton(ui,'Create redacted copy…').props.onClick());
   expect(ui.root.findAllByProps({'aria-label':'Redact a PDF'})).toHaveLength(0);
-  expect(JSON.stringify(ui.toJSON())).toContain('Searchable by OCR. Some words may be wrong or missing. 3 words near marked areas were left out. Pages without searchable text: 2.');act(()=>ui.unmount());
+  expect(JSON.stringify(ui.toJSON())).toContain('Searchable by OCR. Some words may be wrong or missing. 3 words on or near marked lines were left out. Pages without searchable text: 2.');act(()=>ui.unmount());
 });
 
 it('asks for a new review once the marks have changed',async()=>{

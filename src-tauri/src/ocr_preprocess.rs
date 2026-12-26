@@ -95,6 +95,12 @@ impl Skew {
         (self.cos * dx - self.sin * dy + self.page_centre.0, self.sin * dx + self.cos * dy + self.page_centre.1)
     }
 
+    /// Where a point of the rendered page is on the recognition image: the inverse of `to_page`.
+    pub(crate) fn from_page(&self, x: f64, y: f64) -> (f64, f64) {
+        let (dx, dy) = (x - self.page_centre.0, y - self.page_centre.1);
+        (self.cos * dx + self.sin * dy + self.canvas_centre.0, self.cos * dy - self.sin * dx + self.canvas_centre.1)
+    }
+
     /// The page-pixel bounding box of a recognition-image rectangle, clamped
     /// to the raster: (left, top, right, bottom).
     fn box_to_page(&self, left: u32, top: u32, right: u32, bottom: u32, width: u32, height: u32) -> (u32, u32, u32, u32) {

@@ -26,9 +26,9 @@ Marks show, and can be drawn, on every page on screen. To repeat or remove areas
 
 The text comes only from recognising the finished pictures, with the marks already black. The text, forms, comments, bookmarks and properties of the source are never used. It is invisible, and some words may be wrong or missing.
 
-Words close to a marked area, joined to it by ink, or on the same line without a space between, are usually left out, because they can be the remains of a covered word. This can also leave out some whole words nearby. The notice after saving says how many, never which.
+Lines with a mark can't be searched in the copy. Every word at the height of a mark is left out, on both sides and across table columns and text columns, because it can be the remains of a covered word. Words just above or below a mark, or joined to it by ink, are left out too. On a tilted or crowded page this can take a neighbouring line as well, and a word far along a tilted line can stay. The notice after saving says how many words were left out, never which.
 
-Part of a word can remain if its letters are widely spaced. Anything outside a box stays visible and may be searchable. When a box ends in a gap between two letters, nothing crosses its edge, so the review does not list it. Make sure each box covers the whole word.
+Part of a word can remain if it is on another line, for example when a word is split at the end of a line. Anything outside a box stays visible and may be searchable. When a box ends in a gap between two letters, nothing crosses its edge, so the review does not list it. Make sure each box covers the whole word.
 
 Very faint text that sticks out past a box may not be listed. Zoom in and check the edges yourself.
 

@@ -2,7 +2,7 @@
 //! everywhere. The release gate (R2-3) and the partly covered words (R2-6) use the real engine: set
 //! PDF_WORKSTATION_OCR_ENGINE_DIR to a folder with `bin/tesseract.exe` and `tessdata`, or PDF_WORKSTATION_OCR_SETUP_ROOT
 //! to a `scripts/setup-ocr.ps1` output root, and run
-//! `cargo test --bins redaction_text -- --ignored --test-threads=1`.
+//! `cargo test --bins redaction_text -- --ignored --test-threads=1`. The many covers in `covers` take the longest.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -224,16 +224,15 @@ fn kept(page: &BlackedPage, words: &'static [(u32, u32, u32, u32, &'static str)]
 
 #[test]
 fn a_word_near_a_mark_is_dropped_on_every_side() {
-    // The mark is 100..160 x 100..112. Words are 12 high, so the margin is 3 pixels, up and down and to the sides.
+    // The mark is 100..160 x 100..112. Words are 12 high, so the margin above and below is 3 pixels. Beside the mark no
+    // distance is enough.
     let page = || blacked(300, 300, vec![rect(100.0, 100.0, 60.0, 12.0)], &[]);
-    assert_eq!(kept(&page(), &[(60, 100, 36, 12, "left"), (164, 100, 36, 12, "right"), (110, 84, 30, 12, "above"), (110, 116, 30, 12, "below")]), (vec!["left".into(), "right".into(), "above".into(), "below".into()], 0), "4 pixels away");
+    assert_eq!(kept(&page(), &[(60, 100, 36, 12, "left"), (164, 100, 36, 12, "right"), (110, 84, 30, 12, "above"), (110, 116, 30, 12, "below")]), (vec!["above".into(), "below".into()], 2), "4 pixels away");
     assert_eq!(kept(&page(), &[(61, 100, 36, 12, "left"), (163, 100, 36, 12, "right"), (110, 85, 30, 12, "above"), (110, 115, 30, 12, "below")]), (Vec::new(), 4), "3 pixels away");
     assert_eq!(kept(&page(), &[(90, 90, 100, 40, "around"), (110, 102, 20, 8, "inside")]), (Vec::new(), 2));
-    // Larger letters stand further apart, so what is left of a covered word is looked for further away.
+    // A small piece under a tall mark: its own height says nothing about the letters it came from.
     let large = blacked(300, 300, vec![rect(100.0, 100.0, 60.0, 40.0)], &[]);
-    assert_eq!(kept(&large, &[(50, 100, 40, 40, "near"), (171, 100, 40, 40, "clear")]), (vec!["clear".into()], 1));
-    // A small piece beside a tall mark: its own height says nothing about the letters it came from.
-    assert_eq!(kept(&large, &[(168, 134, 5, 5, ".")]), (Vec::new(), 1));
+    assert_eq!(kept(&large, &[(120, 144, 5, 5, "."), (120, 145, 5, 5, ",")]), (vec![",".into()], 1));
 }
 
 #[test]
@@ -263,74 +262,78 @@ fn a_word_whose_ink_runs_into_a_mark_is_dropped_however_far_away_it_is() {
     assert_eq!(kept(&blacked(300, 300, vec![rect(100.0, 100.0, 60.0, 12.0)], &gap), words).1, 0, "ink that does not touch the mark");
 }
 
-#[test]
-fn a_piece_further_along_the_same_word_is_dropped_too() {
-    // The engine reads what is left of a word as two pieces, or misses the first. The gap between letters is 2 pixels
-    // and the gap between words at least 8; the margin is 6. The next words are too long to be single spaced letters.
-    let letters = |from: usize, count: usize| (0..count).map(move |at| [from + at * 12, 100, from + at * 12 + 10, 120]);
-    let mark = || vec![rect(100.0, 98.0, 60.0, 24.0)];
-    let right = letters(162, 5).chain(letters(228, 5)).chain(letters(4, 5)).chain([[78, 100, 88, 120], [90, 100, 98, 120]]).collect::<Vec<_>>();
-    let words: &[_] = &[(186, 100, 34, 20, "piece"), (228, 100, 58, 20, "next"), (4, 100, 58, 20, "before"), (78, 100, 10, 20, "p")];
-    let page = blacked(300, 300, mark(), &right);
-    assert_eq!(kept(&page, words), (vec!["next".into(), "before".into()], 2));
-    // The same words on another line are not followed.
-    let other = right.iter().map(|[left, top, right, bottom]| [*left, top + 60, *right, bottom + 60]).collect::<Vec<_>>();
-    assert_eq!(kept(&blacked(300, 300, mark(), &other), &[(186, 160, 34, 20, "piece"), (78, 160, 10, 20, "p")]).1, 0);
+/// The engine's table for words on one line, and that line's top and height.
+fn one_line(width: u32, height: u32, top: u32, line_height: u32, words: &[(u32, u32, u32, u32, &str)]) -> String {
+    let (left, right) = (words.iter().map(|word| word.0).min().unwrap(), words.iter().map(|word| word.0 + word.2).max().unwrap());
+    let mut rows = vec!["level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext".to_owned(), format!("1\t1\t0\t0\t0\t0\t0\t0\t{width}\t{height}\t-1\t")];
+    for (level, numbers) in [(2, "1\t0\t0"), (3, "1\t1\t0"), (4, "1\t1\t1")] { rows.push(format!("{level}\t1\t{numbers}\t0\t{left}\t{top}\t{}\t{line_height}\t-1\t", right - left)); }
+    for (at, (left, top, width, height, text)) in words.iter().enumerate() { rows.push(format!("5\t1\t1\t1\t1\t{}\t{left}\t{top}\t{width}\t{height}\t90\t{text}", at + 1)); }
+    rows.join("\n") + "\n"
 }
 
 #[test]
-fn a_piece_of_a_widely_spaced_word_is_dropped_on_either_side_of_a_mark() {
-    // Letters 12 wide and 20 high, 12 apart: twice the margin, so each looks like a word of its own.
-    let letters = |from: usize, count: usize| (0..count).map(move |at| [from + at * 24, 100, from + at * 24 + 12, 120]);
-    let page = |mark: [f32; 2], ink: Vec<[usize; 4]>| blacked(500, 300, vec![rect(mark[0], 98.0, mark[1], 24.0)], &ink);
-    // The first three letters of eight are covered and the box ends between two letters: no edge warning.
-    let left = page([100.0, 74.0], letters(180, 5).collect());
-    assert_eq!(left.continues(), [false]);
-    assert_eq!(kept(&left, &[(180, 100, 36, 20, "LO"), (228, 100, 12, 20, "W"), (252, 100, 36, 20, "AY")]), (Vec::new(), 3));
-    let right = page([190.0, 100.0], letters(100, 4).collect());
-    assert_eq!(kept(&right, &[(100, 100, 84, 20, "HOLL")]), (Vec::new(), 1));
-    let middle = page([140.0, 80.0], letters(100, 2).chain(letters(228, 3)).collect());
-    assert_eq!(kept(&middle, &[(100, 100, 12, 20, "H"), (124, 100, 12, 20, "O"), (228, 100, 12, 20, "W"), (252, 100, 36, 20, "AY")]), (Vec::new(), 4));
+fn every_word_on_a_line_that_a_mark_touches_is_dropped() {
+    // The mark is 400..460 x 100..120. The engine has each of these words on a line of its own and says nothing about
+    // the mark, as when it covers a whole word: only the height counts.
+    let page = |mark: [f32; 4]| blacked(1_200, 300, vec![rect(mark[0], mark[1], mark[2], mark[3])], &[]);
+    let mark = [400.0, 100.0, 60.0, 20.0];
+    assert_eq!(kept(&page(mark), &[(0, 100, 90, 20, "first"), (300, 104, 40, 12, "short"), (468, 100, 200, 20, "agreement"), (900, 100, 90, 20, "column"), (1_180, 118, 4, 2, "."), (700, 60, 40, 90, "tall")]), (Vec::new(), 6));
+    // One row in common is enough, and so is none between them.
+    assert_eq!(kept(&page(mark), &[(300, 81, 60, 20, "over"), (500, 119, 60, 20, "under")]), (Vec::new(), 2));
+    assert_eq!(kept(&page(mark), &[(300, 80, 60, 20, "over"), (500, 120, 60, 20, "under")]), (Vec::new(), 2));
+    assert_eq!(kept(&page(mark), &[(385, 76, 12, 20, "over"), (463, 124, 12, 20, "under")]), (vec!["over".into(), "under".into()], 0), "clear of the line and of the mark");
+    // A low mark on tall text, and a tall mark over small text.
+    assert_eq!(kept(&page([400.0, 118.0, 60.0, 4.0]), &[(100, 60, 200, 60, "HEADING")]).1, 1);
+    assert_eq!(kept(&page([400.0, 40.0, 60.0, 200.0]), &[(100, 50, 20, 6, "a"), (100, 140, 20, 6, "b"), (100, 230, 20, 6, "c"), (100, 260, 20, 6, "d")]), (vec!["d".into()], 3));
 }
 
 #[test]
-fn a_spaced_word_is_followed_when_only_some_of_its_gaps_are_wider_than_the_margin() {
-    // The margin is 6. The first gap is 8, and the four letters after it are 5 apart: one block of 75, over twice the 24
-    // of the text, that no ordinary word of this size would look like.
-    let page = blacked(500, 300, vec![rect(100.0, 98.0, 60.0, 24.0)], &[[166, 100, 180, 120], [188, 100, 203, 120], [208, 100, 223, 120], [228, 100, 243, 120], [248, 100, 263, 120]]);
-    assert_eq!(page.continues(), [false]);
-    assert_eq!(kept(&page, &[(166, 100, 14, 20, "L"), (188, 100, 75, 20, "OWAY")]), (Vec::new(), 2));
+fn a_line_is_dropped_whole_also_when_only_another_word_of_it_reaches_the_mark() {
+    // "Q" reaches down to the mark; the other words of the line stop above it. The line's own band is too short here.
+    let page = blacked(1_200, 300, vec![rect(400.0, 100.0, 60.0, 20.0)], &[]);
+    let words: &[_] = &[(20, 80, 60, 12, "early"), (600, 80, 20, 24, "Q"), (900, 80, 60, 12, "late")];
+    let answer = |width, height, _: &[u8]| Ok(one_line(width, height, 80, 12, &[(20, 80, 60, 12, "early"), (600, 80, 20, 24, "Q"), (900, 80, 60, 12, "late")]));
+    let text = page_text(&page, fake(answer).as_ref()).unwrap();
+    assert_eq!((text.words().len(), text.left_out()), (0, 3));
+    // As lines of their own, the two short ones are clear.
+    assert_eq!(kept(&page, words), (vec!["early".into(), "late".into()], 1));
 }
 
 #[test]
-fn an_ordinary_long_word_one_space_from_a_mark_is_kept() {
-    // Ten letters 10 wide with 2 between them, one space of 8 from the mark.
-    let word = |from: usize| (0..10).map(move |at| [from + at * 12, 100, from + at * 12 + 10, 120]);
-    let page = blacked(500, 300, vec![rect(200.0, 98.0, 60.0, 24.0)], &word(74).chain(word(268)).collect::<Vec<_>>());
-    assert_eq!(kept(&page, &[(74, 100, 118, 20, "agreements"), (268, 100, 118, 20, "statements")]).1, 0);
+fn the_far_part_of_a_line_that_is_tilted_too_little_to_be_straightened_is_dropped() {
+    // Under 1 degree the engine reads the page as it is. 600 pixels on, a line is up to 10 pixels higher or lower.
+    let page = blacked(1_200, 300, vec![rect(100.0, 100.0, 60.0, 20.0)], &[]);
+    assert_eq!(kept(&page, &[(760, 130, 60, 20, "below"), (760, 70, 60, 20, "above")]), (Vec::new(), 2));
+    assert_eq!(kept(&page, &[(760, 131, 60, 20, "below"), (760, 69, 60, 20, "above"), (180, 126, 60, 20, "close")]).1, 0);
 }
 
 #[test]
-fn boxes_from_a_straightened_page_are_mapped_back_before_the_rule() {
-    // The engine reads a tilted page straightened; there the word is at the mark's height but far to its side only
-    // before mapping back. Every kept word must be clear of the mark on the page itself.
+fn a_line_of_a_straightened_page_is_followed_along_its_tilt() {
+    // The engine reads a tilted page straightened: 30 lines of one word near the middle and one far to each side.
+    const COLUMNS: [u32; 3] = [30, 470, 930];
     struct Tilted(Skew);
     impl Recognizer for Tilted {
         fn table(&self, picture: &[u8]) -> Result<(String, Skew), TextStop> {
             let (width, height) = picture_size(picture);
             let (width, height) = self.0.recognition_size(width, height);
-            let words = (0..30).map(|row| (400, 20 + row * 32, 60, 14, "w")).collect::<Vec<_>>();
-            Ok((table(width, height, &words), self.0))
+            let texts = (0..30).flat_map(|row| COLUMNS.map(|left| (left, row, format!("w{row}x{left}")))).collect::<Vec<_>>();
+            Ok((table(width, height, &texts.iter().map(|(left, row, text)| (*left, 20 + row * 32, 40, 14, text.as_str())).collect::<Vec<_>>()), self.0))
         }
     }
-    let mark = [400.0_f32, 460.0, 80.0, 40.0];
     for degrees in [-5.0, -1.0, 1.0, 5.0] {
-        let page = blacked(1000, 1000, vec![rect(mark[0], mark[1], mark[2], mark[3])], &[]);
-        let text = page_text(&page, &Tilted(Skew::for_test(degrees, 1000, 1000))).unwrap();
-        assert!(text.left_out() >= 1 && text.words().len() > 20, "{degrees}: {} left out", text.left_out());
-        for word in text.words() {
-            let clear = word.x + word.width < 397.0 || word.x > 483.0 || word.y + word.height < 457.0 || word.y > 503.0;
-            assert!(clear, "{degrees}: {word:?}");
+        let skew = Skew::for_test(degrees, 1000, 1000);
+        let (x, y) = skew.from_page(123.0, 456.0);
+        let (x, y) = skew.to_page(x, y);
+        assert!((x - 123.0).abs() < 1e-6 && (y - 456.0).abs() < 1e-6);
+        for left in [40.0_f32, 460.0, 880.0] {
+            let page = blacked(1000, 1000, vec![rect(left, 460.0, 80.0, 40.0)], &[]);
+            let text = page_text(&page, &Tilted(skew)).unwrap();
+            let kept = text.words().iter().map(|word| word.text.as_str()).collect::<Vec<_>>();
+            // A row meets the mark when any point along it, put back on the page, lies in the mark.
+            let meets = |row: u32| (0..1100).any(|x| [20.0, 27.0, 34.0].iter().any(|y| { let (x, y) = skew.to_page(f64::from(x), y + f64::from(row) * 32.0); (f64::from(left)..f64::from(left) + 80.0).contains(&x) && (460.0..500.0).contains(&y) }));
+            assert!((1..=3).contains(&(0..30).filter(|row| meets(*row)).count()), "fixture");
+            for row in 0..30 { for column in COLUMNS { if meets(row) { assert!(!kept.contains(&format!("w{row}x{column}").as_str()), "{degrees}, mark at {left}: row {row} at {column}"); } } }
+            assert!(kept.len() >= 90 - 5 * 3, "{degrees}, mark at {left}: only {} kept", kept.len());
         }
     }
 }
@@ -607,13 +610,13 @@ fn the_pdf_engine_refuses_a_copy_with_other_words_or_a_character_in_a_mark() {
 }
 
 #[test]
-fn a_space_between_words_never_reaches_across_a_mark() {
+fn words_on_both_sides_of_a_mark_are_left_out() {
     // Two words on one line with a mark between them.
     let answer = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n1\t1\t0\t0\t0\t0\t0\t0\t417\t417\t-1\t\n2\t1\t1\t0\t0\t0\t20\t100\t360\t20\t-1\t\n3\t1\t1\t1\t0\t0\t20\t100\t360\t20\t-1\t\n4\t1\t1\t1\t1\t0\t20\t100\t360\t20\t-1\t\n5\t1\t1\t1\t1\t1\t20\t100\t60\t20\t90\tone\n5\t1\t1\t1\t1\t2\t320\t100\t60\t20\t90\ttwo\n";
     let job = Job::new();
     let document = job.open("source.pdf", &pdf("", &[line_of("one")], &[]));
     let (_, text, left_out) = job.copy(&document, &[on(0, &[rect(70.0, 46.0, 40.0, 14.0)])], "copy.pdf", fake(move |_, _, _| Ok(answer.into())));
-    assert_eq!((text[0].split_whitespace().collect::<Vec<_>>(), left_out), (vec!["one", "two"], 0));
+    assert_eq!((text[0].split_whitespace().collect::<Vec<_>>(), left_out), (Vec::new(), 2));
 }
 
 #[test]
@@ -693,3 +696,6 @@ fn pages_too_large_for_the_engine_are_listed_and_left_as_pictures_only_when_agre
     let text = (0..3).map(|page| tauri::async_runtime::block_on(job.service.text(saved.document.id, page, 0)).unwrap().trim().to_owned()).collect::<Vec<_>>();
     assert_eq!(text, ["word", "", "word"]);
 }
+
+#[path = "redaction_covers_tests.rs"]
+mod covers;
