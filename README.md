@@ -128,11 +128,35 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Merge: comments on tagged PDFs with the limits when opening PDFs; a tagged copy that cannot be read back for lack of memory says so (SM5; source build).
 - Merge: comments on tagged PDFs with Fill & Sign and deleting after reopening; the check on tagged copies allows the deletions (SM5; source build).
 - The check for tagged PDFs goes through an annotation list that several pages share only once (SM5; source build).
 - PDFs with accessibility tags can now be commented on; new comments are not tagged, and the Comments panel says so (SM5; source build).
 - Checking the copy of a very large tagged PDF takes about a third less time and memory (SM5; source build).
 - A copy of a tagged PDF is checked to keep its accessibility tags before it is written; commenting on tagged PDFs is still off (SM5; source build).
+- The list of third-party notices matches the packages of the merged branches again (SM0).
+- Text read for a comparison is let go of at its end, also when the PDF engine's queue is full (SM5; source build).
+- A finished comparison is no longer lost when the PDF engine is busy with an open or a save (SM5; source build).
+- Compare tests no longer fail when the PC is busy; the time limits in the app are unchanged (SM5; tests only).
+- Editing bookmarks and page labels also asks again after a refusal for low memory (SM5; source build).
+- Fill & Sign asks again after a refusal for low memory, instead of staying refused until the PDF is opened again (SM5; source build).
+- When memory runs out after OCR, the message now always says that the OCR result was not kept (SM5; source build).
+- Merge: Fill & Sign and the lighter Compare files, together with the memory, time and depth limits when opening PDFs (SM5; source build).
+- A searchable copy checks memory before OCR starts, and says so when memory runs out after it; the limit messages were seen in a running debug build (SM5; source build).
+- Low memory is named as the reason in forms, page labels and attachments, and a new copy that cannot be read back for lack of memory is not written (SM5; source build).
+- Unlocked copies and the newest shape, text box and tab changes are read within the memory, time and depth limits too, with the newer messages for unreadable PDFs (SM5; source build).
+- A release no longer accepts a security notice check from an earlier attempt or from more than a day ago (SM5; workflow files, not yet run on GitHub).
+- Opening a PDF now has memory, time and depth limits, through a changed copy of lopdf kept in `src-tauri/vendor` (SM5; source build).
+- Five Rust packages updated to fix published security notices; a new weekly check reports such notices and holds a release until they are dealt with (SM5; source build).
+- The installer check waits for the real end of an uninstall (SM1; not run yet).
+- PDFs from Windows that could not be opened stay listed until the message is dismissed (SM1; source build).
+- A workflow checks install, update and uninstall of the "Open with" entries on a GitHub machine; not run yet (SM1).
+- A later start opens its PDFs itself when the first window never came up (SM1; source build).
+- The installer adds the app to "Open with" for PDFs without becoming the default; not yet proven on a real install (SM1; source build).
+- A PDF from Windows opens in one tab only, waits for every tool in use, and leaves errors on screen (SM1; source build).
+- A second start opens its PDFs in the window that is already open, or in its own when that one does not answer (SM1; source build; not in the installer yet).
+- The app opens PDFs given to it at the start, one tab each, and says which ones wait or failed (SM1; source build; not in the installer yet).
+- Tests only: two script checks follow the interface source after the Fill & Sign and autofill merge (SM0).
 - Compare says that text typed with Fill & Sign is compared, and a file with unsaved comments or marks needs less memory too (SM3; source build).
 - Comparing encrypted files that open without a password also needs less memory (SM1; source build).
 - Moving a text box with the arrow keys no longer scrolls the page between two moves (SM1; source build).

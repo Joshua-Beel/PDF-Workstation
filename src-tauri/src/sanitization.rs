@@ -86,7 +86,7 @@ pub fn verify_clean_raster_pdf(
         );
     }
 
-    let document = Document::load_mem(bytes)
+    let document = crate::load_budget::load(bytes, crate::load_budget::Purpose::Admitted, None)
         .map_err(|error| format!("The candidate PDF is invalid: {error}"))?;
     if document.is_encrypted() {
         return Err("A sanitized raster copy cannot be encrypted.".into());

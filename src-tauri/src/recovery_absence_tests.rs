@@ -215,6 +215,23 @@ fn this_builds_deletion_is_told_apart_from_a_released_blind_record() {
     assert_eq!(restored(&source, &blind).err().unwrap(), crate::recovery_store::UNRESTORABLE_RECORD_NOTICE);
 }
 
+/// Too little memory to read the source again says nothing about the record: restore asks to try again.
+#[test]
+fn low_memory_is_not_an_unexplained_absence() {
+    for (source, restores) in [(released_form(&saved(vec![note(1), highlight(2)], Vec::new())), true), (blind_release().0, false)] {
+        let (_, record) = released_rotation(&source);
+        let bytes = crate::editor::SourceBytes::from(source.clone());
+        let mut session = EditSession::opened(bytes.clone(), crate::pdf_load::load_for_open(&bytes).unwrap(), 6, None);
+        let before = session.plan.clone();
+        let short = crate::load_budget::lowered::no_memory_left_once_open(&source);
+        let error = restore_recovery_session(&mut session, &record).unwrap_err();
+        assert_eq!((session.plan, session.revision), (before, 0), "a refused restore changes nothing");
+        assert!(error.starts_with("There is not enough memory right now"), "{error}");
+        drop(short);
+        assert_eq!(restored(&source, &record).is_ok(), restores);
+    }
+}
+
 /// Each form 0.3.1 refused must not count as one it listed.
 #[test]
 fn sources_the_released_build_refused_are_not_taken_as_listed() {

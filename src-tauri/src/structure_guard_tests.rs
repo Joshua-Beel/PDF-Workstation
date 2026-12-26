@@ -115,6 +115,21 @@ fn check(source: &Document, copy: &Document, planned: &Planned) -> Checked<Visit
 fn check_copy(source: &Document, copy: &[u8], planned: &Planned) -> Result<(), String> { Expected::of(source, planned)?.check_copy(copy) }
 fn planned(session: &EditSession) -> Planned<'_> { Planned { plan: &session.plan, annotated: session.plan.iter().any(|spec| PageSpec { fills: Vec::new(), ..spec.clone() }.has_overlays()), outline: session.outline.pending(), labels: session.labels.changed() } }
 
+/// A copy that cannot be read back for lack of memory is refused with that reason, not as one that lost its tags, and
+/// the same copy is made once there is memory again.
+#[test]
+fn a_copy_that_low_memory_stops_is_not_called_changed() {
+    let (source, parts) = tagged(ShapeKind::Square, |_, _| {});
+    let mut session = EditSession::new(source, 2);
+    note(&mut session, &parts);
+    let copy = session.export(None).unwrap();
+    let short = crate::load_budget::lowered::no_memory_left(&copy);
+    let error = session.export(None).unwrap_err();
+    assert!(error.starts_with("There is not enough memory right now") && error.ends_with("Nothing was changed."), "{error}");
+    drop(short);
+    assert_eq!(session.export(None).unwrap(), copy);
+}
+
 /// Condition 4 (and 8 for the move): every planned change saves on its own and all of them together, for each kind.
 #[test]
 fn every_planned_change_saves_on_a_tagged_file_and_keeps_the_tags() {
@@ -564,7 +579,7 @@ fn census_edits(bytes: &[u8], source: &Document, pages: &[ObjectId]) -> Vec<Stri
         if made == 0 { continue; }
         let result = match session.export_unchecked_for_test() {
             Err(_) => "save refused before the check".into(),
-            Ok(copy) => match crate::pdf_load::load(&copy).map(|copy| check(source, &copy, &planned(&session))) {
+            Ok(copy) => match crate::pdf_load::load_admitted(&copy).map(|copy| check(source, &copy, &planned(&session))) {
                 Err(_) => "MISMATCH: the copy does not load".into(),
                 Ok(Ok(_)) => "keeps everything".into(),
                 Ok(Err(Fault::Changed(place))) => format!("MISMATCH: {place}"),
@@ -634,7 +649,7 @@ fn tagged_census_real_files() {
         found.growth = copy.len() as f64 / found.bytes as f64;
         let again = session.load_source_for_test();
         let started = Instant::now();
-        match crate::pdf_load::load(&copy) {
+        match crate::pdf_load::load_admitted(&copy) {
             Err(_) => found.labels.push("MISMATCH: the copy does not load".into()),
             Ok(copy) => match check(&again, &copy, &planned(&session)) {
                 Ok(visited) => { found.labels.push("rotated copy keeps everything".into()); (found.objects, found.values) = (visited.objects, visited.values); }

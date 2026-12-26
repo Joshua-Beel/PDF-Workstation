@@ -20,9 +20,12 @@ pub(crate) fn is_drive_letter_path(text: &str) -> bool {
 
 /// Where an open request came from. The backend decides this; the webview can never assert `UserChosen`.
 /// `UserChosen` means the path came straight out of a native dialog in this process, or was dropped onto the window
-/// and recorded by the backend's own drag-drop event (see `OpenPathGrants`). Only that origin may name a network share.
+/// and recorded by the backend's own drag-drop event (see `OpenPathGrants`). `Windows` means Windows started the app with
+/// the path (`open_requests`), which the webview cannot assert either. Only these two may name a network share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OpenOrigin { Webview, UserChosen }
+pub(crate) enum OpenOrigin { Webview, UserChosen, Windows }
+
+impl OpenOrigin { fn may_name_share(self) -> bool { matches!(self, Self::UserChosen | Self::Windows) } }
 
 const UNC_ONLY_PICKED: &str = "network (UNC) paths are not supported unless you pick the file in the Open dialog or drop it onto the window";
 
@@ -44,14 +47,14 @@ fn classify_unc(rest: &str) -> Result<(), String> {
 }
 
 /// String-level classification. Accepts only an absolute `X:\...` path or a verbatim `\\?\X:\...` path; with
-/// `OpenOrigin::UserChosen` it also accepts a plain `\\server\share\...` or `\\?\UNC\server\share\...` file path.
+/// `OpenOrigin::UserChosen` or `OpenOrigin::Windows` it also accepts a plain `\\server\share\...` or `\\?\UNC\server\share\...` file path.
 /// Rejects relative paths, device and namespace forms (`\\.\`, other `\\?\`, pipes), UNC for the webview origin,
 /// reserved device names in any component, and alternate data streams. Pure; touches no filesystem.
 pub(crate) fn classify_open_path(path: &Path) -> Result<(), String> { classify_open_path_for(path, OpenOrigin::Webview) }
 
 pub(crate) fn classify_open_path_for(path: &Path, origin: OpenOrigin) -> Result<(), String> {
     let text = path.to_string_lossy().replace('/', "\\");
-    let allow_unc = origin == OpenOrigin::UserChosen;
+    let allow_unc = origin.may_name_share();
     if text.is_empty() || text.contains('\0') { return Err(reject("the path is empty or contains a null character")); }
     let rest = if let Some(verbatim) = text.strip_prefix("\\\\?\\") {
         if verbatim.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC\\")) {
@@ -86,7 +89,7 @@ fn validate_with(path: &Path, origin: OpenOrigin, canonicalize: &dyn Fn(&Path) -
     let canonical = canonicalize(path).map_err(|error| format!("This file could not be found or read: {error}."))?;
     let text = canonical.to_string_lossy().into_owned();
     let mapped = text.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("\\\\?\\UNC\\"));
-    if !mapped || origin == OpenOrigin::UserChosen { classify_open_path_for(&canonical, origin)?; }
+    if !mapped || origin.may_name_share() { classify_open_path_for(&canonical, origin)?; }
     else if text.get(8..).is_some_and(|unc| unc.split('\\').skip(2).any(reserved_device_component) || unc.contains(':')) { return Err(reject("device names and streams are not supported")); }
     if !is_file(&canonical).map_err(|error| format!("This file could not be read: {error}."))? { return Err(reject("it is not a regular file (folders, devices and pipes cannot be opened)")); }
     Ok(())
@@ -235,6 +238,16 @@ mod tests {
         }
         let (result, calls) = fake_validate(r"\\server\share\a.pdf", OpenOrigin::UserChosen, r"\\?\UNC\server\share\a.pdf");
         assert!(result.is_ok(), "{result:?}"); assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn a_path_from_windows_follows_the_rules_of_a_picked_file() {
+        for text in [r"\\server\share\a.pdf", r"\\?\UNC\server\share\a.pdf", r"C:\a.pdf", r"\\?\C:\a.pdf"] { assert_eq!(classify_open_path_for(Path::new(text), OpenOrigin::Windows), Ok(()), "{text:?}"); }
+        for text in [r"\\.\pipe\x", r"\\?\GLOBALROOT\Device\X", r"C:\dir\NUL.pdf", "a.pdf", r"C:a.pdf", r"\\server\share", r"\\server\pipe\a.pdf", r"\\server\share\..\a.pdf", r"C:\a.pdf:s.pdf"] {
+            let (result, calls) = fake_validate(text, OpenOrigin::Windows, text);
+            assert!(result.is_err() && calls == 0, "{text:?}");
+        }
+        assert!(fake_validate(r"\\server\share\a.pdf", OpenOrigin::Windows, r"\\.\pipe\x").0.is_err());
     }
 
     #[test]

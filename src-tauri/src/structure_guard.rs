@@ -382,9 +382,11 @@ impl Expected {
         Ok(Self { ids: source.objects.keys().copied().collect(), root, information: digest(information, &[]), pages: kept_pages, listed, borders, objects, met, visited: walk.visited })
     }
 
-    /// Loads the finished copy and checks it. Callers hand it on only when this passes.
+    /// Loads the finished copy and checks it. Callers hand it on only when this passes. A copy that a load limit or a
+    /// lack of memory stopped is refused with that reason: it says nothing about the tags, and trying again may help.
     pub(crate) fn check_copy(&self, bytes: &[u8]) -> Result<(), String> {
-        let copy = crate::pdf_load::load(bytes).map_err(|_| CHANGED)?;
+        use crate::pdf_load::LoadFailure;
+        let copy = crate::pdf_load::load_admitted(bytes).map_err(|failure| match failure { LoadFailure::Limit(message) => message, LoadFailure::Parse(_) => CHANGED.into() })?;
         self.check(&copy).map_err(|fault| fault.text().into())
     }
 

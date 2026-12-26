@@ -89,6 +89,20 @@ fn the_owner_password_removes_security_for_every_revision_and_keeps_the_pages() 
     }
 }
 
+/// The unlock is the first real read of a locked file, so the limits for opening a file apply to it. They also apply
+/// to its second reading of a file that opened without a password.
+#[test]
+fn a_locked_file_over_the_limits_is_not_unlocked() {
+    for (flavor, user) in FLAVORS.into_iter().flat_map(|flavor| [(flavor, "limit user"), (flavor, "")]) {
+        let bytes = [encrypted(flavor, user, OWNER), b"% over the limits\n".to_vec()].concat();
+        let held = crate::load_budget::lowered::over_the_limit(&bytes);
+        let refused = remove_security(&bytes, OWNER).unwrap_err();
+        assert!(refused.contains("too much memory"), "{flavor:?} user {user:?}: {refused}");
+        drop(held);
+        assert!(remove_security(&bytes, OWNER).is_ok(), "{flavor:?} user {user:?}");
+    }
+}
+
 #[test]
 fn a_wrong_password_the_user_password_and_near_misses_are_refused() {
     for flavor in FLAVORS {
