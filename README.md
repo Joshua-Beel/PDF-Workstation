@@ -128,6 +128,13 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A test restores a Fill & Sign mark on a tagged PDF from its recovery record and saves it with the tags unchanged (SM5; test and comment only).
+- Merge: comments on tagged PDFs with the limits when opening PDFs; a tagged copy that cannot be read back for lack of memory says so (SM5; source build).
+- Merge: comments on tagged PDFs with Fill & Sign and deleting after reopening; the check on tagged copies allows the deletions (SM5; source build).
+- The check for tagged PDFs goes through an annotation list that several pages share only once (SM5; source build).
+- PDFs with accessibility tags can now be commented on; new comments are not tagged, and the Comments panel says so (SM5; source build).
+- Checking the copy of a very large tagged PDF takes about a third less time and memory (SM5; source build).
+- A copy of a tagged PDF is checked to keep its accessibility tags before it is written; commenting on tagged PDFs is still off (SM5; source build).
 - Merge: opening limits, opening PDFs from Windows and the Compare fix, with the crash recovery of bookmark and page-label edits (SM3; source build).
 - Merge: Fill & Sign with the crash recovery of bookmark and page-label edits; one record holds and restores all of them together (SM3; source build).
 - After a restore, Organize pages knows at once that page-label edits are pending; more tests for restored bookmarks and labels (SM3; source build).

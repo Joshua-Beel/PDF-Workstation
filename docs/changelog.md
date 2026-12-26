@@ -2,6 +2,60 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Closed two notes from the code review of `a9e3bb5` (SM5; test and comment only).
+  - A new test takes a tick placed with Fill & Sign on a tagged PDF through its recovery record, restores it into a fresh tab and saves. The tags stay as they were.
+  - The comment at the top of `fill_write.rs` still said that tagged PDFs cannot take comments; it now says which files cannot.
+  - 89 native tests (release build) for the tag check and Fill & Sign pass.
+
+- Merge of `sm0/integration-l` (`515ca17`: limits when opening PDFs, opening from Windows, Compare fix) into `sm5/tagged-comments` (SM5; source build).
+  - The check on a copy of a tagged PDF now reads the copy within the limits on objects, decoded size and depth, like every other file the app made itself. A copy that such a limit or a lack of memory stops is refused with that reason. Before, it would have been reported as a copy that lost its accessibility tags.
+  - The check's own limits stay: 1,000,000 objects, the same number as for opening, and 10,000,000 values. Past them the message says that the check was not possible, not that the PDF cannot be opened.
+  - Native tests (release build) pass: 25 for the tag check and for the rule that every load keeps to the limits, among them a new one for low memory, and 633 for opening limits, comments, recovery, forms, Fill & Sign, bookmarks, page labels, splitting, combining and comparing. The type check passes. The full suites were not run and the app was not started. The sample of real tagged PDFs is run again separately.
+
+- Merge of `sm0/integration-k` (`09b03e6`: Fill & Sign, Compare memory, deleting saved shapes and text boxes) into `sm5/tagged-comments` (SM5; source build).
+  - **Deleting after reopening:** the check on a copy of a tagged PDF now compares the app's shapes and text boxes with those in the source. Before, deleting the last saved one on a page would have been refused, because the check did not expect that page to change.
+  - **Stricter:** the check had an exception for the app's own saved shapes, which used to be changed as if they were another app's. They are now changed as the app's own, so the exception is gone.
+  - **Tagged later:** a shape or text box of this app that another program tagged, or that a tag refers to, is kept and cannot be deleted, like a note or drawing. When a tag refers to it, the list says so with the existing sentence.
+  - **Fill & Sign** works on tagged PDFs, as before the merge. Its additions are not tagged and the copy is checked. The guide now says so; the bar shows no note.
+  - **Tried in a debug build** on two synthetic tagged PDFs, one with an empty form: a note, an area highlight, a rectangle, a text box and a Fill & Sign tick were added and a copy saved. After reopening, the first four were deleted from the Comments panel and saved again. A separate reader (PyMuPDF) found the tags and the other program's tagged shape and text box unchanged in every copy. On a third file, a text box whose look is linked to the tags was refused with its own sentence and could still be moved.
+  - Native tests (576, release build) pass for the check, comments, recovery, forms, Fill & Sign, bookmarks, page labels, splitting, combining and comparing; so do 79 interface tests and the type check. Two merged tests that expected a tagged PDF to refuse deleting now leave that case out. The full suites were not run, and the installed app was not tried.
+
+- Tagged PDFs: fixes from the reviews of `2890beb` (SM5; branch `sm5/tagged-comments`; source build).
+  - **Bounded work:** pages can share one annotation list. The look-up of what the tags refer to, and the check on a copy, now go through such a list once instead of once per page, and its entries count towards the limit of 10,000,000 values. A test with 2,002 pages, 2,000 of them sharing 5,000 entries, checks the work done on both paths.
+  - The check now also hashes on the thread it runs on, so it finishes if Windows cannot start more threads.
+  - The census of real files can take a random sample, and prints its totals as it goes.
+  - **Real PDFs (read only):** 4,607 files, 431 of them tagged, with each edit alone and all together. No edit was refused and every copy kept everything: page rotation, a note, a drawing, a shape, a text box, a mark and crop on all 431; bookmarks on 28. Very few files had another app's shape or text box: one shape was moved and restyled and one text box was moved, and none had its text or colours changed. Page labels were not edited. Four files over 512 MiB were left out and two did not load. It ran in two parts: 1,827 files before the fixes above, stopped early with its counts read from the paused program, and the other 2,780 with them.
+  - Native tests (432, release build) pass for the check, comments, recovery, forms, bookmarks, marks and split.
+
+- **Comments on tagged PDFs** (SM5; branch `sm5/tagged-comments`; source build). Covered by automated tests, not tried in the running app.
+  - **What changed:** a PDF with accessibility tags takes notes, highlights, drawings, shapes and text boxes. Other apps' shapes and text boxes in it can be changed too. New comments are not added to the tags. The Comments panel says this once, for every tagged PDF that takes comments: "This PDF has accessibility tags. New comments are not tagged."
+  - **Still refused:** signed, encrypted, page-label and article-thread files and real forms, tagged or not. The message no longer names tagged PDFs. Moving, deleting, extracting, splitting and combining the pages of a tagged file are refused before and after a comment, after undo, after a restore and after reopening.
+  - **The check on each copy** (`structure_guard.rs`) now covers text boxes. A change to another app's text box may write only its own keys. The planned edits of a page are taken apart field by field, so a new kind of edit does not compile until the check handles it.
+  - **Text boxes the tags depend on** can be moved, but not given new text or colours. The list, both commands and the writer refuse. Shapes already had this rule.
+  - **Tagged later:** a note or drawing of this app that another program tagged, or that a tag refers to, counts as another app's. It is kept and cannot be changed or deleted.
+  - **Recovery:** a record from 0.3.1, or from a build before this change, lists no notes for a tagged file. Restoring one where the file has saved notes is refused and the record is kept, so no note is lost.
+  - **Large scan (release build):** a tagged file of 1,020 MiB, just under the open limit, saved in 2.2 s. Memory peaked at 3,349 MiB; opening it alone reaches 2,068 MiB. This is the highest peak measured.
+  - **Tests:** the switch that let only tests comment on tagged files is gone. New ones cover each point above, an empty form in a tagged file (its form and tags stay as they were through add, edit, delete and reopen), and five parts of the check that had no test of their own. Native tests for comments, the check, recovery, forms, bookmarks, marks and split pass, and so do the panel and workflow tests.
+
+- Tagged PDFs: checking a copy is faster and needs less memory (SM5; branch `sm5/tagged-comments`; source build). It checks the same things.
+  - **How:** what a copy must keep is taken from the source once, before the plan is written into it, as SHA-256 digests (`structure_guard.rs`, `Expected`). The source is then released, so it and the finished copy are no longer in memory together, and it is loaded once less. Digests are taken on up to eight threads.
+  - **Limit:** 10,000,000 values per check, half of before. The largest of 431 real tagged files needed 354,475.
+  - **Measured (release build, one process per case, whole save, highest memory of the process):**
+    - 999,900 tag objects: 9.5 s and 2,317 MiB before, 6.8 s and 1,400 MiB now. Opening the file alone reaches 1,287 MiB.
+    - 10,000,000 values: 11.0 s and 3,602 MiB before, 7.0 s and 2,457 MiB now. Opening alone reaches 2,387 MiB.
+    - 300 MiB of page resources: 0.74 s and 1,227 MiB before, 0.83 s and 947 MiB now.
+  - The "2.0 GB" in the entry below was measured another way and is too low.
+  - Native tests: 9 for the check, and 356 for the areas that save, restore or comment. A new one covers what counts as the same value.
+
+- Tagged PDFs: the checks that must exist before they can take comments (SM5; branch `sm5/tagged-comments`; source build). Commenting on them stays refused.
+  - **Copies keep their tags:** `EditSession::export` now loads the finished copy of a tagged PDF again and compares it with the source (`structure_guard.rs`). Save a Copy, Split, extract and both recovery restores use it. Everything the catalog and the document information reach must be equal, except what the edits plan: page rotation and crop, the page's annotation list, a patched shape's own keys, bookmark order and titles, page labels and placed marks. A broken reference must stay broken, only a page's `/Annots` may lead to a new annotation, and no new object may have a tag number. Otherwise nothing is written.
+  - **Restyling:** another app's shape keeps its look when the tags depend on it: a tag number anywhere in the appearance, or a reference from the tag tree. The list, the command and the writer all refuse, and moving stays available. This only applies to tagged files.
+  - **Limits:** 1,000,000 objects and 20,000,000 values per check, and 1,024 objects per shape's appearance. Past a limit the save or the restyle is refused. All refusals are fixed text.
+  - **Measured on 4,607 real PDFs (read only):** 431 are tagged, and all 431 kept everything in a copy with one page rotated, so the check refused none of them. The largest needed 354,475 values. The check about doubles the time of a save: median 11 ms more, longest 0.56 s. Four files over 512 MiB were left out. Of the 431, 133 also have a form; 298 have no other reason to refuse comments.
+  - **At the limits (release build):** a file with 999,900 tag objects saved in 11.6 s and one with 10,000,000 values in 14.0 s; the test process peaked at 2.0 GB.
+  - **Not covered:** form filling and removing an owner password write their copies another way and do not run this check. Text and image replacement refuse tagged files.
+  - The new tests comment on tagged files through a switch that exists only in test builds. Native tests for the check, shapes, bookmarks, marks, split, recovery and object numbers pass.
+
 - Merge of `sm0/integration-l` (`515ca17`: limits when opening PDFs, opening from Windows, the Compare fix) into the crash recovery of bookmark and page-label edits (SM3; source build).
   - **Over the limits:** a PDF that would now be refused for its size still opens to offer recovered bookmark and page-label edits, and gives them back.
   - **Low memory:** when the PDF's own bookmarks or labels cannot be read for lack of memory, a restore says so and the record stays as it was. It is not taken for a record that does not fit, nor for a PDF without bookmarks, and asking again reads the PDF again.

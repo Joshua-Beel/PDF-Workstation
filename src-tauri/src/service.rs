@@ -1452,7 +1452,7 @@ impl PdfService {
                         let result = (|| {
                             let session = &sessions.get(&id).ok_or("Document is closed")?.0;
                             if session.revision != revision { return Err("Document changed. Refresh annotations.".into()); }
-                            let mut result = crate::comments::AnnotationList { document_id: id, revision, status: "supported", reason: None, annotations: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), text_boxes: Vec::new(), view_only: Vec::new(), view_only_truncated: 0 };
+                            let mut result = crate::comments::AnnotationList { document_id: id, revision, status: "supported", reason: None, annotations: Vec::new(), drawings: Vec::new(), shapes: Vec::new(), text_boxes: Vec::new(), view_only: Vec::new(), view_only_truncated: 0, tagged: session.tagged() };
                             if let Some(survey) = session.view_only_annotations() {
                                 result.view_only_truncated = survey.truncated;
                                 let refused = session.comments_reason().map(|_| crate::annotation_shape_survey::DOCUMENT);
@@ -3000,6 +3000,25 @@ mod tests {
         assert!(closed.is_err());
         call(&service, |reply| Request::Close(info.id, reply)).unwrap();
     }
+    /// SM7 tagged ruling, condition 3: a copy that lost any of its tags stops Save a Copy and Split before a file appears.
+    #[test]
+    fn a_copy_with_damaged_tags_is_never_written() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll"));
+        for kind in 1..=4 {
+            let folder = tempfile::tempdir().unwrap();
+            let source = folder.path().join("source.pdf");
+            std::fs::write(&source, crate::structure_guard::tests::damaged_when_copied(kind)).unwrap();
+            let info = call(&service, |reply| Request::Open(source, reply)).unwrap();
+            let output = folder.path().join("copy.pdf");
+            let saved = tauri::async_runtime::block_on(service.save_copy_via(info.id, info.revision, None, |_| { let output = output.clone(); async move { Ok(Some(output)) } }));
+            assert_eq!(saved.err().unwrap(), crate::structure_guard::CHANGED, "{kind}");
+            let split = tauri::async_runtime::block_on(service.split_via(info.id, info.revision, 2, || { let folder = folder.path().join("split"); async move { Ok(Some(folder)) } }));
+            assert_eq!(split.err().unwrap(), crate::structure_guard::CHANGED, "{kind}");
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1, "{kind}: only the source is there");
+            call(&service, |reply| Request::Close(info.id, reply)).unwrap();
+        }
+    }
     #[test]
     fn retry_engine_is_accepted_and_leaves_rendering_unchanged() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -3884,9 +3903,9 @@ mod tests {
         }
     }
     #[test]
-    fn comments_signed_forms_tagging_refuse_while_foreign_and_altered_annotations_are_kept() {
+    fn comments_signed_and_forms_refuse_while_foreign_and_altered_annotations_are_kept() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")); let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll")); let folder = tempfile::tempdir().unwrap();
-        for feature in ["Perms", "AcroForm", "StructTreeRoot", "Foreign", "Altered"] {
+        for feature in ["Perms", "AcroForm", "PageLabels", "Threads", "Foreign", "Altered"] {
             let mut pdf = lopdf::Document::load(root.join("resources/welcome.pdf")).unwrap();
             match feature {
                 "Foreign" => { let page = pdf.get_pages()[&1]; let annotation = pdf.add_object(lopdf::dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => vec![40.into(), 60.into(), 70.into(), 90.into()] }); pdf.get_dictionary_mut(page).unwrap().set("Annots", vec![lopdf::Object::Reference(annotation)]); },
@@ -7410,10 +7429,9 @@ mod tests {
         use crate::annotation_shape_survey::AnnotationRef;
         let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));let folder=tempfile::tempdir().unwrap();
         let service=PdfService::start_worker(manifest.join("resources/pdfium/bin/pdfium.dll"),4096,None);
-        let changes:[(&str,fn(&mut lopdf::Document));5]=[
+        let changes:[(&str,fn(&mut lopdf::Document));4]=[
             ("signed",|document|document.catalog_mut().unwrap().set("Perms",lopdf::dictionary!{"DocMDP"=>lopdf::Object::Reference((9999,0))})),
             ("form",|document|document.catalog_mut().unwrap().set("AcroForm",lopdf::dictionary!{"Fields"=>vec![lopdf::Object::Null]})),
-            ("tagged",|document|document.catalog_mut().unwrap().set("StructTreeRoot",lopdf::dictionary!{"Type"=>"StructTreeRoot"})),
             ("labels",|document|document.catalog_mut().unwrap().set("PageLabels",lopdf::dictionary!{"Nums"=>vec![lopdf::Object::Integer(0),lopdf::Object::Dictionary(lopdf::dictionary!{"S"=>"D"})]})),
             ("threads",|document|document.catalog_mut().unwrap().set("Threads",Vec::<lopdf::Object>::new())),
         ];

@@ -50,3 +50,25 @@ fn a_form_shell_is_commented_saved_reopened_and_commented_again() {
     assert_eq!((form(&first), form(&second)), (form(&source), form(&source)));
     assert_eq!(std::fs::read(&source).unwrap(), original);
 }
+
+/// The Comments panel's note: the list says whether the PDF is tagged. A tagged one is commented, saved and reopened.
+#[test]
+fn the_annotation_list_says_whether_the_pdf_is_tagged() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let service = PdfService::start(root.join("resources/pdfium/bin/pdfium.dll"));
+    let folder = tempfile::tempdir().unwrap();
+    let (source, copy) = (folder.path().join("tagged.pdf"), folder.path().join("copy.pdf"));
+    let flag = |info: &DocumentInfo| { let list = serde_json::to_value(ask(&service, |reply| Request::Annotations(info.id, info.revision, reply)).unwrap()).unwrap(); (list["status"].as_str().unwrap().to_owned(), list["tagged"].as_bool()) };
+    assert_eq!(flag(&open(&service, &root.join("resources/welcome.pdf"))), ("supported".into(), Some(false)));
+    let mut document = lopdf::Document::load(root.join("resources/welcome.pdf")).unwrap();
+    let tree = document.add_object(dictionary! { "Type" => "StructTreeRoot" });
+    document.catalog_mut().unwrap().set("StructTreeRoot", tree);
+    document.save(&source).unwrap();
+    let info = open(&service, &source);
+    assert_eq!(flag(&info), ("supported".into(), Some(true)));
+    let info = comment(&service, &info, "On a tagged PDF", 0.1);
+    ask(&service, |reply| Request::Save(info.id, None, copy.clone(), reply)).unwrap();
+    let reopened = open(&service, &copy);
+    assert_eq!(listed(&service, &reopened), ["On a tagged PDF"]);
+    assert_eq!(flag(&reopened), ("supported".into(), Some(true)));
+}

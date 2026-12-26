@@ -195,6 +195,8 @@ pub struct EditSession {
     load_error: Option<String>,
     /// Read-only survey of the source's annotations other than the app's editable ones, by source page.
     view_only: Option<crate::annotations::Survey>,
+    /// The source has accessibility tags, which new comments are not added to.
+    tagged: bool,
     text_extraction_permission: Result<(), String>,
     next_note: u64,
     pub outline: crate::outline_edit::OutlineEdits,
@@ -284,7 +286,8 @@ impl EditSession {
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
         let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: source_shapes[source].clone(), shape_patches: Vec::new(), text_boxes: source_text_boxes[source].clone(), text_patches: Vec::new(), fills: Vec::new() }).collect();
         let original_size = source.len();
-        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, source_shapes, source_text_boxes, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), overlay_copied: None, recorded: None, page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), fill_reason: Default::default(), placed: Default::default() }
+        let tagged = parsed.as_ref().is_ok_and(crate::structure_guard::is_tagged);
+        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, source_shapes, source_text_boxes, comments_reason, load_error, view_only, tagged, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), overlay_copied: None, recorded: None, page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), fill_reason: Default::default(), placed: Default::default() }
     }
     /// Marks a session built from the decrypted copy a correct owner password produced. Its `source` no longer matches the file on disk.
     pub(crate) fn mark_owner_unlocked(&mut self, original_size: usize) { self.original_size = original_size; self.owner_unlocked = true; }
@@ -374,6 +377,7 @@ impl EditSession {
     pub fn comments_reason(&self) -> Option<&str> { self.comments_reason.as_deref() }
     /// Why the whole PDF is open for viewing only: it did not load for editing.
     pub(crate) fn view_only_reason(&self) -> Option<&str> { self.load_error.as_deref() }
+    pub(crate) fn tagged(&self) -> bool { self.tagged }
     pub fn view_only_annotations(&self) -> Option<&crate::annotations::Survey> { self.view_only.as_ref() }
     pub fn text_extraction_permission(&self) -> Result<(), String> { self.text_extraction_permission.clone() }
     /// For output built from page pixels (page images, OCR, redaction). It copies no source object, so the object-number
@@ -569,6 +573,7 @@ impl EditSession {
             let Some(lopdf::Object::Dictionary(annotation)) = document.objects.get(&object) else { return Err("This shape is not a plain annotation object in the document.".into()) };
             if let Some(reason) = crate::annotation_shape_patch::shape_lock_refusal(&document, annotation, true) { return Err(reason.into()); }
             if let Some(reason) = crate::annotation_shape_patch::style_refusal(&document, annotation, &original)? { return Err(format!("{reason} Its colours and width stay as they are.")); }
+            if let Some(reason) = targets.look_refusal(&document, annotation) { return Err(reason.into()); }
         }
         let position = spec.shape_patches.iter().position(|patch| patch.object == object);
         let current = position.map(|position| &spec.shape_patches[position]);
@@ -663,14 +668,17 @@ impl EditSession {
         let owned = crate::comments::read_owned(&document)?;
         let spec = self.plan.get(page).ok_or("Page is out of range")?;
         let page_id = *document.get_pages().values().nth(spec.source).ok_or("Source page mapping is invalid.")?;
-        let (annotation, original) = target(&document, page_id, object, &crate::annotation_shape_plan::PatchTargets::of(&document, &owned))?;
+        let targets = crate::annotation_shape_plan::PatchTargets::of(&document, &owned);
+        let (annotation, original) = target(&document, page_id, object, &targets)?;
         if let Some(reason) = crate::annotation_freetext_patch::freetext_lock_refusal(&document, annotation, true) { return Err(reason.into()); }
-        Ok(patched(&original.edit?, patch_for(&spec.text_patches, object)))
+        let original = original.edit?;
+        if let Some(reason) = targets.counts.redraw_refusal(&document, annotation) { return Err(reason.into()); }
+        Ok(patched(&original, patch_for(&spec.text_patches, object)))
     }
     /// The plan with one new mark on `page`. `rect` is in source space, as `fill_items::place` gives it, and must be
     /// visible. The mark is written into a copy of the source first, so a file or page that cannot take it is refused
-    /// here and not when saving. Unlike a comment this does not need `comments_reason` to be empty: forms and tagged
-    /// files can take marks.
+    /// here and not when saving. Unlike a comment this does not need `comments_reason` to be empty: forms can
+    /// take marks.
     pub(crate) fn proposed_fill(&self, page: usize, rect: CropBox, turns: u8, colour: [f32; 3], kind: crate::fill_items::FillKind) -> Result<Vec<PageSpec>, String> {
         let mut next = self.plan.clone();
         let spec = next.get_mut(page).ok_or("Page is out of range")?;
@@ -736,8 +744,8 @@ impl EditSession {
         crate::fill_write::notices(&document, &self.plan, &pages)
     }
     /// Writes the plan's annotations, then its marks. A plan with marks only leaves the annotation writer out: it
-    /// refuses files with form fields and tagged files, which marks do not change. `known` leaves out reading pages that took a mark
-    /// before; it is only for documents that are shown, never for one that is saved.
+    /// refuses forms, page labels and article threads, which marks do not change. `known` leaves out reading pages that
+    /// took a mark before; it is only for documents that are shown, never for one that is saved.
     fn write_overlays(&self, document: &mut Document, plan: &[PageSpec], known: bool) -> Result<(), String> {
         if self.notes_changed(plan) || !crate::fill_write::has_items(plan) { crate::comments::write(document, plan)?; }
         let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
@@ -800,6 +808,9 @@ impl EditSession {
         if self.removes_pages_with_shapes(plan) { self.build(plan, plan, self.load_source()?)?; }
         Ok(())
     }
+    /// The source with the planned annotations and marks, to be rendered only and never written to a file. That is why
+    /// it skips the check that a tagged copy keeps its tags (`structure_guard`), which `export` makes; the object
+    /// numbering rule applies here too.
     pub fn note_source(&self, plan: &[PageSpec]) -> Result<Option<Vec<u8>>, String> {
         if !self.notes_changed(plan) && !crate::fill_write::has_items(plan) { return Ok(None); }
         // The document of the placement that made this plan, used once.
@@ -973,10 +984,29 @@ impl EditSession {
             }
             None => self.plan.clone(),
         };
-        let (document, numbers) = self.load_numbered()?;
-        let mut document = self.build(&self.plan, &plan, document)?;
-        crate::object_numbers::save(&mut document, &numbers)
+        self.export_checked(&plan, true)
     }
+    /// The copy holding the pages of `plan`. For a tagged source, what the copy must keep is taken from the source before
+    /// the plan is written into it, and the finished copy is checked against that.
+    fn export_checked(&self, plan: &[PageSpec], check: bool) -> Result<Vec<u8>, String> {
+        let (document, numbers) = self.load_numbered()?;
+        let expected = (check && crate::structure_guard::is_tagged(&document)).then(|| {
+            let planned = crate::structure_guard::Planned { plan, annotated: self.notes_changed(&self.plan), outline: self.outline.pending(), labels: self.labels.changed() };
+            crate::structure_guard::Expected::of(&document, &planned)
+        });
+        let mut document = self.build(&self.plan, plan, document)?;
+        #[cfg(test)]
+        crate::structure_guard::tests::damage(&mut document);
+        let bytes = crate::object_numbers::save(&mut document, &numbers)?;
+        drop(document);
+        // After the build, so that a page operation is still refused with its own reason.
+        if let Some(expected) = expected { expected?.check_copy(&bytes)?; }
+        Ok(bytes)
+    }
+    #[cfg(test)]
+    pub(crate) fn export_unchecked_for_test(&self) -> Result<Vec<u8>, String> { self.export_checked(&self.plan, false) }
+    #[cfg(test)]
+    pub(crate) fn load_source_for_test(&self) -> Document { self.load_checked().unwrap() }
 
     /// The output document for `plan`, before serialization. Structural page edits also run it when they are
     /// made, so a page order whose copy would be refused is refused at the edit instead of at save time.

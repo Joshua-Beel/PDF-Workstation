@@ -17,6 +17,7 @@ mod load_budget;
 mod load_budget_tests;
 mod pdf_load;
 mod object_numbers;
+mod structure_guard;
 #[cfg(test)]
 mod object_numbers_tests;
 mod xref_resolve;
