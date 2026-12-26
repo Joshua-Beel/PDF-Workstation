@@ -52,6 +52,11 @@ impl UsedNumbers {
 pub(crate) struct ObjectNumbers { used: UsedNumbers, last: u32 }
 
 impl ObjectNumbers {
+    /// Whether the numbers handed out so far fit (`save` checks this for a whole-file write).
+    pub(crate) fn check(&self, document: &Document) -> Result<(), String> { if document.max_id > self.last { Err(NO_ROOM.into()) } else { Ok(()) } }
+    /// The first number above `number` that the source neither uses nor refers to.
+    pub(crate) fn free_after(&self, number: u32) -> Result<u32, String> { (number.saturating_add(1)..=CEILING).find(|next| !self.used.contains(*next)).ok_or_else(|| NO_ROOM.into()) }
+
     pub(crate) fn choose(document: &mut Document, used: UsedNumbers) -> Self {
         let highest = used.highest().max(if document.max_id <= CEILING { document.max_id } else { 0 });
         let (before, last) = if CEILING - highest >= TAIL_ROOM { (highest, CEILING) } else { used.largest_gap().map_or((CEILING, CEILING), |(first, last)| (first - 1, last)) };

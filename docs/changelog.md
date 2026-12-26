@@ -2,6 +2,113 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: window review fixes F1 to F5 (SM4; source build; tests only, the app was not run again).
+  - After Not now a button brings the list back, and a copy that pauses is listed again. Cancel and Discard ask first. A fault in the job's thread shows as paused. A failed Discard says why. Pages with no words, only covered words or existing text are named.
+
+- Searchable copy: D3, D4, D7 (SM4; source build).
+  - A helper process that dies is retried once, then the job pauses; nothing is recorded against a page or refused for it. Tested with the helper on in a child process.
+  - The job records the version of its word rules and reads the pages again when it differs.
+  - A job stopped after its copy got its name finishes on Continue instead of saying the file exists.
+
+- Searchable copy: privacy text (SM4; dialog, guide, features; source build).
+  - SM7's four additions: name and path unencrypted; a whole copy may be left after a crash; only the kept copy is encrypted; not a backup.
+
+- Searchable copy: trial in the app (SM4; debug source build, own data folder, made-up pages).
+  - Paused at 12 pages, closed, continued; closed again while reading at 36 pages, continued and saved, 60 of 60 pages with text. Find showed the one matching page and the highlight sat on the word.
+  - A second copy was cancelled as reading began. No job folder, temporary file or engine process was left either time.
+
+- Searchable copy: review fixes E1, E2, D6 and the D9 tests (SM4; source build).
+  - Pages that failed in an earlier run are tried again after the others and then left without text and named, once the engine is seen to read a page it read before. A document with no readable page ends with a reason.
+  - A word's contrast is also looked at in its box and just inside it, so a tight cover in a light tone drops it.
+  - The copy is always written as a new file beside the chosen name, so it has that folder's permissions.
+  - Tests for the text check in the job, the read-back and a cover that only prints; the loading guard also catches conversions.
+  - Two panel messages reworded.
+
+- Searchable copy: docs (SM4; docs only).
+  - New guide docs/tools/searchable-copy.md, a features entry and a privacy sentence on what is stored while a copy is made.
+
+- Searchable copy: lockdown test (SM4; tests only).
+  - A hostile file goes through a searchable copy; the copy keeps its actions, and the form-handle lockdown check runs on the copy.
+
+- Make searchable copy that keeps the pages (SM4; source build; the built app was not run; wording is a draft for approval).
+  - New menu item. The dialog says what stays in the copy, that scripts and open actions are kept, and what is stored while the job runs.
+  - A panel shows progress with Pause and Cancel, the result, and every unfinished copy with its name, age, Continue and Discard.
+  - The picture copy is unchanged.
+
+- Searchable copy: passing read failures (SM4; source build).
+  - A file of a kept job that another program holds gives "try again"; only wrong content is called damaged.
+
+- Load guard: narrower exception (SM4; tests only).
+  - Only the four lines of the searchable copy's writer that name IncrementalDocument are allowed.
+
+- Searchable copy: covers in the same tone (SM4; source build).
+  - A word is also left out when its ink stands out much less on the shown page than in the page content alone, looked at letter by letter.
+  - Tests: a grey and a blue bar with white words, grey and faint ink, and a cover over half a word.
+
+- Searchable copy: a file that cannot be read for a moment (SM4; source build).
+  - Reading the finished copy back is tried for about a second, then the job pauses and keeps its pages.
+  - The note of a temporary file is flushed to disk before the file is made.
+
+- Searchable copy: broken engine (SM4; source build).
+  - Five pages in a row that cannot be recognised pause the job, as does a job where none could be.
+  - A failed page is not written to the journal, so a resumed job reads it again.
+
+- Searchable copy: files left by a crash (SM4; source build).
+  - Resume and startup clean-up remove the noted temporary file beside the destination; the note stays while the file may still be there.
+  - Clean-up is started with the app, from local app data, and holds a job's lock while it cleans. The app start was not exercised.
+
+- Searchable copy: paused work is encrypted (SM4; source build).
+  - The kept base and every journal line are protected with Windows data protection, as crash-recovery marks are.
+  - A test checks that a paused job's folder holds neither the document nor its words in readable form.
+  - The copy being written is still plain while the job runs; it is removed on pause and, after a crash, at the next start.
+
+- Searchable copy: the OCR engine answers to the job's stop signal (SM4; source build).
+  - Tried once with the engine the app carries, on made-up picture pages: pause stopped it mid-page, and the resumed job added all 22 words of each page.
+
+- Searchable copy: two refusal tests (SM4; tests only).
+  - An owner-unlocked document gets no job folder.
+  - Neither does one with an attachment that could not be decrypted; it is refused by the protection or unlock rule, which comes before the attachment rule.
+
+- Searchable copy: the load limits (SM4; source build).
+  - The finished copy is opened with every limit of opening a file before it gets its name.
+  - A refusal for low memory or a slow read pauses the job; it no longer deletes the recognised pages.
+
+- Merge of `sm0/integration-l` into the searchable-copy branch (SM4; source build).
+  - The searchable copy reads with the load limits for a file the app has already opened.
+  - The test that no load goes around the limits now accepts the searchable copy's update writer (`IncrementalDocument::create_from`), and still refuses every way of loading there.
+
+- Searchable copy that keeps the original pages: the job behind it (SM4; source build; no command or dialog starts it yet).
+  - **Kept job:** its own folder in local app data with a lock, the document as it was when the job began, and a journal of pages read. A paused or killed job resumes to the same bytes; one not finished is kept 7 days.
+  - **Checks before the copy gets its name:** every page compared as the Viewer and as printed, the text compared word for word, and the copy opened again. A page that would look different gets no text and is named; any other difference saves nothing.
+  - **Naming:** never over an existing file; on another drive through a temporary file beside the destination that is read back first.
+  - **Reading under annotations:** covers that only show in print, and redaction marks reaching outside their rectangle, now hide words.
+  - **Tested:** with a stand-in recognizer, killed child processes and 1,000 small pages. One 200 MiB document peaked near 1.0 GiB (test process). Not run in the app, with the OCR engine, or on real files as a job.
+
+- Searchable copy that keeps the original pages: fixes from the code review and the SM7 review of slices 1 and 2 (SM4; source build; nothing in the app uses it yet).
+  - **Page order:** a file whose pages the two PDF readers could number differently is refused before anything is written.
+  - **Check 2:** no unaccounted trailer key, stream key or number of the cross-reference stream is accepted.
+  - **Memory:** resources are copied only when a new object is made from them; the finished file is written straight to disk; the check takes the source from that file. By reading, about twice the document where it was about four times; not measured.
+  - **Tests:** a real classic-table source (the earlier "table" one was not), and tampered files for the rules that had none. One rule that repeated another was removed. 18 tests of the three slices pass.
+  - **Over real files again (read only, counts only):** 96 tried in ten minutes on a busy machine, all made a checked copy; 366 viewer and print renders unchanged, 732 made-up words all extracted. The full suites and the running app were not run.
+
+- Searchable copy that keeps the original pages, slice 3: what is read, which words are added, and the report (SM4; source build; nothing in the app uses it yet).
+  - **What is read:** each page's own content, without annotations or form values, at 150 DPI of its real size (`/UserUnit` counted). `RenderMode::Plain` draws both, so this path has its own render.
+  - **Words dropped:** those under anything drawn over the page, decided from the two pictures (a highlight that leaves the ink clear keeps them); those on a Fill & Sign mark or an unapplied redaction mark; those where the page already has text. A page with this app's invisible font gets nothing.
+  - **Report and check 4:** per page, the words added and dropped, or why the page is left alone. Every character of the source must keep its box, and the only others may be the added words.
+  - **Limits:** marks are recognised by the names and form this app writes. A page of a searchable copy that holds no text at all has no font to know it by. Only the in-process engine can read pages this way; the job needs the helper to do it too.
+  - **Tests:** 5 new, on made pages: the kinds of cover, a switched-off layer and cropped-away content (by the picture that is read, no recognizer run), marks saved in one and two writings and at four rotations, existing text, over 20,000 characters.
+
+- Searchable copy that keeps the original pages, slice 2: the appended copy and its first two checks (SM4; source build; nothing in the app uses it yet).
+  - **What it does:** the document is exported as Save a Copy would write it, unsaved edits included, and the text is added as one incremental update with the same kind of cross-reference. Owner-unlocked, encrypted or restricted, signed and certified documents are refused before anything is written.
+  - **Checks on the finished file, held closed to other writers:** it begins with the exported bytes (by hash); every later byte is an allowed object, the cross-reference section or the trailer, read by a separate reader; a page differs only in its content list and resources; the added content holds only invisible text; it reopens with the same pages.
+  - **Not built yet:** covered text, mark areas, pages that already have text, the comparison of pixels and text per page, the job folder, publishing under a name and the dialog.
+  - **Tests:** 5 new and the real-file run below, with table, object-stream and updated sources holding an outline, labels, a link, a comment, a form field, a tag tree and an attachment, and 20 kinds of tampering on each. All 11 tests of both slices pass. 106 tests around the changed shared code pass at slice 1.
+  - **Over real files (read only, counts only):** 156 tried in ten minutes; 154 made a checked copy and 2 over 100 MiB were not tried. 1,152 made-up words on 288 pages: all 576 viewer and print renders unchanged and every word extracted. The full suites and the running app were not run.
+
+- Searchable copy that keeps the original pages, slice 1: placement (SM4; source build; nothing in the app uses it yet).
+  - **What it does:** for pages with recognised words it plans one text stream, listed before the page's own, one resources object (shared by pages whose resources were the same) with one added invisible font, and the page dictionary with those two entries replaced. No source object is changed.
+  - **Left alone:** a page whose content list, resources, boxes or rotation cannot be read with certainty. Repeated page objects, a page count or size that differs from PDFium's, or too much added data refuse the whole job.
+  - **Tests:** 6 new. On 14 constructed pages (turned, cropped, `/UserUnit`, state left open, broken ends) every pixel is unchanged in the viewer and print renders and each word is within 0.5% of its box. The running app was not used.
 - One recovery record with bookmark, page-label, comment and Fill & Sign edits is tested on a tagged PDF, as the join review of `sm0/integration-m` asked (SM3; test only).
   - `a_recovered_mark_saves_on_a_tagged_file_and_keeps_the_tags` now also makes all four edits, restores them from the bytes of their record into a fresh tab and saves. The copy is byte for byte the one saved without a restart, holds every edit, and every tag and the bookmark's link to its tag are as they were.
   - **Tests:** the 19 tests of the tag checks pass. Nothing else was run, as no app code changed.

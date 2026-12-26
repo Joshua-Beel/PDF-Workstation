@@ -2,6 +2,11 @@ use std::{collections::{HashMap, VecDeque}, io::Write, path::PathBuf, sync::{Arc
 use crate::pdf_engine::{EngineDocument, PageSize, PageTarget, PdfEngine, ProbeError, RenderError, RenderMode, TextError};
 type Engine = crate::pdf_helper::SelectedEngine;
 type EngineDoc<'a> = <Engine as PdfEngine>::Document<'a>;
+/// A document a job loaded from its own bytes.
+#[cfg(windows)]
+pub(crate) type JobDocument<'a> = EngineDoc<'a>;
+#[cfg(windows)]
+type KeepPagesWork = Box<dyn for<'a> FnOnce(Option<&EngineDoc<'a>>) + Send>;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
@@ -188,6 +193,15 @@ enum Request {
     OcrRaster(crate::ocr::OcrPageRequest, crate::ocr_process::OcrCancellation, crate::ocr_process::OcrWorkerHold, Reply<crate::ocr::OcrPageRaster>),
     #[cfg(windows)]
     ValidateOcrResult(crate::ocr::OcrPageRequest, crate::ocr_process::OcrWorkerHold, Reply<()>),
+    /// The base of a searchable copy that keeps the original pages (every refusal first), and the document's name.
+    #[cfg(windows)]
+    KeepPagesBase(u64, u64, Reply<(Vec<u8>, String)>),
+    #[cfg(windows)]
+    KeepPagesOpen(crate::editor::SourceBytes, Reply<u64>),
+    #[cfg(windows)]
+    KeepPagesWork(u64, KeepPagesWork),
+    #[cfg(windows)]
+    KeepPagesClose(u64),
     #[cfg(windows)]
     OcrJobSource(u64, u64, Reply<crate::ocr::OcrJobSource>),
     #[cfg(windows)]
@@ -369,6 +383,10 @@ impl PdfService {
             let mut next_request = 1;
             let mut print_snapshots = HashMap::<u64, (std::rc::Rc<EngineDoc<'_>>, Vec<crate::editor::PageSpec>)>::new();
             let mut next_print = 1;
+            #[cfg(windows)]
+            let mut job_documents = HashMap::<u64, EngineDoc<'_>>::new();
+            #[cfg(windows)]
+            let mut next_job_document = 1_u64;
             #[cfg(test)]
             let mut render_work = HashMap::<u64, RenderWork>::new();
             #[cfg(test)]
@@ -724,6 +742,28 @@ impl PdfService {
                         drop(admission);
                         let _ = reply.send(result);
                     }
+                    #[cfg(windows)]
+                    Request::KeepPagesBase(id, revision, reply) => {
+                        if reply.is_closed() { continue; }
+                        let result = (|| {
+                            let (session, info) = sessions.get(&id).ok_or("Document is closed")?;
+                            let document = documents.get(&id).ok_or("Document is closed")?;
+                            if session.revision != revision { return Err("Document changed. Start searchable OCR again.".to_owned()); }
+                            Ok((crate::searchable_append::base_bytes(session, &**document)?, info.name.clone()))
+                        })();
+                        let _ = reply.send(result);
+                    }
+                    #[cfg(windows)]
+                    Request::KeepPagesOpen(bytes, reply) => {
+                        if reply.is_closed() { continue; }
+                        let result = pdfium.as_ref().map_err(Clone::clone).and_then(|engine| engine.load_shared(&bytes, None).map_err(|_| "The PDF engine could not open the document.".to_owned()));
+                        let result = result.map(|document| { let handle = next_job_document; next_job_document += 1; job_documents.insert(handle, document); handle });
+                        let _ = reply.send(result);
+                    }
+                    #[cfg(windows)]
+                    Request::KeepPagesWork(handle, work) => work(job_documents.get(&handle)),
+                    #[cfg(windows)]
+                    Request::KeepPagesClose(handle) => { job_documents.remove(&handle); }
                     #[cfg(windows)]
                     Request::OcrJobSource(id, revision, reply) => {
                         if reply.is_closed() { continue; }
@@ -2077,6 +2117,24 @@ impl PdfService {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::OcrJobSource(id, revision, tx)).map_err(|error| error.to_string())?; rx.blocking_recv().map_err(|error| error.to_string())?
     }
     #[cfg(windows)]
+    pub(crate) fn keep_pages_base_blocking(&self, id: u64, revision: u64) -> Result<(Vec<u8>, String), String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::KeepPagesBase(id, revision, tx)).map_err(|error| error.to_string())?; rx.blocking_recv().map_err(|error| error.to_string())?
+    }
+    #[cfg(windows)]
+    pub(crate) fn keep_pages_open_blocking(&self, bytes: crate::editor::SourceBytes) -> Result<u64, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::KeepPagesOpen(bytes, tx)).map_err(|error| error.to_string())?; rx.blocking_recv().map_err(|error| error.to_string())?
+    }
+    /// Runs `work` on the PDF worker with a job's document. One page at a time, so the app stays responsive.
+    #[cfg(windows)]
+    pub(crate) fn keep_pages_work_blocking<T: Send + 'static>(&self, handle: u64, work: impl for<'a> FnOnce(&JobDocument<'a>) -> T + Send + 'static) -> Result<T, String> {
+        let (tx, rx) = oneshot::channel();
+        let work: KeepPagesWork = Box::new(move |document| { if let Some(document) = document { let _ = tx.send(work(document)); } });
+        self.sender.send(Request::KeepPagesWork(handle, work)).map_err(|error| error.to_string())?;
+        rx.blocking_recv().map_err(|_| "The PDF engine could not read the document.".to_owned())
+    }
+    #[cfg(windows)]
+    pub(crate) fn keep_pages_close(&self, handle: u64) { let _ = self.sender.send(Request::KeepPagesClose(handle)); }
+    #[cfg(windows)]
     pub(crate) fn ocr_job_raster_blocking(&self, request: crate::ocr::OcrPageRequest, cancellation: crate::ocr_process::OcrCancellation, admission: crate::ocr_process::OcrWorkerHold) -> Result<crate::ocr::OcrJobRaster, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::OcrJobRaster(request, cancellation, admission, tx)).map_err(|error| error.to_string())?; rx.blocking_recv().map_err(|error| error.to_string())?
     }
@@ -2089,6 +2147,11 @@ impl PdfService {
         let (open, shown) = oneshot::channel();
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::BeginOpenOnce(path, identity, open, tx)).map_err(|error| error.to_string())?;
         match rx.await { Ok(result) => result.map(|lease| Ok(lease.accept())), Err(error) => shown.await.map(Err).map_err(|_| error.to_string()) }
+    }
+    /// For tests outside this module: the engine's kind, or with `kill` whether its helper process was ended.
+    #[cfg(all(test, windows))]
+    pub(crate) fn test_engine_blocking(&self, kill: bool) -> String {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::TestEngine(kill, tx)).unwrap(); rx.blocking_recv().unwrap().unwrap()
     }
     /// The tab that shows this file, by its identity or its path. Touches no file.
     pub(crate) async fn find_open(&self, path: PathBuf, identity: Option<FileIdentity>) -> Result<Option<u64>, String> {

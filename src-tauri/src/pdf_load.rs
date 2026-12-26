@@ -17,6 +17,9 @@ use std::collections::HashSet;
 #[cfg(test)]
 pub fn load(bytes: &[u8]) -> Result<Document, LoadFailure> { reconciled(bytes, Purpose::Open, None, |_| Ok(())) }
 
+/// Whether `bytes` would be accepted as a file that is opened now, with every limit of opening.
+pub(crate) fn would_open(bytes: &[u8]) -> Result<(), LoadFailure> { reconciled(bytes, Purpose::Open, None, |_| Ok(())).map(drop) }
+
 /// Loads the source of a document that is already open, or bytes the app made from one.
 pub fn load_admitted(bytes: &[u8]) -> Result<Document, LoadFailure> { reconciled(bytes, Purpose::Admitted, None, |_| Ok(())) }
 

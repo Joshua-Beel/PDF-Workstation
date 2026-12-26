@@ -119,6 +119,38 @@ pub fn inspect_with_source(page: &PdfPage<'_>, id: u64, index: u16, revision: u6
     Ok(InspectedGeometry { geometry: result, source_bounds })
 }
 
+/// One character of a page: its code as PDFium reports it, and its box as fractions of the shown page (left, top,
+/// right, bottom; x to the right, y down), not clipped to the page. `None` when PDFium gives no box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PlacedCharacter { pub code: u32, pub bounds: Option<[f32; 4]> }
+
+/// Every character of a page, unlike `inspect` at any angle and without its limit for selection. `None` when the
+/// page has more than `limit` characters.
+pub(crate) fn placed_characters(page: &PdfPage<'_>, limit: usize) -> Result<Option<Vec<PlacedCharacter>>, String> {
+    let text = page.text().map_err(|error| error.to_string())?;
+    let count = text.len().max(0) as usize;
+    if count > limit { return Ok(None); }
+    let config = PdfRenderConfig::new().set_fixed_size(COORDINATE_SIZE, COORDINATE_SIZE);
+    let chars = text.chars();
+    let mut found = Vec::with_capacity(count);
+    for index in 0..count {
+        let character = chars.get(index).map_err(|error| error.to_string())?;
+        let bounds = character.loose_bounds().ok().and_then(|bounds| {
+            let (left, bottom, right, top) = (bounds.left().value, bounds.bottom().value, bounds.right().value, bounds.top().value);
+            let mut shown = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for (x, y) in [(left, bottom), (left, top), (right, bottom), (right, top)] {
+                if !(x.is_finite() && y.is_finite()) { return None; }
+                let point = page.points_to_pixels(PdfPoints::new(x), PdfPoints::new(y), &config).ok()?;
+                let (x, y) = (point.0 as f32 / COORDINATE_SIZE as f32, point.1 as f32 / COORDINATE_SIZE as f32);
+                shown = [shown[0].min(x), shown[1].min(y), shown[2].max(x), shown[3].max(y)];
+            }
+            Some(shown)
+        });
+        found.push(PlacedCharacter { code: character.unicode_value(), bounds });
+    }
+    Ok(Some(found))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

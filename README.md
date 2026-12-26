@@ -128,6 +128,30 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Searchable copy: the kept list can be brought back, Discard asks first, a fault shows as paused, every page without text is named (SM4; source build).
+- Searchable copy: a stopped PDF engine never counts against a page; other word rules re-read pages; an already saved copy finishes (SM4; source build).
+- Searchable copy: the privacy text now says what is not encrypted, what a crash can leave, and that a paused copy is no backup (SM4; source build).
+- Searchable copy: tried in a debug source build on 60 made-up pages: pause, close, continue, save, search, cancel (SM4; docs).
+- Searchable copy: unreadable pages no longer block a job, light tight covers drop the word, the copy takes its folder's permissions (SM4; source build).
+- Searchable copy: guide, privacy text and features list (SM4; docs; source build only).
+- Searchable copy: the lockdown test also covers a copy made this way: its actions are kept and none runs in the app's engine (SM4; tests only).
+- Make searchable copy (keep pages): menu item, dialog, progress panel and the list of unfinished copies (SM4; source build, app not run).
+- Searchable copy: kept work that cannot be read for a moment is kept and can be tried again, not called damaged (SM4; source build).
+- Load guard: the searchable copy's exception is now four exact lines (SM4; tests only).
+- Searchable copy: a word under a cover in the tone of its ink or background is left out (SM4; source build).
+- Searchable copy: a finished copy another program holds pauses the job instead of deleting it (SM4; source build).
+- Searchable copy: a failing OCR engine pauses the job, and its failures are tried again on resume (SM4; source build).
+- Searchable copy: a half copy left by a crash goes at the next start and at resume; clean-up runs at every start (SM4; source build).
+- Searchable copy: the kept document and words are encrypted for the Windows user (SM4; source build).
+- Searchable copy (not in the app yet): pause and cancel stop the OCR engine on the page it is reading; tried with the real engine (SM4; source build).
+- Searchable copy: tests that an owner-unlocked or scrambled-attachment document gets no job folder (SM4; source build; tests only).
+- Searchable copy (not in the app yet): the finished copy must open within the opening limits, and low memory pauses the job (SM4; source build).
+- Merged the opening limits, Fill & Sign and opening from Windows into the searchable-copy branch; its own reads use the limits for admitted files (SM4; source build).
+- Searchable copy (not in the app yet): the resumable job that reads, adds the text, checks the copy and names it without replacing a file (SM4; source build).
+- Searchable copy (not in the app yet): review fixes. Page order is checked against the page tree, check 2 is stricter, and the writer holds about half as much memory (SM4; source build).
+- Searchable copy on the original pages, slice 3: only words the reader can see and the page lacks are chosen; the text of each page is compared (SM4; source build; not in the app yet).
+- Searchable copy on the original pages, slice 2: the text is appended to an unchanged copy and every added byte is checked (SM4; source build; not in the app yet).
+- Searchable copy on the original pages, slice 1: the invisible text can be placed on a page without changing how it looks (SM4; source build; not in the app yet).
 - A test recovers bookmark, label, comment and Fill & Sign edits together on a tagged PDF and saves with the tags unchanged (SM3; test only).
 - The "Open with" installer check accepts any default PDF app and proves that it stays the same (SM1; scripts only; not yet run on GitHub).
 - The eight new crash recovery tests for bookmarks and page labels run in the automatic check, each alone (SM0).

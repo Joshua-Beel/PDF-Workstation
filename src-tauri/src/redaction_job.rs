@@ -206,7 +206,7 @@ pub(crate) fn run(service: &PdfService, root: &Path, request: JobRequest, contro
 }
 
 /// An absolute `.pdf` path in an existing folder outside app data, where no file exists yet.
-fn validate_destination(destination: &Path, app_data: &Path) -> Result<(), String> {
+pub(crate) fn validate_destination(destination: &Path, app_data: &Path) -> Result<(), String> {
     let folder = destination.parent().filter(|_| destination.is_absolute()).ok_or("Choose an output folder.")?;
     if !destination.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pdf")) { return Err("The output filename must end in .pdf.".into()); }
     let folder = folder.canonicalize().map_err(|_| "The output folder is not available.")?;
@@ -265,7 +265,7 @@ fn remove_folder(path: &Path) {
 
 /// Removes the temporary copy that a publish to another drive left beside its destination when it was cut short. Only
 /// a regular file with exactly the name shape `tempfile` gives (`.tmp` and six letters or digits) is ever removed.
-fn remove_publish_temp(folder: &Path) {
+pub(crate) fn remove_publish_temp(folder: &Path) {
     let Ok(text) = crate::open_limits::read_bounded(&folder.join(PUBLISH_TEMP_MARKER), 8 * 1024).and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string())) else { return };
     let temporary = PathBuf::from(text);
     let shaped = temporary.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix(".tmp")).is_some_and(|rest| rest.len() == 6 && rest.bytes().all(|byte| byte.is_ascii_alphanumeric()));

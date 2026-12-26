@@ -51,6 +51,11 @@ pub(crate) fn app_data_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Resu
     resolve_app_data(test_override()?, || app.path().app_data_dir().map_err(|error| error.to_string()))
 }
 
+/// The local (not roaming) app-data folder, under the same debug override.
+pub(crate) fn app_local_data_dir<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
+    resolve_app_data(test_override()?, || app.path().app_local_data_dir().map_err(|error| error.to_string()))
+}
+
 fn resolve_app_data(test_dirs: Option<TestDataDirs>, default: impl FnOnce() -> Result<PathBuf, String>) -> Result<PathBuf, String> {
     match test_dirs {
         Some(dirs) => Ok(dirs.app_data),

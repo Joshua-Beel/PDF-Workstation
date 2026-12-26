@@ -283,6 +283,9 @@ impl EngineDocument for SelectedDocument<'_> {
     fn render_bgra_into(&self, target: PageTarget<'_>, mode: RenderMode, width: u32, height: u32, out: &mut [u8]) -> Result<(), RenderError> {
         dispatch!(self, document => document.render_bgra_into(target, mode, width, height, out))
     }
+    fn placed_characters(&self, page: usize, limit: usize) -> Result<Option<Vec<crate::text_geometry::PlacedCharacter>>, String> {
+        dispatch!(self, document => document.placed_characters(page, limit))
+    }
     fn retry(&self) {
         dispatch!(self, document => document.retry())
     }
