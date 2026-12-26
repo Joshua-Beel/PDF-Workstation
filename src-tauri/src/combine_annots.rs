@@ -86,7 +86,9 @@ fn relative_file(document: &Document, value: &Object) -> bool {
             let mut paths = 0;
             specification.iter().all(|(key, value)| match key.as_slice() {
                 b"F" | b"UF" | b"Unix" | b"DOS" | b"Mac" => { paths += 1; plain(value) }
-                b"Type" | b"Desc" => true,
+                // Words only: nothing else may be kept alive under these.
+                b"Type" => matches!(resolve(document, value), Some(Object::Name(_))),
+                b"Desc" => matches!(resolve(document, value), Some(Object::String(..))),
                 _ => false,
             }) && paths > 0
         }

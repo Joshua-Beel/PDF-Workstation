@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Combine, Insert and Replace: the description of a linked file may hold only text (SM3; SM7 S-1; branch `sm3/combine-real`; source build).
+
 - Combine, Insert and Replace: a tagged file is refused by its own reason (SM3; branch `sm3/combine-real`; source build). A tag tree that points at links made the message speak of comments.
 
 - Combine, Insert and Replace with ordinary PDFs, fourth part: bookmarks (SM3; branch `sm3/combine-real`; source build).

@@ -89,6 +89,19 @@ fn bookmarks_follow_the_link_rules_and_a_removed_page_takes_its_title() {
 }
 
 #[test]
+fn a_file_description_holds_words_only() {
+    for (description, kept) in [(text("a report"), true), (Object::Dictionary(dictionary! { "Held" => text(MARKER) }), false)] {
+        let mut document = sample();
+        let file = dictionary! { "F" => text("other.pdf"), "Desc" => description };
+        marked(&mut document, vec![("away".into(), dictionary! { "A" => dictionary! { "S" => "GoToR", "F" => file, "D" => vec![0.into(), "Fit".into()] } })]);
+        let output = assemble(&session(document), &session(sample())).unwrap();
+        let output = Document::load_mem(&output).unwrap();
+        let actions = output.objects.values().filter(|object| object.as_dict().is_ok_and(|item| item.has(b"Title") && item.has(b"A"))).count();
+        assert_eq!(actions, usize::from(kept));
+    }
+}
+
+#[test]
 fn damaged_and_too_many_bookmarks_are_left_out_and_told() {
     let plain = session(sample());
     let mut looped = to_pages("loop", &[1, 2]);
