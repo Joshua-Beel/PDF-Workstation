@@ -364,7 +364,7 @@ const LINE_LETTERS: usize = 8;
 /// The same across the direction of the page, where the letters of neighbouring lines can seem to follow each other.
 const CROSSING_LETTERS: usize = 12;
 /// A page is empty when nothing on it is darker than this once its background is level.
-const BLANK: u8 = 250;
+const BLANK: u8 = 245;
 /// A box longer than this part of the page is looked at in parts, because the tilt can change along it.
 const BOX_PART: usize = 8;
 /// A longer line is measured in parts of about this many letters: the lines of a curved page turn along the way.
@@ -807,7 +807,8 @@ mod tests {
         assert_eq!(tilt_beside(&two, &[above, below]).unwrap(), Tilt::Unclear);
         // A level row of letters right above tilted ones, with a box between them, on either, and far below.
         let header = p6(900, 1200, |x, y| if y < 280 { if (200..212).contains(&y) && (100..800).contains(&x) && x % 22 < 16 { 20 } else { 235 } } else { line(x, y) });
-        assert_eq!(tilt_beside(&header, &[[400, 230, 460, 260]]).unwrap(), Tilt::Unclear);
+        let between = tilt_beside(&header, &[[400, 230, 460, 260]]).unwrap();
+        assert!(matches!(between, Tilt::Degrees { degrees, drift } if degrees - drift <= -4.0 && degrees + drift >= 0.0), "{between:?} leaves out one of the two");
         near(&header, &[[400, 190, 460, 206]], 0.0);
         near(&header, &[below], -4.0);
         // A page turned by a quarter, with the same row across it.
