@@ -2,7 +2,7 @@
 //! become page content when a copy is saved (`fill_write.rs`), not annotations and not digital signatures.
 //!
 //! The items live in the page plan next to the annotations, so undo, crop, rotation and page moves cover them, and
-//! `fill_journal.rs` keeps them for crash recovery. No command or button reaches them yet.
+//! `fill_journal.rs` keeps them for crash recovery. `fill_input.rs` reads what the window sends.
 //!
 //! What a signature looks like and what was typed is personal. `Debug` prints only a tag for them, and no error
 //! message here repeats them.
@@ -96,8 +96,7 @@ impl Strokes {
 }
 
 impl FillImage {
-    /// A picture from plain red, green, blue and alpha bytes. Reading a PNG or JPEG file, with its own limits,
-    /// belongs to the caller and does not exist yet. The colour under a fully transparent pixel is dropped: it does
+    /// A picture from plain red, green, blue and alpha bytes (`signature_picture.rs` reads the file). The colour under a fully transparent pixel is dropped: it does
     /// not show, but anyone could read it from the saved file.
     pub(crate) fn from_rgba(width: u32, height: u32, pixels: &[u8]) -> Result<Self, String> {
         let count = u64::from(width) * u64::from(height);
@@ -109,19 +108,22 @@ impl FillImage {
         if image.stored_bytes() > MAX_IMAGE_BYTES { return Err("The signature picture is too detailed to store.".into()); }
         Ok(image)
     }
-    /// A picture as `rgb` and `alpha` gave it, from a recovery record. The bytes go into saved files as they are, so
-    /// they must be what `from_rgba` could have made: whole, of the right length, with nothing under clear pixels.
+    /// A picture as `rgb` and `alpha` gave it, from a recovery record. It must be what `from_rgba` could have made: whole,
+    /// of the right length, with nothing under clear pixels. Its pixels are compressed again, so saved files never carry
+    /// bytes from the record.
     pub(crate) fn from_stored(width: u32, height: u32, rgb: &[u8], alpha: Option<&[u8]>) -> Result<Self, String> {
         let damaged = || "The signature picture is damaged.".to_owned();
         let count = u64::from(width) * u64::from(height);
         if width == 0 || height == 0 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || count > MAX_IMAGE_PIXELS || rgb.len() + alpha.map_or(0, <[u8]>::len) > MAX_IMAGE_BYTES { return Err("The signature picture is too large.".into()); }
         let plain = |data: &[u8], length: u64| crate::fill_content::inflate(data, length as usize).ok().filter(|plain| plain.len() as u64 == length).ok_or_else(damaged);
         let colours = plain(rgb, count * 3)?;
-        if let Some(alpha) = alpha {
-            let opacity = plain(alpha, count)?;
-            if opacity.iter().all(|value| *value == 255) || colours.chunks_exact(3).zip(&opacity).any(|(colour, opacity)| *opacity == 0 && colour != [255; 3]) { return Err(damaged()); }
+        let opacity = alpha.map(|alpha| plain(alpha, count)).transpose()?;
+        if let Some(opacity) = &opacity {
+            if opacity.iter().all(|value| *value == 255) || colours.chunks_exact(3).zip(opacity).any(|(colour, opacity)| *opacity == 0 && colour != [255; 3]) { return Err(damaged()); }
         }
-        Ok(Self { width, height, rgb: rgb.to_vec(), alpha: alpha.map(<[u8]>::to_vec) })
+        let image = Self { width, height, rgb: deflate(colours)?, alpha: opacity.map(deflate).transpose()? };
+        if image.stored_bytes() > MAX_IMAGE_BYTES { return Err(damaged()); }
+        Ok(image)
     }
     pub(crate) fn size(&self) -> (u32, u32) { (self.width, self.height) }
     /// Zlib data: 8-bit RGB, and 8-bit grey opacity when any pixel is not opaque.
@@ -170,6 +172,13 @@ impl FillText {
         let width = self.text.chars().map(forms::advance).sum::<f32>() / 1000.0;
         ((width + left + right) * self.size, (ASCENT + DESCENT) * self.size)
     }
+}
+
+/// The smallest upright box for a mark that is text, after checking the text; `None` for other marks.
+pub(crate) fn text_extent(kind: &FillKind) -> Result<Option<(f32, f32)>, String> {
+    let (text, oblique) = match kind { FillKind::Text(text) => (text, false), FillKind::Signature(Signature::Text(text)) => (text, true), _ => return Ok(None) };
+    text.validate()?;
+    Ok(Some(text.extent(oblique)))
 }
 
 /// The space kept free at the left and right of a line of text, as a share of its size.

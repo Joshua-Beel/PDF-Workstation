@@ -111,7 +111,7 @@ fn jpeg_is_single(bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-fn decode(bytes: Vec<u8>) -> Result<DynamicImage, String> {
+pub(crate) fn decode(bytes: Vec<u8>) -> Result<DynamicImage, String> {
     let mut reader = ImageReader::new(Cursor::new(bytes.as_slice())).with_guessed_format().map_err(|error| format!("Could not identify the source image: {error}"))?;
     let format = reader.format().ok_or("Only PNG and JPEG images are supported.")?;
     match format {

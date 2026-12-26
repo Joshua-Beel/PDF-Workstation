@@ -220,6 +220,56 @@ fn a_character_without_meaning_is_never_a_hyphen_or_a_space() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Text boxes, saved by any app or added here and not yet saved, are not page text. The panel and the guide say so.
+#[test]
+fn text_boxes_saved_or_not_are_not_compared() {
+    let (service, folder) = (service(), tempfile::tempdir().unwrap());
+    let page = |entries: &str| vec![(format!("/MediaBox [0 0 600 800]{entries}"), "BT /F1 10 Tf 20 770 Td (Same words) Tj ET".to_owned())];
+    let drawn = "BT /F1 12 Tf 2 5 Td (Boxed) Tj ET";
+    let saved = pdf("", &page(" /Annots [6 0 R]"), &[
+        "<< /Type /Annot /Subtype /FreeText /Rect [50 600 200 630] /F 4 /DA (/F1 12 Tf 0 g) /Contents (Boxed) /AP << /N 7 0 R >> >>".to_owned(),
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 150 30] /Resources << /Font << /F1 3 0 R >> >> /Length {} >>\nstream\n{drawn}\nendstream", drawn.len()),
+    ]);
+    let old = open_bytes(&service, folder.path(), "old.pdf", &pdf("", &page(""), &[]));
+    let saved = open_bytes(&service, folder.path(), "saved.pdf", &saved);
+    let added = open_bytes(&service, folder.path(), "added.pdf", &pdf("", &page(""), &[]));
+    let text_box = serde_json::from_value(serde_json::json!({ "rect": { "x": 0.1, "y": 0.4, "width": 0.3, "height": 0.1 }, "text": "Boxed" })).unwrap();
+    let added = tauri::async_runtime::block_on(service.create_text_box(added.id, added.revision, 0, text_box, 0)).unwrap();
+    for (new, unsaved) in [(saved, false), (added, true)] {
+        let result = go(&service, &old, &new).unwrap();
+        assert_eq!((result.change_count, result.new.compared.len(), result.new.unsaved), (0, 1, unsaved));
+    }
+}
+
+/// Unsaved Fill & Sign text and typed signatures are compared, through a short-lived document over the marked bytes.
+/// It is closed when the comparison ends, is cancelled or fails, and the file as opened never gets one.
+#[test]
+fn a_file_with_unsaved_marks_is_read_through_a_short_lived_document() {
+    let (service, folder) = (service(), tempfile::tempdir().unwrap());
+    let old = open_bytes(&service, folder.path(), "old.pdf", &text_pdf(&["Same words", "Second page"]));
+    let mut new = open_bytes(&service, folder.path(), "new.pdf", &text_pdf(&["Same words", "Second page"]));
+    for (y, kind) in [(0.3, serde_json::json!({ "text": { "text": "Typed", "size": 12 } })), (0.5, serde_json::json!({ "signatureText": { "text": "Signed", "size": 24 } })), (0.7, serde_json::json!({ "tick": { "width": 1.5 } }))] {
+        let mut mark = serde_json::json!({ "x": 0.2, "y": y, "colour": [0, 0, 0], "kind": kind });
+        if y > 0.6 { mark["width"] = 0.05.into(); mark["height"] = 0.05.into(); }
+        let mark = serde_json::from_value::<crate::fill_input::MarkInput>(mark).unwrap().resolve(&Default::default()).unwrap();
+        new = tauri::async_runtime::block_on(service.place_mark(new.id, new.revision, 0, mark, 0)).unwrap();
+    }
+    let readers = || (service.comparison_readers(old.id).0, service.comparison_readers(new.id));
+    assert_eq!(readers(), (false, (false, false)));
+    let (used, control) = (std::cell::Cell::new(false), Control::new());
+    let result = run_steps(&service, at(&old), at(&new), Limits::default(), &control, &|step| if step == Step::Read { used.set(readers() == (true, (false, true))); }).unwrap();
+    assert!(used.get(), "the marked document was read directly");
+    let added: String = result.changes.iter().map(|change| format!("{}{} ", change.old_text, change.new_text)).collect();
+    assert_eq!(added.split_whitespace().collect::<Vec<_>>(), ["Typed", "Signed"]);
+    assert_eq!(readers(), (false, (false, false)));
+    // Cancelled after reading.
+    let cancelled = run_steps(&service, at(&old), at(&new), Limits::default(), &control, &|step| if step == Step::Read { assert_eq!(readers(), (true, (false, true))); control.cancel(); });
+    assert_eq!(cancelled.unwrap_err(), CANCELLED); assert_eq!(readers(), (false, (false, false)));
+    // Failed, because an edit made another document of the marks.
+    let failed = run_steps(&service, at(&old), at(&new), Limits::default(), &Control::new(), &|step| if step == Step::Read { tauri::async_runtime::block_on(service.edit(new.id, PageEdit::Undo, 0)).unwrap(); });
+    assert!(failed.is_err()); assert_eq!(readers(), (false, (false, false)));
+}
+
 #[test]
 fn undecodable_characters_make_a_page_unreliable() {
     let (service, folder) = (service(), tempfile::tempdir().unwrap());
@@ -237,6 +287,64 @@ fn undecodable_characters_make_a_page_unreliable() {
     let mut stream = Stream::new(Source { pages: 2, unsaved: false });
     assert!(stream.add(PageRead::Unreadable, &mut keys, &Limits::default()) && !stream.add(PageRead::TooLong, &mut keys, &Limits::default()));
     assert_eq!((stream.side.unreadable, stream.side.over_limit), (vec![0], vec![1]));
+}
+
+#[test]
+fn only_a_change_near_an_unread_character_is_uncertain() {
+    let words = |from: usize, to: usize| (from..to).map(|n| format!("w{n}")).collect::<Vec<_>>().join(" ");
+    // The page has an unread character between w20 and w21, and one word of it changes.
+    let page = |changed: usize, unread: &str| format!("{} {unread} {}", words(0, 21), words(21, 60)).replace(&format!("w{changed} "), "other ");
+    let compare_page = |old: ComparableText, new: ComparableText| {
+        let mut keys = Keys::default();
+        let [old, new] = [old, new].map(|page| { let mut stream = Stream::new(Source { pages: 1, unsaved: false }); assert!(stream.add(PageRead::Text(page), &mut keys, &Limits::default())); stream });
+        compare(old, new, &keys, &Control::new(), Instant::now() + Duration::from_secs(60)).unwrap()
+    };
+    for unread in ["\u{fffd}", "7\u{fffd}5", "\u{e001}"] {
+        for (changed, uncertain) in [(2, false), (14, false), (16, true), (20, true), (21, true), (25, true), (27, false), (50, false)] {
+            let result = compare_page(plain(&page(999, unread)), plain(&page(changed, unread)));
+            assert_eq!((result.change_count, result.changes[0].uncertain), (1, uncertain), "{unread:?} {changed}");
+            // The page is never one of the compared pages, on either side.
+            assert_eq!((&result.old.unreliable, &result.new.unreliable, result.old.compared.len(), result.new.compared.len()), (&vec![0], &vec![0], 0, 0));
+        }
+        // An unread character in one file only counts for both sides of the change.
+        for (old, new) in [(unread, "word"), ("word", unread)] {
+            let result = compare_page(plain(&page(999, old)), plain(&page(999, new)));
+            assert!(result.change_count == 1 && result.changes[0].uncertain);
+        }
+    }
+    // When PDFium only says that something on the page has no known meaning, the place is unknown and every change counts.
+    let result = compare_page(ComparableText { reliable: false, ..plain(&page(999, "\u{fffd}")) }, plain(&page(50, "\u{fffd}")));
+    assert!(result.changes[0].uncertain);
+    let result = compare_page(ComparableText { reliable: false, ..plain(&page(999, "word")) }, plain(&page(50, "word")));
+    assert!(result.changes[0].uncertain);
+    // A change at the start of the next page is near an unread character at the end of this one.
+    let mut keys = Keys::default();
+    let [old, new] = ["next", "other"].map(|word| { let mut stream = Stream::new(Source { pages: 2, unsaved: false }); for text in ["one two \u{fffd}".to_owned(), format!("{word} three")] { assert!(stream.add(PageRead::Text(plain(&text)), &mut keys, &Limits::default())); } stream });
+    assert!(compare(old, new, &keys, &Control::new(), Instant::now() + Duration::from_secs(60)).unwrap().changes[0].uncertain);
+}
+
+/// The place of an unread character, and of a page with unknown places, counts through the whole file, not each page.
+#[test]
+fn an_unread_character_after_the_first_page_is_found_where_it_is() {
+    let page = |name: &str, changed: usize, unread: &str| (0..60).map(|n| match n { _ if n == changed => "other".to_owned(), 30 => unread.to_owned(), _ => format!("{name}{n}") }).collect::<Vec<_>>().join(" ");
+    let changed_on = |at: usize, changed: usize, unread: &str, reliable: bool| {
+        let mut keys = Keys::default();
+        let [old, new] = [usize::MAX, changed].map(|changed| {
+            let mut stream = Stream::new(Source { pages: 3, unsaved: false });
+            for (index, name) in ["a", "b", "c"].into_iter().enumerate() {
+                let text = page(name, if index == at { changed } else { usize::MAX }, if index == 1 { unread } else { "word" });
+                assert!(stream.add(PageRead::Text(ComparableText { text, reliable: reliable || index != 1 }), &mut keys, &Limits::default()));
+            }
+            stream
+        });
+        let result = compare(old, new, &keys, &Control::new(), Instant::now() + Duration::from_secs(60)).unwrap();
+        assert_eq!((result.change_count, &result.new.unreliable), (1, &vec![1]));
+        result.changes[0].uncertain
+    };
+    // On page 2: near the character, and far from it.
+    for (word, uncertain) in [(3, false), (24, false), (25, true), (31, true), (35, true), (36, false), (57, false)] { assert_eq!(changed_on(1, word, "\u{fffd}", true), uncertain, "{word}"); }
+    // With an unknown place: all of page 2, and five words of the pages before and after it.
+    for (at, word, uncertain) in [(1, 3, true), (1, 57, true), (0, 54, false), (0, 55, true), (2, 4, true), (2, 5, false)] { assert_eq!(changed_on(at, word, "word", false), uncertain, "{at} {word}"); }
 }
 
 #[test]

@@ -63,7 +63,7 @@ export default function CropDialog({ pages, busy, crop, close }: { pages: CropPa
     <h2 id="crop-title">Crop {pages.length === 1 ? `page ${pages[0].page + 1}` : `${pages.length} pages`}</h2>
     <p>Enter the same amount to hide from each edge in points. Cropping hides content; it is not redaction.</p>
     <div className={s.insets}>
-      {(['top', 'right', 'bottom', 'left'] as const).map(name => <label key={name}>{name[0].toUpperCase() + name.slice(1)} <input aria-label={`${name[0].toUpperCase() + name.slice(1)} crop inset`} inputMode="decimal" value={insets[name]} disabled={working} onChange={event => updateInset(name, event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void submit(); } }} /> <span>pt</span></label>)}
+      {(['top', 'right', 'bottom', 'left'] as const).map(name => <label key={name}>{name[0].toUpperCase() + name.slice(1)} <input autoComplete="off" aria-label={`${name[0].toUpperCase() + name.slice(1)} crop inset`} inputMode="decimal" value={insets[name]} disabled={working} onChange={event => updateInset(name, event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void submit(); } }} /> <span>pt</span></label>)}
     </div>
     <p className={s.preview}>{sizeSummary}</p>
     {error && <p role="alert">{error}</p>}
