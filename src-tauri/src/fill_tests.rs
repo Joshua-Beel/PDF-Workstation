@@ -329,7 +329,7 @@ fn shared_and_inherited_objects_are_never_changed() {
     assert!(document.get_dictionary(pages[0]).unwrap().get(b"Resources").unwrap().as_dict().unwrap().get(b"XObject").unwrap().as_dict().unwrap().has(b"PdfWorkstationMarks2"));
 }
 
-/// A-3 and A-10: a form, a tagged file, page labels and threads, none of which take comments, take marks, and what
+/// A-3 and A-10: a form, a tagged file with threads, and page labels, none of which take comments, take marks, and what
 /// makes them special is the same afterwards.
 #[test]
 fn forms_tags_and_labels_take_marks_and_stay_the_same() {

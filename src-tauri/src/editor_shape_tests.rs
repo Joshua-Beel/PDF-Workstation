@@ -122,14 +122,13 @@ fn a_patch_is_resolved_again_on_the_source_and_refused_whole() {
     assert!(EditSession::new(bytes, 1).proposed_shape_patch(0, object, PatchChange::Move(1.0, 1.0)).is_err());
 }
 
-/// SM7 S17 and C6: each document-level refusal (signed, form, tagged, page labels, article threads, encrypted) refuses
+/// SM7 S17 and C6: each document-level refusal (signed, form, page labels, article threads, encrypted) refuses
 /// every shape edit with the commenting reason, before any input is looked at, and the plan is unchanged.
 #[test]
 fn every_shape_edit_refuses_on_each_document_level_refusal() {
-    let changes: [(&str, fn(&mut lopdf::Document)); 6] = [
+    let changes: [(&str, fn(&mut lopdf::Document)); 5] = [
         ("signed", |document| document.catalog_mut().unwrap().set("Perms", dictionary! { "DocMDP" => Object::Reference((9999, 0)) })),
         ("form", |document| document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => vec![Object::Null] })),
-        ("tagged", |document| document.catalog_mut().unwrap().set("StructTreeRoot", dictionary! { "Type" => "StructTreeRoot" })),
         ("labels", |document| document.catalog_mut().unwrap().set("PageLabels", dictionary! { "Nums" => vec![Object::Integer(0), Object::Dictionary(dictionary! { "S" => "D" })] })),
         ("threads", |document| document.catalog_mut().unwrap().set("Threads", Vec::<Object>::new())),
         ("encrypted", |document| document.trailer.set("Encrypt", dictionary! { "Filter" => "Standard", "V" => 1, "R" => 2, "O" => Object::string_literal(vec![0u8; 32]), "U" => Object::string_literal(vec![0u8; 32]), "P" => -4 })),

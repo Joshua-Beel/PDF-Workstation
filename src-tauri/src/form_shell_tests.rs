@@ -131,12 +131,11 @@ fn every_other_form_stays_refused_and_nothing_changes() {
 
 /// F0-4 and T-1: being a shell excuses nothing else.
 #[test]
-fn a_shell_with_a_signature_tags_labels_or_threads_stays_refused() {
-    let changes: [(&str, fn(&mut Document)); 6] = [
+fn a_shell_with_a_signature_labels_or_threads_stays_refused() {
+    let changes: [(&str, fn(&mut Document)); 5] = [
         ("usage rights", |document| document.catalog_mut().unwrap().set("Perms", dictionary! {})),
         ("signature", |document| { document.add_object(dictionary! { "Type" => "Sig" }); }),
         ("append only", |document| { document.add_object(dictionary! { "SigFlags" => 2 }); }),
-        ("tags", |document| document.catalog_mut().unwrap().set("StructTreeRoot", dictionary! {})),
         ("labels", |document| document.catalog_mut().unwrap().set("PageLabels", dictionary! { "Nums" => vec![0.into(), Object::Dictionary(dictionary! { "S" => "D" })] })),
         ("threads", |document| document.catalog_mut().unwrap().set("Threads", none())),
     ];

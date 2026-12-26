@@ -475,6 +475,14 @@ pub fn write_recovery(root: &Path, record: &RecoveryRecord) -> Result<PathBuf, S
     write_recovery_detailed(root, record).map_err(|error| error.message)
 }
 
+#[cfg(not(test))]
+fn record_limit() -> u64 { MAX_RECORD_BYTES }
+/// A test lowers it, so that a refusal for size needs no 32 MiB record. Only tests that run alone may.
+#[cfg(test)]
+pub(crate) static TEST_RECORD_LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(MAX_RECORD_BYTES);
+#[cfg(test)]
+fn record_limit() -> u64 { TEST_RECORD_LIMIT.load(Ordering::Acquire) }
+
 fn write_recovery_inner(root: &Path, record: &RecoveryRecord, published: &mut bool) -> Result<PathBuf, String> {
     let _guard = writer()
         .lock()
@@ -484,7 +492,7 @@ fn write_recovery_inner(root: &Path, record: &RecoveryRecord, published: &mut bo
     ensure_plain_directory(root)?;
     sweep_abandoned_temps(root);
     let encoded = encode_recovery(record)?;
-    if encoded.len() as u64 > MAX_RECORD_BYTES {
+    if encoded.len() as u64 > record_limit() {
         return Err("Recovery record is too large.".into());
     }
     let destination = root.join(record_name(record.source));
@@ -595,8 +603,12 @@ pub(crate) const STORAGE_LIMIT_MESSAGE: &str = "Recovery storage limit was reach
 /// app shapes and patches to other apps' shapes since S3 (P2-10 8b); patches to other apps' drawings (`ink`) only
 /// once their wiring is merged and ruled (SM7 J6; 7c-2). App text boxes and patches to other apps' text boxes
 /// (version 5) are restored since P2-8 was wired (SM7 W18). A record that fails it is refused whole and kept, never ignored, and may be set aside like an unreadable one (SM7 P3-1). Taking a kind back out of this needs SM7.
+///
+/// Every part of a record is named here, so a part added later does not compile until someone decides whether restore
+/// handles it. Marks and, since version 7 is written, edited bookmarks and page labels are restored whole or not at all.
 pub(crate) fn restorable_here(record: &RecoveryRecord) -> bool {
-    record.edit_state.pages.iter().all(|page| page.patches.iter().all(|patch| patch.subtype != crate::recovery_journal::RecoveryPatchSubtype::Ink))
+    let crate::recovery_journal::RecoveryEditState { pages, marks: _, outline: _, labels: _ } = &record.edit_state;
+    pages.iter().all(|page| page.patches.iter().all(|patch| patch.subtype != crate::recovery_journal::RecoveryPatchSubtype::Ink))
 }
 
 pub(crate) fn unreadable_notice(kind: Unreadable) -> &'static str {

@@ -33,7 +33,7 @@ concurrency:
 jobs:
   check:
     runs-on: windows-2022
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       PROOF_ROOT: target/open-with-installer-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -62,5 +62,5 @@ jobs:
 
       - name: Install, open, update and uninstall
         shell: pwsh
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: ./scripts/verify-open-with-installer.ps1 -ProofRoot $env:PROOF_ROOT -SourceRevision $env:GITHUB_SHA

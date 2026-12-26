@@ -28,6 +28,14 @@ describe('the installer check on a GitHub machine (SM7 O-30)', () => {
     expect(lists[0]).toContain('src-tauri/installer/**');
   });
 
+  it('takes the default app of the machine as it is, and fails when any case failed', () => {
+    expect(script.match(/\$default = \S+/g)?.filter(line => !/\[OpenWithCheck\.Native\]::DefaultCommand\(\)|\$now$/.test(line))).toEqual([]);
+    expect(script.match(/^Invoke-Case /gm)).toHaveLength(5);
+    expect(script.trimEnd()).toMatch(/if \(\$script:failed\.Count\) \{ throw [^\n]*\}\nWrite-Output 'OPEN_WITH all checks passed'$/);
+    // UserChoice is read, never written.
+    for (const line of script.split('\n').filter(line => line.includes('UserChoice') && !line.startsWith('#'))) expect(line).toMatch(/Get-KeyLines|::warning::|Get-Snapshot/);
+  });
+
   it('refuses to run on any other machine, before anything else', { timeout: TEST_HANG_MS }, () => {
     const code = script.split('\n').filter(line => line.trim() && !line.startsWith('#'));
     expect(code.slice(4, 8).join('\n')).toMatch(/^\$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version Latest\nif \(\$env:GITHUB_ACTIONS -cne 'true' -or \$env:RUNNER_ENVIRONMENT -cne 'github-hosted'.*\{\n    throw /);

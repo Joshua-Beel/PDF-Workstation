@@ -24,7 +24,7 @@ This works only until you save. In the saved copy the additions are part of the 
 
 ## Which PDFs
 
-Signed or certified PDFs, encrypted PDFs, XFA forms, and files that say they follow PDF/A are refused, as are pages whose content this app cannot read completely. For a PDF with form fields, fill the form first and save the copy, then add text, marks or a signature to that copy. A PDF unlocked with its owner password can take additions, but the copy has no password and the additions are not kept for crash recovery.
+Signed or certified PDFs, encrypted PDFs, XFA forms, and files that say they follow PDF/A are refused, as are pages whose content this app cannot read completely. For a PDF with form fields, fill the form first and save the copy, then add text, marks or a signature to that copy. A PDF with accessibility tags can take additions; its tags stay as they were, the additions are not tagged, and the copy is checked before it is written. A PDF unlocked with its owner password can take additions, but the copy has no password and the additions are not kept for crash recovery.
 
 ## Where your signature is kept
 

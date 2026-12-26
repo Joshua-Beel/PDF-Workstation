@@ -98,7 +98,7 @@ export type PageLabelRange = { start_page: number; end_page: number; style: Page
 export type PageLabelEditView = { editable: boolean; reason: string | null; version: number; page_count: number; ranges: PageLabelRange[]; can_undo: boolean; can_redo: boolean; changed: boolean };
 export type PageLabelEditResult = { view: PageLabelEditView; document: DocumentInfo };
 export type PageLabelOp = { kind: 'set'; start_page: number; style: PageLabelStyle | null; prefix: string; first: number } | { kind: 'delete'; start_page: number } | { kind: 'undo' | 'redo' };
-export const editPageLabels = (id: number, revision: number, change: { version: number; op: PageLabelOp } | null) => invoke<PageLabelEditResult>('edit_page_labels', { id, revision, version: change?.version ?? null, op: change?.op ?? null });
+export const editPageLabels = (id: number, revision: number, change: { version: number; op: PageLabelOp } | null, currentPage = 0) => invoke<PageLabelEditResult>('edit_page_labels', { id, revision, version: change?.version ?? null, op: change?.op ?? null, currentPage });
 export const dependencyNotices = () => invoke<string>('dependency_notices');
 export const pageText = (id: number, page: number, revision: number) => invoke<string>('page_text', { id, page, revision });
 export type PageTextGeometry = {
@@ -113,7 +113,7 @@ export type BookmarkEditEntry = { uid: number; title: string; depth: number; pag
 export type BookmarkEditView = { editable: boolean; reason: string | null; version: number; entries: BookmarkEditEntry[]; can_undo: boolean; can_redo: boolean; changed: boolean };
 export type BookmarkEditResult = { view: BookmarkEditView; document: DocumentInfo };
 export type BookmarkOp = { kind: 'add'; page: number; title: string; after: number | null } | { kind: 'rename'; uid: number; title: string } | { kind: 'delete' | 'move_up' | 'move_down' | 'indent' | 'outdent'; uid: number } | { kind: 'set_open'; uid: number; open: boolean } | { kind: 'undo' | 'redo' };
-export const editBookmarks = (id: number, revision: number, change: { version: number; op: BookmarkOp } | null) => invoke<BookmarkEditResult>('edit_bookmarks', { id, revision, version: change?.version ?? null, op: change?.op ?? null });
+export const editBookmarks = (id: number, revision: number, change: { version: number; op: BookmarkOp } | null, currentPage = 0) => invoke<BookmarkEditResult>('edit_bookmarks', { id, revision, version: change?.version ?? null, op: change?.op ?? null, currentPage });
 export const editPages = (id: number, revision: number, edit: PageEdit, currentPage: number) => invoke<DocumentInfo>('edit_pages', { id, revision, edit, currentPage });
 export type SavedCopy = { path: string; document: DocumentInfo };
 export const saveCopy = (id: number, revision: number, pages?: number[]) => invoke<SavedCopy | null>('save_copy', { id, revision, pages: pages ?? null });
@@ -193,7 +193,7 @@ export type ShapePoint = [number, number];
 export type AppShape = { id: string; page: number; kind: ShapeKind; rect: CommentRect | null; points: ShapePoint[]; stroke: number[]; interior: number[]; width: number; opacity: number; dash: number[] | null; endings: [string, string] };
 export type ShapeInput = { kind: ShapeKind; rect?: CommentRect; points?: ShapePoint[]; stroke: number[]; interior: number[]; width: number; opacity: number; dash?: number[]; endings?: [string, string] };
 export type ShapeStyleInput = { stroke?: number[]; interior?: number[]; width?: number; endings?: [string, string] };
-export type DocumentAnnotations = { documentId: number; revision: number; status: 'supported' | 'unsupported'; reason: string | null; annotations: Annotation[]; drawings: Drawing[]; shapes?: AppShape[]; textBoxes?: AppTextBox[]; viewOnly: ViewOnlyAnnotation[]; viewOnlyTruncated: number };
+export type DocumentAnnotations = { documentId: number; revision: number; status: 'supported' | 'unsupported'; reason: string | null; annotations: Annotation[]; drawings: Drawing[]; shapes?: AppShape[]; textBoxes?: AppTextBox[]; viewOnly: ViewOnlyAnnotation[]; viewOnlyTruncated: number; tagged?: boolean };
 export const createShape = (id: number, revision: number, page: number, shape: ShapeInput, currentPage: number) => invoke<DocumentInfo>('create_shape', { id, revision, page, shape, currentPage });
 export const updateShape = (id: number, revision: number, shapeId: string, shape: ShapeInput, currentPage: number) => invoke<DocumentInfo>('update_shape', { id, revision, shapeId, shape, currentPage });
 export const deleteShape = (id: number, revision: number, shapeId: string, currentPage: number) => invoke<DocumentInfo>('delete_shape', { id, revision, shapeId, currentPage });
