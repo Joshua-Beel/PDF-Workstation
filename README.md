@@ -24,7 +24,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 - Pages sidebar (source build): renders only nearby rows, with keyboard navigation.
 - Page labels (source build): PDF page labels beside physical page numbers. [Guide](docs/tools/page-labels.md)
 - Attachments (source build): list files stored in a PDF and save them one at a time; never opened or previewed. [Guide](docs/tools/attachments.md)
-- Bookmarks (source build): up to 1,000 nested bookmarks with destination zoom; add, rename, delete, move, indent and outdent save into a new copy (not in recovery points; no installed-app check); scroll and zoom feel in the running app unverified.
+- Bookmarks (source build): up to 1,000 nested bookmarks with destination zoom; add, rename, delete, move, indent and outdent save into a new copy (kept for crash recovery; no installed-app check); scroll and zoom feel in the running app unverified.
 - Passwords (in 0.3.1): open, retry or cancel; passwords aren't saved and encrypted PDFs stay read-only until Document properties > Security > "Unlock with owner password..." accepts the owner password (source build only; that action is not installed-app verified). Open, retry and cancel were verified in the signed installed app on controlled fixtures.
 - Document properties (source build): Ctrl+D shows metadata, sizes, permissions and signature count; signatures aren't validated.
 
@@ -136,6 +136,24 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Combine, Insert and Replace keep comments and ordinary links, leave out an empty form, and say which links, scripts and media they remove (SM3; source build).
 - Combine, Insert and Replace drop a claim of accessibility tags from a file that has no tag tree, and name files alike in every warning (SM3; source build).
 - Combine, Insert and Replace accept files with a tab order, an empty comment list or other programs' private data, and say what they leave out (SM3; source build).
+- A test recovers bookmark, label, comment and Fill & Sign edits together on a tagged PDF and saves with the tags unchanged (SM3; test only).
+- The "Open with" installer check accepts any default PDF app and proves that it stays the same (SM1; scripts only; not yet run on GitHub).
+- The eight new crash recovery tests for bookmarks and page labels run in the automatic check, each alone (SM0).
+- A test restores a Fill & Sign mark on a tagged PDF from its recovery record and saves it with the tags unchanged (SM5; test and comment only).
+- Merge: comments on tagged PDFs with the limits when opening PDFs; a tagged copy that cannot be read back for lack of memory says so (SM5; source build).
+- Merge: comments on tagged PDFs with Fill & Sign and deleting after reopening; the check on tagged copies allows the deletions (SM5; source build).
+- The check for tagged PDFs goes through an annotation list that several pages share only once (SM5; source build).
+- PDFs with accessibility tags can now be commented on; new comments are not tagged, and the Comments panel says so (SM5; source build).
+- Checking the copy of a very large tagged PDF takes about a third less time and memory (SM5; source build).
+- A copy of a tagged PDF is checked to keep its accessibility tags before it is written; commenting on tagged PDFs is still off (SM5; source build).
+- Merge: opening limits, opening PDFs from Windows and the Compare fix, with the crash recovery of bookmark and page-label edits (SM3; source build).
+- Merge: Fill & Sign with the crash recovery of bookmark and page-label edits; one record holds and restores all of them together (SM3; source build).
+- After a restore, Organize pages knows at once that page-label edits are pending; more tests for restored bookmarks and labels (SM3; source build).
+- Panel notes, the recovery-point notice and the guides now say that bookmark and page-label edits are kept for crash recovery, and that typed text is stored plain (SM3; source build).
+- Bookmark and page-label edits are kept for crash recovery like page edits; panel texts and guides still say otherwise until the next slice (SM3; source build).
+- Tests now hold the exact bytes of crash-recovery versions 4 and 5, taken from the code before version 7 (SM3; tests only).
+- The crash-recovery file has a format for edited bookmarks and page labels (version 7); the app does not write or read it yet (SM3; source build).
+- Every integration test program builds again, and the CI and capability script tests match the merged code (SM5; tests and scripts only).
 - The list of third-party notices matches the packages of the merged branches again (SM0).
 - Text read for a comparison is let go of at its end, also when the PDF engine's queue is full (SM5; source build).
 - A finished comparison is no longer lost when the PDF engine is busy with an open or a save (SM5; source build).

@@ -233,10 +233,10 @@ fn marks_and_deletions_of_saved_items_are_recovered_together() {
     assert_eq!((gone, state.marks.as_ref().unwrap().content().unwrap().pages[0].items.len()), (expected, 1));
     let left = direct(service, |reply| Request::Annotations(deleted.id, deleted.revision, reply)).unwrap(); assert!(left.shapes.is_empty() && left.text_boxes.is_empty());
 
-    // A bookmark beside them is what crash recovery does not hold.
+    // A bookmark beside them goes into the same record, which then is version 7.
     let bookmark = direct(service, |reply| Request::BookmarkEdit(deleted.id, deleted.revision, None, reply)).unwrap();
     let bookmark = direct(service, |reply| Request::BookmarkEdit(deleted.id, deleted.revision, Some((bookmark.view.version, crate::outline_edit::BookmarkOp::Add { page: 0, title: "Mine".into(), after: None })), reply)).unwrap();
-    assert_eq!(bookmark.document.outside_recovery, Some(OutsideRecovery::Also));
+    assert_eq!((bookmark.document.outside_recovery, version()), (None, 7));
 
     let fewer = direct(service, |reply| Request::DurableEdit(deleted.id, PageEdit::Delete { pages: vec![3] }, 0, reply)).unwrap();
     let copy = fixture.folder.path().join("copy.pdf");

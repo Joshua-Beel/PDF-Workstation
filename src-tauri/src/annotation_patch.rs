@@ -14,7 +14,7 @@
 //! file must be a full rewrite with prune through `removes_saved_annotation` or its successor, failing closed.
 //! The colour and width UI must say the stroke will be redrawn from its saved path data and that Undo restores it.
 //! Condition 6: these functions check only the annotation itself. 7c must apply the document-level refusals
-//! (signed, encrypted, forms, tagged, page labels, threads) on the patch path before calling them.
+//! (signed, encrypted, forms, page labels, threads) on the patch path before calling them.
 use crate::annotation_model::{read_ink_list, ink_bounds, valid_pdf_date, MAX_INK_COORDINATE, MAX_INK_WIDTH, MIN_APP_INK_WIDTH};
 use crate::annotation_write::{ink_appearance, ink_list, InkBlend};
 use crate::editor::CropBox;

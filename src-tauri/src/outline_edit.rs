@@ -12,8 +12,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 pub const MAX_ENTRIES: usize = 1000;
 pub const MAX_DEPTH: usize = 32;
-const MAX_TITLE_CHARS: usize = 512;
-const MAX_TOTAL_TITLE_BYTES: usize = 1_048_576;
+pub(crate) const MAX_TITLE_CHARS: usize = 512;
+pub(crate) const MAX_TOTAL_TITLE_BYTES: usize = 1_048_576;
 const MAX_UNDO: usize = 32;
 const UNDO_BUDGET: usize = 16 * 1024 * 1024;
 
@@ -60,7 +60,7 @@ pub struct EditView {
     pub changed: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct OutlineEdits {
     baseline: Option<Result<Vec<Entry>, String>>,
     current: Vec<Entry>,
@@ -109,7 +109,7 @@ fn valid_structure(entries: &[Entry]) -> Result<(), String> {
     Ok(())
 }
 
-fn clean_title(title: &str) -> Result<String, String> {
+pub(crate) fn clean_title(title: &str) -> Result<String, String> {
     let title = title.trim();
     if title.is_empty() { return Err("Enter a bookmark title.".into()); }
     if title.chars().count() > MAX_TITLE_CHARS { return Err(format!("A bookmark title can have at most {MAX_TITLE_CHARS} characters.")); }
@@ -242,7 +242,7 @@ fn refuse_aliased_items(document: &Document, items: &HashSet<ObjectId>, root_id:
 /// A kept bookmark whose `/Dest` or GoTo `/D` is a page number (`[3 /Fit]`) gets an inline copy that names
 /// its page object instead, so the copy still opens that page after pages move or are removed (SM2). The
 /// original destination or action object is left untouched.
-fn retarget_page_number(document: &Document, dict: &mut lopdf::Dictionary, page: ObjectId, page_count: usize) {
+pub(crate) fn retarget_page_number(document: &Document, dict: &mut lopdf::Dictionary, page: ObjectId, page_count: usize) {
     if let Ok(dest) = dict.get(b"Dest") {
         if let Some(fixed) = crate::named_dests::with_page_reference(document, dest, page, page_count) { dict.set("Dest", fixed); }
         return;
@@ -354,6 +354,17 @@ impl OutlineEdits {
     pub fn changed(&self) -> bool { matches!(&self.baseline, Some(Ok(baseline)) if *baseline != self.current) }
     /// The entries to write into a copy, when they differ from the source outline.
     pub fn pending(&self) -> Option<&[Entry]> { self.changed().then_some(self.current.as_slice()) }
+    /// The PDF's own bookmarks, once they have been read and can be edited.
+    pub(crate) fn own(&self) -> Option<&[Entry]> { self.baseline.as_ref()?.as_deref().ok() }
+    /// Takes `entries` from a recovery record as one edit of the PDF's own list, so one Undo returns to that list.
+    pub(crate) fn put_back(&mut self, entries: Vec<Entry>, next_uid: u32) -> Result<(), String> {
+        let Some(own) = self.own() else { return Err("Bookmarks have not been loaded.".into()) };
+        valid_structure(&entries)?;
+        if own == entries { return Err("The bookmarks are not edited.".into()); }
+        (self.undo, self.redo) = ([own.to_vec()].into(), Vec::new());
+        (self.current, self.next_uid) = (entries, next_uid); self.version += 1;
+        Ok(())
+    }
     fn find(&self, uid: u32) -> Result<usize, String> { self.current.iter().position(|entry| entry.uid == uid).ok_or_else(|| "That bookmark no longer exists.".to_owned()) }
 
     pub fn view(&self, plan: &[PageSpec]) -> EditView {

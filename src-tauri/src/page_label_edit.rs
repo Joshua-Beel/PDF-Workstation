@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 
 const MAX_UNDO: usize = 32;
 const UNDO_BUDGET: usize = 16 * 1024 * 1024;
-const MAX_FIRST: u64 = 1_000_000_000;
+pub(crate) const MAX_FIRST: u64 = 1_000_000_000;
 
 pub const STRUCTURE_REFUSAL: &str = "Page labels can be edited only while the pages are in their original order. Undo the page reordering or deleting first.";
 pub const PENDING_REFUSAL: &str = "This document has unsaved page-label edits, and reordering or deleting pages would move them. Save a copy or discard the label edits first.";
@@ -56,7 +56,7 @@ pub struct EditView {
     pub changed: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LabelEdits {
     baseline: Option<Result<Vec<Range>, String>>,
     current: Vec<Range>,
@@ -84,7 +84,14 @@ pub fn encode_prefix(value: &str) -> Vec<u8> {
     }
 }
 
-fn clean_prefix(prefix: &str) -> Result<String, String> {
+/// A prefix that is too long once it is written, which only the PDF's own can be. The page is named, never the text.
+fn writable_prefix(range: &Range) -> Result<Vec<u8>, String> {
+    let encoded = encode_prefix(&range.prefix);
+    if encoded.len() > MAX_PREFIX_BYTES { return Err(format!("The page-label prefix that starts on page {} would be {} bytes once written, over the {MAX_PREFIX_BYTES}-byte limit. Shorten it.", range.start + 1, encoded.len())); }
+    Ok(encoded)
+}
+
+pub(crate) fn clean_prefix(prefix: &str) -> Result<String, String> {
     if prefix.chars().any(char::is_control) { return Err("A page-label prefix cannot contain control characters.".into()); }
     if prefix.chars().any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200B}'..='\u{200F}' | '\u{FEFF}' | '\u{2060}' | '\u{00AD}')) { return Err("A page-label prefix cannot contain invisible or text-direction control characters.".into()); }
     if encode_prefix(prefix).len() > MAX_PREFIX_BYTES { return Err("A page-label prefix is too long (at most 512 bytes once encoded; 250 characters outside basic ASCII).".into()); }
@@ -143,9 +150,7 @@ pub fn write(document: &mut Document, ranges: &[Range]) -> Result<(), String> {
         let mut value = Dictionary::new();
         if let Some(style) = range.style { value.set("S", Object::Name(style_name(style).as_bytes().to_vec())); }
         if !range.prefix.is_empty() {
-            let encoded = encode_prefix(&range.prefix);
-            if encoded.len() > MAX_PREFIX_BYTES { return Err(format!("The page-label prefix starting \"{}\" would be {} bytes once written, over the {MAX_PREFIX_BYTES}-byte limit. Shorten it.", range.prefix.chars().take(20).collect::<String>(), encoded.len())); }
-            value.set("P", Object::string_literal(encoded));
+            value.set("P", Object::string_literal(writable_prefix(range)?));
         }
         if range.style.is_some() && range.first != 1 { value.set("St", Object::Integer(i64::try_from(range.first).map_err(|_| "A page-label start number is too large.")?)); }
         nums.push(Object::Integer(i64::try_from(range.start).map_err(|_| "A page-label start page is too large.")?));
@@ -166,6 +171,17 @@ impl LabelEdits {
     }
     pub fn changed(&self) -> bool { matches!(&self.baseline, Some(Ok(baseline)) if *baseline != self.current) }
     pub fn pending(&self) -> Option<&[Range]> { self.changed().then_some(self.current.as_slice()) }
+    /// The PDF's own ranges, once they have been read and can be edited.
+    pub(crate) fn own(&self) -> Option<&[Range]> { self.baseline.as_ref()?.as_deref().ok() }
+    /// Takes `ranges` from a recovery record as one edit of the PDF's own list, so one Undo returns to that list.
+    pub(crate) fn put_back(&mut self, ranges: Vec<Range>) -> Result<(), String> {
+        let Some(own) = self.own() else { return Err("Page labels have not been loaded.".into()) };
+        if !ranges.is_empty() { expand_ranges(&ranges, self.page_count)?; }
+        if own == ranges || normalized(ranges.clone()) != ranges { return Err("The page labels are not edited.".into()); }
+        (self.undo, self.redo) = ([own.to_vec()].into(), Vec::new());
+        self.current = ranges; self.version += 1;
+        Ok(())
+    }
     /// The labels the pending edits produce, for the page list. `None` when nothing is pending.
     pub fn pending_labels(&self) -> Option<crate::page_labels::SourcePageLabels> {
         self.pending().map(|ranges| crate::page_labels::SourcePageLabels::from_ranges(ranges, self.page_count))
@@ -225,6 +241,8 @@ impl LabelEdits {
         let next = normalized(next);
         if !next.is_empty() { expand_ranges(&next, self.page_count)?; }
         if next == self.current { return Ok(()); }
+        // Such an edit could neither be saved nor restored after a crash.
+        for range in &next { writable_prefix(range)?; }
         let previous = std::mem::replace(&mut self.current, next);
         self.undo.push_back(previous);
         self.redo.clear();

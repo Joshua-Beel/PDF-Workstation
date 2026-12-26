@@ -342,6 +342,12 @@ fn unlocked_sessions_edit_undo_and_save_under_a_recovery_folder_without_writing_
     let (_, current) = id_and_revision(&json(&block(service.edit(id, rotate(), 0)).unwrap()));
     assert!(current > edited);
     assert!(block(service.checkpoint_recovery(recovery.clone(), id, current, 0)).unwrap_err().contains("not available after unlocking"));
+    // Bookmarks and labels too (SM7 B13): the edit is made, no record is written, and the tab says so.
+    let listed = json(&block(service.edit_bookmarks(id, current, None, 0)).unwrap());
+    let op = crate::outline_edit::BookmarkOp::Add { page: 0, title: "Typed".into(), after: None };
+    let marked = json(&block(service.edit_bookmarks(id, current, Some((listed["view"]["version"].as_u64().unwrap(), op)), 0)).unwrap());
+    assert_eq!(marked["document"]["outside_recovery"], "also");
+    let current = marked["document"]["revision"].as_u64().unwrap();
     let output = folder.join("copy.pdf");
     block(service.save_at(id, current, None, output.clone())).unwrap();
     assert!(!std::fs::read(&output).unwrap().windows(8).any(|window| window == b"/Encrypt"));

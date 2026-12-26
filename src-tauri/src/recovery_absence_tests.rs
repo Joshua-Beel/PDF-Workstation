@@ -318,6 +318,33 @@ fn a_released_record_for_a_form_shell_never_drops_a_saved_note() {
     assert_eq!(encode_recovery(&record).unwrap(), frame, "the record is kept byte for byte");
 }
 
+/// Condition 13 of the tagged ruling: this build comments on a tagged file, but 0.3.1, and every build before that
+/// change, refused it and recorded no notes. A rotation made there must not drop the saved note.
+#[test]
+fn a_record_from_a_build_that_refused_tagged_files_never_drops_a_saved_note() {
+    let tagged = |bytes: &[u8]| altered(bytes, |document, _| { let tree = document.add_object(dictionary! { "Type" => "StructTreeRoot" }); document.catalog_mut().unwrap().set("StructTreeRoot", tree); });
+    let kept = |source: &[u8], record: &RecoveryRecord, build: &str| {
+        let frame = encode_recovery(record).unwrap();
+        assert_eq!(EditSession::new(source.to_vec(), 6).plan[0].notes.len(), 1, "{build}: this build lists the note");
+        assert_eq!(restored(source, record).err().as_deref(), Some(crate::recovery_store::UNRESTORABLE_RECORD_NOTICE), "{build}");
+        assert_eq!(encode_recovery(record).unwrap(), frame, "{build}: the record is kept byte for byte");
+    };
+    let source = tagged(&released_form(&saved(vec![note(1)], Vec::new())));
+    kept(&source, &released_rotation(&source).1, "0.3.1");
+    // The last build before the change: its own code, on a file it still refuses for another reason.
+    let source = tagged(&saved(vec![note(1)], Vec::new()));
+    let mut refused = EditSession::new(altered(&source, |document, _| { document.catalog_mut().unwrap().set("Threads", Vec::<Object>::new()); }), 6);
+    assert!(refused.comments_reason().is_some() && refused.plan[0].notes.is_empty());
+    refused.apply(PageEdit::Rotate { pages: vec![0], clockwise: true }).unwrap();
+    let identity = recovery_source_identity(&source).unwrap();
+    let record = decode_recovery(&encode_recovery(&recovery_record(&refused, identity, 1, 0, 6).unwrap()).unwrap(), identity, None, 0).unwrap();
+    kept(&source, &record, "the last build before");
+    // A record of this build, which knew the note, restores with it.
+    let mut session = EditSession::new(source.clone(), 6);
+    session.apply(PageEdit::Rotate { pages: vec![0], clockwise: true }).unwrap();
+    assert_eq!(restored(&source, &journaled(&session)).unwrap().plan, session.plan);
+}
+
 /// The frozen reader stands alone: calling any current code, or a changed copy, fails here.
 #[test]
 fn the_released_reader_is_frozen() {
@@ -379,6 +406,6 @@ fn a_record_with_text_boxes_must_name_what_it_leaves_out() {
     patched.edit_state.pages[0].text_patches = vec![crate::recovery_journal::RecoveryTextPatch { number: object.0, generation: object.1, before: recovery_rect(kept.freetext.rect), source_text: None, dx: 5.0, dy: 0.0, fill: None, text_colour: None, text: None, modified: "D:20261225120000Z".into() }];
     assert_eq!(restored(&source, &patched).err().unwrap(), crate::annotation_shape_survey::APP_OWNED.text);
     // Text boxes alone must not read as content an older build could have written.
-    assert!(crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage::default()], marks: None }));
-    assert!(!crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage { text_boxes: record.edit_state.pages[0].text_boxes.clone(), ..Default::default() }], marks: None }));
+    assert!(crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage::default()], marks: None, ..Default::default() }));
+    assert!(!crate::recovery_journal::released_content(&crate::recovery_journal::RecoveryEditState { pages: vec![crate::recovery_journal::RecoveryPage { text_boxes: record.edit_state.pages[0].text_boxes.clone(), ..Default::default() }], marks: None, ..Default::default() }));
 }

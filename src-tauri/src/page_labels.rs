@@ -11,7 +11,7 @@ const MAX_TREE_NODES: usize = 1_024;
 pub(crate) const MAX_RANGES: usize = 4_096;
 pub(crate) const MAX_PREFIX_BYTES: usize = 512;
 const MAX_LABEL_BYTES: usize = 1_024;
-const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 const CACHE_BUDGET: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]

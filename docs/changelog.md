@@ -45,6 +45,132 @@ The full change log, newest first, moved verbatim from the README's "Recent chan
   - **Telling:** private data is asked about before the save dialog, in the same question as the hidden-mark warnings, with a page count and the tab's file name. Previews, `/ITXT` and an unknown tab order are noted after saving. The command takes the agreed lines, computes them again and saves nothing if they differ.
   - **Unchanged:** every key not listed still refuses, as do signed and encrypted files, which are checked before anything is left out. The finished file is checked against the list before it is written.
   - **Not tried:** the running app; the full test suites.
+- One recovery record with bookmark, page-label, comment and Fill & Sign edits is tested on a tagged PDF, as the join review of `sm0/integration-m` asked (SM3; test only).
+  - `a_recovered_mark_saves_on_a_tagged_file_and_keeps_the_tags` now also makes all four edits, restores them from the bytes of their record into a fresh tab and saves. The copy is byte for byte the one saved without a restart, holds every edit, and every tag and the bookmark's link to its tag are as they were.
+  - **Tests:** the 19 tests of the tag checks pass. Nothing else was run, as no app code changed.
+
+- The "Open with" installer check takes the machine as it finds it (SM1; branch `sm1/open-with-installer-fix`). Scripts and workflow only; the app and the installer did not change.
+  - **Why:** the first run on GitHub stopped before the install. The check expected its own test program to be the default for PDF files, but that machine opens PDF files with Edge, whatever the current user's `.pdf` value says.
+  - **Default app:** the check now reads the default before the install and requires the same one after the install, a second install, an update, a cancelled uninstall and an uninstall. The `.pdf` value of another program must stay unchanged too.
+  - **Our app as the default:** this is set in the `.pdf` value. If Windows keeps its own choice, the run shows a warning and only the registry value is checked. `UserChoice` is protected by Windows and is not changed.
+  - **Not covered:** a machine without any default, because that would need changes to protected or machine-wide settings. That case, and our app as the user's own choice, stay to be checked by hand.
+  - **Other assumptions removed:** each of the five cases starts from the state in which the machine was found; one that fails no longer hides the others, and the run still fails at the end. A failure logs the open windows and the text of the app's page. Slow updates of the "Open with" list and of the debugging port are waited for.
+  - The script tests pass, and the parts that only read were tried on a PC. The installer was not run there; the new version has not run on GitHub yet.
+
+- The eight ignored tests of crash recovery for bookmark and page label edits joined the list of tests that CI runs one at a time, now 47; their two child processes are listed as started by a parent (SM0; `sm0/integration-m`).
+
+- Closed two notes from the code review of `a9e3bb5` (SM5; test and comment only).
+  - A new test takes a tick placed with Fill & Sign on a tagged PDF through its recovery record, restores it into a fresh tab and saves. The tags stay as they were.
+  - The comment at the top of `fill_write.rs` still said that tagged PDFs cannot take comments; it now says which files cannot.
+  - 89 native tests (release build) for the tag check and Fill & Sign pass.
+
+- Merge of `sm0/integration-l` (`515ca17`: limits when opening PDFs, opening from Windows, Compare fix) into `sm5/tagged-comments` (SM5; source build).
+  - The check on a copy of a tagged PDF now reads the copy within the limits on objects, decoded size and depth, like every other file the app made itself. A copy that such a limit or a lack of memory stops is refused with that reason. Before, it would have been reported as a copy that lost its accessibility tags.
+  - The check's own limits stay: 1,000,000 objects, the same number as for opening, and 10,000,000 values. Past them the message says that the check was not possible, not that the PDF cannot be opened.
+  - Native tests (release build) pass: 25 for the tag check and for the rule that every load keeps to the limits, among them a new one for low memory, and 633 for opening limits, comments, recovery, forms, Fill & Sign, bookmarks, page labels, splitting, combining and comparing. The type check passes. The full suites were not run and the app was not started. The sample of real tagged PDFs is run again separately.
+
+- Merge of `sm0/integration-k` (`09b03e6`: Fill & Sign, Compare memory, deleting saved shapes and text boxes) into `sm5/tagged-comments` (SM5; source build).
+  - **Deleting after reopening:** the check on a copy of a tagged PDF now compares the app's shapes and text boxes with those in the source. Before, deleting the last saved one on a page would have been refused, because the check did not expect that page to change.
+  - **Stricter:** the check had an exception for the app's own saved shapes, which used to be changed as if they were another app's. They are now changed as the app's own, so the exception is gone.
+  - **Tagged later:** a shape or text box of this app that another program tagged, or that a tag refers to, is kept and cannot be deleted, like a note or drawing. When a tag refers to it, the list says so with the existing sentence.
+  - **Fill & Sign** works on tagged PDFs, as before the merge. Its additions are not tagged and the copy is checked. The guide now says so; the bar shows no note.
+  - **Tried in a debug build** on two synthetic tagged PDFs, one with an empty form: a note, an area highlight, a rectangle, a text box and a Fill & Sign tick were added and a copy saved. After reopening, the first four were deleted from the Comments panel and saved again. A separate reader (PyMuPDF) found the tags and the other program's tagged shape and text box unchanged in every copy. On a third file, a text box whose look is linked to the tags was refused with its own sentence and could still be moved.
+  - Native tests (576, release build) pass for the check, comments, recovery, forms, Fill & Sign, bookmarks, page labels, splitting, combining and comparing; so do 79 interface tests and the type check. Two merged tests that expected a tagged PDF to refuse deleting now leave that case out. The full suites were not run, and the installed app was not tried.
+
+- Tagged PDFs: fixes from the reviews of `2890beb` (SM5; branch `sm5/tagged-comments`; source build).
+  - **Bounded work:** pages can share one annotation list. The look-up of what the tags refer to, and the check on a copy, now go through such a list once instead of once per page, and its entries count towards the limit of 10,000,000 values. A test with 2,002 pages, 2,000 of them sharing 5,000 entries, checks the work done on both paths.
+  - The check now also hashes on the thread it runs on, so it finishes if Windows cannot start more threads.
+  - The census of real files can take a random sample, and prints its totals as it goes.
+  - **Real PDFs (read only):** 4,607 files, 431 of them tagged, with each edit alone and all together. No edit was refused and every copy kept everything: page rotation, a note, a drawing, a shape, a text box, a mark and crop on all 431; bookmarks on 28. Very few files had another app's shape or text box: one shape was moved and restyled and one text box was moved, and none had its text or colours changed. Page labels were not edited. Four files over 512 MiB were left out and two did not load. It ran in two parts: 1,827 files before the fixes above, stopped early with its counts read from the paused program, and the other 2,780 with them.
+  - Native tests (432, release build) pass for the check, comments, recovery, forms, bookmarks, marks and split.
+
+- **Comments on tagged PDFs** (SM5; branch `sm5/tagged-comments`; source build). Covered by automated tests, not tried in the running app.
+  - **What changed:** a PDF with accessibility tags takes notes, highlights, drawings, shapes and text boxes. Other apps' shapes and text boxes in it can be changed too. New comments are not added to the tags. The Comments panel says this once, for every tagged PDF that takes comments: "This PDF has accessibility tags. New comments are not tagged."
+  - **Still refused:** signed, encrypted, page-label and article-thread files and real forms, tagged or not. The message no longer names tagged PDFs. Moving, deleting, extracting, splitting and combining the pages of a tagged file are refused before and after a comment, after undo, after a restore and after reopening.
+  - **The check on each copy** (`structure_guard.rs`) now covers text boxes. A change to another app's text box may write only its own keys. The planned edits of a page are taken apart field by field, so a new kind of edit does not compile until the check handles it.
+  - **Text boxes the tags depend on** can be moved, but not given new text or colours. The list, both commands and the writer refuse. Shapes already had this rule.
+  - **Tagged later:** a note or drawing of this app that another program tagged, or that a tag refers to, counts as another app's. It is kept and cannot be changed or deleted.
+  - **Recovery:** a record from 0.3.1, or from a build before this change, lists no notes for a tagged file. Restoring one where the file has saved notes is refused and the record is kept, so no note is lost.
+  - **Large scan (release build):** a tagged file of 1,020 MiB, just under the open limit, saved in 2.2 s. Memory peaked at 3,349 MiB; opening it alone reaches 2,068 MiB. This is the highest peak measured.
+  - **Tests:** the switch that let only tests comment on tagged files is gone. New ones cover each point above, an empty form in a tagged file (its form and tags stay as they were through add, edit, delete and reopen), and five parts of the check that had no test of their own. Native tests for comments, the check, recovery, forms, bookmarks, marks and split pass, and so do the panel and workflow tests.
+
+- Tagged PDFs: checking a copy is faster and needs less memory (SM5; branch `sm5/tagged-comments`; source build). It checks the same things.
+  - **How:** what a copy must keep is taken from the source once, before the plan is written into it, as SHA-256 digests (`structure_guard.rs`, `Expected`). The source is then released, so it and the finished copy are no longer in memory together, and it is loaded once less. Digests are taken on up to eight threads.
+  - **Limit:** 10,000,000 values per check, half of before. The largest of 431 real tagged files needed 354,475.
+  - **Measured (release build, one process per case, whole save, highest memory of the process):**
+    - 999,900 tag objects: 9.5 s and 2,317 MiB before, 6.8 s and 1,400 MiB now. Opening the file alone reaches 1,287 MiB.
+    - 10,000,000 values: 11.0 s and 3,602 MiB before, 7.0 s and 2,457 MiB now. Opening alone reaches 2,387 MiB.
+    - 300 MiB of page resources: 0.74 s and 1,227 MiB before, 0.83 s and 947 MiB now.
+  - The "2.0 GB" in the entry below was measured another way and is too low.
+  - Native tests: 9 for the check, and 356 for the areas that save, restore or comment. A new one covers what counts as the same value.
+
+- Tagged PDFs: the checks that must exist before they can take comments (SM5; branch `sm5/tagged-comments`; source build). Commenting on them stays refused.
+  - **Copies keep their tags:** `EditSession::export` now loads the finished copy of a tagged PDF again and compares it with the source (`structure_guard.rs`). Save a Copy, Split, extract and both recovery restores use it. Everything the catalog and the document information reach must be equal, except what the edits plan: page rotation and crop, the page's annotation list, a patched shape's own keys, bookmark order and titles, page labels and placed marks. A broken reference must stay broken, only a page's `/Annots` may lead to a new annotation, and no new object may have a tag number. Otherwise nothing is written.
+  - **Restyling:** another app's shape keeps its look when the tags depend on it: a tag number anywhere in the appearance, or a reference from the tag tree. The list, the command and the writer all refuse, and moving stays available. This only applies to tagged files.
+  - **Limits:** 1,000,000 objects and 20,000,000 values per check, and 1,024 objects per shape's appearance. Past a limit the save or the restyle is refused. All refusals are fixed text.
+  - **Measured on 4,607 real PDFs (read only):** 431 are tagged, and all 431 kept everything in a copy with one page rotated, so the check refused none of them. The largest needed 354,475 values. The check about doubles the time of a save: median 11 ms more, longest 0.56 s. Four files over 512 MiB were left out. Of the 431, 133 also have a form; 298 have no other reason to refuse comments.
+  - **At the limits (release build):** a file with 999,900 tag objects saved in 11.6 s and one with 10,000,000 values in 14.0 s; the test process peaked at 2.0 GB.
+  - **Not covered:** form filling and removing an owner password write their copies another way and do not run this check. Text and image replacement refuse tagged files.
+  - The new tests comment on tagged files through a switch that exists only in test builds. Native tests for the check, shapes, bookmarks, marks, split, recovery and object numbers pass.
+
+- Merge of `sm0/integration-l` (`515ca17`: limits when opening PDFs, opening from Windows, the Compare fix) into the crash recovery of bookmark and page-label edits (SM3; source build).
+  - **Over the limits:** a PDF that would now be refused for its size still opens to offer recovered bookmark and page-label edits, and gives them back.
+  - **Low memory:** when the PDF's own bookmarks or labels cannot be read for lack of memory, a restore says so and the record stays as it was. It is not taken for a record that does not fit, nor for a PDF without bookmarks, and asking again reads the PDF again.
+  - **Files from Windows:** no change needed; they wait while the question about recovered edits is on screen, and while a bookmark or label edit is being recorded.
+  - **Packages:** `Cargo.toml` and `Cargo.lock` are those of `515ca17`, and generating the notices inventory again changes nothing.
+  - **Tests:** 565 of 568 targeted native tests passed together, among them the one that finds loads outside the limits. Two of the others, a new test and one that read the same PDF beside it, failed through mistakes in the new test, which are corrected; the third, the 2 second limit for Cancel in Compare, failed while the machine was loaded. All three pass in a second, short run. The 41 native tests that must run alone, two of them for files over the limits, the byte tests of every crash-recovery version, the recovery store tests, 465 interface tests in 56 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
+- Merge of `sm0/integration-k` (`ff9db48`: Fill & Sign, Compare with less memory) into the crash recovery of bookmark and page-label edits (SM3; source build).
+  - **One record:** placed text, marks and signatures are encrypted for the Windows account; typed bookmark titles and page-label prefixes beside them are plain text. A record with either list is version 7, with or without marks. A new test places every kind of mark beside bookmark and label edits, checks that nothing readable of the marks is on disk, restores, and compares the lists, the marks and the saved copy.
+  - **Texts:** the decisions page now says in one place what is encrypted and what is not.
+  - **Changed test:** a Fill & Sign test expected a bookmark beside marks to be outside crash recovery; it now expects one version 7 record.
+  - **Tests:** 345 of 346 targeted native tests passed together; the other, a Compare test, was told that the PDF engine was busy while the machine was loaded, and passes when run alone. The 37 native tests that must run alone, the byte tests of every crash-recovery version, the recovery store tests, 432 interface tests in 54 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
+- Review follow-ups for the crash recovery of bookmark and page-label edits (SM3; source build).
+  - **Organize pages after a restore:** Move and Delete are off, with the reason, as soon as recovered page-label edits are kept. Before, they stayed on until the Page labels panel had been opened, and the move or delete was then refused. The document information now says whether label edits are pending.
+  - **Texts:** the guides now say that a title or prefix of the PDF is stored when the user reuses it in an entry they change. An older sentence said that saving a full copy marks the document saved; it does not, and the sentence now says so.
+  - **New tests:** every restored bookmark has its own number; a label edit that changes nothing writes nothing; a record whose labels equal the PDF's own is refused; a discard that finds no record leaves the tab marked; Organize pages after a restore.
+  - **Tests:** 126 targeted native tests, six native tests that must run alone, 124 interface tests in 9 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
+- Texts match the crash recovery of bookmark and page-label edits (slice 3 of 3, SM7 ruling B17 to B19; SM3; source build).
+  - **On the screen:** the notes in the Bookmarks and Page labels panels no longer say these edits are left out, nor does the notice after a manual recovery point. All wording is a draft for the owner.
+  - **What is stored:** the decisions page, the features page and the page-label guide say that typed bookmark titles and page-label prefixes are kept as plain text on this PC, that the PDF's own are not copied unless reused in an entry that is changed, and that saving a copy does not remove the record.
+  - **Tab mark:** no code change. A tab is unmarked only while a record or a full copy holds its bookmark and label edits.
+  - **Tried in a debug build, with made-up files:** bookmark edits only, label edits only, and both with a page rotation. The app was force-stopped, restarted and told to keep the edits. Each copy saved after the restore was byte for byte the copy saved before the stop. No tab was marked, and undoing the restored bookmark edits took the typed titles out of the record.
+  - **An older build:** a debug build that reads up to version 6 opened two of those PDFs for viewing only, refused a page rotation, and left the version 7 records unchanged byte for byte.
+  - **Tests:** 79 interface tests in 9 files and `npx tsc --noEmit` pass. No native code changed, so native tests were not run again. Not tried: the installed 0.3.1, a size refusal or an owner-password unlock in the running app, and the full suites.
+
+- Bookmark and page-label edits have crash recovery (slice 2 of 3, SM7 ruling B1 to B16; SM3; source build). Not for release alone: the panels' notes, the save notice, the README feature list and the page-label guide still say these edits are not covered. Slice 3 changes those texts.
+  - **Each edit is recorded first:** a bookmark or page-label edit, its Undo and its Redo are written to the recovery record and read back like a page edit. When that fails, the lists, their steps and the revision go back to what they were. When the write cannot be confirmed, the tab locks, as for a page edit.
+  - **New refusals:** a new edit is refused when the PDF changed on disk, another tab or window owns its recovery data, or recovered edits still wait for an answer. Undo and Redo still work after a change on disk.
+  - **Restore:** every bookmark and label range of the PDF must be accounted for exactly once; otherwise nothing is restored and the record stays. After a restore, one Undo in the panel returns to the PDF's own list.
+  - **What is stored:** only titles and prefixes the user typed. Tests search the record for the PDF's own.
+  - **Too large to record:** the change is refused, so the last record still holds what the tab holds. The app says why and what makes room (draft wording). Save a Copy, removing something and Discard still work.
+  - **Long prefixes:** a label edit is refused when a prefix, also one of the PDF's own, would be over 512 bytes once written. Such a list could be neither saved nor restored. The message names the page, not the text.
+  - **Panels:** each edit now raises the document revision. The panels keep their selection, form, message and focus, and are off while the document is busy or areas are marked for redaction.
+  - **Tab mark:** "No crash recovery for bookmark and page-label edits" stays only where no record holds them, such as after an owner-password unlock.
+  - **Slice 1 review:** the check for whether a record can be restored names every part of a record, so a part added later cannot be dropped without a word. Restore also refuses a range with nothing to show, and titles that together are too long, the PDF's own included.
+  - **Includes** a merge of `sm0/integration-j`.
+  - **Tests:** 312 targeted native tests, `--test recovery_store` 35, the five `recovery_journal` test files, 31 native tests that must run alone (one ends a process and restores in the next), 342 interface tests in 43 files and `npx tsc --noEmit` pass. The full suites, the running app and real older builds were not run.
+
+- Tests hold the exact payload bytes of crash-recovery versions 4 and 5, as version 7 must not change them (SM3; tests only).
+  - **Where the bytes come from:** `8f5e2ab`, which has no version 7. Versions 2 and 3 already had such a test.
+  - **Version 6 has none:** its marks are encrypted with fresh random data each time, so its bytes differ on every write. A test checks that its version is still 6 and that it names no new field.
+  - **Results after the merge:** 234 targeted native tests, `--test recovery_store` 35 and the five `recovery_journal` test files pass; the full suites were not run.
+
+- Crash-recovery record version 7: a format for edited bookmarks and page labels (slice 1 of 3, SM7 ruling B1 to B7 and B15; SM3; source build). No edit writes it and the app does not read it yet, so nothing changes for users: such edits are still not covered, and their tabs stay marked.
+  - **When it is used:** exactly when a record holds one of the two lists, whatever else it holds. All other records keep their version and bytes.
+  - **Bookmarks:** the whole edited list, with the PDF's own bookmarks as object numbers, and the ones the user deleted. A title is stored only for an added or renamed bookmark.
+  - **Page labels:** the whole edited list, with the PDF's own ranges as start pages, and the start pages of removed ranges. A range whose prefix the user left alone says so instead of copying it.
+  - **Limits:** the editors' own, held while the file is parsed. Tests keep the numbers and the text rules equal to the editors'.
+  - **Safe until it can be restored:** the app's reader still stops at version 6. It treats a version 7 record as made by a newer version, keeps it unchanged, and refuses to write one.
+  - **Largest record:** measured on encoded bytes, the lists add at most 1.4 MiB (bookmarks) and 2.3 MiB (labels) to the 28.0 MiB of the largest marks and drawings. On a 65,536-page PDF the largest marks and drawings together with the largest bookmark list already go over 32 MiB. An edit that would make the record that large is refused and changes nothing; the record before it stays.
+  - **Tests:** 131 targeted native tests, `--test recovery_store` and the five `recovery_journal` test files pass; the full suites were not run.
+
+- Tests that did not match the merged code (SM5; branch `sm5/integration-l-fixes`). Tests and scripts only; the app did not change.
+  - **Integration tests:** `tests/dialog_fixtures.rs` includes source files that load PDFs, but not `load_budget.rs`, so it did not build. `cargo test --locked --no-run --bins --tests` passes and all 15 programs ran.
+  - **Ignored tests:** the Compare test with long saves and opens is listed as one to run by hand. Alone it took 21 to 61 seconds on a busy PC, and it checks the app's own time limits. The list of probes that CI runs stays at 39.
+  - **Capability:** the page now imports `listen`, to hear about files opened from Windows. The capability already allowed listening and nothing more, so it stays as it was. The test now also fails if the page imports anything else from the event module or sends events.
 
 - The inventory of third-party notices was generated again after merging opening from Windows and the opening limits, which both changed `Cargo.toml` (SM0; `sm0/integration-l`). Only its checksum changed; no package was added.
 

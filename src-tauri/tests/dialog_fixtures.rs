@@ -1,3 +1,6 @@
+#[path = "../src/load_budget.rs"]
+#[allow(dead_code)]
+mod load_budget;
 #[allow(dead_code)]
 #[path = "../src/object_numbers.rs"]
 mod object_numbers;

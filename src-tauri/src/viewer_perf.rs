@@ -24,7 +24,7 @@ extern "system" {
     fn K32GetProcessMemoryInfo(process: isize, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
 }
 /// (working set, private bytes, peak working set) in MiB.
-fn memory() -> (f64, f64, f64) {
+pub(crate) fn memory() -> (f64, f64, f64) {
     let mut c = ProcessMemoryCounters::default(); c.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb); }
     let m = |b: usize| b as f64 / 1_048_576.0;

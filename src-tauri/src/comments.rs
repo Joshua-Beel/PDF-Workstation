@@ -156,7 +156,7 @@ pub(crate) fn app_number(document: &Document, entry: &Object) -> Option<u64> {
 /// The document-level refusal when the app's own comments, drawings, shapes and text boxes pass its limits (SM7 D6 O5, R10).
 pub(crate) const OWNED_LIMIT: &str = "The PDF has more of the app's own comments, drawings, shapes and text boxes than this build edits (1,000 annotations, 2,097,152 points or 1 MiB of text). Commenting is unavailable.";
 
-const STRUCTURE_REFUSAL: &str = "Commenting on forms, tagged PDFs, page labels, or article threads is not supported in this build.";
+const STRUCTURE_REFUSAL: &str = "Commenting on forms, page labels, or article threads is not supported in this build.";
 
 /// Reads every page's annotations. The app's own notes and highlights (the strict format of `app_note`,
 /// referenced once from one page's `/Annots`, with an appearance no other annotation shares, a unique
@@ -164,8 +164,8 @@ const STRUCTURE_REFUSAL: &str = "Commenting on forms, tagged PDFs, page labels, 
 /// shapes and text boxes (SM7 D6, R2 and W12: the `_owned` modules, under the same reference
 /// rules, with a `/NM` unique in the document and an appearance stream no note uses). Everything else is foreign: it is counted
 /// and left exactly as it is by `write`. Only document-level conditions refuse: encryption, signatures,
-/// an unsupported version, forms, tagged structure, page labels, threads, a malformed `/Annots`, or more
-/// app annotations than the app's limits.
+/// an unsupported version, forms other than an empty shell, page labels, threads, a malformed `/Annots`, or more
+/// app annotations than the app's limits. Tagged files are allowed: `structure_guard` checks each copy of one.
 pub fn read_owned(document: &Document) -> Result<Owned, String> {
     if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be commented on in this build.".into()); }
     let catalog = document.catalog().map_err(|error| error.to_string())?;
@@ -173,7 +173,7 @@ pub fn read_owned(document: &Document) -> Result<Owned, String> {
     if crate::signed_guard::is_signed(document) { return Err("Signed or certified PDFs cannot be commented on in this build.".into()); }
     // Forms and the other structures are separate conditions, and a file must pass both (SM7 forms ruling, T-1).
     if catalog.has(b"AcroForm") && !crate::form_shell::is_empty_shell(document) { return Err(STRUCTURE_REFUSAL.into()); }
-    if [b"StructTreeRoot".as_slice(), b"PageLabels", b"Threads"].iter().any(|key| catalog.has(key)) { return Err(STRUCTURE_REFUSAL.into()); }
+    if [b"PageLabels".as_slice(), b"Threads"].iter().any(|key| catalog.has(key)) { return Err(STRUCTURE_REFUSAL.into()); }
     let pages = document.get_pages().into_values().collect::<Vec<_>>();
     // (page index, annotation id, note, appearance id, indirect /Annots array it came from, popup)
     let mut candidates: Vec<(usize, ObjectId, Note, ObjectId, Option<ObjectId>, Option<ObjectId>)> = Vec::new();
@@ -483,7 +483,7 @@ mod tests {
     fn recovery_records_keep_annotation_dates_and_dateless_records_stay_canonical() {
         use crate::recovery_journal::*;
         let annotation = |created: Option<&str>| RecoveryAnnotation { id: id(1), kind: RecoveryAnnotationKind::Note, rect: RecoveryRect { left: 40.0, bottom: 60.0, right: 70.0, top: 90.0 }, contents: "x".into(), quads: Vec::new(), created: created.map(str::to_owned), modified: created.map(str::to_owned) };
-        let record = |annotation: RecoveryAnnotation| RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: SourceIdentity { bytes: 10, sha256: [7; 32] }, edit_state: RecoveryEditState { pages: vec![RecoveryPage { source: 0, turns: 0, crop: None, annotations: vec![annotation], ..Default::default() }], marks: None } };
+        let record = |annotation: RecoveryAnnotation| RecoveryRecord { active: true, generation: 1, revision: 1, current_page: 0, source_pages: 1, source: SourceIdentity { bytes: 10, sha256: [7; 32] }, edit_state: RecoveryEditState { pages: vec![RecoveryPage { source: 0, turns: 0, crop: None, annotations: vec![annotation], ..Default::default() }], marks: None, ..Default::default() } };
         for created in [None, Some("D:20251106235959Z")] {
             let original = record(annotation(created));
             let bytes = encode_recovery(&original).unwrap();
