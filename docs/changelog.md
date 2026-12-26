@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: paused work is encrypted (SM4; source build).
+  - The kept base and every journal line are protected with Windows data protection, as crash-recovery marks are.
+  - A test checks that a paused job's folder holds neither the document nor its words in readable form.
+  - The copy being written is still plain while the job runs; it is removed on pause and, after a crash, at the next start.
+
 - Searchable copy: the OCR engine answers to the job's stop signal (SM4; source build).
   - Tried once with the engine the app carries, on made-up picture pages: pause stopped it mid-page, and the resumed job added all 22 words of each page.
 

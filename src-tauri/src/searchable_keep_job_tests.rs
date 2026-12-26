@@ -76,7 +76,9 @@ fn a_job_saves_a_checked_copy_and_leaves_no_folder() {
     let fixture = Fixture::new(&scan(3));
     let job = fixture.start();
     let base = job.base.to_vec();
-    assert_eq!(std::fs::read(job.folder.join(BASE)).unwrap(), base);
+    // Nothing in the folder reads as the document.
+    let kept = std::fs::read(job.folder.join(BASE)).unwrap();
+    assert!(kept.len() > base.len() && !kept.windows(5).any(|bytes| bytes == b"%PDF-") && !kept.windows(INK.len()).any(|bytes| bytes == INK.as_bytes()));
     // The base cannot be changed while the job holds it.
     assert!(OpenOptions::new().write(true).open(job.folder.join(BASE)).is_err());
     let ended = fixture.run(job, &Reads::new(), &JobControl::default(), &nothing);
@@ -196,6 +198,10 @@ fn pause_keeps_the_job_and_cancel_removes_it_at_every_stage() {
                 assert!(matches!(ended, Ended::Paused(_)), "{stage:?}: {ended:?}");
                 let id = list(&fixture.root())[0].id.clone();
                 assert!(!fixture.root().join(&id).join(OUTPUT).exists(), "a paused job keeps no output");
+                for kept in std::fs::read_dir(fixture.root().join(&id)).unwrap() {
+                    let kept = std::fs::read(kept.unwrap().path()).unwrap();
+                    assert!(!kept.windows(5).any(|bytes| bytes == b"Qopal" || bytes == b"%PDF-"), "the words and the document are not readable");
+                }
                 discard(&fixture.root(), &id).unwrap();
                 assert_eq!(fixture.folders(), 0);
             }
@@ -260,7 +266,8 @@ fn clean_up_takes_only_what_no_running_or_recent_job_needs() {
     assert!(resume(&root, &paused_id, "another engine", None).err().unwrap().contains("another OCR engine"));
     let base = std::fs::read(paused_folder.join(BASE)).unwrap();
     let mut changed = base.clone();
-    changed[9] ^= 1;
+    let at = changed.len() - 9;
+    changed[at] ^= 1;
     std::fs::write(paused_folder.join(BASE), &changed).unwrap();
     assert_eq!(resume(&root, &paused_id, ENGINE, None).err().unwrap(), DAMAGED);
     std::fs::write(paused_folder.join(BASE), &base).unwrap();
@@ -356,6 +363,17 @@ fn a_document_with_a_scrambled_attachment_gets_no_job_folder() {
     // The attachment really is one the app will not copy.
     let copy = tauri::async_runtime::block_on(fixture.service.save_at(fixture.id, fixture.revision, None, fixture.folder.path().join("saved.pdf")));
     assert!(copy.err().unwrap().contains("could not confirm"));
+}
+
+#[test]
+fn a_base_of_several_pieces_is_read_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join(BASE);
+    let base: Vec<u8> = (0..BASE_PIECE + 5).map(|at| at as u8).collect();
+    write_base(&path, &base, "one").unwrap();
+    let read = |job, length| read_base(&mut File::open(&path).unwrap(), job, length);
+    assert!(read("one", base.len() as u64).unwrap() == base);
+    assert!(read("two", base.len() as u64).is_none() && read("one", base.len() as u64 - 1).is_none());
 }
 
 #[test]

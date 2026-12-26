@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_NOT_SAME_DEVICE, GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::{FileRenameInfo, SetFileInformationByHandle, DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_READ};
@@ -54,6 +55,10 @@ const MAX_DISTINCT_CHARACTERS: usize = 8_192;
 /// What one added word takes besides its text, as a generous estimate.
 const WORD_BYTES: u64 = 64;
 const SPARE_DISK: u64 = 64 * 1024 * 1024;
+/// How much of the base is encrypted at once.
+const BASE_PIECE: usize = 32 * 1024 * 1024;
+/// The most of a journal that is read: more than the words of any job that is accepted.
+const MAX_JOURNAL_BYTES: u64 = 256 * 1024 * 1024;
 const ATTEMPTS: u32 = 2;
 const COMPARE_EDGE: u32 = 4_096;
 
@@ -164,6 +169,49 @@ fn running(folder: &Path) -> bool {
     match File::open(folder.with_extension("lock")) { Ok(_) => false, Err(error) => error.kind() != std::io::ErrorKind::NotFound }
 }
 
+/// The document and the words read from it are kept encrypted for the Windows user, as crash recovery keeps marks
+/// and signatures. It keeps them from other accounts and from copies of the folder, not from this user's programs.
+fn protect(data: &[u8], job: &str) -> std::io::Result<Vec<u8>> {
+    crate::recovery_journal::crypt(data, &entropy(job), true).ok_or_else(|| std::io::Error::other("Windows could not encrypt the work of the searchable copy."))
+}
+
+fn unprotect(data: &[u8], job: &str) -> Option<Vec<u8>> { crate::recovery_journal::crypt(data, &entropy(job), false) }
+
+fn entropy(job: &str) -> Vec<u8> { format!("pdf-workstation searchable copy {job}").into_bytes() }
+
+fn job_id(folder: &Path) -> &str { folder.file_name().and_then(|name| name.to_str()).unwrap_or_default() }
+
+/// The base in pieces, each one encrypted and led by its length, so that no second whole copy is needed in memory.
+fn write_base(path: &Path, base: &[u8], job: &str) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    for piece in base.chunks(BASE_PIECE) {
+        let sealed = protect(piece, job)?;
+        file.write_all(&u32::try_from(sealed.len()).map_err(std::io::Error::other)?.to_le_bytes())?;
+        file.write_all(&sealed)?;
+    }
+    file.sync_all()
+}
+
+/// `None` when a piece does not open or the whole is longer than `length`.
+fn read_base(file: &mut File, job: &str, length: u64) -> Option<Vec<u8>> {
+    let mut base = Vec::new();
+    base.try_reserve_exact(usize::try_from(length).ok()?).ok()?;
+    loop {
+        let mut size = [0; 4];
+        match file.read_exact(&mut size) {
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Some(base),
+            other => other.ok()?,
+        }
+        let size = u32::from_le_bytes(size) as usize;
+        if size > BASE_PIECE + 64 * 1024 { return None; }
+        let mut sealed = vec![0; size];
+        file.read_exact(&mut sealed).ok()?;
+        let piece = unprotect(&sealed, job)?;
+        if (base.len() + piece.len()) as u64 > length { return None; }
+        base.extend_from_slice(&piece);
+    }
+}
+
 /// Removes a job folder, the manifest first: a folder without one is never offered again and goes at the next
 /// start. A virus scanner may hold a new file for a moment, so it tries for about a second. `false` if something
 /// is left.
@@ -269,10 +317,7 @@ fn create(root: &Path, base: Vec<u8>, source_name: String, destination: &Path, e
     std::fs::create_dir(&folder).map_err(failed)?;
     let manifest = Manifest { format: FORMAT, base_bytes: length, base_sha256: hex(&sha256(&base)), engine: engine.to_owned(), source_name, destination: destination.to_string_lossy().into_owned(), taken_at: seconds_now() };
     let written = (|| {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(folder.join(BASE))?;
-        file.write_all(&base)?;
-        file.sync_all()?;
-        drop(file);
+        write_base(&folder.join(BASE), &base, &id)?;
         write_manifest(&folder, &manifest)?;
         OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(folder.join(BASE))
     })();
@@ -291,8 +336,8 @@ pub(crate) fn resume(root: &Path, id: &str, engine: &str, destination: Option<&P
     let mut manifest = read_manifest(&folder).ok_or(DAMAGED)?;
     if manifest.engine != engine { return Err("This searchable copy was started with another OCR engine. Discard it and start again.".into()); }
     let mut file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(folder.join(BASE)).map_err(|_| DAMAGED)?;
-    let mut base = Vec::new();
-    Read::by_ref(&mut file).take(MAX_STREAM_OUTPUT_BYTES).read_to_end(&mut base).map_err(|_| DAMAGED)?;
+    if manifest.base_bytes >= MAX_STREAM_OUTPUT_BYTES { return Err(DAMAGED.into()); }
+    let base = read_base(&mut file, id, manifest.base_bytes).ok_or(DAMAGED)?;
     if base.len() as u64 != manifest.base_bytes || hex(&sha256(&base)) != manifest.base_sha256 { return Err(DAMAGED.into()); }
     if let Some(destination) = destination {
         destination_problem(destination, root)?;
@@ -321,30 +366,30 @@ impl Record {
 /// How often the journal is forced to disk. What a power cut loses is only read again.
 const SYNC_EVERY: Duration = Duration::from_secs(10);
 
-struct Journal { file: File, synced: std::time::Instant }
+/// Each line is one record, encrypted and written as Base64.
+struct Journal { file: File, job: String, synced: std::time::Instant }
 
 impl Journal {
     /// The pages already read. A line that is not whole, and all after it, is cut off.
     fn open(path: &Path, page_count: usize) -> std::io::Result<(Self, BTreeMap<usize, Record>)> {
+        let job = path.parent().map(job_id).unwrap_or_default().to_owned();
         let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
         let mut data = Vec::new();
-        Read::by_ref(&mut file).take(MAX_STREAM_OUTPUT_BYTES).read_to_end(&mut data)?;
+        Read::by_ref(&mut file).take(MAX_JOURNAL_BYTES).read_to_end(&mut data)?;
         let (mut done, mut good) = (BTreeMap::new(), 0_usize);
         for line in data.split_inclusive(|byte| *byte == b'\n') {
-            let record = line.strip_suffix(b"\n").and_then(|line| line.split_at_checked(64)).filter(|(sum, json)| sum == &hex(&sha256(json)).as_bytes()).and_then(|(_, json)| serde_json::from_slice::<Record>(json).ok()).filter(|record| record.page < page_count);
+            let record = line.strip_suffix(b"\n").and_then(|line| STANDARD.decode(line).ok()).and_then(|sealed| unprotect(&sealed, &job)).and_then(|json| serde_json::from_slice::<Record>(&json).ok()).filter(|record| record.page < page_count);
             let Some(record) = record else { break };
             good += line.len();
             done.insert(record.page, record);
         }
         file.set_len(good as u64)?;
         file.seek(std::io::SeekFrom::Start(good as u64))?;
-        Ok((Self { file, synced: std::time::Instant::now() }, done))
+        Ok((Self { file, job, synced: std::time::Instant::now() }, done))
     }
 
     fn append(&mut self, record: &Record) -> std::io::Result<()> {
-        let json = serde_json::to_vec(record)?;
-        let mut line = hex(&sha256(&json)).into_bytes();
-        line.extend(json);
+        let mut line = STANDARD.encode(protect(&serde_json::to_vec(record)?, &self.job)?).into_bytes();
         line.push(b'\n');
         self.file.write_all(&line)?;
         if self.synced.elapsed() >= SYNC_EVERY { self.sync()?; }
