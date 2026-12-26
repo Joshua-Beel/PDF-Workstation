@@ -128,6 +128,8 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Redacted copies: a marked page gets no text when no line of text lies close to a box; a far one no longer sets the tilt (SM2; source build).
+- Redacted copies: the tilt of a page is measured from the lines near each box; a page where those lines are missing or differ too much gets no text (SM2; source build).
 - A large OCR test no longer freezes the test run when the PC is very busy (SM0; tests only).
 - Redacted copies: dark scan edges, frames, lines and photos no longer hide a page's tilt; a page whose tilt is not clear gets no text (SM2; source build).
 - Fixed the searchable PDF test that still expected codes in order of first use (SM3; source build).

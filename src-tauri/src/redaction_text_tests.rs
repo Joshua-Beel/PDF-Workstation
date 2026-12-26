@@ -81,8 +81,8 @@ impl Job {
 
 fn on(page: u32, rectangles: &[RasterRedactionRect]) -> PageMarks { PageMarks { page, rectangles: rectangles.to_vec() } }
 
-/// A 200 x 200 pt page with one line of text.
-fn line_of(text: &str) -> (String, String) { ("/MediaBox [0 0 200 200]".into(), format!("BT /F1 12 Tf 20 100 Td ({text}) Tj ET")) }
+/// A 200 x 200 pt page with one line of text, and another above it that shows how the page lies.
+fn line_of(text: &str) -> (String, String) { ("/MediaBox [0 0 200 200]".into(), format!("BT /F1 12 Tf 20 100 Td ({text}) Tj 0 22 Td (either of them) Tj 0 33 Td (or the last one) Tj ET")) }
 
 // R2-1: one buffer.
 
@@ -128,7 +128,7 @@ const SECRETS: [&str; 2] = ["MARGARET", "Wojciech"];
 /// Every vector holding `secret`, with clear text around it. The secret's area is 60..150 x 88..112 pt from the top.
 fn vectors(secret: &str) -> Vec<Vector> {
     let hex = |text: &str| text.bytes().map(|byte| format!("{byte:02X}")).collect::<String>();
-    let page = |entries: &str, content: &str| (format!("/MediaBox [0 0 300 200] {entries}"), format!("BT /F1 14 Tf 20 160 Td (Agreement between the parties) Tj ET BT /F1 14 Tf 20 40 Td (Signed in Denver, Colorado) Tj ET {content}"));
+    let page = |entries: &str, content: &str| (format!("/MediaBox [0 0 300 200] {entries}"), format!("BT /F1 14 Tf 20 160 Td (Agreement between the parties) Tj ET BT /F1 14 Tf 20 124 Td (for the sale of all the land) Tj ET BT /F1 14 Tf 20 40 Td (Signed in Denver, Colorado) Tj ET {content}"));
     let covered = || vec![on(0, &[rect(60.0, 88.0, 90.0, 24.0)])];
     let shown = format!("BT /F1 14 Tf 66 96 Td ({secret}) Tj ET");
     let fonts = |extra: &str| format!("/Resources << /Font << /F1 3 0 R {extra} >> >>");
@@ -163,7 +163,7 @@ fn the_secret_changes_nothing(engine: &dyn Fn() -> Box<dyn Recognizer + Send>, r
             let document = job.open("source.pdf", &vector.bytes);
             let covered = job.copy(&document, &vector.marks, "covered.pdf", engine());
             // The same job with a mark that covers nothing.
-            let bare = vector.shows.then(|| job.copy(&document, &[on(0, &[rect(0.0, 0.0, 1.0, 1.0)])], "bare.pdf", engine()));
+            let bare = vector.shows.then(|| job.copy(&document, &[on(0, &[rect(0.0, 25.0, 1.0, 1.0)])], "bare.pdf", engine()));
             tauri::async_runtime::block_on(job.service.close(document.id)).unwrap();
             for file in ["source.pdf", "covered.pdf", "bare.pdf"] { let _ = std::fs::remove_file(job.folder.path().join(file)); }
             (covered, bare)
@@ -246,7 +246,7 @@ fn large_text_above_or_below_a_mark_keeps_a_larger_distance() {
 #[test]
 fn the_box_that_is_written_counts_as_well_as_the_box_that_was_read() {
     // A dash clear of the mark by itself, on a line whose band reaches down to it.
-    let answer = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n1\t1\t0\t0\t0\t0\t0\t0\t300\t300\t-1\t\n2\t1\t1\t0\t0\t0\t50\t60\t200\t38\t-1\t\n3\t1\t1\t1\t0\t0\t50\t60\t200\t38\t-1\t\n4\t1\t1\t1\t1\t0\t50\t60\t200\t38\t-1\t\n5\t1\t1\t1\t1\t1\t110\t70\t20\t4\t90\t-\n5\t1\t1\t1\t1\t2\t240\t62\t10\t30\t90\tx\n";
+    let answer = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n1\t1\t0\t0\t0\t0\t0\t0\t300\t300\t-1\t\n2\t1\t1\t0\t0\t0\t50\t60\t200\t37\t-1\t\n3\t1\t1\t1\t0\t0\t50\t60\t200\t37\t-1\t\n4\t1\t1\t1\t1\t0\t50\t60\t200\t37\t-1\t\n5\t1\t1\t1\t1\t1\t110\t70\t20\t4\t90\t-\n5\t1\t1\t1\t1\t2\t240\t62\t10\t30\t90\tx\n";
     let page = blacked(300, 300, vec![rect(100.0, 100.0, 60.0, 12.0)], &[]);
     let text = page_text(&page, fake(move |_, _, _| Ok(answer.into())).as_ref()).unwrap();
     assert_eq!((text.words().iter().map(|word| word.text.as_str()).collect::<Vec<_>>(), text.left_out()), (vec!["x"], 1));
@@ -257,9 +257,11 @@ fn a_word_whose_ink_runs_into_a_mark_is_dropped_however_far_away_it_is() {
     let words: &[_] = &[(200, 50, 40, 12, "joined"), (200, 200, 40, 12, "free")];
     // A line from the mark, up and along to the first word; one step of it is diagonal.
     let line = [[160, 104, 180, 106], [180, 57, 182, 104], [182, 55, 215, 57], [205, 203, 215, 209]];
-    assert_eq!(kept(&blacked(300, 300, vec![rect(100.0, 100.0, 60.0, 12.0)], &line), words), (vec!["free".into()], 1));
+    // A row of letters shows how the page lies.
+    let page = |line: [[usize; 4]; 4]| blacked(300, 300, vec![rect(100.0, 100.0, 60.0, 12.0)], &(0..10).map(|at| [20 + at * 15, 145, 30 + at * 15, 157]).chain(line).collect::<Vec<_>>());
+    assert_eq!(kept(&page(line), words), (vec!["free".into()], 1));
     let gap = [[162, 104, 180, 106], line[1], line[2], line[3]];
-    assert_eq!(kept(&blacked(300, 300, vec![rect(100.0, 100.0, 60.0, 12.0)], &gap), words).1, 0, "ink that does not touch the mark");
+    assert_eq!(kept(&page(gap), words).1, 0, "ink that does not touch the mark");
 }
 
 /// The engine's table for words on one line, and that line's top and height.
@@ -300,8 +302,8 @@ fn text_that_runs_up_the_page_is_dropped_above_and_below_a_mark() {
 fn a_line_is_dropped_whole_also_when_only_another_word_of_it_reaches_the_mark() {
     // "Q" reaches down to the mark; the other words of the line stop above it. The line's own band is too short here.
     let page = blacked(1_200, 300, vec![rect(400.0, 100.0, 60.0, 20.0)], &[]);
-    let words: &[_] = &[(20, 80, 60, 12, "early"), (600, 80, 20, 24, "Q"), (900, 80, 60, 12, "late")];
-    let answer = |width, height, _: &[u8]| Ok(one_line(width, height, 80, 12, &[(20, 80, 60, 12, "early"), (600, 80, 20, 24, "Q"), (900, 80, 60, 12, "late")]));
+    let words: &[_] = &[(20, 80, 60, 10, "early"), (600, 80, 20, 24, "Q"), (800, 80, 60, 10, "late")];
+    let answer = |width, height, _: &[u8]| Ok(one_line(width, height, 80, 10, &[(20, 80, 60, 10, "early"), (600, 80, 20, 24, "Q"), (800, 80, 60, 10, "late")]));
     let text = page_text(&page, fake(answer).as_ref()).unwrap();
     assert_eq!((text.words().len(), text.left_out()), (0, 3));
     // As lines of their own, the two short ones are clear.
@@ -310,10 +312,27 @@ fn a_line_is_dropped_whole_also_when_only_another_word_of_it_reaches_the_mark() 
 
 #[test]
 fn the_far_part_of_a_line_that_is_tilted_too_little_to_be_straightened_is_dropped() {
-    // Under 1 degree the engine reads the page as it is. 600 pixels on, a line is up to 10 pixels higher or lower.
+    // Under 1 degree the engine reads the page as it is. 660 pixels on, a line is up to 11.5 pixels higher or lower, and 2 more by rounding.
     let page = blacked(1_200, 300, vec![rect(100.0, 100.0, 60.0, 20.0)], &[]);
-    assert_eq!(kept(&page, &[(760, 130, 60, 20, "below"), (760, 70, 60, 20, "above")]), (Vec::new(), 2));
-    assert_eq!(kept(&page, &[(760, 131, 60, 20, "below"), (760, 69, 60, 20, "above"), (180, 126, 60, 20, "close")]).1, 0);
+    assert_eq!(kept(&page, &[(760, 133, 60, 20, "below"), (760, 67, 60, 20, "above")]), (Vec::new(), 2));
+    assert_eq!(kept(&page, &[(760, 134, 60, 20, "below"), (760, 66, 60, 20, "above"), (180, 126, 60, 20, "close")]).1, 0);
+    // A thin mark as long as the line can touch it at its far end only.
+    let long = blacked(1_200, 300, vec![rect(100.0, 100.0, 600.0, 4.0)], &[]);
+    assert_eq!(kept(&long, &[(110, 115, 60, 20, "below")]).1, 1);
+    assert_eq!(kept(&long, &[(110, 116, 60, 20, "below")]).1, 0);
+}
+
+#[test]
+fn the_height_of_a_line_is_followed_to_the_far_end_of_a_mark() {
+    // From 100 to 700 across, with a line's piece from 110 to 170: 530 pixels to the far end, 9.25 at 1 degree and 27.8 at 3, and 2 by rounding.
+    let mark = [100.0, 100.0, 700.0, 104.0];
+    for (drift, reach) in [(1.0, 11.0), (3.0, 29.0)] {
+        for (top, bottom) in [(104.0 + reach, 140.0), (60.0, 100.0 - reach)] {
+            assert!(level_with([110.0, top, 170.0, bottom], mark, drift), "{drift}: {top} to {bottom}");
+            assert!(level_with([630.0, top, 690.0, bottom], mark, drift), "{drift}: {top} to {bottom}, from the other end");
+        }
+        assert!(!level_with([110.0, 105.0 + reach, 170.0, 140.0], mark, drift) && !level_with([110.0, 60.0, 170.0, 99.0 - reach], mark, drift), "{drift}");
+    }
 }
 
 #[test]
@@ -710,7 +729,7 @@ fn pages_too_large_for_the_engine_are_listed_and_left_as_pictures_only_when_agre
 fn a_marked_page_that_is_tilted_too_far_gets_no_text_and_is_named_in_the_review() {
     let lines = |degrees: f64| {
         let (sin, cos) = degrees.to_radians().sin_cos();
-        (0..12).map(|row| format!("BT /F1 12 Tf {cos:.5} {sin:.5} {:.5} {cos:.5} {:.2} {:.2} Tm (The buyer and the seller of the land) Tj ET ", -sin, 60.0 - 20.0 * sin * f64::from(row), 60.0 + 20.0 * cos * f64::from(row))).collect::<String>()
+        (0..15).map(|row| format!("BT /F1 12 Tf {cos:.5} {sin:.5} {:.5} {cos:.5} {:.2} {:.2} Tm (The buyer and the seller of the land) Tj ET ", -sin, 60.0 - 20.0 * sin * f64::from(row), 60.0 + 20.0 * cos * f64::from(row))).collect::<String>()
     };
     let page = |degrees| ("/MediaBox [0 0 400 400]".to_owned(), lines(degrees));
     let job = Job::new();
