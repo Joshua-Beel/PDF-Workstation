@@ -2,6 +2,60 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Merge of `sm0/integration-l` (`515ca17`: limits when opening PDFs, opening from Windows, the Compare fix) into the crash recovery of bookmark and page-label edits (SM3; source build).
+  - **Over the limits:** a PDF that would now be refused for its size still opens to offer recovered bookmark and page-label edits, and gives them back.
+  - **Low memory:** when the PDF's own bookmarks or labels cannot be read for lack of memory, a restore says so and the record stays as it was. It is not taken for a record that does not fit, nor for a PDF without bookmarks, and asking again reads the PDF again.
+  - **Files from Windows:** no change needed; they wait while the question about recovered edits is on screen, and while a bookmark or label edit is being recorded.
+  - **Packages:** `Cargo.toml` and `Cargo.lock` are those of `515ca17`, and generating the notices inventory again changes nothing.
+  - **Tests:** 565 of 568 targeted native tests passed together, among them the one that finds loads outside the limits. Two of the others, a new test and one that read the same PDF beside it, failed through mistakes in the new test, which are corrected; the third, the 2 second limit for Cancel in Compare, failed while the machine was loaded. All three pass in a second, short run. The 41 native tests that must run alone, two of them for files over the limits, the byte tests of every crash-recovery version, the recovery store tests, 465 interface tests in 56 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
+- Merge of `sm0/integration-k` (`ff9db48`: Fill & Sign, Compare with less memory) into the crash recovery of bookmark and page-label edits (SM3; source build).
+  - **One record:** placed text, marks and signatures are encrypted for the Windows account; typed bookmark titles and page-label prefixes beside them are plain text. A record with either list is version 7, with or without marks. A new test places every kind of mark beside bookmark and label edits, checks that nothing readable of the marks is on disk, restores, and compares the lists, the marks and the saved copy.
+  - **Texts:** the decisions page now says in one place what is encrypted and what is not.
+  - **Changed test:** a Fill & Sign test expected a bookmark beside marks to be outside crash recovery; it now expects one version 7 record.
+  - **Tests:** 345 of 346 targeted native tests passed together; the other, a Compare test, was told that the PDF engine was busy while the machine was loaded, and passes when run alone. The 37 native tests that must run alone, the byte tests of every crash-recovery version, the recovery store tests, 432 interface tests in 54 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
+- Review follow-ups for the crash recovery of bookmark and page-label edits (SM3; source build).
+  - **Organize pages after a restore:** Move and Delete are off, with the reason, as soon as recovered page-label edits are kept. Before, they stayed on until the Page labels panel had been opened, and the move or delete was then refused. The document information now says whether label edits are pending.
+  - **Texts:** the guides now say that a title or prefix of the PDF is stored when the user reuses it in an entry they change. An older sentence said that saving a full copy marks the document saved; it does not, and the sentence now says so.
+  - **New tests:** every restored bookmark has its own number; a label edit that changes nothing writes nothing; a record whose labels equal the PDF's own is refused; a discard that finds no record leaves the tab marked; Organize pages after a restore.
+  - **Tests:** 126 targeted native tests, six native tests that must run alone, 124 interface tests in 9 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
+- Texts match the crash recovery of bookmark and page-label edits (slice 3 of 3, SM7 ruling B17 to B19; SM3; source build).
+  - **On the screen:** the notes in the Bookmarks and Page labels panels no longer say these edits are left out, nor does the notice after a manual recovery point. All wording is a draft for the owner.
+  - **What is stored:** the decisions page, the features page and the page-label guide say that typed bookmark titles and page-label prefixes are kept as plain text on this PC, that the PDF's own are not copied unless reused in an entry that is changed, and that saving a copy does not remove the record.
+  - **Tab mark:** no code change. A tab is unmarked only while a record or a full copy holds its bookmark and label edits.
+  - **Tried in a debug build, with made-up files:** bookmark edits only, label edits only, and both with a page rotation. The app was force-stopped, restarted and told to keep the edits. Each copy saved after the restore was byte for byte the copy saved before the stop. No tab was marked, and undoing the restored bookmark edits took the typed titles out of the record.
+  - **An older build:** a debug build that reads up to version 6 opened two of those PDFs for viewing only, refused a page rotation, and left the version 7 records unchanged byte for byte.
+  - **Tests:** 79 interface tests in 9 files and `npx tsc --noEmit` pass. No native code changed, so native tests were not run again. Not tried: the installed 0.3.1, a size refusal or an owner-password unlock in the running app, and the full suites.
+
+- Bookmark and page-label edits have crash recovery (slice 2 of 3, SM7 ruling B1 to B16; SM3; source build). Not for release alone: the panels' notes, the save notice, the README feature list and the page-label guide still say these edits are not covered. Slice 3 changes those texts.
+  - **Each edit is recorded first:** a bookmark or page-label edit, its Undo and its Redo are written to the recovery record and read back like a page edit. When that fails, the lists, their steps and the revision go back to what they were. When the write cannot be confirmed, the tab locks, as for a page edit.
+  - **New refusals:** a new edit is refused when the PDF changed on disk, another tab or window owns its recovery data, or recovered edits still wait for an answer. Undo and Redo still work after a change on disk.
+  - **Restore:** every bookmark and label range of the PDF must be accounted for exactly once; otherwise nothing is restored and the record stays. After a restore, one Undo in the panel returns to the PDF's own list.
+  - **What is stored:** only titles and prefixes the user typed. Tests search the record for the PDF's own.
+  - **Too large to record:** the change is refused, so the last record still holds what the tab holds. The app says why and what makes room (draft wording). Save a Copy, removing something and Discard still work.
+  - **Long prefixes:** a label edit is refused when a prefix, also one of the PDF's own, would be over 512 bytes once written. Such a list could be neither saved nor restored. The message names the page, not the text.
+  - **Panels:** each edit now raises the document revision. The panels keep their selection, form, message and focus, and are off while the document is busy or areas are marked for redaction.
+  - **Tab mark:** "No crash recovery for bookmark and page-label edits" stays only where no record holds them, such as after an owner-password unlock.
+  - **Slice 1 review:** the check for whether a record can be restored names every part of a record, so a part added later cannot be dropped without a word. Restore also refuses a range with nothing to show, and titles that together are too long, the PDF's own included.
+  - **Includes** a merge of `sm0/integration-j`.
+  - **Tests:** 312 targeted native tests, `--test recovery_store` 35, the five `recovery_journal` test files, 31 native tests that must run alone (one ends a process and restores in the next), 342 interface tests in 43 files and `npx tsc --noEmit` pass. The full suites, the running app and real older builds were not run.
+
+- Tests hold the exact payload bytes of crash-recovery versions 4 and 5, as version 7 must not change them (SM3; tests only).
+  - **Where the bytes come from:** `8f5e2ab`, which has no version 7. Versions 2 and 3 already had such a test.
+  - **Version 6 has none:** its marks are encrypted with fresh random data each time, so its bytes differ on every write. A test checks that its version is still 6 and that it names no new field.
+  - **Results after the merge:** 234 targeted native tests, `--test recovery_store` 35 and the five `recovery_journal` test files pass; the full suites were not run.
+
+- Crash-recovery record version 7: a format for edited bookmarks and page labels (slice 1 of 3, SM7 ruling B1 to B7 and B15; SM3; source build). No edit writes it and the app does not read it yet, so nothing changes for users: such edits are still not covered, and their tabs stay marked.
+  - **When it is used:** exactly when a record holds one of the two lists, whatever else it holds. All other records keep their version and bytes.
+  - **Bookmarks:** the whole edited list, with the PDF's own bookmarks as object numbers, and the ones the user deleted. A title is stored only for an added or renamed bookmark.
+  - **Page labels:** the whole edited list, with the PDF's own ranges as start pages, and the start pages of removed ranges. A range whose prefix the user left alone says so instead of copying it.
+  - **Limits:** the editors' own, held while the file is parsed. Tests keep the numbers and the text rules equal to the editors'.
+  - **Safe until it can be restored:** the app's reader still stops at version 6. It treats a version 7 record as made by a newer version, keeps it unchanged, and refuses to write one.
+  - **Largest record:** measured on encoded bytes, the lists add at most 1.4 MiB (bookmarks) and 2.3 MiB (labels) to the 28.0 MiB of the largest marks and drawings. On a 65,536-page PDF the largest marks and drawings together with the largest bookmark list already go over 32 MiB. An edit that would make the record that large is refused and changes nothing; the record before it stays.
+  - **Tests:** 131 targeted native tests, `--test recovery_store` and the five `recovery_journal` test files pass; the full suites were not run.
+
 - Tests that did not match the merged code (SM5; branch `sm5/integration-l-fixes`). Tests and scripts only; the app did not change.
   - **Integration tests:** `tests/dialog_fixtures.rs` includes source files that load PDFs, but not `load_budget.rs`, so it did not build. `cargo test --locked --no-run --bins --tests` passes and all 15 programs ran.
   - **Ignored tests:** the Compare test with long saves and opens is listed as one to run by hand. Alone it took 21 to 61 seconds on a busy PC, and it checks the app's own time limits. The list of probes that CI runs stays at 39.

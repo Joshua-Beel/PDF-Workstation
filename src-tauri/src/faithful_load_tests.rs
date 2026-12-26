@@ -202,8 +202,8 @@ fn a_file_with_unread_parts_stays_viewable_and_never_loses_them_in_a_copy() {
             let tab = open(&service, &path, "");
             let edited = match writer {
                 "comment" => block(service.create_comment(tab.id, tab.revision, 1, crate::service::CropRect { x: 0.1, y: 0.1, width: 0.2, height: 0.2 }, "Note".into(), 0)).map(|info| info.revision),
-                "bookmark" => block(service.edit_bookmarks(tab.id, tab.revision, None)).and_then(|listed| block(service.edit_bookmarks(tab.id, tab.revision, Some((version(&listed), crate::outline_edit::BookmarkOp::Add { page: 0, title: "Added".into(), after: None }))))).map(|_| tab.revision),
-                _ => block(service.edit_page_labels(tab.id, tab.revision, None)).and_then(|listed| block(service.edit_page_labels(tab.id, tab.revision, Some((version(&listed), crate::page_label_edit::LabelOp::Set { start_page: 0, style: Some(crate::page_labels::Style::Decimal), prefix: "A-".into(), first: 1 }))))).map(|_| tab.revision),
+                "bookmark" => block(service.edit_bookmarks(tab.id, tab.revision, None, 0)).and_then(|listed| block(service.edit_bookmarks(tab.id, tab.revision, Some((version(&listed), crate::outline_edit::BookmarkOp::Add { page: 0, title: "Added".into(), after: None })), 0))).map(|_| tab.revision + 1),
+                _ => block(service.edit_page_labels(tab.id, tab.revision, None, 0)).and_then(|listed| block(service.edit_page_labels(tab.id, tab.revision, Some((version(&listed), crate::page_label_edit::LabelOp::Set { start_page: 0, style: Some(crate::page_labels::Style::Decimal), prefix: "A-".into(), first: 1 })), 0))).map(|_| tab.revision + 1),
             };
             let copy = folder.path().join(format!("{index}-{writer}.pdf"));
             outputs.push((writer, edited.and_then(|revision| block(service.save_at(tab.id, revision, None, copy.clone())).map(|_| ())), vec![copy], 0, vec![0]));

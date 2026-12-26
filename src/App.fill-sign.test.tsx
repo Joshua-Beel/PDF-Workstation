@@ -238,7 +238,7 @@ it('takes over from Select, and marks a tab as without crash recovery only for e
   const ui = await start(); expect(ui.root.findByType(Viewer).props.hand).toBe(false);
   await press(ui, 'Tick'); await click(ui);
   expect(placeMark).toHaveBeenCalledOnce(); expect(ui.root.findAllByProps({ 'aria-label': NO_CRASH_RECOVERY })).toHaveLength(0); expect(ui.root.findAllByProps({ 'aria-label': PARTLY_NO_CRASH_RECOVERY })).toHaveLength(0);
-  vi.mocked(placeMark).mockResolvedValue({ ...document(2), outside_recovery: 'also', overlay_version: 1 }); await click(ui);
+  vi.mocked(placeMark).mockResolvedValue({ ...document(2), outside_recovery: 'also' }); await click(ui);
   expect(ui.root.findAllByProps({ 'aria-label': PARTLY_NO_CRASH_RECOVERY })).not.toHaveLength(0); expect(ui.root.findAllByProps({ 'aria-label': NO_CRASH_RECOVERY })).toHaveLength(0);
   await act(async () => labelled(ui, 'Pan document').props.onClick()); expect(view(ui)).toBeUndefined(); expect(ui.root.findByType(Viewer).props.hand).toBe(true);
   await act(async () => labelled(ui, 'Fill & Sign').props.onClick()); expect(ui.root.findByType(Viewer).props.hand).toBe(false); expect(view(ui)!.active).toBe(true);

@@ -199,8 +199,10 @@ pub struct EditSession {
     next_note: u64,
     pub outline: crate::outline_edit::OutlineEdits,
     pub labels: crate::page_label_edit::LabelEdits,
-    /// The document revision and the bookmark and label versions that the last full copy holds.
-    overlay_copied: Option<(u64, u64, u64)>,
+    /// The revision that the last full copy holds.
+    overlay_copied: Option<u64>,
+    /// The revision that this session's recovery record holds.
+    pub(crate) recorded: Option<u64>,
     /// Whether the source names a page by number in any local destination; scanned once per session.
     page_numbers: std::sync::OnceLock<bool>,
     /// Size of the file as opened from disk; `source` is the decrypted copy once the owner password lifted the security.
@@ -229,16 +231,18 @@ pub(crate) fn pages_loaded() -> usize { LOADED.with(std::cell::Cell::get) }
 pub(crate) struct EditSessionSnapshot {
     plan: Vec<PageSpec>, undo: VecDeque<Vec<PageSpec>>, redo: VecDeque<Vec<PageSpec>>,
     history_bytes: usize, saved: Vec<PageSpec>, revision: u64, next_note: u64,
+    outline: crate::outline_edit::OutlineEdits, labels: crate::page_label_edit::LabelEdits, recorded: Option<u64>,
 }
 
 impl EditSession {
     pub(crate) fn snapshot(&self) -> EditSessionSnapshot {
-        EditSessionSnapshot { plan: self.plan.clone(), undo: self.undo.clone(), redo: self.redo.clone(), history_bytes: self.history_bytes, saved: self.saved.clone(), revision: self.revision, next_note: self.next_note }
+        EditSessionSnapshot { plan: self.plan.clone(), undo: self.undo.clone(), redo: self.redo.clone(), history_bytes: self.history_bytes, saved: self.saved.clone(), revision: self.revision, next_note: self.next_note, outline: self.outline.clone(), labels: self.labels.clone(), recorded: self.recorded }
     }
     pub(crate) fn restore(&mut self, snapshot: EditSessionSnapshot) {
         self.plan = snapshot.plan; self.undo = snapshot.undo; self.redo = snapshot.redo;
         self.history_bytes = snapshot.history_bytes; self.saved = snapshot.saved;
         self.revision = snapshot.revision; self.next_note = snapshot.next_note;
+        self.outline = snapshot.outline; self.labels = snapshot.labels; self.recorded = snapshot.recorded;
         locked(&self.placed).take();
     }
     /// For tests. The app parses first, so that a limit is an error there and not a view-only tab.
@@ -280,7 +284,7 @@ impl EditSession {
         let next_note = source_notes.iter().flatten().filter_map(|note| crate::comments::number(&note.id).ok()).max().unwrap_or(0).max(max_number).saturating_add(1);
         let plan: Vec<_> = (0..count).map(|source| PageSpec { source, turns: 0, crop: None, notes: source_notes[source].clone(), drawings: source_drawings[source].clone(), shapes: source_shapes[source].clone(), shape_patches: Vec::new(), text_boxes: source_text_boxes[source].clone(), text_patches: Vec::new(), fills: Vec::new() }).collect();
         let original_size = source.len();
-        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, source_shapes, source_text_boxes, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), overlay_copied: None, page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), fill_reason: Default::default(), placed: Default::default() }
+        Self { source, source_page_count: count, saved: plan.clone(), plan, undo: VecDeque::new(), redo: VecDeque::new(), history_bytes: 0, history_budget: HISTORY_BUDGET, revision: 0, source_notes, source_drawings, source_shapes, source_text_boxes, comments_reason, load_error, view_only, text_extraction_permission, next_note, outline: Default::default(), labels: Default::default(), overlay_copied: None, recorded: None, page_numbers: Default::default(), original_size, owner_unlocked: false, attachments: Default::default(), fill_pages: Default::default(), fill_reason: Default::default(), placed: Default::default() }
     }
     /// Marks a session built from the decrypted copy a correct owner password produced. Its `source` no longer matches the file on disk.
     pub(crate) fn mark_owner_unlocked(&mut self, original_size: usize) { self.original_size = original_size; self.owner_unlocked = true; }
@@ -297,31 +301,29 @@ impl EditSession {
     }
     pub(crate) fn original_size(&self) -> usize { self.original_size }
     pub fn dirty(&self) -> bool { self.plan != self.saved }
-    /// Unsaved page edits, bookmark edits or page-label edits. The last two are not part of the page plan or of recovery points.
+    /// Unsaved page edits, bookmark edits or page-label edits. The last two are not part of the page plan.
     pub fn unsaved(&self) -> bool { self.dirty() || self.outline.changed() || self.labels.changed() }
     /// `document` must be the parsed source (before any copy is built from it); the answer is cached.
     fn source_has_page_numbers(&self, document: &Document) -> bool {
         *self.page_numbers.get_or_init(|| crate::named_dests::page_number_destination_left(document, self.source_page_count))
     }
-    fn overlay_state(&self) -> (u64, u64, u64) { (self.revision, self.outline.version(), self.labels.version()) }
-    pub fn overlay_version(&self) -> u64 { self.outline.version() + self.labels.version() }
     /// Records that a full copy with the current bookmark and label edits was written. A copy leaves out a bookmark whose page
     /// is deleted, while Undo here would bring it back, so with such a bookmark nothing is recorded.
     pub fn mark_overlay_copied(&mut self) {
         let pages = self.plan.iter().map(|page| page.source).collect::<HashSet<_>>();
         let complete = self.outline.pending().is_none_or(|entries| entries.iter().filter_map(|entry| entry.source_page).all(|page| pages.contains(&page)));
-        if complete { self.overlay_copied = Some(self.overlay_state()); }
+        if complete { self.overlay_copied = Some(self.revision); }
     }
-    /// Bookmark or label edits that a crash would lose: no copy holds them. A later page edit counts as a change, because the
+    /// Bookmark or label edits that a crash would lose: neither the recovery record nor a copy holds them. A later page edit counts as a change, because the
     /// copy may lack a bookmark whose page was deleted then.
-    pub fn overlay_at_risk(&self) -> bool { self.overlay_pending() && self.overlay_copied != Some(self.overlay_state()) }
+    pub fn overlay_at_risk(&self) -> bool { self.overlay_pending() && ![self.overlay_copied, self.recorded].contains(&Some(self.revision)) }
     pub fn overlay_pending(&self) -> bool { self.outline.changed() || self.labels.changed() }
     /// Copies built from the source bytes cannot carry bookmark or page-label overlay edits, so they refuse while any are pending.
     pub fn overlay_guard(&self) -> Result<(), String> {
         if self.overlay_pending() { Err("Save a copy with your bookmark and page-label edits first, or discard them.".into()) } else { Ok(()) }
     }
     /// `Err` when a limit, such as too little memory just now, stopped the load; that is not remembered.
-    fn load_labels(&mut self) -> Result<(), String> {
+    pub(crate) fn load_labels(&mut self) -> Result<(), String> {
         if self.labels.loaded() { return Ok(()); }
         let count = self.source_page_count;
         let result = self.supported_source()?.and_then(|document| crate::page_labels::read_ranges(&document, count));
@@ -337,10 +339,11 @@ impl EditSession {
     pub fn label_edit(&mut self, version: u64, op: crate::page_label_edit::LabelOp) -> Result<crate::page_label_edit::EditView, String> {
         self.load_labels()?;
         self.labels.apply(version, op, &self.plan)?;
+        if self.labels.version() != version { self.revision += 1; }
         Ok(self.labels.view(&self.plan))
     }
     /// As `load_labels`.
-    fn load_outline(&mut self) -> Result<(), String> {
+    pub(crate) fn load_outline(&mut self) -> Result<(), String> {
         if self.outline.loaded() { return Ok(()); }
         let result = self.supported_source()?.and_then(|document| crate::outline_edit::read(&document));
         self.outline.load(result);
@@ -355,6 +358,7 @@ impl EditSession {
     pub fn bookmark_edit(&mut self, version: u64, op: crate::outline_edit::BookmarkOp) -> Result<crate::outline_edit::EditView, String> {
         self.load_outline()?;
         self.outline.apply(version, op, &self.plan)?;
+        if self.outline.version() != version { self.revision += 1; }
         Ok(self.outline.view(&self.plan))
     }
     pub fn can_undo(&self) -> bool { !self.undo.is_empty() }

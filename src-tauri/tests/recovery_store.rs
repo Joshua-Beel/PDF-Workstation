@@ -588,6 +588,19 @@ fn quarantined_records_count_against_the_store_and_must_be_plain_files() {
     assert!(write_recovery(&root, &record(2, 2)).unwrap_err().contains("quarantine is unsafe"));
 }
 
+/// SM7 B1, B2: a record with edited bookmarks or page labels is version 7, and this build writes, reads and empties it.
+#[test]
+fn a_record_with_bookmarks_or_labels_is_written_and_read() {
+    let root = fresh_root("overlays");
+    let mut edited = record(1, 1);
+    edited.edit_state.outline = Some(RecoveryOutline { entries: vec![], deleted: vec![(4, 0)] });
+    let path = write_recovery(&root, &edited).unwrap();
+    assert_eq!(fs::read(&path).unwrap()[8..10], 7u16.to_le_bytes());
+    assert_eq!(read_recovery(&root, identity(), None, 0).unwrap(), Some(edited));
+    write_recovery(&root, &record(2, 2)).unwrap();
+    assert_eq!(fs::read(&path).unwrap()[8..10], 2u16.to_le_bytes(), "without them the version is as before");
+}
+
 #[test]
 fn set_aside_moves_only_unreadable_records_and_never_deletes() {
     let root = fresh_root("set-aside");

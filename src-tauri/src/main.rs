@@ -85,6 +85,7 @@ mod image_pdf_commands;
 mod image_edit_commands;
 mod page_image;
 mod recovery_absence;
+mod recovery_lists;
 mod recovery_journal;
 mod recovery_store;
 mod recovery_commands;
@@ -298,10 +299,10 @@ async fn page_text_geometry(service: State<'_, PdfService>, id: u64, page: u16, 
 async fn document_bookmarks(service: State<'_, PdfService>, id: u64, revision: u64) -> Result<service::BookmarkList, String> { service.bookmarks(id, revision).await }
 
 #[tauri::command]
-async fn edit_bookmarks(service: State<'_, PdfService>, id: u64, revision: u64, version: Option<u64>, op: Option<outline_edit::BookmarkOp>) -> Result<service::BookmarkEditResult, String> { service.edit_bookmarks(id, revision, version.zip(op)).await }
+async fn edit_bookmarks(service: State<'_, PdfService>, id: u64, revision: u64, version: Option<u64>, op: Option<outline_edit::BookmarkOp>, current_page: u32) -> Result<service::BookmarkEditResult, String> { service.edit_bookmarks(id, revision, version.zip(op), current_page).await }
 
 #[tauri::command]
-async fn edit_page_labels(service: State<'_, PdfService>, id: u64, revision: u64, version: Option<u64>, op: Option<page_label_edit::LabelOp>) -> Result<service::PageLabelEditResult, String> { service.edit_page_labels(id, revision, version.zip(op)).await }
+async fn edit_page_labels(service: State<'_, PdfService>, id: u64, revision: u64, version: Option<u64>, op: Option<page_label_edit::LabelOp>, current_page: u32) -> Result<service::PageLabelEditResult, String> { service.edit_page_labels(id, revision, version.zip(op), current_page).await }
 
 #[tauri::command]
 async fn document_page_labels(service: State<'_, PdfService>, id: u64, revision: u64) -> Result<page_labels::DocumentPageLabels, String> { service.page_labels(id, revision).await }
