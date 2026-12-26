@@ -27,6 +27,7 @@ export const features: Feature[] = [
   { name: 'Compare files (page text only)', tool: 'Compare files', docs: ['Compare files'] },
   { name: 'Text boxes', docs: ['Text boxes'] },
   { name: 'Fill forms (supported fields only)', tool: 'Fill forms', docs: ['Fill forms'] },
+  { name: 'Fill & Sign', tool: 'Fill & Sign', docs: ['Fill & Sign'] },
   { name: 'raster redaction', tool: 'Redact a PDF', docs: ['Raster redaction'] },
   { name: 'strict text and image replacement', docs: ['Replace strict text in a new copy', 'Replace a strict full-page image in a new copy'] },
   { name: 'OCR', tool: 'Scan & OCR', ocr: true, docs: ['Current-page OCR', 'Searchable OCR copy', 'OCR changes since 0.3.1', 'Searchable OCR copy of a large document'] },
@@ -45,4 +46,4 @@ export const workingSummary = (ocrAvailable: boolean) =>
 /** Added to "About this build" when the desktop side could not switch WebView2's autofill off. */
 export const autofillWarning = 'Warning: autofill and password saving could not be switched off.';
 export const buildSummary = (ocrAvailable: boolean) =>
-  `${workingSummary(ocrAvailable)} Save a Copy writes a new file and preserves your original. General text editing and signatures are not implemented yet.`;
+  `${workingSummary(ocrAvailable)} Save a Copy writes a new file and preserves your original. General text editing and certificate signatures are not implemented yet.`;

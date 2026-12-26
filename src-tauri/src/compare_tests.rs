@@ -241,6 +241,35 @@ fn text_boxes_saved_or_not_are_not_compared() {
     }
 }
 
+/// Unsaved Fill & Sign text and typed signatures are compared, through a short-lived document over the marked bytes.
+/// It is closed when the comparison ends, is cancelled or fails, and the file as opened never gets one.
+#[test]
+fn a_file_with_unsaved_marks_is_read_through_a_short_lived_document() {
+    let (service, folder) = (service(), tempfile::tempdir().unwrap());
+    let old = open_bytes(&service, folder.path(), "old.pdf", &text_pdf(&["Same words", "Second page"]));
+    let mut new = open_bytes(&service, folder.path(), "new.pdf", &text_pdf(&["Same words", "Second page"]));
+    for (y, kind) in [(0.3, serde_json::json!({ "text": { "text": "Typed", "size": 12 } })), (0.5, serde_json::json!({ "signatureText": { "text": "Signed", "size": 24 } })), (0.7, serde_json::json!({ "tick": { "width": 1.5 } }))] {
+        let mut mark = serde_json::json!({ "x": 0.2, "y": y, "colour": [0, 0, 0], "kind": kind });
+        if y > 0.6 { mark["width"] = 0.05.into(); mark["height"] = 0.05.into(); }
+        let mark = serde_json::from_value::<crate::fill_input::MarkInput>(mark).unwrap().resolve(&Default::default()).unwrap();
+        new = tauri::async_runtime::block_on(service.place_mark(new.id, new.revision, 0, mark, 0)).unwrap();
+    }
+    let readers = || (service.comparison_readers(old.id).0, service.comparison_readers(new.id));
+    assert_eq!(readers(), (false, (false, false)));
+    let (used, control) = (std::cell::Cell::new(false), Control::new());
+    let result = run_steps(&service, at(&old), at(&new), Limits::default(), &control, &|step| if step == Step::Read { used.set(readers() == (true, (false, true))); }).unwrap();
+    assert!(used.get(), "the marked document was read directly");
+    let added: String = result.changes.iter().map(|change| format!("{}{} ", change.old_text, change.new_text)).collect();
+    assert_eq!(added.split_whitespace().collect::<Vec<_>>(), ["Typed", "Signed"]);
+    assert_eq!(readers(), (false, (false, false)));
+    // Cancelled after reading.
+    let cancelled = run_steps(&service, at(&old), at(&new), Limits::default(), &control, &|step| if step == Step::Read { assert_eq!(readers(), (true, (false, true))); control.cancel(); });
+    assert_eq!(cancelled.unwrap_err(), CANCELLED); assert_eq!(readers(), (false, (false, false)));
+    // Failed, because an edit made another document of the marks.
+    let failed = run_steps(&service, at(&old), at(&new), Limits::default(), &Control::new(), &|step| if step == Step::Read { tauri::async_runtime::block_on(service.edit(new.id, PageEdit::Undo, 0)).unwrap(); });
+    assert!(failed.is_err()); assert_eq!(readers(), (false, (false, false)));
+}
+
 #[test]
 fn undecodable_characters_make_a_page_unreliable() {
     let (service, folder) = (service(), tempfile::tempdir().unwrap());

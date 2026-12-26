@@ -94,7 +94,7 @@ pub(crate) fn write_within(document: &mut Document, plan: &[PageSpec], pages: &[
 const RESOURCES: &str = "This page's resources could not be read, so marks cannot be added to it.";
 
 /// Files no page of which can take marks (SM7 A-1, A-2, A-13).
-fn refuse_document(document: &Document) -> Result<(), String> {
+pub(crate) fn refuse_document(document: &Document) -> Result<(), String> {
     if document.is_encrypted() || document.encryption_state.is_some() { return Err("Encrypted PDFs cannot be edited in this build.".into()); }
     if crate::signed_guard::is_signed(document) { return Err("Signed or certified PDFs cannot be edited in this build; signatures must remain intact.".into()); }
     let catalog = document.catalog().map_err(|_| "The PDF catalog is invalid.")?;

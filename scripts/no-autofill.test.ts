@@ -51,4 +51,10 @@ describe('typed text is not kept by the webview', () => {
     expect(typed.length).toBeGreaterThan(20);
     expect(typed.filter(({ tag }) => !tag.includes('autoComplete="off"'))).toEqual([]);
   });
+
+  it('keeps the spelling checker off the fields that can hold a signature', () => {
+    const tags = ['src/FillSignLayer.tsx', 'src/FillSignPanel.tsx', 'src/SignatureDialog.tsx'].flatMap(path => fields(read(path)).filter(tag => tag.includes('type="text"')));
+    expect(tags).toHaveLength(3);
+    for (const tag of tags) expect(tag).toContain('spellCheck={false}');
+  });
 });

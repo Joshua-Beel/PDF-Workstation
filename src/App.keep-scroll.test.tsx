@@ -5,7 +5,7 @@ import Viewer from './Viewer';
 import { createShape, documentAnnotations, editPages, moveOtherShape, moveOtherTextBox, openDocument, saveCopy } from './bridge';
 import { pageLayout, type DocumentInfo } from './model';
 
-vi.mock('./bridge', () => ({ native: false, openDocument: vi.fn(), closeDocument: vi.fn(), editPages: vi.fn(), createShape: vi.fn(), moveOtherShape: vi.fn(), moveOtherTextBox: vi.fn(), saveCopy: vi.fn(), documentAnnotations: vi.fn(), documentPageLabels: vi.fn(() => new Promise(() => {})), renderPage: vi.fn(() => new Promise(() => {})) }));
+vi.mock('./bridge', () => ({ native: false, documentMarks: async () => ({ marks: [] }), openDocument: vi.fn(), closeDocument: vi.fn(), editPages: vi.fn(), createShape: vi.fn(), moveOtherShape: vi.fn(), moveOtherTextBox: vi.fn(), saveCopy: vi.fn(), documentAnnotations: vi.fn(), documentPageLabels: vi.fn(() => new Promise(() => {})), renderPage: vi.fn(() => new Promise(() => {})) }));
 vi.mock('./BookmarksPanel', () => ({ default: ({ onDocument }: { onDocument: typeof panel.changed }) => { panel.changed = onDocument; return null; } }));
 vi.mock('./Organizer', () => ({ default: ({ close, edit }: { close: () => void; edit: (action: object) => void }) => <><button aria-label="Close organizer" onClick={close} /><button aria-label="Delete first page" onClick={() => edit({ kind: 'delete', pages: [0] })} /></> }));
 
