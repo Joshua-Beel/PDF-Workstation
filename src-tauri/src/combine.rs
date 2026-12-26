@@ -178,6 +178,8 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
     }
     let catalog = document.get_dictionary(root).map_err(|error| error.to_string())?;
     let untagged = !catalog.has(b"StructTreeRoot");
+    // Refused here by its own name. Its tag tree points at comments, which the comment rules would report first.
+    if !untagged { supported_keys(catalog, CATALOG_KEYS, "catalog")?; }
     let value = |value: &Object| document.dereference(value).ok().map(|(_, value)| value.clone());
     let empty_claim = untagged && catalog.get(b"MarkInfo").ok().and_then(value).is_some_and(|info| info.as_dict().is_ok_and(|info|
         info.iter().all(|(key, entry)| MARK_INFO_KEYS.contains(&key.as_slice()) && matches!(value(entry), Some(Object::Boolean(_))))));

@@ -273,6 +273,18 @@ fn a_comment_is_reached_only_through_its_page_and_its_partners() {
 }
 
 #[test]
+fn a_tagged_file_with_a_link_is_refused_by_its_tags() {
+    let mut document = sample();
+    let linked = document.add_object(link("go", uri("https://example.test/a")));
+    list(&mut document, 1, vec![linked]);
+    let element = document.add_object(dictionary! { "S" => "Link", "K" => dictionary! { "Type" => "OBJR", "Obj" => linked } });
+    let tree = document.add_object(dictionary! { "Type" => "StructTreeRoot", "K" => element });
+    document.catalog_mut().unwrap().set("StructTreeRoot", tree);
+    let error = inspect(&session(document), &plain(), CopyOperation::Combine).unwrap_err();
+    assert!(error.contains("catalog feature /StructTreeRoot"), "{error}");
+}
+
+#[test]
 fn nothing_rides_along_on_a_kept_comment() {
     let plain = plain();
     // The code review's three cases: a removed page's comment, a script on an unlisted link, an attached file.
