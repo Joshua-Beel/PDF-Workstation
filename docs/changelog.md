@@ -2,9 +2,15 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Review follow-ups for the crash recovery of bookmark and page-label edits (SM3; source build).
+  - **Organize pages after a restore:** Move and Delete are off, with the reason, as soon as recovered page-label edits are kept. Before, they stayed on until the Page labels panel had been opened, and the move or delete was then refused. The document information now says whether label edits are pending.
+  - **Texts:** the guides now say that a title or prefix of the PDF is stored when the user reuses it in an entry they change. An older sentence said that saving a full copy marks the document saved; it does not, and the sentence now says so.
+  - **New tests:** every restored bookmark has its own number; a label edit that changes nothing writes nothing; a record whose labels equal the PDF's own is refused; a discard that finds no record leaves the tab marked; Organize pages after a restore.
+  - **Tests:** 126 targeted native tests, six native tests that must run alone, 124 interface tests in 9 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
+
 - Texts match the crash recovery of bookmark and page-label edits (slice 3 of 3, SM7 ruling B17 to B19; SM3; source build).
   - **On the screen:** the notes in the Bookmarks and Page labels panels no longer say these edits are left out, nor does the notice after a manual recovery point. All wording is a draft for the owner.
-  - **What is stored:** the decisions page, the features page and the page-label guide say that typed bookmark titles and page-label prefixes are kept as plain text on this PC, that the PDF's own are not copied, and that saving a copy does not remove the record.
+  - **What is stored:** the decisions page, the features page and the page-label guide say that typed bookmark titles and page-label prefixes are kept as plain text on this PC, that the PDF's own are not copied unless reused in an entry that is changed, and that saving a copy does not remove the record.
   - **Tab mark:** no code change. A tab is unmarked only while a record or a full copy holds its bookmark and label edits.
   - **Tried in a debug build, with made-up files:** bookmark edits only, label edits only, and both with a page rotation. The app was force-stopped, restarted and told to keep the edits. Each copy saved after the restore was byte for byte the copy saved before the stop. No tab was marked, and undoing the restored bookmark edits took the typed titles out of the record.
   - **An older build:** a debug build that reads up to version 6 opened two of those PDFs for viewing only, refused a page rotation, and left the version 7 records unchanged byte for byte.

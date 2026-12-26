@@ -50,6 +50,8 @@ fn survives(session: &mut EditSession) -> EditSession {
     assert_eq!((restored.revision, restored.plan == session.plan), (session.revision, true));
     assert!(restored.unsaved() && !restored.overlay_at_risk(), "the record holds it");
     assert!(restored.export(None).unwrap() == session.export(None).unwrap(), "the saved copy is the same");
+    let uids = restored.bookmark_view().entries.into_iter().map(|entry| entry.uid).collect::<Vec<_>>();
+    assert_eq!(uids.iter().collect::<std::collections::HashSet<_>>().len(), uids.len(), "an edit after the restore finds one bookmark");
     restored
 }
 
@@ -138,6 +140,9 @@ fn a_record_that_does_not_account_for_the_pdfs_lists_is_refused() {
     same.edit_state.labels = None;
     same.edit_state.outline = Some(crate::recovery_journal::RecoveryOutline { entries: fresh.outline.own().unwrap().iter().map(|entry| RecoveryBookmark { item: entry.origin, depth: entry.depth as u8, open: entry.open, ..Default::default() }).collect(), deleted: vec![] });
     refused(&source, &same, "nothing differs");
+    same.edit_state.outline = None;
+    same.edit_state.labels = Some(crate::recovery_journal::RecoveryLabels { ranges: [0, 2, 4].map(|start| RecoveryLabelRange { start, set: None }).into(), removed: vec![] });
+    refused(&source, &same, "no label differs");
     let mut document = lopdf::Document::load_mem(&source).unwrap();
     let root = document.catalog().unwrap().get(b"Outlines").unwrap().as_reference().unwrap(); document.get_dictionary_mut(root).unwrap().set("Type", "Other");
     refused(&bytes(document), &good, "bookmarks that cannot be read");

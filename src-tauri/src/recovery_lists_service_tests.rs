@@ -88,7 +88,9 @@ fn bookmark_and_label_edits_have_the_life_of_a_page_edit() {
     assert!(label(service, second.id, set("Other")).err().unwrap().contains("Another open tab owns recovery"));
     direct(service, |reply| Request::Close(second.id, reply)).unwrap();
     // With a page edit too, taking the page edit back leaves the bookmark recorded.
-    page(service, id, turn()).unwrap(); label(service, id, set("Typed-")).unwrap();
+    page(service, id, turn()).unwrap();
+    let revision = label(service, id, set("Typed-")).unwrap().revision; let before = fixture.state(&info);
+    assert_eq!(label(service, id, set("Typed-")).unwrap().revision, revision); assert_eq!(fixture.state(&info), before);
     assert_eq!(lists(&fixture.record()), (true, true, true));
     let back = page(service, id, PageEdit::Undo).unwrap();
     assert!(back.dirty && back.outside_recovery.is_none()); assert_eq!((lists(&fixture.record()), fixture.record().edit_state.pages[0].turns), ((true, true, true), 0));
@@ -108,6 +110,19 @@ fn bookmark_and_label_edits_have_the_life_of_a_page_edit() {
     assert!(!fixture.open().1, "nothing is offered after a discard");
 }
 
+/// A discard that finds no record of this tab leaves edits that nothing holds, and the tab says so.
+#[test]
+#[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
+fn a_discard_that_finds_no_record_leaves_the_tab_marked() {
+    let fixture = fixture(); let service = &fixture.service;
+    let (info, _) = fixture.open(); assert_eq!(label(service, info.id, set("Typed-")).unwrap().outside_recovery, None);
+    let record = std::fs::read_dir(&fixture.recovery).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.extension().is_some_and(|extension| extension == "smacrec")).unwrap();
+    std::fs::remove_file(record).unwrap();
+    discard(service, info.id).unwrap();
+    let revision = now(service, info.id);
+    assert_eq!(direct(service, |reply| Request::PageLabelEdit(info.id, revision, None, reply)).unwrap().document.outside_recovery, Some(OutsideRecovery::Only));
+}
+
 /// B9: a restored bookmark edit, undone once, is not an edit, and the record is finished.
 #[test]
 #[ignore = "uses an isolated recovery-root worker and must run alone because PDFium binding is process-global"]
@@ -119,8 +134,10 @@ fn a_restored_edit_undone_once_finishes_the_record() {
     assert!(bookmark(service, info.id, add("Early")).err().unwrap().contains("Choose whether to keep"));
     let kept = direct(service, |reply| Request::KeepRecoveredEdits(info.id, 0, reply)).unwrap();
     assert_eq!((kept.document.revision, kept.document.dirty, kept.document.outside_recovery, kept.current_page), (2, true, None, 2));
+    assert!(kept.document.label_edits, "Organize pages knows it without the label panel");
     bookmark(service, info.id, BookmarkOp::Undo).unwrap();
-    assert!(!label(service, info.id, LabelOp::Undo).unwrap().dirty && !fixture.record().active);
+    let undone = label(service, info.id, LabelOp::Undo).unwrap();
+    assert!(!undone.dirty && !undone.label_edits && !fixture.record().active);
 }
 
 /// B11: when the record cannot be written, edit, Undo and Redo each leave everything as it was.

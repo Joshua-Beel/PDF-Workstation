@@ -22,7 +22,7 @@ export const describeRange = (range: PageLabelRange) => {
 
 type Form = { start: string; style: PageLabelStyle | 'none'; prefix: string; first: string };
 
-export default function PageLabelsPanel({ document, page = 0, close, onDocument, onPending, onSending, blocked = false, onFailure }: { document: DocumentInfo; page?: number; close: () => void; onDocument?: (info: DocumentInfo) => void; onPending?: (pending: boolean) => void; onSending?: (sending: boolean) => void; blocked?: boolean; /** Whether the failure was dealt with. */ onFailure?: (revision: number, reason: unknown) => Promise<boolean> }) {
+export default function PageLabelsPanel({ document, page = 0, close, onDocument, onSending, blocked = false, onFailure }: { document: DocumentInfo; page?: number; close: () => void; onDocument?: (info: DocumentInfo) => void; onSending?: (sending: boolean) => void; blocked?: boolean; /** Whether the failure was dealt with. */ onFailure?: (revision: number, reason: unknown) => Promise<boolean> }) {
   const [edit, setEdit] = useState<PageLabelEditResult | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
@@ -44,7 +44,7 @@ export default function PageLabelsPanel({ document, page = 0, close, onDocument,
     editPageLabels(document.id, document.revision, null).then(result => {
       if (disposed || result.document.revision < shownRevision.current) return;
       shownRevision.current = result.document.revision;
-      setEdit(result); onPending?.(result.view.changed); setError(result.view.editable ? '' : result.view.reason ?? 'These page labels cannot be edited.');
+      setEdit(result); setError(result.view.editable ? '' : result.view.reason ?? 'These page labels cannot be edited.');
     }).catch(reason => { if (!disposed) setError(String(reason)); });
     return () => { disposed = true; };
   }, [document.id, document.revision]);
@@ -56,13 +56,13 @@ export default function PageLabelsPanel({ document, page = 0, close, onDocument,
     try {
       const result = await editPageLabels(document.id, document.revision, { version: edit.view.version, op }, page);
       shownRevision.current = result.document.revision;
-      onPending?.(result.view.changed); onDocument?.(result.document);
+      onDocument?.(result.document);
       if (!mounted.current) return;
       if (refocus) refocusAfterDelete.current = true;
       setEdit(result); setStatus(message);
     } catch (reason) { if (!await onFailure?.(document.revision, reason) && mounted.current) setError(String(reason)); }
     finally { onSending?.(false); working.current = false; if (mounted.current) setBusy(false); }
-  }, [edit, document.id, document.revision, page, onDocument, onPending, onSending, onFailure]);
+  }, [edit, document.id, document.revision, page, onDocument, onSending, onFailure]);
 
   useEffect(() => {
     if (!refocusAfterDelete.current) return;

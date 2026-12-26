@@ -127,6 +127,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- After a restore, Organize pages knows at once that page-label edits are pending; more tests for restored bookmarks and labels (SM3; source build).
 - Panel notes, the recovery-point notice and the guides now say that bookmark and page-label edits are kept for crash recovery, and that typed text is stored plain (SM3; source build).
 - Bookmark and page-label edits are kept for crash recovery like page edits; panel texts and guides still say otherwise until the next slice (SM3; source build).
 - Tests now hold the exact bytes of crash-recovery versions 4 and 5, taken from the code before version 7 (SM3; tests only).

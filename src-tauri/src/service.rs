@@ -29,7 +29,10 @@ pub struct DocumentInfo { pub(crate) id: u64, name: String, path: String, pub(cr
     text_overflow: Option<bool>,
     /// Whether unsaved bookmark or page-label edits are held neither by the recovery record nor by a copy. Absent when none are.
     #[serde(skip_serializing_if = "Option::is_none")]
-    outside_recovery: Option<OutsideRecovery> }
+    outside_recovery: Option<OutsideRecovery>,
+    /// Page-label edits are pending, so pages can be neither moved nor deleted. Absent when none are.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    label_edits: bool }
 /// `Only`: nothing else is unsaved. `Also`: there are page edits too, and crash recovery holds those.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -536,7 +539,7 @@ impl PdfService {
                             finished.publish()?;
                             let path = &finished.destination;
                             let new_id = next_id; next_id += 1;
-                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
+                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, label_edits: false };
                             sessions.insert(new_id, (copy, info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(check));
                             Ok(SavedCopy { path: info.path.clone(), document: info })
@@ -605,7 +608,7 @@ impl PdfService {
                             publish_searchable_file(&path, &prepared.bytes, prepared.deadline, &prepared.cancellation, None, None)?;
                             let pages = check.page_sizes()?;
                             let new_id = next_id; next_id += 1;
-                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
+                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, label_edits: false };
                             sessions.insert(new_id, (EditSession::new(prepared.bytes, info.pages.len()), info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(check));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -750,7 +753,7 @@ impl PdfService {
                             };
                             let pages = document.page_sizes()?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, label_edits: false };
                             // S0: a record this build cannot read no longer stops the PDF opening. It opens with no
                             // offer and every edit refused (SM7 J12); the record is left untouched.
                             let mut blocked = None;
@@ -837,7 +840,7 @@ impl PdfService {
                             let document = engine.load_shared(&bytes, None).map_err(|e| format!("Unable to open PDF: {e}"))?;
                             let pages = document.page_sizes()?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, label_edits: false };
                             sessions.insert(id, (EditSession::opened(bytes, parsed, info.pages.len(), None), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document)); Ok(info)
                         })();
@@ -889,7 +892,7 @@ impl PdfService {
                             restore_recovery_session(&mut session, &record)?;
                             session.export(None)?;
                             let id = next_id; next_id += 1;
-                            let original = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
+                            let original = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, label_edits: false };
                             let info = current_info(&session, &original, &document)?;
                             sessions.insert(id, (session, original));
                             documents.insert(id, std::rc::Rc::new(document));
@@ -1653,7 +1656,7 @@ impl PdfService {
                             ensure_copy_capacity(&sessions, bytes.len(), document_limit)?;
                             write_new_file(&path, &bytes)?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, label_edits: false };
                             sessions.insert(id, (EditSession::new(bytes, info.pages.len()), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1709,7 +1712,7 @@ impl PdfService {
                             };
                             let (document, pages) = prepared.ok_or("New copy output was not validated")?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, label_edits: false };
                             sessions.insert(id, (EditSession::new(bytes, info.pages.len()), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1737,7 +1740,7 @@ impl PdfService {
                             })?;
                             let (document, pages) = prepared_document.ok_or("Created PDF output was not validated")?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, label_edits: false };
                             sessions.insert(id, (EditSession::new(prepared.bytes, 1), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1761,7 +1764,7 @@ impl PdfService {
                             ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit)?;
                             write_new_file(&path, &prepared.bytes)?;
                             let id = next_id; next_id += 1;
-                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
+                            let info = DocumentInfo { id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, label_edits: false };
                             sessions.insert(id, (EditSession::new(prepared.bytes, info.pages.len()), info.clone()));
                             documents.insert(id, std::rc::Rc::new(document));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1806,7 +1809,7 @@ impl PdfService {
                             write_new_file(&path, &output_bytes)?;
                             let pages = output.page_sizes()?;
                             let new_id = next_id; next_id += 1;
-                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None };
+                            let info = DocumentInfo { id: new_id, name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(), path: path.to_string_lossy().into_owned(), pages, revision: 0, dirty: false, can_undo: false, can_redo: false, text_overflow: None, outside_recovery: None, label_edits: false };
                             sessions.insert(new_id, (EditSession::new(output_bytes, info.pages.len()), info.clone()));
                             documents.insert(new_id, std::rc::Rc::new(output));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
@@ -1823,7 +1826,7 @@ impl PdfService {
                             session.attachments.copy_guard()?;let bytes=crate::text_edit::replace_text_run(&session.source,u32::from(page)+1,&replacement)?;let engine=pdfium.as_ref().map_err(Clone::clone)?;let output=engine.load_from_vec(bytes.clone(),None).map_err(|e|format!("Text replacement output could not be opened: {e}"))?;
                             let after_target=crate::text_edit::inspect_text_run(&bytes,u32::from(page)+1)?;let after=text_replacement_geometry(&output,id,revision,page,after_target)?;if after.target.text!=replacement{return Err("Text replacement extraction does not match the requested text.".into())}
                             verify_text_pixels(original,&output,page,&current.bounds,&after.bounds)?;
-                            if reply.is_closed(){return Err("Text replacement was canceled.".into())} ensure_copy_capacity(&sessions, bytes.len(), document_limit)?; write_new_file(&path,&bytes)?;let pages=output.page_sizes()?;let new_id=next_id;next_id+=1;let info=DocumentInfo{id:new_id,name:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),pages,revision:0,dirty:false,can_undo:false,can_redo: false, text_overflow: None, outside_recovery: None };sessions.insert(new_id,(EditSession::new(bytes,info.pages.len()),info.clone()));documents.insert(new_id,std::rc::Rc::new(output));Ok(SavedCopy{path:path.to_string_lossy().into_owned(),document:info})
+                            if reply.is_closed(){return Err("Text replacement was canceled.".into())} ensure_copy_capacity(&sessions, bytes.len(), document_limit)?; write_new_file(&path,&bytes)?;let pages=output.page_sizes()?;let new_id=next_id;next_id+=1;let info=DocumentInfo{id:new_id,name:path.file_name().unwrap_or_default().to_string_lossy().into_owned(),path:path.to_string_lossy().into_owned(),pages,revision:0,dirty:false,can_undo:false,can_redo: false, text_overflow: None, outside_recovery: None, label_edits: false };sessions.insert(new_id,(EditSession::new(bytes,info.pages.len()),info.clone()));documents.insert(new_id,std::rc::Rc::new(output));Ok(SavedCopy{path:path.to_string_lossy().into_owned(),document:info})
                         })();let result=result.map(|saved|{let saved_id=saved.document.id;ReplyLease::new(saved,UnclaimedReply::Document(saved_id),resource_cleanup.clone())});if let Err(Ok(saved))=reply.send(result){documents.remove(&saved.document.id);sessions.remove(&saved.document.id);}
                     }
                     Request::Save(id, pages, path, reply) => {
@@ -2351,7 +2354,7 @@ fn accept_recovery_record(floors: &mut HashMap<crate::recovery_journal::SourceId
     Ok(())
 }
 /// The refusal of any change whose record would pass the size limit (SM7 B14): an edit, an Undo, a Redo or a mark. The record
-/// on disk then still holds exactly what the tab holds. `recoveryNotices.ts` recognizes the text.
+/// on disk then still holds exactly what the tab holds.
 const RECOVERY_FULL: &str = "This change was not made, because the crash-recovery data of this PDF would become too large. Save a copy to keep your edits. Undoing or removing other edits makes room.";
 const RECOVERY_COMMITTED_REOPEN_REQUIRED: &str = "RECOVERY_COMMITTED_REOPEN_REQUIRED";
 #[derive(Clone)]
@@ -2728,7 +2731,7 @@ fn current_info(session: &EditSession, original: &DocumentInfo, document: &Engin
         let size = &original.pages[spec.source];
         Ok(if spec.turns % 2 == 0 { size.clone() } else { PageSize { width: size.height, height: size.width } })
     }).collect::<Result<_, String>>()?;
-    info.revision = session.revision; info.dirty = session.unsaved(); info.outside_recovery = session.overlay_at_risk().then(|| if session.dirty() { OutsideRecovery::Also } else { OutsideRecovery::Only }); info.can_undo = session.can_undo(); info.can_redo = session.can_redo(); Ok(info)
+    info.revision = session.revision; info.dirty = session.unsaved(); info.outside_recovery = session.overlay_at_risk().then(|| if session.dirty() { OutsideRecovery::Also } else { OutsideRecovery::Only }); info.label_edits = session.labels.changed(); info.can_undo = session.can_undo(); info.can_redo = session.can_redo(); Ok(info)
 }
 
 #[cfg(test)]

@@ -117,10 +117,8 @@ it('reports a failed edit and keeps the earlier ranges', async () => {
   expect(text(ui)).toContain('Pages 1 to 8: labels 1 to 8');
 });
 
-it('limits the prefix field to what the backend accepts and reports pending state', async () => {
-  const onPending = vi.fn();
-  const ui = await mount(result([], { changed: true }), { onPending });
-  expect(onPending).toHaveBeenCalledWith(true);
+it('limits the prefix field to what the backend accepts', async () => {
+  const ui = await mount(result([]));
   const prefix = ui.root.findByType('form').findAll(item => item.type === 'input' && item.props.type === 'text')[0];
   expect(prefix.props.maxLength).toBe(255);
 });
