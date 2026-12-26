@@ -2148,6 +2148,11 @@ impl PdfService {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::BeginOpenOnce(path, identity, open, tx)).map_err(|error| error.to_string())?;
         match rx.await { Ok(result) => result.map(|lease| Ok(lease.accept())), Err(error) => shown.await.map(Err).map_err(|_| error.to_string()) }
     }
+    /// For tests outside this module: the engine's kind, or with `kill` whether its helper process was ended.
+    #[cfg(all(test, windows))]
+    pub(crate) fn test_engine_blocking(&self, kill: bool) -> String {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::TestEngine(kill, tx)).unwrap(); rx.blocking_recv().unwrap().unwrap()
+    }
     /// The tab that shows this file, by its identity or its path. Touches no file.
     pub(crate) async fn find_open(&self, path: PathBuf, identity: Option<FileIdentity>) -> Result<Option<u64>, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::FindOpen(path, identity, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?

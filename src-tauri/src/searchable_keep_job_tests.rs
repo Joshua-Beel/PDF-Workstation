@@ -508,6 +508,72 @@ fn the_copy_takes_the_permissions_of_its_folder() {
     assert!(found.contains("copy.pdf"), "{found}");
 }
 
+/// D3: a helper process that dies is the engine's failure, never a page's.
+#[test]
+fn a_helper_that_dies_is_tried_again_and_never_recorded_against_a_page() {
+    const CHILD: &str = "SM4_KEEP_HELPER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = crate::child_job::test_output(std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "searchable_keep_job::tests::a_helper_that_dies_is_tried_again_and_never_recorded_against_a_page", "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1").env(crate::pdf_helper::HELPER_SETTING_VARIABLE, "1")).unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("keep-helper-ok"), "child failed:\n{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    // Once while pages are read: the page is read after all.
+    let fixture = Fixture::new(&scan(4));
+    assert_eq!(fixture.service.test_engine_blocking(false), "helper");
+    let kills = AtomicUsize::new(0);
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &|stage, _| if stage == Stage::Read(1) && kills.fetch_add(1, Ordering::AcqRel) == 0 { assert_eq!(fixture.service.test_engine_blocking(true), "true"); });
+    let Ended::Saved { pages } = ended else { panic!("{ended:?}") };
+    assert!(pages.iter().all(|page| page.added == 1), "{pages:?}");
+    std::fs::remove_file(fixture.destination()).unwrap();
+
+    // While the copy is compared: the job pauses, is not refused, and finishes when continued.
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &|stage, _| if stage == Stage::Compare(1) { fixture.service.test_engine_blocking(true); });
+    assert!(matches!(&ended, Ended::Paused(reason) if reason == ENGINE_SET_ASIDE), "{ended:?}");
+    let job = resume(&fixture.root(), &list(&fixture.root())[0].id, ENGINE, None).unwrap();
+    let ended = fixture.run(job, &Reads::new(), &JobControl::default(), &nothing);
+    assert!(matches!(&ended, Ended::Saved { pages } if pages.iter().all(|page| page.added == 1)), "{ended:?}");
+    println!("keep-helper-ok");
+}
+
+#[test]
+fn words_read_under_other_rules_are_read_again() {
+    let fixture = Fixture::new(&scan(2));
+    let control = JobControl::default();
+    let ended = fixture.run(fixture.start(), &Reads::new(), &control, &|stage, _| if stage == Stage::Written { control.pause() });
+    assert!(matches!(ended, Ended::Paused(_)), "{ended:?}");
+    let id = list(&fixture.root())[0].id.clone();
+    let folder = fixture.root().join(&id);
+    let mut manifest = read_manifest(&folder).unwrap().unwrap();
+    manifest.rules = 0;
+    write_manifest(&folder, &manifest).unwrap();
+    let job = resume(&fixture.root(), &id, ENGINE, None).unwrap();
+    let reads = Reads::new();
+    assert!(matches!(fixture.run(job, &reads, &JobControl::default(), &nothing), Ended::Saved { .. }));
+    assert_eq!(reads.calls.load(Ordering::Acquire), 2);
+}
+
+/// D7: stopped after the copy got its name and before the job was cleared.
+#[test]
+fn a_job_whose_copy_is_already_there_finishes() {
+    let fixture = Fixture::new(&scan(2));
+    let control = JobControl::default();
+    let copy = std::cell::RefCell::new(Vec::new());
+    let ended = fixture.run(fixture.start(), &Reads::new(), &control, &|stage, back| if stage == Stage::Copied { copy.borrow_mut().clone_from(back); control.pause(); });
+    assert!(matches!(ended, Ended::Paused(_)), "{ended:?}");
+    let id = list(&fixture.root())[0].id.clone();
+    // Another file there is left alone.
+    std::fs::write(fixture.destination(), b"mine").unwrap();
+    let ended = fixture.run(resume(&fixture.root(), &id, ENGINE, None).unwrap(), &Reads::new(), &JobControl::default(), &nothing);
+    assert!(matches!(&ended, Ended::Paused(reason) if reason == EXISTS), "{ended:?}");
+    std::fs::write(fixture.destination(), &*copy.borrow()).unwrap();
+    let ended = fixture.run(resume(&fixture.root(), &id, ENGINE, None).unwrap(), &Reads::new(), &JobControl::default(), &nothing);
+    assert!(matches!(&ended, Ended::Saved { pages } if pages.len() == 2 && pages[1].added == 1), "{ended:?}");
+    assert_eq!(fixture.folders(), 0);
+}
+
 #[test]
 fn a_copy_another_program_holds_pauses_the_job() {
     let fixture = Fixture::new(&scan(1));

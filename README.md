@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Searchable copy: a stopped PDF engine never counts against a page; other word rules re-read pages; an already saved copy finishes (SM4; source build).
 - Searchable copy: the privacy text now says what is not encrypted, what a crash can leave, and that a paused copy is no backup (SM4; source build).
 - Searchable copy: tried in a debug source build on 60 made-up pages: pause, close, continue, save, search, cancel (SM4; docs).
 - Searchable copy: unreadable pages no longer block a job, light tight covers drop the word, the copy takes its folder's permissions (SM4; source build).

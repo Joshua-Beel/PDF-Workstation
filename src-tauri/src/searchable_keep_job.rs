@@ -48,6 +48,11 @@ const BASE: &str = "base.bin";
 const MANIFEST: &str = "manifest.json";
 const JOURNAL: &str = "pages.journal";
 const OUTPUT: &str = "copy.part";
+/// What the finished copy holds, noted before it gets its name.
+const PUBLISHED: &str = "published.json";
+/// Which rules chose the words in the journal. Raised with the rules: words chosen by others are read again.
+const WORD_RULES: u32 = 1;
+const ENGINE_SET_ASIDE: &str = "The PDF engine stopped on this document. The job is paused and keeps the pages it has read.";
 /// The most objects the copy may hold, the load limit for a document.
 const MAX_OBJECTS: u64 = 1_000_000;
 /// The most different characters one added font can hold.
@@ -82,6 +87,9 @@ struct Manifest {
     format: u32,
     base_bytes: u64,
     base_sha256: String,
+    /// [`WORD_RULES`] of the version that read the pages.
+    #[serde(default)]
+    rules: u32,
     /// The recognition engine; words of two engines are not mixed in one copy.
     engine: String,
     source_name: String,
@@ -357,7 +365,7 @@ fn create(root: &Path, base: Vec<u8>, source_name: String, destination: &Path, e
     let folder = root.join(&id);
     let held = lock(&folder.with_extension("lock")).map_err(failed)?;
     std::fs::create_dir(&folder).map_err(failed)?;
-    let manifest = Manifest { format: FORMAT, base_bytes: length, base_sha256: hex(&sha256(&base)), engine: engine.to_owned(), source_name, destination: destination.to_string_lossy().into_owned(), taken_at: seconds_now() };
+    let manifest = Manifest { format: FORMAT, base_bytes: length, base_sha256: hex(&sha256(&base)), rules: WORD_RULES, engine: engine.to_owned(), source_name, destination: destination.to_string_lossy().into_owned(), taken_at: seconds_now() };
     let written = (|| {
         write_base(&folder.join(BASE), &base, &id)?;
         write_manifest(&folder, &manifest)?;
@@ -386,10 +394,19 @@ pub(crate) fn resume(root: &Path, id: &str, engine: &str, destination: Option<&P
     if manifest.base_bytes >= MAX_STREAM_OUTPUT_BYTES { return Err(DAMAGED.into()); }
     let base = read_base(&mut file, id, manifest.base_bytes).map_err(unread)?.ok_or(DAMAGED)?;
     if base.len() as u64 != manifest.base_bytes || hex(&sha256(&base)) != manifest.base_sha256 { return Err(DAMAGED.into()); }
+    let stale = manifest.rules != WORD_RULES;
+    if stale {
+        match std::fs::remove_file(folder.join(JOURNAL)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(UNREADABLE.into()),
+            _ => manifest.rules = WORD_RULES,
+        }
+    }
     if let Some(destination) = destination {
         destination_problem(destination, root)?;
         manifest.destination = destination.to_string_lossy().into_owned();
-        write_manifest(&folder, &manifest).map_err(|_| "The new file name could not be saved. The work is kept; try again.".to_owned())?;
+    }
+    if stale || destination.is_some() {
+        write_manifest(&folder, &manifest).map_err(|_| "The job's record could not be saved. The work is kept; try again.".to_owned())?;
     }
     Ok(Job { id: id.to_owned(), folder, manifest, base: base.into(), _base_file: file, _lock: held })
 }
@@ -459,6 +476,9 @@ impl<'a> Loaded<'a> {
     fn work<T: Send + 'static>(&self, work: impl for<'d> FnOnce(&JobDocument<'d>) -> T + Send + 'static) -> Result<T, Stop> {
         self.service.keep_pages_work_blocking(self.handle, work).map_err(Stop::Pause)
     }
+    /// Whether the engine has set the document aside, as after its helper process died on it.
+    fn set_aside(&self) -> Result<bool, Stop> { self.work(|document| document.page_sizes().is_err()) }
+    fn retry(&self) -> Result<(), Stop> { self.work(|document| document.retry()) }
     fn picture(&self, page: usize, mode: RenderMode, width: u32, height: u32) -> Result<Option<Vec<u8>>, Stop> {
         self.work(move |document| {
             let mut pixels = vec![0; width as usize * height as usize * 4];
@@ -531,6 +551,17 @@ impl Added {
     }
 }
 
+/// One page's survey. If the engine stopped on it, it is tried once more, and then the job pauses.
+fn survey_page(shown: &Loaded<'_>, facts: &PageFacts, page: usize) -> Result<Result<Survey, Alone>, Stop> {
+    for _ in 0..2 {
+        let facts = facts.clone();
+        let survey = shown.work(move |document| survey_facts(&facts, document, page, MAX_EXISTING_CHARACTERS))?;
+        if survey.is_ok() || !shown.set_aside()? { return Ok(survey); }
+        shown.retry()?;
+    }
+    Err(Stop::Pause(ENGINE_SET_ASIDE.into()))
+}
+
 fn read_pages(job: &Job, run: &Run<'_>, shown: &Loaded<'_>, facts: &[Result<PageFacts, Alone>]) -> Result<BTreeMap<usize, Record>, Stop> {
     let journal_failed = |_: std::io::Error| Stop::Pause("The searchable copy's work could not be saved. Check that the drive has free space.".into());
     let total = facts.len();
@@ -552,7 +583,7 @@ fn read_pages(job: &Job, run: &Run<'_>, shown: &Loaded<'_>, facts: &[Result<Page
         for &page in pages {
             let survey = match &facts[page] {
                 Err(reason) => Err(*reason),
-                Ok(facts) => { let facts = facts.clone(); shown.work(move |document| survey_facts(&facts, document, page, MAX_EXISTING_CHARACTERS))? }
+                Ok(facts) => survey_page(shown, facts, page)?,
             };
             surveys.push((page, survey));
             checkpoint(run)?;
@@ -594,8 +625,7 @@ fn read_pages(job: &Job, run: &Run<'_>, shown: &Loaded<'_>, facts: &[Result<Page
         match done.values().filter(|record| record.alone.is_none()).max_by_key(|record| record.words.len()) {
             Some(known) => {
                 let (page, Ok(facts)) = (known.page, &facts[known.page]) else { return Err(Stop::Pause(ENGINE_FAILING.into())) };
-                let facts = facts.clone();
-                let survey = shown.work(move |document| survey_facts(&facts, document, page, MAX_EXISTING_CHARACTERS))?;
+                let survey = survey_page(shown, facts, page)?;
                 let reads = match &survey { Ok(survey) => recognise(run.recognizer, run.control, survey)?.is_some(), Err(_) => false };
                 if !reads { return Err(Stop::Pause(ENGINE_FAILING.into())); }
             }
@@ -640,7 +670,11 @@ fn compare(run: &Run<'_>, base: &Loaded<'_>, output: &Loaded<'_>, units: &[f32],
         checkpoint(run)?;
         (run.progress)(Progress { phase: Phase::Checking, done: page, total: units.len() });
         let added = words.iter().find(|entry| entry.page == page).map(|entry| entry.words.clone());
-        let size = base.work(move |document| document.source_page_size(page).ok())?.ok_or_else(refused)?;
+        // A stopped engine gives no size, picture or text: the job pauses, and nothing is concluded from it.
+        let alive = || if base.set_aside()? || output.set_aside()? { Err(Stop::Pause(ENGINE_SET_ASIDE.into())) } else { Ok(()) };
+        let size = base.work(move |document| document.source_page_size(page).ok())?;
+        if size.is_none() { alive()?; }
+        let size = size.ok_or_else(refused)?;
         let (width, height) = compare_size(size, *unit)?;
         let mut same = true;
         for mode in [RenderMode::Viewer, RenderMode::Print] {
@@ -652,6 +686,7 @@ fn compare(run: &Run<'_>, base: &Loaded<'_>, output: &Loaded<'_>, units: &[f32],
             if added.is_some() {
                 same &= before.is_some() && before == after && base.picture(page, mode, width, height)? == before;
             } else if before != after && base.picture(page, mode, width, height)? == before {
+                alive()?;
                 return Err(refused());
             }
         }
@@ -661,6 +696,7 @@ fn compare(run: &Run<'_>, base: &Loaded<'_>, output: &Loaded<'_>, units: &[f32],
         let mut spoil = Vec::new();
         (run.at)(Stage::Characters(page), &mut spoil);
         if !spoil.is_empty() && after.as_mut().and_then(Vec::pop).is_none() { after = None; }
+        alive()?;
         match added {
             Some(added) => {
                 let reads = matches!((&before, &after), (Some(before), Some(after)) if text_is_base_plus(before, after, size, &added));
@@ -692,6 +728,20 @@ fn name_by_handle(file: &File, to: &Path) -> windows::core::Result<()> {
 
 fn name_problem(error: windows::core::Error) -> Stop {
     Stop::Pause(if error.code() == ERROR_ALREADY_EXISTS.to_hresult() { EXISTS.into() } else { NOT_SAVED.into() })
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Published { sha256: String, pages: Vec<PageReport> }
+
+/// The report of this job's copy, if the file at `destination` is that copy.
+fn published(folder: &Path, destination: &Path) -> Option<Vec<PageReport>> {
+    let note: Published = serde_json::from_slice(&std::fs::read(folder.join(PUBLISHED)).ok()?).ok()?;
+    let file = File::open(destination).ok()?;
+    if file.metadata().ok()?.len() >= MAX_STREAM_OUTPUT_BYTES { return None; }
+    let mut bytes = Vec::new();
+    file.take(MAX_STREAM_OUTPUT_BYTES).read_to_end(&mut bytes).ok()?;
+    (hex(&sha256(&bytes)) == note.sha256).then_some(note.pages)
 }
 
 /// The finished copy: written under a temporary name beside it, which the job folder
@@ -730,7 +780,11 @@ fn publish(run: &Run<'_>, folder: &Path, sealed: &Sealed, destination: &Path) ->
 
 fn work(job: &Job, run: &Run<'_>, report: &mut Vec<PageReport>) -> Result<(), Stop> {
     let destination = PathBuf::from(&job.manifest.destination);
-    if destination.exists() { return Err(Stop::Pause(EXISTS.into())); }
+    if destination.exists() {
+        let Some(pages) = published(&job.folder, &destination) else { return Err(Stop::Pause(EXISTS.into())) };
+        *report = pages;
+        return Ok(());
+    }
     check_space(&job.folder, job.manifest.base_bytes).map_err(Stop::Pause)?;
     let Pages { facts, units } = pages_of(&job.base)?;
     let base = Loaded::open(run.service, job.base.clone()).map_err(Stop::Pause)?;
@@ -767,7 +821,11 @@ fn work(job: &Job, run: &Run<'_>, report: &mut Vec<PageReport>) -> Result<(), St
         let count = copy.work(|document| document.page_count())?;
         if count != sizes.len() { return Err(Stop::Refuse(crate::searchable_append_check::NOT_EXPECTED.into())); }
         let wrong = compare(run, &base, &copy, &units, &words)?;
-        if wrong.is_empty() { return publish(run, &job.folder, &sealed, &destination); }
+        if wrong.is_empty() {
+            let note = Published { sha256: hex(&sha256(&sealed.bytes)), pages: report.clone() };
+            File::create(job.folder.join(PUBLISHED)).and_then(|mut file| file.write_all(&serde_json::to_vec(&note)?).and_then(|()| file.sync_all())).map_err(|_| Stop::Pause(NOT_SAVED.into()))?;
+            return publish(run, &job.folder, &sealed, &destination);
+        }
         for page in wrong {
             if let Some(entry) = report.get_mut(page) { (entry.added, entry.alone) = (0, Some(Alone::Changed)); }
             dropped.insert(page);

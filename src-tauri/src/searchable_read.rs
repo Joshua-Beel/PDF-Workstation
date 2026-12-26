@@ -75,7 +75,7 @@ pub(crate) struct Survey {
 /// The recognised words that may be added, and how many were dropped and why.
 pub(crate) struct Kept { pub words: Vec<SearchableWord>, pub covered: usize, pub under_mark: usize, pub already_there: usize }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PageReport { pub page: usize, pub added: usize, pub covered: usize, pub under_mark: usize, pub already_there: usize, pub alone: Option<Alone> }
 
 pub(crate) struct Reading {

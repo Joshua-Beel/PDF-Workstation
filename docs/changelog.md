@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: D3, D4, D7 (SM4; source build).
+  - A helper process that dies is retried once, then the job pauses; nothing is recorded against a page or refused for it. Tested with the helper on in a child process.
+  - The job records the version of its word rules and reads the pages again when it differs.
+  - A job stopped after its copy got its name finishes on Continue instead of saying the file exists.
+
 - Searchable copy: privacy text (SM4; dialog, guide, features; source build).
   - SM7's four additions: name and path unencrypted; a whole copy may be left after a crash; only the kept copy is encrypted; not a backup.
 
