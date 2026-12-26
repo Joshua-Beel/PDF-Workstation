@@ -42,7 +42,7 @@ it('lists kept copies with name, age and Discard, and Continue only for a readab
 it('reports what a saved copy left without text and opens it', async () => {
   const calls = api(status({ job: { id: 'a', sourceName: 'scan.pdf', destination: 'E:/out.pdf', progress: { state: 'saved', summary: { pages: 3, withText: 2, leftOutWords: 1, notDone: [{ page: 2, reason: 'already searchable' }], notDoneCount: 1 } } } }));
   const { ui, openCopy } = await mount(calls);
-  expect(text(ui)).toContain('2 of 3 pages received searchable text. No text was added to page 3 (already searchable). 1 covered or marked words were left out.');
+  expect(text(ui)).toContain('2 of 3 pages received searchable text. No text was added to page 3 (already searchable). 1 covered or marked word was left out.');
   await act(async () => { button(ui, 'Open copy').props.onClick(); });
   expect(openCopy).toHaveBeenCalledWith('E:/out.pdf');
 });

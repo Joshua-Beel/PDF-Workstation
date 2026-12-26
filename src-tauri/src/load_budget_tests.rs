@@ -467,7 +467,9 @@ fn no_load_goes_around_the_limits() {
             // The searchable copy writes its update with `IncrementalDocument::create_from`, from a document it read
             // within the limits. These lines, exactly, are allowed; any other use of the type fails here.
             if name == "searchable_append.rs" && INCREMENTAL_WRITE.contains(&line.trim()) { continue; }
-            if ["Document::load", "load_mem", "LoadOptions", "IncrementalDocument", "lopdf::Reader", "load_metadata", "ObjectStream::new"].iter().any(|call| line.contains(call)) { found.push(format!("{name}: {}: {}", number + 1, line.trim())); }
+            if ["Document::load", "load_mem", "LoadOptions", "IncrementalDocument", "lopdf::Reader", "load_metadata", "ObjectStream::new"].iter().any(|call| line.contains(call))
+                // A conversion reads bytes without limits and need not name a loader.
+                || line.contains("Document::try_from") || (line.contains("try_into") && ["Document>", ": Document", "lopdf::Document"].iter().any(|kind| line.contains(kind))) { found.push(format!("{name}: {}: {}", number + 1, line.trim())); }
         }
     }
     let outside: Vec<_> = found.iter().filter(|line| !line.starts_with("load_budget.rs: ")).collect();

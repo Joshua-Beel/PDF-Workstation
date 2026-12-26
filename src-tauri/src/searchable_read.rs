@@ -24,6 +24,8 @@ pub(crate) const MAX_CHECKED_CHARACTERS: usize = 2_000_000;
 const MAX_RESOURCES: usize = 10_000;
 /// A word is looked at this many pixels past its box.
 const MARGIN: f64 = 3.0;
+/// How far inside a word's box its contrast is looked at too, in picture pixels.
+const INSET: f64 = 2.0;
 /// The darkest a tint over a page may make it, as a percentage of its own lightness, with its ink still clear.
 const LIGHTEST_TINT_PERCENT: u32 = 55;
 /// How far a drawn word may lie from its box, as a fraction of the page.
@@ -182,16 +184,16 @@ impl Survey {
     /// darkens one by much or leaves the ink standing out much less does.
     fn covered(&self, area: Area) -> bool {
         let (x, y) = (f64::from(self.width) / f64::from(self.size.0), f64::from(self.height) / f64::from(self.size.1));
-        let columns = pixel(area[0] * x - MARGIN, self.width)..pixel((area[2] * x + MARGIN).ceil(), self.width);
-        let rows = pixel(area[1] * y - MARGIN, self.height)..pixel((area[3] * y + MARGIN).ceil(), self.height);
+        let spread = |margin: f64| (pixel(area[0] * x - margin, self.width)..pixel((area[2] * x + margin).ceil(), self.width), pixel(area[1] * y - margin, self.height)..pixel((area[3] * y + margin).ceil(), self.height));
+        let (columns, rows) = spread(MARGIN);
         // A box outside the picture cannot be looked at.
         if columns.is_empty() || rows.is_empty() { return true; }
         let lightness = |bgr: &[u8]| (114 * u32::from(bgr[0]) + 587 * u32::from(bgr[1]) + 299 * u32::from(bgr[2])) / 1000;
         let pairs = std::iter::once((&self.picture, &self.shown)).chain(self.printed.as_ref().map(|(content, whole)| (content, whole)));
         // How far apart light and dark are in one part of the box, in the channel where they are farthest apart.
-        let contrast = |picture: &[u8], part: std::ops::Range<u32>| {
+        let contrast = |picture: &[u8], rows: std::ops::Range<u32>, part: std::ops::Range<u32>| {
             let (mut low, mut high) = ([u8::MAX; 3], [0_u8; 3]);
-            for row in rows.clone() {
+            for row in rows {
                 for column in part.clone() {
                     let at = (row as usize * self.width as usize + column as usize) * 4;
                     for channel in 0..3 { (low[channel], high[channel]) = (low[channel].min(picture[at + channel]), high[channel].max(picture[at + channel])); }
@@ -199,17 +201,23 @@ impl Survey {
             }
             (0..3).map(|channel| u32::from(high[channel].saturating_sub(low[channel]))).max().unwrap_or(0)
         };
-        // Parts about as wide as a letter, so that a cover over some of the word is noticed too.
-        let part = rows.len().clamp(4, u32::MAX as usize);
+        // A cover in the ink's own tone changes no pixel by much, and yet the ink no longer stands out. Looked for
+        // around the word, in its box, and just inside it: around a tight cover of a light tone, the bare paper and the
+        // cover's own edge would pass for ink that stands out. Parts are about as wide as a letter, so that a cover
+        // over some of the word is noticed too.
+        let faded = |content: &[u8], whole: &[u8], margin: f64| {
+            let (columns, rows) = spread(margin);
+            let part = rows.len().clamp(4, u32::MAX as usize);
+            !columns.is_empty() && !rows.is_empty() && columns.clone().step_by(part).any(|start| {
+                let part = start..columns.end.min(start.saturating_add(part as u32));
+                contrast(whole, rows.clone(), part.clone()) * 100 < contrast(content, rows.clone(), part) * LIGHTEST_TINT_PERCENT
+            })
+        };
         pairs.into_iter().any(|(content, whole)| rows.clone().any(|row| columns.clone().any(|column| {
             let at = (row as usize * self.width as usize + column as usize) * 4;
             let (under, over) = (&content[at..at + 3], &whole[at..at + 3]);
             under != over && ((0..3).any(|channel| over[channel] > under[channel].saturating_add(4)) || lightness(over) + 8 < lightness(under) * LIGHTEST_TINT_PERCENT / 100)
-        })) || columns.clone().step_by(part).any(|start| {
-            // A cover in the ink's own tone changes no pixel by much, and yet the ink no longer stands out.
-            let part = start..columns.end.min(start.saturating_add(part as u32));
-            contrast(whole, part.clone()) * 100 < contrast(content, part) * LIGHTEST_TINT_PERCENT
-        }))
+        })) || [MARGIN, 0.0, -INSET].into_iter().any(|margin| faded(content, whole, margin)))
     }
 }
 

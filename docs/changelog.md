@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy: review fixes E1, E2, D6 and the D9 tests (SM4; source build).
+  - Pages that failed in an earlier run are tried again after the others and then left without text and named, once the engine is seen to read a page it read before. A document with no readable page ends with a reason.
+  - A word's contrast is also looked at in its box and just inside it, so a tight cover in a light tone drops it.
+  - The copy is always written as a new file beside the chosen name, so it has that folder's permissions.
+  - Tests for the text check in the job, the read-back and a cover that only prints; the loading guard also catches conversions.
+  - Two panel messages reworded.
+
 - Searchable copy: docs (SM4; docs only).
   - New guide docs/tools/searchable-copy.md, a features entry and a privacy sentence on what is stored while a copy is made.
 

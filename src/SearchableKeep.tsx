@@ -50,7 +50,7 @@ function summaryText(summary: SearchableKeepSummary): string {
   const more = summary.notDoneCount - summary.notDone.length;
   return `${summary.withText.toLocaleString()} of ${summary.pages.toLocaleString()} pages received searchable text.`
     + (summary.notDoneCount ? ` No text was added to ${named}${more > 0 ? `, and ${more.toLocaleString()} more` : ''}.` : '')
-    + (summary.leftOutWords ? ` ${summary.leftOutWords.toLocaleString()} covered or marked words were left out.` : '');
+    + (summary.leftOutWords ? ` ${summary.leftOutWords.toLocaleString()} covered or marked ${summary.leftOutWords === 1 ? 'word was' : 'words were'} left out.` : '');
 }
 
 export default function SearchableKeepPanel({ refresh, openCopy, api = defaultApi, now = Date.now }: { refresh: number; openCopy: (path: string) => void; api?: SearchableKeepApi; now?: () => number }) {
@@ -87,7 +87,7 @@ export default function SearchableKeepPanel({ refresh, openCopy, api = defaultAp
     </>;
     const close = <button onClick={() => void act(api.dismiss)}>Close</button>;
     if (progress.state === 'saved') return <><p>Saved <strong>{current.destination}</strong>. {summaryText(progress.summary)}</p><div className={s.actions}><button onClick={() => openCopy(current.destination)}>Open copy</button>{close}</div></>;
-    const text = progress.state === 'paused' ? `Paused: ${progress.reason}` : progress.state === 'failed' ? `No copy was saved. ${progress.reason}` : `Cancelled. No file was saved. ${progress.note ?? ''}`;
+    const text = progress.state === 'paused' ? (progress.reason === 'Paused.' ? 'Paused.' : `Paused: ${progress.reason}`) : progress.state === 'failed' ? `No copy was saved. ${progress.reason}` : `Cancelled. No file was saved. ${progress.note ?? ''}`;
     return <><p>{text}</p><div className={s.actions}>{close}</div></>;
   };
 

@@ -30,5 +30,6 @@ The work is deleted when the copy is saved, cancelled or discarded. A paused one
 
 - Signed, certified, encrypted and restricted documents, documents that forbid copying text, and view-only documents are refused. A document unlocked with the owner password must be saved as an unlocked copy first.
 - A word that something covers, or may cover, gets no text.
+- A page whose text cannot be recognised is named when the copy is saved. Several in a row pause the job; on **Continue** they are tried once more, and are left without text if the engine still reads other pages.
 - If a page would look different with its text, it is left without.
 - The English OCR engine only. Recognition accuracy on real scans is not verified.

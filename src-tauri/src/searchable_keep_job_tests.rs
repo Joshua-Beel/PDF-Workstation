@@ -408,7 +408,7 @@ fn a_temporary_file_left_by_a_crash_goes_at_the_next_start_and_at_resume() {
 }
 
 #[test]
-fn a_broken_engine_pauses_the_job_and_its_failures_are_not_kept() {
+fn a_broken_engine_pauses_the_job_and_its_failures_are_tried_again() {
     let failing = || Reads { fails: true, ..Reads::new() };
     let fixture = Fixture::new(&scan(8));
     let recognizer = failing();
@@ -435,6 +435,77 @@ fn a_broken_engine_pauses_the_job_and_its_failures_are_not_kept() {
     let ended = run(fixture.start(), &Run { service: &fixture.service, recognizer: &one, control: &JobControl::default(), workers: 1, progress: &|_| {}, at: &nothing });
     let Ended::Saved { pages } = ended else { panic!("{ended:?}") };
     assert_eq!((pages[0].alone, pages[1].added, pages[2].added), (Some(Alone::Recognition), 1, 1), "{pages:?}");
+}
+
+#[test]
+fn pages_that_can_never_be_read_are_left_without_text_and_named() {
+    let one_worker = |fixture: &Fixture, job: Job, reads: &Reads| run(job, &Run { service: &fixture.service, recognizer: reads, control: &JobControl::default(), workers: 1, progress: &|_| {}, at: &nothing });
+    let resumed = |fixture: &Fixture| resume(&fixture.root(), &list(&fixture.root())[0].id, ENGINE, None).unwrap();
+    // Pages 3 to 7 of 7 fail every time: five in a row, at the end of the document.
+    let fixture = Fixture::new(&scan(7));
+    let ended = one_worker(&fixture, fixture.start(), &Reads { failing: 2..12, ..Reads::new() });
+    assert!(matches!(&ended, Ended::Paused(reason) if reason == ENGINE_FAILING), "{ended:?}");
+    // The engine stops working altogether: nothing is left out on its word.
+    let ended = one_worker(&fixture, resumed(&fixture), &Reads { fails: true, ..Reads::new() });
+    assert!(matches!(&ended, Ended::Paused(reason) if reason == ENGINE_FAILING), "{ended:?}");
+    // The five fail again, and a page read before is read again, so the copy is saved without their text.
+    let ended = one_worker(&fixture, resumed(&fixture), &Reads { failing: 0..10, ..Reads::new() });
+    let Ended::Saved { pages } = ended else { panic!("{ended:?}") };
+    assert_eq!(pages.iter().map(|page| (page.added, page.alone)).collect::<Vec<_>>(), [[(1, None); 2].as_slice(), [(0, Some(Alone::Recognition)); 5].as_slice()].concat());
+
+    // A document of which no page can ever be read ends, instead of pausing for good.
+    let fixture = Fixture::new(&scan(1));
+    let failing = || Reads { fails: true, ..Reads::new() };
+    assert!(matches!(one_worker(&fixture, fixture.start(), &failing()), Ended::Paused(_)));
+    let ended = one_worker(&fixture, resumed(&fixture), &failing());
+    assert!(matches!(&ended, Ended::Failed { reason, .. } if reason == NOTHING_RECOGNISED), "{ended:?}");
+    assert_eq!(fixture.folders(), 0);
+}
+
+#[test]
+fn the_job_checks_the_text_of_pages_given_text_and_of_pages_left_alone() {
+    let fixture = Fixture::new(&scan(2));
+    let reads = AtomicUsize::new(0);
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &|stage, spoil| {
+        if stage == Stage::Characters(1) && reads.fetch_add(1, Ordering::AcqRel) == 0 { spoil.push(1); }
+    });
+    let Ended::Saved { pages } = ended else { panic!("{ended:?}") };
+    assert_eq!((pages[0].added, pages[1].added, pages[1].alone), (1, 0, Some(Alone::Changed)), "{pages:?}");
+    std::fs::remove_file(fixture.destination()).unwrap();
+
+    // The same page again, now left alone: a difference in what it reads refuses the copy.
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &|stage, spoil| if stage == Stage::Characters(1) { spoil.push(1); });
+    assert!(matches!(&ended, Ended::Failed { reason, .. } if reason == crate::searchable_append_check::NOT_EXPECTED), "{ended:?}");
+    assert!(!fixture.destination().exists());
+}
+
+#[test]
+fn a_copy_that_reads_back_differently_gets_no_name() {
+    let fixture = Fixture::new(&scan(1));
+    let ended = fixture.run(fixture.start(), &Reads::new(), &JobControl::default(), &|stage, back| if stage == Stage::Copied { back[0] ^= 1; });
+    assert!(matches!(&ended, Ended::Paused(reason) if reason == NOT_SAVED), "{ended:?}");
+    let left: Vec<_> = std::fs::read_dir(fixture.folder.path()).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| name.starts_with(".tmp") || name == "copy.pdf").collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// The saved copy can be read by whoever may read files of the chosen folder.
+#[test]
+fn the_copy_takes_the_permissions_of_its_folder() {
+    let fixture = Fixture::new(&scan(1));
+    let shared = fixture.folder.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    let icacls = |arguments: &[&std::ffi::OsStr]| {
+        let output = crate::child_job::test_output(std::process::Command::new("icacls").args(arguments)).unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    // Everyone, by its fixed identifier.
+    icacls(&[shared.as_os_str(), "/grant".as_ref(), "*S-1-1-0:(OI)(CI)R".as_ref()]);
+    let destination = shared.join("copy.pdf");
+    let job = start(&fixture.service, &fixture.root(), fixture.id, fixture.revision, &destination, ENGINE).unwrap();
+    assert!(matches!(fixture.run(job, &Reads::new(), &JobControl::default(), &nothing), Ended::Saved { .. }));
+    let found = icacls(&[destination.as_os_str(), "/findsid".as_ref(), "*S-1-1-0".as_ref()]);
+    assert!(found.contains("copy.pdf"), "{found}");
 }
 
 #[test]

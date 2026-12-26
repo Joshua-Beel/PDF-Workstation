@@ -110,6 +110,42 @@ fn a_cover_in_the_tone_of_the_ink_or_its_ground_hides_the_word() {
     });
 }
 
+/// A box as tight as the engine's, under a cover that reaches a point or less past the letters.
+#[test]
+fn a_tight_cover_in_a_light_tone_hides_the_word() {
+    in_child("PDFWS_SEARCHABLE_TIGHT", "searchable_read::tests::a_tight_cover_in_a_light_tone_hides_the_word", "tight-ran", |engine| {
+        let tones = ["0.65 g", "1 0.65 0 rg", "0.6 0.8 1 rg", "0.5 0.85 0.5 rg"];
+        // The ink of `INK` is at 14..64 by 10..22 of the cover's box.
+        let covers = [Some("14 10 50 12 re f"), Some("13.5 9.5 51 13 re f"), Some("13 9 52 14 re f"), None];
+        let cases: Vec<(&str, Option<&str>)> = tones.iter().flat_map(|tone| covers.iter().map(move |cover| (*tone, *cover))).collect();
+        let contents: Vec<String> = cases.iter().map(|(tone, _)| INK.replacen("0 g", tone, 1)).collect();
+        let pages: Vec<(&str, Vec<(&str, Object)>)> = contents.iter().map(|content| (content.as_str(), vec![])).collect();
+        let mut document = document_of(&pages);
+        for (page, (tone, cover)) in cases.iter().enumerate() {
+            if let Some(cover) = cover { annotate(&mut document, page, "Square", Some(&format!("{tone} {cover}"))); }
+        }
+        let (reading, _) = read(engine, &bytes_of(document), |_| vec![word_at(104.0, 104.0, 50.0, 12.0)]);
+        for (page, (tone, cover)) in cases.iter().enumerate() {
+            let report = reading.report[page];
+            assert_eq!((report.added, report.covered), if cover.is_none() { (1, 0) } else { (0, 1) }, "{tone} under {cover:?}: {report:?}");
+        }
+    });
+}
+
+/// A cover that is printed and not shown.
+#[test]
+fn a_cover_that_only_prints_hides_the_word() {
+    in_child("PDFWS_SEARCHABLE_PRINTED", "searchable_read::tests::a_cover_that_only_prints_hides_the_word", "printed-ran", |engine| {
+        let mut document = document_of(&[(INK, vec![])]);
+        let id = annotate(&mut document, 0, "Square", Some("1 g 0 0 100 32 re f"));
+        // Print and NoView.
+        document.get_object_mut(id).unwrap().as_dict_mut().unwrap().set("F", 36);
+        let (reading, pictures) = read(engine, &bytes_of(document), |_| vec![word(100.0, 100.0)]);
+        assert!(!white(&pictures[0]));
+        assert_eq!((reading.report[0].added, reading.report[0].covered), (0, 1), "{:?}", reading.report[0]);
+    });
+}
+
 #[test]
 fn hidden_and_cropped_content_is_not_read() {
     in_child("PDFWS_SEARCHABLE_HIDDEN", "searchable_read::tests::hidden_and_cropped_content_is_not_read", "hidden-ran", |engine| {

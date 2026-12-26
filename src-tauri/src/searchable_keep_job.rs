@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_NOT_SAME_DEVICE, GENERIC_READ, GENERIC_WRITE, HANDLE};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::{FileRenameInfo, SetFileInformationByHandle, DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_SHARE_READ};
 
 use crate::editor::SourceBytes;
@@ -63,6 +63,7 @@ const ATTEMPTS: u32 = 2;
 /// This many pages in a row that cannot be recognised mean the engine is broken, and the job pauses.
 const FAILURES_IN_A_ROW: usize = 5;
 const ENGINE_FAILING: &str = "Text could not be recognised on page after page. The job is paused and keeps the pages it has read.";
+const NOTHING_RECOGNISED: &str = "Text could not be recognised on any page, so no copy was saved.";
 const COMPARE_EDGE: u32 = 4_096;
 
 const DAMAGED: &str = "The saved work of this searchable copy is damaged or incomplete. Discard it and start again.";
@@ -126,7 +127,7 @@ pub(crate) struct Progress { pub phase: Phase, pub done: usize, pub total: usize
 
 /// The points at which a job can be watched, stopped or, in tests, disturbed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Stage { Read(usize), Written, Checked, Compare(usize), Publish }
+pub(crate) enum Stage { Read(usize), Written, Checked, Compare(usize), Publish, Copied, Characters(usize) }
 
 pub(crate) struct Run<'a> {
     pub service: &'a PdfService,
@@ -536,11 +537,17 @@ fn read_pages(job: &Job, run: &Run<'_>, shown: &Loaded<'_>, facts: &[Result<Page
     let (mut journal, mut done) = Journal::open(&job.folder.join(JOURNAL), total).map_err(journal_failed)?;
     let mut added = Added::default();
     for record in done.values() { added.count(record, job.manifest.base_bytes)?; }
-    let waiting: Vec<usize> = (0..total).filter(|page| !done.contains_key(page)).collect();
+    // Pages that could not be recognised in an earlier run are tried once more, after all the others, so that they
+    // cannot hold up the rest for good.
+    let unreadable = |record: &Record| record.alone == Some(Alone::Recognition);
+    let earlier: BTreeSet<usize> = done.values().filter(|record| unreadable(record)).map(|record| record.page).collect();
+    let waiting: Vec<usize> = (0..total).filter(|page| !done.contains_key(page)).chain(earlier.iter().copied()).collect();
+    let mut read_so_far = total - waiting.len();
+    let mut read_now = false;
     let mut failed_in_a_row = 0;
     for pages in waiting.chunks(run.workers.max(1)) {
         checkpoint(run)?;
-        (run.progress)(Progress { phase: Phase::Reading, done: done.len(), total });
+        (run.progress)(Progress { phase: Phase::Reading, done: read_so_far, total });
         let mut surveys = Vec::with_capacity(pages.len());
         for &page in pages {
             let survey = match &facts[page] {
@@ -564,14 +571,14 @@ fn read_pages(job: &Job, run: &Run<'_>, shown: &Loaded<'_>, facts: &[Result<Page
         for record in records {
             let record = record?;
             added.count(&record, job.manifest.base_bytes)?;
-            // A page that could not be recognised is not kept: a resumed job tries it again.
-            if record.alone == Some(Alone::Recognition) {
-                failed_in_a_row += 1;
-            } else {
-                if record.alone.is_none() { failed_in_a_row = 0; }
-                journal.append(&record).map_err(journal_failed)?;
-            }
             let page = record.page;
+            if unreadable(&record) {
+                if !earlier.contains(&page) { failed_in_a_row += 1; }
+            } else if record.alone.is_none() {
+                (failed_in_a_row, read_now) = (0, true);
+            }
+            journal.append(&record).map_err(journal_failed)?;
+            read_so_far += 1;
             done.insert(page, record);
             (run.at)(Stage::Read(page), &mut Vec::new());
             if failed_in_a_row >= FAILURES_IN_A_ROW {
@@ -581,9 +588,21 @@ fn read_pages(job: &Job, run: &Run<'_>, shown: &Loaded<'_>, facts: &[Result<Page
         }
     }
     journal.sync().map_err(journal_failed)?;
-    // Nothing recognised at all is the engine's fault until shown otherwise, so the job is kept.
-    if done.values().any(|record| record.alone == Some(Alone::Recognition)) && !done.values().any(|record| record.alone.is_none()) {
-        return Err(Stop::Pause(ENGINE_FAILING.into()));
+    // Before pages are left without text in a run that read nothing, the engine must show that it still works, by
+    // reading again a page it read before. A broken engine pauses the job.
+    if !read_now && done.values().any(|record| unreadable(record)) {
+        match done.values().filter(|record| record.alone.is_none()).max_by_key(|record| record.words.len()) {
+            Some(known) => {
+                let (page, Ok(facts)) = (known.page, &facts[known.page]) else { return Err(Stop::Pause(ENGINE_FAILING.into())) };
+                let facts = facts.clone();
+                let survey = shown.work(move |document| survey_facts(&facts, document, page, MAX_EXISTING_CHARACTERS))?;
+                let reads = match &survey { Ok(survey) => recognise(run.recognizer, run.control, survey)?.is_some(), Err(_) => false };
+                if !reads { return Err(Stop::Pause(ENGINE_FAILING.into())); }
+            }
+            // No page was ever read, and each has failed in two runs: there is no work to keep.
+            None if waiting.iter().all(|page| earlier.contains(page)) => return Err(Stop::Refuse(NOTHING_RECOGNISED.into())),
+            None => return Err(Stop::Pause(ENGINE_FAILING.into())),
+        }
     }
     Ok(done)
 }
@@ -637,7 +656,11 @@ fn compare(run: &Run<'_>, base: &Loaded<'_>, output: &Loaded<'_>, units: &[f32],
             }
         }
         let read = |document: &Loaded<'_>| document.work(move |document| document.placed_characters(page, MAX_CHECKED_CHARACTERS).ok().flatten());
-        let (before, after) = (read(base)?, read(output)?);
+        let (before, mut after) = (read(base)?, read(output)?);
+        // Lets a test take a character out of what is read back.
+        let mut spoil = Vec::new();
+        (run.at)(Stage::Characters(page), &mut spoil);
+        if !spoil.is_empty() && after.as_mut().and_then(Vec::pop).is_none() { after = None; }
         match added {
             Some(added) => {
                 let reads = matches!((&before, &after), (Some(before), Some(after)) if text_is_base_plus(before, after, size, &added));
@@ -671,7 +694,7 @@ fn name_problem(error: windows::core::Error) -> Stop {
     Stop::Pause(if error.code() == ERROR_ALREADY_EXISTS.to_hresult() { EXISTS.into() } else { NOT_SAVED.into() })
 }
 
-/// The copy for a destination on another drive: written under a temporary name beside it, which the job folder
+/// The finished copy: written under a temporary name beside it, which the job folder
 /// records first, read back and compared, and named through the handle that wrote it.
 fn copy_then_name(run: &Run<'_>, folder: &Path, sealed: &Sealed, destination: &Path) -> Result<(), Stop> {
     let failed = |_: std::io::Error| Stop::Pause(NOT_SAVED.into());
@@ -686,6 +709,7 @@ fn copy_then_name(run: &Run<'_>, folder: &Path, sealed: &Sealed, destination: &P
         file.write_all(&sealed.bytes).and_then(|()| file.sync_all()).map_err(failed)?;
         let mut back = Vec::with_capacity(sealed.bytes.len());
         file.seek(std::io::SeekFrom::Start(0)).and_then(|_| file.read_to_end(&mut back)).map_err(failed)?;
+        (run.at)(Stage::Copied, &mut back);
         if sha256(&back) != sha256(&sealed.bytes) { return Err(Stop::Pause(NOT_SAVED.into())); }
         checkpoint(run)?;
         name_by_handle(&file, destination).map_err(name_problem)
@@ -700,11 +724,8 @@ fn publish(run: &Run<'_>, folder: &Path, sealed: &Sealed, destination: &Path) ->
     (run.at)(Stage::Publish, &mut Vec::new());
     // The last moment at which pause or cancel still counts.
     checkpoint(run)?;
-    match name_by_handle(&sealed.file, destination) {
-        Ok(()) => Ok(()),
-        Err(error) if error.code() == ERROR_NOT_SAME_DEVICE.to_hresult() => copy_then_name(run, folder, sealed, destination),
-        Err(error) => Err(name_problem(error)),
-    }
+    // Never moved out of the work folder: a moved file keeps that folder's permissions, not the chosen folder's.
+    copy_then_name(run, folder, sealed, destination)
 }
 
 fn work(job: &Job, run: &Run<'_>, report: &mut Vec<PageReport>) -> Result<(), Stop> {
