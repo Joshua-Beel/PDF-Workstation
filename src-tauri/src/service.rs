@@ -271,6 +271,19 @@ impl RequestQueue {
 }
 #[derive(Clone)]
 pub struct PdfService { sender: RequestSender }
+/// The thread that does all PDF work has ended.
+#[derive(Debug)]
+pub(crate) struct WorkerStopped;
+/// See `PdfService::without_worker`.
+#[cfg(test)]
+pub(crate) struct IdleWorker { receiver: mpsc::Receiver<Request>, queue: RequestQueue }
+#[cfg(test)]
+impl IdleWorker {
+    /// Takes the next request. When it asks about a document of a comparison, answers it and returns the document.
+    pub(crate) fn answer(&mut self, answer: impl FnOnce(CombineSource) -> Result<crate::compare::Source, String>) -> Option<CombineSource> {
+        match self.queue.next(&self.receiver).unwrap() { Request::CompareSource(source, reply) => { let _ = reply.send(answer(source)); Some(source) } _ => None }
+    }
+}
 static PDF_SERVICE: OnceLock<PdfService> = OnceLock::new();
 type CacheKey = (u64, u16, i32, u64);
 struct Cache { entries: VecDeque<(CacheKey, Vec<u8>, usize)>, weight: usize }
@@ -1912,6 +1925,23 @@ impl PdfService {
     }
     pub(crate) async fn compare_source(&self, source: CombineSource) -> Result<crate::compare::Source, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::CompareSource(source, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    /// Asks about both documents of a comparison at the same moment. `None` when the queue of the worker is full: ask
+    /// again later. A receiver that closes without an answer means that the worker stopped.
+    pub(crate) fn queue_compare_sources(&self, sources: [CombineSource; 2]) -> Result<Option<[oneshot::Receiver<Result<crate::compare::Source, String>>; 2]>, WorkerStopped> {
+        let [first, second] = sources.map(|source| {
+            let (tx, rx) = oneshot::channel();
+            match self.sender.send(Request::CompareSource(source, tx)) { Ok(()) => Ok(Some(rx)), Err(SendRejected::Busy) => Ok(None), Err(SendRejected::Closed) => Err(WorkerStopped) }
+        });
+        Ok(first?.zip(second?).map(|(first, second)| [first, second]))
+    }
+    /// A service without a worker, for tests of the waiting for one. The test takes the place of the worker.
+    #[cfg(test)]
+    pub(crate) fn without_worker(queue_limit: usize) -> (Self, IdleWorker) {
+        let (inner, receiver) = mpsc::channel();
+        let sender = RequestSender { inner, renders: Arc::default(), limit: 32, pending: Arc::default(), queue_limit };
+        let queue = RequestQueue { pending: sender.pending.clone(), ..RequestQueue::default() };
+        (Self { sender }, IdleWorker { receiver, queue })
     }
     /// Lets go of what reading `id` for a comparison kept. Nothing to do when it is closed.
     pub(crate) fn end_comparison(&self, id: u64) { let _ = self.sender.send(Request::CompareEnd(id)); }

@@ -8,8 +8,8 @@ use crate::service::DocumentInfo;
 fn go(service: &PdfService, old: &DocumentInfo, new: &DocumentInfo) -> Result<Comparison, String> { go_with(service, old, new, patient()) }
 fn go_with(service: &PdfService, old: &DocumentInfo, new: &DocumentInfo, limits: Limits) -> Result<Comparison, String> { run(service, at(old), at(new), limits, &Control::new()) }
 /// The app's limits, but with more time. All tests of this process share one worker, so in a full run every request waits
-/// behind those of other tests. The waits still end, so a worker that never answers fails the test.
-fn patient() -> Limits { Limits { reading: Duration::from_secs(300), total: Duration::from_secs(360), last_check: Duration::from_secs(120), ..Limits::default() } }
+/// behind those of other tests. These waits still end.
+fn patient() -> Limits { Limits { reading: Duration::from_secs(300), total: Duration::from_secs(360), ..Limits::default() } }
 fn at(document: &DocumentInfo) -> CombineSource { CombineSource { id: document.id, revision: document.revision } }
 
 /// One page for each text, one line of the page for each line of the text. `\ddd` in a line is a WinAnsi character.
@@ -435,15 +435,97 @@ fn an_edit_or_a_closed_file_after_the_last_page_discards_the_result() {
 #[test]
 fn a_worker_that_never_answers_ends_the_wait() {
     let started = Instant::now();
-    assert_eq!(wait(std::future::pending::<Result<(), String>>(), &Control::new(), started + Duration::from_millis(50)), Ok(None));
+    assert_eq!(wait(std::future::pending::<Result<(), String>>(), &Control::new(), Some(started + Duration::from_millis(50))), Ok(None));
     assert!(started.elapsed() >= Duration::from_millis(50));
+}
+
+const ASKED: [CombineSource; 2] = [CombineSource { id: 1, revision: 3 }, CombineSource { id: 2, revision: 4 }];
+fn same(_: CombineSource) -> Result<Source, String> { Ok(Source { pages: 1, unsaved: false }) }
+
+#[test]
+fn the_last_check_waits_for_a_busy_worker() {
+    let (service, mut worker) = PdfService::without_worker(2);
+    // One place in the queue is taken, so both questions do not fit until the worker goes on.
+    service.end_comparison(9);
+    let started = Instant::now();
+    std::thread::scope(|scope| {
+        let check = scope.spawn(|| unchanged(&service, ASKED, &Control::new()));
+        std::thread::sleep(Duration::from_secs(6));
+        assert!(!check.is_finished());
+        // The question that did fit is dropped, and both are asked again.
+        let mut asked = Vec::new();
+        while asked.len() < 2 || asked[asked.len() - 2..] != [1, 2] { asked.extend(worker.answer(same).map(|source| source.id)); }
+        assert_eq!(check.join().unwrap(), Ok(()));
+    });
+    assert!(started.elapsed() >= Duration::from_secs(6));
+}
+
+#[test]
+fn the_last_check_is_as_strict_as_before_and_ends_when_cancelled_or_when_the_worker_stops() {
+    // A change of either file, answered after a wait.
+    for (changed, name) in [(1, "Old"), (2, "New")] {
+        let (service, mut worker) = PdfService::without_worker(8);
+        std::thread::scope(|scope| {
+            let check = scope.spawn(|| unchanged(&service, ASKED, &Control::new()));
+            std::thread::sleep(Duration::from_millis(200));
+            for source in ASKED {
+                let answered = worker.answer(|asked| if asked.id == changed { Err("Document changed. Compare again.".into()) } else { same(asked) }).unwrap();
+                assert_eq!((answered.id, answered.revision), (source.id, source.revision));
+            }
+            assert_eq!(check.join().unwrap(), Err(format!("{name} file: Document changed. Compare again.")));
+        });
+    }
+    // Cancelled while the questions wait, and while the queue is full.
+    for places in [8, 0] {
+        let ((service, _worker), control) = (PdfService::without_worker(places), Control::new());
+        std::thread::scope(|scope| {
+            let check = scope.spawn(|| unchanged(&service, ASKED, &control));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!check.is_finished());
+            control.cancel();
+            assert_eq!(check.join().unwrap(), Err(CANCELLED.to_owned()));
+        });
+    }
+    // The worker stops while the questions wait, and before they are asked.
+    let (service, worker) = PdfService::without_worker(8);
+    std::thread::scope(|scope| {
+        let check = scope.spawn(|| unchanged(&service, ASKED, &Control::new()));
+        std::thread::sleep(Duration::from_millis(200));
+        drop(worker);
+        assert_eq!(check.join().unwrap(), Err(STOPPED.to_owned()));
+    });
+    assert_eq!(unchanged(&service, ASKED, &Control::new()), Err(STOPPED.to_owned()));
+}
+
+/// Long saves and opens that begin just before the last check, with the app's own limits.
+#[test]
+#[ignore = "keeps the shared PDF worker busy for more than 5 seconds: run it alone"]
+fn long_saves_and_opens_during_the_last_check_do_not_lose_the_result() {
+    let (service, folder) = (service(), tempfile::tempdir().unwrap());
+    let old = open_bytes(&service, folder.path(), "old.pdf", &text_pdf(&["Start one end."]));
+    let new = open_bytes(&service, folder.path(), "new.pdf", &text_pdf(&["Start two end."]));
+    let long = long_fixture(&service);
+    let compared = std::cell::Cell::new(Instant::now());
+    let result = std::thread::scope(|scope| {
+        let result = run_steps(&service, at(&old), at(&new), Limits::default(), &Control::new(), &|step| if step == Step::Compared {
+            for number in 0..12 {
+                let (service, long, path) = (&service, &long, folder.path().join(format!("copy-{number}.pdf")));
+                scope.spawn(move || { tauri::async_runtime::block_on(service.save_at(long.id, long.revision, None, path)).unwrap(); let opened = long_fixture(service); tauri::async_runtime::block_on(service.close(opened.id)).unwrap(); });
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            compared.set(Instant::now());
+        });
+        println!("the last check took {:?}", compared.get().elapsed());
+        result
+    });
+    assert_eq!(texts(&result.unwrap()), [("one", "two")]);
 }
 
 /// The tests here wait longer (`patient`); the app must not.
 #[test]
 fn the_app_keeps_its_own_time_limits() {
     let limits = Limits::default();
-    assert_eq!([limits.reading, limits.total, limits.last_check].map(|limit| limit.as_secs()), [90, 120, 5]);
+    assert_eq!([limits.reading, limits.total].map(|limit| limit.as_secs()), [90, 120]);
 }
 
 #[test]

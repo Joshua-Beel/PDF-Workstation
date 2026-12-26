@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A finished comparison is no longer lost when the PDF engine is busy with an open or a save (SM5; source build).
 - Compare tests no longer fail when the PC is busy; the time limits in the app are unchanged (SM5; tests only).
 - Compare says that text typed with Fill & Sign is compared, and a file with unsaved comments or marks needs less memory too (SM3; source build).
 - Comparing encrypted files that open without a password also needs less memory (SM1; source build).
