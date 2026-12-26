@@ -494,6 +494,18 @@ impl PageFrame {
 
     pub(crate) fn turns(&self) -> u8 { self.turns }
 
+    /// The width and height the page is shown at, in points without `/UserUnit`.
+    pub(crate) fn displayed_size(&self) -> (f64, f64) {
+        let (width, height) = self.size();
+        if self.turns % 2 == 0 { (width, height) } else { (height, width) }
+    }
+
+    /// The `cm` operands that take displayed points (origin at the shown page's lower left, y up) to source space.
+    pub(crate) fn content_matrix(&self) -> [f32; 6] {
+        let CropBox { left, bottom, right, top } = self.visible;
+        match self.turns { 0 => [1.0, 0.0, 0.0, 1.0, left, bottom], 1 => [0.0, 1.0, -1.0, 0.0, right, bottom], 2 => [-1.0, 0.0, 0.0, -1.0, right, top], _ => [0.0, -1.0, 1.0, 0.0, left, top] }
+    }
+
     fn size(&self) -> (f64, f64) { (f64::from(self.visible.right) - f64::from(self.visible.left), f64::from(self.visible.top) - f64::from(self.visible.bottom)) }
 
     /// The source point under displayed fractions (`x`, `y`), each in 0 to 1.

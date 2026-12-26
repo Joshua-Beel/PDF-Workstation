@@ -98,6 +98,10 @@ mod searchable_ocr_job;
 mod data_dirs;
 #[cfg(windows)]
 mod searchable_pdf_stream;
+// Make Searchable PDF on the original pages: built in slices, not reachable from the app yet.
+#[cfg(windows)]
+#[allow(dead_code)]
+mod searchable_layer;
 #[cfg(windows)]
 mod large_ocr_job;
 #[cfg(windows)]

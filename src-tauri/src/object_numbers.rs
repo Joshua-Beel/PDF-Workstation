@@ -52,6 +52,9 @@ impl UsedNumbers {
 pub(crate) struct ObjectNumbers { used: UsedNumbers, last: u32 }
 
 impl ObjectNumbers {
+    /// Whether the numbers handed out so far fit (`save` checks this for a whole-file write).
+    pub(crate) fn check(&self, document: &Document) -> Result<(), String> { if document.max_id > self.last { Err(NO_ROOM.into()) } else { Ok(()) } }
+
     pub(crate) fn choose(document: &mut Document, used: UsedNumbers) -> Self {
         let highest = used.highest().max(if document.max_id <= CEILING { document.max_id } else { 0 });
         let (before, last) = if CEILING - highest >= TAIL_ROOM { (highest, CEILING) } else { used.largest_gap().map_or((CEILING, CEILING), |(first, last)| (first - 1, last)) };

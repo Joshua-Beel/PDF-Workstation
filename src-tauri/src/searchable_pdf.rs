@@ -215,7 +215,7 @@ fn assemble(pages: &[SearchableRasterPage]) -> Result<Vec<u8>, String> {
         let mut content = Content { operations }.encode()
             .map_err(|error| format!("searchable page encoding failed: {error}"))?;
         content.push(b'\n');
-        content.extend_from_slice(page_text_content(&page.words, f64::from(page.page_height), |character| ids.id(character))?.as_bytes());
+        content.extend_from_slice(page_text_content(&page.words, f64::from(page.page_height), "F1", |character| ids.id(character))?.as_bytes());
         let mut content = Stream::new(Dictionary::new(), content);
         content.compress().map_err(|error| format!("searchable text compression failed: {error}"))?;
         let content_id = document.add_object(content);
@@ -279,6 +279,7 @@ fn text_number(value: f64) -> Result<String, String> {
 pub(crate) fn page_text_content(
     words: &[SearchableWord],
     page_height: f64,
+    font: &str,
     code: impl Fn(char) -> Option<u16>,
 ) -> Result<String, String> {
     use std::fmt::Write;
@@ -287,7 +288,7 @@ pub(crate) fn page_text_content(
     }
     let em_height = (FONT_ASCENT - FONT_DESCENT) as f64 / 1000.0;
     let advance = GLYPH_ADVANCE as f64 / 1000.0;
-    let mut content = String::from("BT\n/F1 1 Tf\n3 Tr\n");
+    let mut content = format!("BT\n/{font} 1 Tf\n3 Tr\n");
     for (index, word) in words.iter().enumerate() {
         let glyphs = word.text.chars().count() as f64;
         let vertical = word.height / em_height;
@@ -326,16 +327,20 @@ pub(crate) fn page_text_content(
 
 /// Per-document two-byte character codes, assigned from 1 in first-use order so
 /// the output stays byte-for-byte reproducible for the canonical oracle.
-struct CharacterIds {
-    characters: Vec<char>,
+pub(crate) struct CharacterIds {
+    pub(crate) characters: Vec<char>,
     ids: HashMap<char, u16>,
 }
 
 impl CharacterIds {
     fn build(pages: &[SearchableRasterPage]) -> Result<Self, String> {
+        Self::from_words(pages.iter().flat_map(|page| &page.words))
+    }
+
+    pub(crate) fn from_words<'a>(words: impl Iterator<Item = &'a SearchableWord>) -> Result<Self, String> {
         let mut characters = Vec::new();
         let mut ids = HashMap::new();
-        for character in pages.iter().flat_map(|page| &page.words).flat_map(|word| word.text.chars()) {
+        for character in words.flat_map(|word| word.text.chars()) {
             if ids.contains_key(&character) {
                 continue;
             }
@@ -350,12 +355,12 @@ impl CharacterIds {
         Ok(Self { characters, ids })
     }
 
-    fn id(&self, character: char) -> Option<u16> {
+    pub(crate) fn id(&self, character: char) -> Option<u16> {
         self.ids.get(&character).copied()
     }
 }
 
-fn add_invisible_font(document: &mut Document, ids: &CharacterIds) -> Result<lopdf::ObjectId, String> {
+pub(crate) fn add_invisible_font(document: &mut Document, ids: &CharacterIds) -> Result<lopdf::ObjectId, String> {
     let program = glyphless_truetype();
     let mut font_file = Stream::new(dictionary! { "Length1" => program.len() as i64 }, program);
     font_file.compress().map_err(|error| format!("searchable font compression failed: {error}"))?;

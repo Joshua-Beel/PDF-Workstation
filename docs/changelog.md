@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Searchable copy that keeps the original pages, slice 1: placement (SM4; source build; nothing in the app uses it yet).
+  - **What it does:** for pages with recognised words it plans one text stream, listed before the page's own, one resources object (shared by pages whose resources were the same) with one added invisible font, and the page dictionary with those two entries replaced. No source object is changed.
+  - **Left alone:** a page whose content list, resources, boxes or rotation cannot be read with certainty. Repeated page objects, a page count or size that differs from PDFium's, or too much added data refuse the whole job.
+  - **Tests:** 6 new. On 14 constructed pages (turned, cropped, `/UserUnit`, state left open, broken ends) every pixel is unchanged in the viewer and print renders and each word is within 0.5% of its box. The running app was not used.
+
 - Merge of `sm0/integration-i` into `sm3/delete-after-reopen` (SM3; source build). Conflicts in the README and this file only; both sides kept.
   - **Results:** 283 targeted native tests, `--test recovery_store` 34, 321 interface tests in 40 files and `npx tsc --noEmit` pass. The full suites and the running app were not run.
 
