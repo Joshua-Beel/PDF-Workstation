@@ -128,7 +128,7 @@ const SECRETS: [&str; 2] = ["MARGARET", "Wojciech"];
 /// Every vector holding `secret`, with clear text around it. The secret's area is 60..150 x 88..112 pt from the top.
 fn vectors(secret: &str) -> Vec<Vector> {
     let hex = |text: &str| text.bytes().map(|byte| format!("{byte:02X}")).collect::<String>();
-    let page = |entries: &str, content: &str| (format!("/MediaBox [0 0 300 200] {entries}"), format!("BT /F1 14 Tf 20 160 Td (Agreement between the parties) Tj ET BT /F1 14 Tf 20 40 Td (Signed in Denver, Colorado) Tj ET {content}"));
+    let page = |entries: &str, content: &str| (format!("/MediaBox [0 0 300 200] {entries}"), format!("BT /F1 14 Tf 20 160 Td (Agreement between the parties) Tj ET BT /F1 14 Tf 20 124 Td (for the sale of all the land) Tj ET BT /F1 14 Tf 20 40 Td (Signed in Denver, Colorado) Tj ET {content}"));
     let covered = || vec![on(0, &[rect(60.0, 88.0, 90.0, 24.0)])];
     let shown = format!("BT /F1 14 Tf 66 96 Td ({secret}) Tj ET");
     let fonts = |extra: &str| format!("/Resources << /Font << /F1 3 0 R {extra} >> >>");
@@ -163,7 +163,7 @@ fn the_secret_changes_nothing(engine: &dyn Fn() -> Box<dyn Recognizer + Send>, r
             let document = job.open("source.pdf", &vector.bytes);
             let covered = job.copy(&document, &vector.marks, "covered.pdf", engine());
             // The same job with a mark that covers nothing.
-            let bare = vector.shows.then(|| job.copy(&document, &[on(0, &[rect(0.0, 0.0, 1.0, 1.0)])], "bare.pdf", engine()));
+            let bare = vector.shows.then(|| job.copy(&document, &[on(0, &[rect(0.0, 25.0, 1.0, 1.0)])], "bare.pdf", engine()));
             tauri::async_runtime::block_on(job.service.close(document.id)).unwrap();
             for file in ["source.pdf", "covered.pdf", "bare.pdf"] { let _ = std::fs::remove_file(job.folder.path().join(file)); }
             (covered, bare)

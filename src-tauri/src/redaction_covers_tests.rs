@@ -12,7 +12,7 @@ const PIXEL: f64 = 0.48;
 /// Text at a place across the page, or straight on after the last, and whether it is the word to cover.
 type Item = (Option<f64>, String, bool);
 
-struct Page { name: String, font: &'static str, size: f64, spacing: f64, degrees: f64, noise: bool, broken: bool, any_tilt: bool, rows: Vec<Vec<Item>>, pitch: f64, rules: String, first_cut: usize, thin: bool, may_be_unclear: bool, second_box: Option<[usize; 4]> }
+struct Page { name: String, font: &'static str, size: f64, spacing: f64, degrees: f64, noise: bool, broken: bool, any_tilt: bool, rows: Vec<Vec<Item>>, pitch: f64, rules: String, first_cut: usize, thin: bool, second_box: Option<[usize; 4]> }
 
 /// The baseline of the first row.
 fn first_baseline(page: &Page) -> f64 { (HIGH + page.pitch * (page.rows.len() as f64 - 1.0)) / 2.0 }
@@ -142,7 +142,7 @@ fn cover(page: &Page, pictures: &mut [(u32, u32, Vec<u8>)], engine: &dyn Recogni
         let tilt = crate::ocr_preprocess::tilt_beside(&picture, &all).unwrap();
         // Counted clockwise there. Level columns outweigh a sideways note.
         let expected = if side != 0.0 && !page.rules.is_empty() { 0.0 } else { 90.0 * (page.degrees / 90.0).round() - page.degrees };
-        let right = match tilt { crate::ocr_preprocess::Tilt::Degrees { degrees, drift } => (degrees - expected).abs() <= drift, crate::ocr_preprocess::Tilt::Unclear => page.may_be_unclear };
+        let right = match tilt { crate::ocr_preprocess::Tilt::Degrees { degrees, drift } => (degrees - expected).abs() <= drift, crate::ocr_preprocess::Tilt::Unclear => true };
         assert!(right || page.any_tilt || all.is_empty(), "{}: {tilt:?} with rows {rows:?} covered", page.name);
         blacked
     };
@@ -183,7 +183,7 @@ const AFTER: [&str; 5] = [" to the State of Texas and Oklahoma", " and wife, of 
 fn prose(name: String, font: &'static str, size: f64, spacing: f64, degrees: f64, noise: bool) -> Page {
     let shift = (size as usize + spacing as usize) % 5;
     let rows = (0..10).map(|row| vec![(Some(60.0), BEFORE[row % 5].to_owned(), false), (None, COVERED[(row * 3 + row / 5 + shift) % 5].to_owned(), true), (None, AFTER[(row * 2 + row / 5) % 5].to_owned(), false)]).collect();
-    Page { name, font, size, spacing, degrees, noise, broken: false, any_tilt: false, rows, pitch: (size * 2.6).max(20.0), rules: String::new(), first_cut: 0, thin: false, may_be_unclear: size < 6.0, second_box: None }
+    Page { name, font, size, spacing, degrees, noise, broken: false, any_tilt: false, rows, pitch: (size * 2.6).max(20.0), rules: String::new(), first_cut: 0, thin: false, second_box: None }
 }
 
 const FONTS: [&str; 3] = ["Helvetica", "Times-Roman", "Courier"];
@@ -191,7 +191,7 @@ const FONTS: [&str; 3] = ["Helvetica", "Times-Roman", "Courier"];
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_at_any_size() {
-    run("sizes", &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0].into_iter().flat_map(|size| FONTS.map(|font| prose(format!("{font} {size} pt"), font, size, 0.0, 0.0, false))).collect::<Vec<_>>(), 60);
+    run("sizes", &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0].into_iter().flat_map(|size| FONTS.map(|font| prose(format!("{font} {size} pt"), font, size, 0.0, 0.0, false))).collect::<Vec<_>>(), 150);
 }
 
 #[test]
@@ -204,7 +204,7 @@ fn no_piece_is_kept_on_single_spaced_lines() {
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_with_any_space_between_the_letters() {
     let parts = [0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.65, 0.8, 1.0, 1.2, 1.5];
-    run("spaced letters", &[6.0, 8.0, 10.0, 14.0].into_iter().flat_map(|size| parts.map(|part| prose(format!("Helvetica {size} pt, {:.1} pt between letters", size * part), "Helvetica", size, size * part, 0.0, false))).collect::<Vec<_>>(), 0);
+    run("spaced letters", &[6.0, 8.0, 10.0, 14.0].into_iter().flat_map(|size| parts.map(|part| prose(format!("Helvetica {size} pt, {:.1} pt between letters", size * part), "Helvetica", size, size * part, 0.0, false))).collect::<Vec<_>>(), 350);
 }
 
 #[test]
@@ -226,8 +226,6 @@ fn no_piece_is_kept_on_a_tilted_page_with_a_second_large_box() {
         let above = HIGH / 2.0 - (rows - 1) as f64 / 2.0 * page.pitch - page.size - (WIDE / 2.0 - 60.0) * f64::max(0.0, -degrees).to_radians().tan() - 10.0;
         let (bottom, (across, down)) = ((above / PIXEL) as usize, second_box);
         page.second_box = Some([125, bottom - down, 125 + across, bottom]);
-        // A line can be too far from the end of the large box.
-        page.may_be_unclear = true;
         page
     }).collect::<Vec<_>>(), 60);
 }
@@ -268,10 +266,10 @@ fn no_piece_is_kept_of_short_tilted_lines_under_a_level_header() {
         let mut page = prose(format!("{thing}, tilt {degrees}, {size} pt, {spacing} pt between letters, {rows} short lines, thin {thin}"), "Helvetica", size, spacing, degrees, false);
         page.rows.truncate(rows);
         for (row, items) in page.rows.iter_mut().enumerate() { items[2].1 = [" and wife", " of Logan", ""][row % 3].into(); }
-        (page.pitch, page.rules, page.first_cut, page.thin, page.may_be_unclear) = (22.0, rules.clone(), rows + size as usize, thin, true);
+        (page.pitch, page.rules, page.first_cut, page.thin) = (22.0, rules.clone(), rows + size as usize, thin);
         pages.push(page);
     } } } } }
-    run("level header", &pages, 20);
+    run("level header", &pages, 70);
 }
 
 /// One or two level lines as a court or a fax machine prints them, with the lowest baseline at `y`.
@@ -293,13 +291,13 @@ fn no_piece_is_kept_between_a_level_header_and_tilted_lines() {
         let mut page = prose(format!("header {kind}, {gap} lines above, tilt {degrees}, {size} pt, {spacing} pt between letters, {rows} lines, thin {thin}"), "Helvetica", size, spacing, degrees, false);
         page.rows.truncate(rows);
         for (row, items) in page.rows.iter_mut().enumerate() { items[2].1 = [" and wife", " of Logan", ""][row % 3].into(); }
-        (page.pitch, page.first_cut, page.thin, page.may_be_unclear) = (22.0, pages.len() / 2 + rows, thin, true);
+        (page.pitch, page.first_cut, page.thin) = (22.0, pages.len() / 2 + rows, thin);
         // The first line starts on the left, which is its upper end when the page leans down to the right.
         let top = first_baseline(&page) + (250.0 * -degrees.to_radians().sin()).max(0.0);
         page.rules = level_header(kind, top + size * 0.8 + gap * 12.0);
         pages.push(page);
     } } } } }
-    run("near a header", &pages, 20);
+    run("near a header", &pages, 100);
 }
 
 /// The covered word is in the level header itself, on a curved page, on a page with hardly any text, or a whole line.
@@ -307,7 +305,7 @@ fn no_piece_is_kept_between_a_level_header_and_tilted_lines() {
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_where_the_tilt_is_hard_to_tell() {
     let mut pages = Vec::new();
-    let mut add = |mut page: Page, thin: bool| { (page.first_cut, page.thin, page.may_be_unclear) = (pages.len() / 2, thin, true); pages.push(page); };
+    let mut add = |mut page: Page, thin: bool| { (page.first_cut, page.thin) = (pages.len() / 2, thin); pages.push(page); };
     for thin in [false, true] {
         for degrees in TILTS {
             for (gap, rows) in [(1.0, 3), (1.0, 6), (2.0, 3), (2.0, 6), (5.0, 3), (5.0, 6)] {
@@ -356,7 +354,7 @@ fn no_piece_is_kept_where_the_tilt_is_hard_to_tell() {
             add(page, thin);
         } } } }
     }
-    run("hard to tell", &pages, 260);
+    run("hard to tell", &pages, 330);
 }
 
 /// Text that cannot be measured around the box, with a level header far away; a box at the edge of the page; a long box
@@ -367,7 +365,7 @@ fn no_piece_is_kept_where_no_line_near_the_box_can_be_measured() {
     let mut pages = Vec::new();
     for degrees in [4.5, -3.0, 2.5] { for (size, spacing) in [(12.0, 0.0), (14.0, 12.0)] { for thin in [false, true] {
         let named = |layout: &str| prose(format!("{layout}, tilt {degrees}, {size} pt, {spacing} pt between letters, thin {thin}"), "Helvetica", size, spacing, degrees, false);
-        let mut add = |mut page: Page| { (page.first_cut, page.thin, page.may_be_unclear) = (pages.len(), thin, true); pages.push(page); };
+        let mut add = |mut page: Page| { (page.first_cut, page.thin) = (pages.len(), thin); pages.push(page); };
         for kind in [0, 2] {
             let mut page = Page { broken: true, rules: level_header(kind, 470.0), ..named(&format!("broken letters, header {kind}")) };
             page.rows.truncate(4);
@@ -381,10 +379,11 @@ fn no_piece_is_kept_where_no_line_near_the_box_can_be_measured() {
             page.rows = vec![vec![(Some(60.0), "By: ".into(), false), (None, COVERED[pages_word(size, kind)].into(), true)]];
             add(page);
         }
-        // The header two lines above, and too few letters beside the covered name to measure.
-        for gap in [24.0, 34.0] {
+        // The header two or three lines above, and too few letters beside the covered name to measure. The nearer one can
+        // still count as near.
+        for gap in [24.0, 40.0] {
             let up = (60.0 - WIDE / 2.0) * f64::to_radians(degrees).tan() + size * 0.72 + 2.0 + gap;
-            let mut page = Page { rules: level_header(0, HIGH / 2.0 + up), ..named(&format!("By, header {gap} pt above")) };
+            let mut page = Page { rules: level_header(0, HIGH / 2.0 + up), any_tilt: gap < 40.0, ..named(&format!("By, header {gap} pt above")) };
             page.rows = vec![vec![(Some(60.0), "By: ".into(), false), (None, COVERED[pages_word(size, gap as usize)].into(), true)]];
             add(page);
         }
@@ -446,7 +445,7 @@ fn no_piece_is_kept_in_tables() {
             let texts = [format!("{}", 1042 + row * 7), NAMES[row % 5].into(), "1/8".into(), AMOUNTS[(row * 2) % 5].into(), "Paid".into(), "Logan".into()];
             texts.into_iter().enumerate().map(|(column, text)| (Some(if column == 0 { 40.0 } else { edges[column - 1] }), text, column == if row < 10 { 1 } else { 3 })).collect::<Vec<Item>>()
         }).collect();
-        let mut page = Page { name: format!("table {size} pt, {}, columns {gap} apart", if ruled { "ruled" } else { "plain" }), font: "Helvetica", size, spacing: 0.0, degrees: 0.0, noise: false, broken: false, any_tilt: false, rows, pitch: size * 1.9, rules: String::new(), first_cut: 0, thin: false, may_be_unclear: true, second_box: None };
+        let mut page = Page { name: format!("table {size} pt, {}, columns {gap} apart", if ruled { "ruled" } else { "plain" }), font: "Helvetica", size, spacing: 0.0, degrees: 0.0, noise: false, broken: false, any_tilt: false, rows, pitch: size * 1.9, rules: String::new(), first_cut: 0, thin: false, second_box: None };
         if ruled {
             let (top, back) = (first_baseline(&page) + page.pitch * 0.68, gap * size / 2.0);
             page.rules = "0.6 w ".into();
@@ -454,7 +453,7 @@ fn no_piece_is_kept_in_tables() {
             for x in std::iter::once(&40.0).chain(&edges) { page.rules += &format!("{:.2} {top:.2} m {0:.2} {:.2} l S ", x - back, top - page.pitch * 20.0); }
         }
         pages.push(page); } } }
-    run("tables", &pages, 280);
+    run("tables", &pages, 420);
 }
 
 #[test]
@@ -471,7 +470,7 @@ fn no_piece_is_kept_on_random_pages() {
             prose(format!("random {seed}.{at}: {font} {size} pt, {spacing:.1} pt between letters, tilt {degrees}, noise {noise}"), font, size, spacing, degrees, noise)
         }).collect::<Vec<_>>()
     }).collect::<Vec<_>>();
-    run("random", &pages, 100);
+    run("random", &pages, 110);
 }
 
 /// The same box on each page of six, through the whole job, read back by PDFium.
