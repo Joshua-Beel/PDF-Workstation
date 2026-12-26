@@ -207,6 +207,69 @@ fn pointers_to_other_pages_and_waiting_kinds_are_refused() {
 }
 
 #[test]
+fn a_network_path_is_never_taken_for_a_relative_one() {
+    let marked = |mark: &[u8], text: &str| [mark, text.as_bytes()].concat();
+    let wide = |text: &str| { let mut bytes = vec![0xfe, 0xff]; for unit in text.encode_utf16() { bytes.extend(unit.to_be_bytes()); } bytes };
+    let network = format!("//server/{MARKER}.pdf");
+    let paths = [
+        marked(&[0xef, 0xbb, 0xbf], &network), marked(&[0xef, 0xbb, 0xbf], &format!("/{MARKER}.pdf")),
+        marked(&[0xef, 0xbb, 0xbf], &format!("\\\\server\\{MARKER}.pdf")), wide(&network),
+        marked(&[0xff, 0xfe], &network), marked(b" ", &network), marked(b"a", &network),
+        marked(&[0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf], &network),
+    ];
+    let plain = plain();
+    for path in paths {
+        for key in ["F", "UF", ""] {
+            let value = Object::String(path.clone(), lopdf::StringFormat::Hexadecimal);
+            let file: Object = if key.is_empty() { value } else {
+                let mut specification = dictionary! { "Type" => "Filespec", "F" => text("annex/b.pdf") };
+                specification.set(key, value);
+                specification.into()
+            };
+            let mut document = sample();
+            let item = document.add_object(link("away", dictionary! { "S" => "GoToR", "F" => file, "D" => vec![0.into(), "Fit".into()] }));
+            list(&mut document, 1, vec![item]);
+            let source = session(document);
+            let output = Document::load_mem(&assemble(&source, &plain).unwrap()).unwrap();
+            assert!(comments_on(&output, output.get_pages()[&1]).is_empty(), "{key} {path:?}");
+            assert_eq!(inspect(&source, &plain, CopyOperation::Combine).unwrap().1[0].question.len(), 1);
+        }
+    }
+    // A relative path behind the UTF-8 mark stays.
+    let mut document = sample();
+    let file = Object::String(marked(&[0xef, 0xbb, 0xbf], "annex/b.pdf"), lopdf::StringFormat::Hexadecimal);
+    let item = document.add_object(link("near", dictionary! { "S" => "GoToR", "F" => file, "D" => vec![0.into(), "Fit".into()] }));
+    list(&mut document, 1, vec![item]);
+    assert_eq!(inspect(&session(document), &plain, CopyOperation::Combine).unwrap().1[0], Losses::default());
+}
+
+#[test]
+fn a_comment_is_reached_only_through_its_page_and_its_partners() {
+    let plain = plain();
+    for dropped_link in [false, true] {
+        for from_resources in [false, true] {
+            let mut document = sample();
+            let pages = document.get_pages();
+            let target = document.add_object(if dropped_link { link(MARKER, dictionary! { "S" => "Launch", "F" => text(MARKER) }) } else { comment("Text", MARKER) });
+            let mut odd = comment("Text", "odd");
+            if !from_resources { odd.set("Extra", target); }
+            let odd = document.add_object(odd);
+            if from_resources {
+                let mut resources = crate::editor::inherited(&document, pages[&1], b"Resources").unwrap().unwrap().as_dict().unwrap().clone();
+                resources.set("Properties", dictionary! { "Odd" => dictionary! { "Held" => vec![target.into()] } });
+                document.get_dictionary_mut(pages[&1]).unwrap().set("Resources", resources);
+            }
+            list(&mut document, 1, vec![odd]);
+            list(&mut document, 2, vec![target]);
+            let source = session(document);
+            // Page 2, with the comment the pointer leads to, is replaced.
+            assert!(assemble_replacement(&source, &plain, 1, 1).unwrap_err().contains("points to a comment"));
+            assert!(assemble(&source, &plain).unwrap_err().contains("points to a comment"));
+        }
+    }
+}
+
+#[test]
 fn an_empty_form_is_dropped_and_noted() {
     let mut document = sample();
     document.catalog_mut().unwrap().set("AcroForm", dictionary! { "Fields" => Vec::<Object>::new(), "DA" => text("/Helv 0 Tf") });

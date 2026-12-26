@@ -61,9 +61,15 @@ fn relative_file(document: &Document, value: &Object) -> bool {
                 if rest.len() % 2 != 0 { return false; }
                 match String::from_utf16(&rest.chunks(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect::<Vec<_>>()) { Ok(text) => text, Err(_) => return false }
             }
-            None => bytes.iter().map(|byte| *byte as char).collect(),
+            // PDF 2.0 text may be UTF-8 behind its mark. A mark for any other form is not read here.
+            None => match bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
+                Some(rest) => match std::str::from_utf8(rest) { Ok(text) => text.to_owned(), Err(_) => return false },
+                None if bytes.starts_with(&[0xff, 0xfe]) => return false,
+                None => bytes.iter().map(|byte| *byte as char).collect(),
+            },
         };
-        !text.is_empty() && !text.starts_with('/') && !text.chars().any(|letter| letter == '\\' || letter == ':' || letter.is_control())
+        !text.is_empty() && !text.starts_with('/') && !text.starts_with(char::is_whitespace) && !text.contains("//")
+            && !text.chars().any(|letter| letter == '\\' || letter == ':' || letter == '\u{feff}' || letter.is_control())
     };
     match resolve(document, value) {
         Some(Object::Dictionary(specification)) => {
@@ -277,7 +283,38 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
         if counted { found.actions += 1; }
         document.get_dictionary_mut(id).map_err(|error| error.to_string())?.remove(b"AA");
     }
+    if stray_pointer(document, &page_set, &home) { return Err(refused("something other than a page's comment list points to a comment")); }
     Ok(())
+}
+
+/// True when anything the file still holds reaches a comment other than through a page's comment list or a
+/// comment's `/Popup`, `/Parent` or `/IRT`. Such a pointer would carry a dropped comment, or one of a removed
+/// page, into the new file.
+fn stray_pointer(document: &Document, pages: &HashSet<ObjectId>, comments: &HashMap<ObjectId, ObjectId>) -> bool {
+    fn look<'a>(value: &'a Object, allowed: bool, comments: &HashMap<ObjectId, ObjectId>, next: &mut Vec<ObjectId>) -> bool {
+        match value {
+            Object::Reference(to) => { next.push(*to); !allowed && comments.contains_key(to) }
+            Object::Array(items) => items.iter().any(|item| look(item, allowed, comments, next)),
+            Object::Dictionary(inner) => inner.iter().any(|(_, value)| look(value, false, comments, next)),
+            Object::Stream(stream) => stream.dict.iter().any(|(_, value)| look(value, false, comments, next)),
+            _ => false,
+        }
+    }
+    let (mut next, mut seen) = (Vec::new(), HashSet::new());
+    if document.trailer.iter().any(|(_, value)| look(value, false, comments, &mut next)) { return true; }
+    while let Some(id) = next.pop() {
+        if !seen.insert(id) { continue; }
+        let Ok(object) = document.get_object(id) else { continue };
+        let found = match object {
+            Object::Dictionary(holder) => holder.iter().any(|(key, value)| {
+                let allowed = (pages.contains(&id) && key.as_slice() == b"Annots") || (comments.contains_key(&id) && matches!(key.as_slice(), b"Popup" | b"Parent" | b"IRT"));
+                look(value, allowed, comments, &mut next)
+            }),
+            value => look(value, false, comments, &mut next),
+        };
+        if found { return true; }
+    }
+    false
 }
 
 /// A destination's page, set to null; other values are left.

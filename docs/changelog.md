@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- Combine, Insert and Replace: two gaps in the link and comment rules closed (SM3; SM7 R-1, R-2; branch `sm3/combine-real`; source build).
+  - **Paths:** a link to another PDF is kept only with a path that is relative however it is written: UTF-8 behind its mark is now decoded, and a path holding `//` or starting with a space is dropped.
+  - **Comments:** a file in which anything but the page's comment list or a comment's popup, parent or reply entry points to a comment is refused, so a dropped or removed comment cannot travel along.
+
 - Merge of the integration branch (515ca17) into the Combine, Insert and Replace work (SM3; branch `sm3/combine-real`; source build).
   - **Limits:** the loads this work added (the two source checks and the check of the finished file) go through the limited loader; `no_load_goes_around_the_limits` passes.
 
