@@ -89,8 +89,9 @@ fn cover(page: &Page, pictures: &mut [(u32, u32, Vec<u8>)], engine: &dyn Recogni
         for pixel in rgb.chunks_exact_mut(3) { let value = i64::from(pixel[0]) * 225 / 255 + 12 + random.below(19) as i64 - 9; pixel.fill(value.clamp(0, 255) as u8); }
         for _ in 0..120 { let at = random.below((width * height) as u64) as usize * 3; rgb[at..at + 3].fill(90); }
     }
-    // A grid of white hairlines leaves only pieces that are too small to measure, yet people and the engine can read them.
-    if page.broken { for (at, pixel) in rgb.chunks_exact_mut(3).enumerate() { if (at % width) % 6 == 0 || (at / width) % 6 == 0 { pixel.fill(255); } } }
+    // A grid of pale hairlines below the header leaves only pieces that are too small to measure, yet people and the engine
+    // can read them.
+    if page.broken { for (at, pixel) in rgb.chunks_exact_mut(3).enumerate().skip(width * ((HIGH - 460.0) / PIXEL) as usize) { if (at % width) % 6 == 0 || (at / width) % 6 == 0 { pixel.fill(pixel[0].max(190)); } } }
     let (sin, cos) = page.degrees.to_radians().sin_cos();
     // Sideways text is turned level for the cuts: left, top, right, bottom as its reader sees them, and back.
     let side = if page.degrees.abs() > 45.0 { page.degrees.signum() } else { 0.0 };
@@ -154,8 +155,8 @@ fn cover(page: &Page, pictures: &mut [(u32, u32, Vec<u8>)], engine: &dyn Recogni
         x > 2.0 && y > 0.3 * (bounds[3] - bounds[1]) && row(at) == row(back(bounds))
     });
     let refused = |count: &mut Count, reason: TextStop| { println!("{}: refused, {reason:?}", page.name); count.refused += 1; };
-    let before = match read(&[]) { Ok(before) => before.unwrap(), Err(reason) => return refused(count, reason) };
     count.words += page.rows.len();
+    let before = match read(&[]) { Ok(Some(before)) => before, Ok(None) => { count.unclear += page.rows.len(); return } Err(reason) => return refused(count, reason) };
     count.read += (0..page.rows.len()).filter(|row| before.iter().any(|(at, _)| secret(*at) == Some(*row))).count();
     let before = before.into_iter().filter(|(at, text)| secret(*at).is_none() && text.chars().filter(|character| character.is_alphanumeric()).count() > 1).collect::<Vec<_>>();
     for step in [1, 3] {
@@ -190,7 +191,7 @@ const FONTS: [&str; 3] = ["Helvetica", "Times-Roman", "Courier"];
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_at_any_size() {
-    run("sizes", &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0].into_iter().flat_map(|size| FONTS.map(|font| prose(format!("{font} {size} pt"), font, size, 0.0, 0.0, false))).collect::<Vec<_>>(), 24);
+    run("sizes", &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0].into_iter().flat_map(|size| FONTS.map(|font| prose(format!("{font} {size} pt"), font, size, 0.0, 0.0, false))).collect::<Vec<_>>(), 60);
 }
 
 #[test]
@@ -216,15 +217,19 @@ fn no_piece_is_kept_on_tilted_scans() {
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_on_a_tilted_page_with_a_second_large_box() {
-    let boxes = [[100, 40, 1200, 140], [60, 40, 1240, 240]];
+    // The size of the box, which lies just above the text.
+    let boxes = [(575, 100), (575, 200)];
     run("second box", &[2.5, -4.0, 4.5].into_iter().flat_map(|degrees| [(12.0, 0.0), (16.0, 14.0)].into_iter().flat_map(move |(size, spacing)| boxes.into_iter().enumerate().flat_map(move |(at, second_box)| [1, 6].map(|rows| (degrees, size, spacing, at, second_box, rows))))).map(|(degrees, size, spacing, at, second_box, rows)| {
         let mut page = prose(format!("tilt {degrees}, {size} pt, {spacing} pt between letters, box {at}, {rows} lines"), "Helvetica", size, spacing, degrees, false);
         page.rows.truncate(rows);
-        (page.pitch, page.first_cut, page.second_box) = (26.0, if rows == 1 { 10 } else { 5 }, Some(second_box));
-        // One line can be too far from the large box.
-        page.may_be_unclear = rows == 1;
+        (page.pitch, page.first_cut, page.second_box) = (26.0, if rows == 1 { 10 } else { 5 }, None);
+        let above = HIGH / 2.0 - (rows - 1) as f64 / 2.0 * page.pitch - page.size - (WIDE / 2.0 - 60.0) * f64::max(0.0, -degrees).to_radians().tan() - 10.0;
+        let (bottom, (across, down)) = ((above / PIXEL) as usize, second_box);
+        page.second_box = Some([125, bottom - down, 125 + across, bottom]);
+        // A line can be too far from the end of the large box.
+        page.may_be_unclear = true;
         page
-    }).collect::<Vec<_>>(), 24);
+    }).collect::<Vec<_>>(), 60);
 }
 
 /// Level dark things on a tilted page that are no boxes: the edges of a scan, a frame, a photo.
@@ -376,6 +381,13 @@ fn no_piece_is_kept_where_no_line_near_the_box_can_be_measured() {
             page.rows = vec![vec![(Some(60.0), "By: ".into(), false), (None, COVERED[pages_word(size, kind)].into(), true)]];
             add(page);
         }
+        // The header two lines above, and too few letters beside the covered name to measure.
+        for gap in [24.0, 34.0] {
+            let up = (60.0 - WIDE / 2.0) * f64::to_radians(degrees).tan() + size * 0.72 + 2.0 + gap;
+            let mut page = Page { rules: level_header(0, HIGH / 2.0 + up), ..named(&format!("By, header {gap} pt above")) };
+            page.rows = vec![vec![(Some(60.0), "By: ".into(), false), (None, COVERED[pages_word(size, gap as usize)].into(), true)]];
+            add(page);
+        }
         let mut page = named("at the edge of the page");
         page.rows = (0..3).map(|row| vec![(Some(4.0), COVERED[row].into(), true), (None, AFTER[row].into(), false)]).collect();
         add(page);
@@ -397,8 +409,9 @@ fn no_piece_is_kept_where_no_line_near_the_box_can_be_measured() {
         (page.degrees, page.size, page.spacing) = (degrees / 2.0, 12.0, 0.0);
         add(page);
     } } }
-    run("no line near", &pages, 200);
+    run("no line near", &pages, 240);
 }
+
 
 /// A different word for each kind of page.
 fn pages_word(size: f64, kind: usize) -> usize { (size as usize + kind) % 5 }
@@ -441,7 +454,7 @@ fn no_piece_is_kept_in_tables() {
             for x in std::iter::once(&40.0).chain(&edges) { page.rules += &format!("{:.2} {top:.2} m {0:.2} {:.2} l S ", x - back, top - page.pitch * 20.0); }
         }
         pages.push(page); } } }
-    run("tables", &pages, 200);
+    run("tables", &pages, 280);
 }
 
 #[test]

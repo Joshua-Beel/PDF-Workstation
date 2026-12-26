@@ -82,7 +82,7 @@ impl Job {
 fn on(page: u32, rectangles: &[RasterRedactionRect]) -> PageMarks { PageMarks { page, rectangles: rectangles.to_vec() } }
 
 /// A 200 x 200 pt page with one line of text, and another above it that shows how the page lies.
-fn line_of(text: &str) -> (String, String) { ("/MediaBox [0 0 200 200]".into(), format!("BT /F1 12 Tf 20 100 Td ({text}) Tj 0 22 Td (either of them) Tj ET")) }
+fn line_of(text: &str) -> (String, String) { ("/MediaBox [0 0 200 200]".into(), format!("BT /F1 12 Tf 20 100 Td ({text}) Tj 0 22 Td (either of them) Tj 0 33 Td (or the last one) Tj ET")) }
 
 // R2-1: one buffer.
 
@@ -258,7 +258,7 @@ fn a_word_whose_ink_runs_into_a_mark_is_dropped_however_far_away_it_is() {
     // A line from the mark, up and along to the first word; one step of it is diagonal.
     let line = [[160, 104, 180, 106], [180, 57, 182, 104], [182, 55, 215, 57], [205, 203, 215, 209]];
     // A row of letters shows how the page lies.
-    let page = |line: [[usize; 4]; 4]| blacked(300, 300, vec![rect(100.0, 100.0, 60.0, 12.0)], &(0..10).map(|at| [20 + at * 15, 190, 30 + at * 15, 202]).chain(line).collect::<Vec<_>>());
+    let page = |line: [[usize; 4]; 4]| blacked(300, 300, vec![rect(100.0, 100.0, 60.0, 12.0)], &(0..10).map(|at| [20 + at * 15, 145, 30 + at * 15, 157]).chain(line).collect::<Vec<_>>());
     assert_eq!(kept(&page(line), words), (vec!["free".into()], 1));
     let gap = [[162, 104, 180, 106], line[1], line[2], line[3]];
     assert_eq!(kept(&page(gap), words).1, 0, "ink that does not touch the mark");
@@ -729,7 +729,7 @@ fn pages_too_large_for_the_engine_are_listed_and_left_as_pictures_only_when_agre
 fn a_marked_page_that_is_tilted_too_far_gets_no_text_and_is_named_in_the_review() {
     let lines = |degrees: f64| {
         let (sin, cos) = degrees.to_radians().sin_cos();
-        (0..12).map(|row| format!("BT /F1 12 Tf {cos:.5} {sin:.5} {:.5} {cos:.5} {:.2} {:.2} Tm (The buyer and the seller of the land) Tj ET ", -sin, 60.0 - 20.0 * sin * f64::from(row), 60.0 + 20.0 * cos * f64::from(row))).collect::<String>()
+        (0..15).map(|row| format!("BT /F1 12 Tf {cos:.5} {sin:.5} {:.5} {cos:.5} {:.2} {:.2} Tm (The buyer and the seller of the land) Tj ET ", -sin, 60.0 - 20.0 * sin * f64::from(row), 60.0 + 20.0 * cos * f64::from(row))).collect::<String>()
     };
     let page = |degrees| ("/MediaBox [0 0 400 400]".to_owned(), lines(degrees));
     let job = Job::new();

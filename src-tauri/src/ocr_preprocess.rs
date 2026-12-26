@@ -335,9 +335,6 @@ pub(crate) fn tilt_beside(p6: &[u8], covered: &[[usize; 4]]) -> Result<Tilt, Str
     let (mut lines, others) = lines_of(letters.boxes, sideways, LINE_LETTERS);
     // Text that runs the other way, such as a header on a sideways page.
     let (mut crossing, others) = lines_of(others, !sideways, CROSSING_LETTERS);
-    if std::env::var_os("SM2_LIST").is_some() { for area in covered { /*SM2*/
-        let lists = [sideways, !sideways].map(|side| { let place = area.map(|at| at as f64); let place = if side { quarter(place) } else { place }; (1..=7).map(|few| away(&lines_of(others.clone(), side, few).0.into_iter().filter(|line| line.area[1] <= place[3] && line.area[3] >= place[1]).collect::<Vec<_>>(), *area, side)).collect::<Vec<_>>() }); /*SM2*/
-        println!("NEAR {height} {width} {} | {} | {:?} {:?}", away(&lines, *area, sideways), away(&crossing, *area, !sideways), lists[0], lists[1]); } } /*SM2*/
     let edge = width.max(height) / EDGE_PART;
     let (mut least, mut most) = (f64::MAX, f64::MIN);
     for area in covered.iter().flat_map(|area| parts_of(*area, width.max(height) / BOX_PART)) {
@@ -378,7 +375,7 @@ const NEAR_LINE: f64 = 20.0;
 const NEXT_LINE: f64 = 15.0;
 /// When even the nearest line is further away than this part of the page's longer side, it says nothing about the text
 /// around the box. On a small page only from this many pixels.
-const FAR: (usize, usize) = (12, 100);
+const FAR: (usize, usize) = (30, 40);
 /// Pixels along the line that count as one pixel across it.
 const ALONG: f64 = 5.0;
 /// The largest angle that a line is looked for at, in degrees.
@@ -470,7 +467,6 @@ fn lines_of(letters: Vec<Area>, sideways: bool, fewest: usize) -> (Vec<Line>, Ve
 
 /// The lines near a covered area, or none when the nearest one is more than `farthest` away: by their places in `lines` or (true) in `crossing`. When none of `lines` lies at its
 /// own height, the nearest one above and the nearest one below are both among them.
-fn away(lines: &[Line], covered: [usize; 4], sideways: bool) -> f64 { let covered = covered.map(|at| at as f64); let [left, top, right, bottom] = if sideways { quarter(covered) } else { covered }; lines.iter().map(|line| { let [x0, y0, x1, y1] = line.area; ((left - x1).max(x0 - right).max(0.0) / ALONG).max((top - y1).max(y0 - bottom).max(0.0)) }).fold(9999.0, f64::min) } /*SM2*/
 fn near_lines(lines: &[Line], crossing: &[Line], covered: [usize; 4], sideways: bool, farthest: f64) -> Vec<(bool, usize)> {
     let covered = covered.map(|at| at as f64);
     struct Place { at: (bool, usize), away: f64, across: f64, along: f64, below: bool }
@@ -819,10 +815,10 @@ mod tests {
         assert!(matches!(between, Tilt::Degrees { degrees, drift } if degrees - drift <= -4.5 && degrees + drift >= 0.0), "{between:?} leaves out one of the two");
         near(&header, &[[400, 190, 460, 206]], 0.0);
         near(&header, &[below], -4.5);
-        // The row by itself: 100 pixels below it is near on a page of 1200, 101 are not.
+        // The row by itself: 40 pixels below it is near on a page of 1200, 41 are not.
         let row = p6(900, 1200, |x, y| if (200..212).contains(&y) && (100..800).contains(&x) && x % 22 < 16 { 20 } else { 235 });
-        near(&row, &[[400, 312, 460, 340]], 0.0);
-        assert_eq!(tilt_beside(&row, &[[400, 313, 460, 340]]).unwrap(), Tilt::Unclear);
+        near(&row, &[[400, 252, 460, 280]], 0.0);
+        assert_eq!(tilt_beside(&row, &[[400, 253, 460, 280]]).unwrap(), Tilt::Unclear);
         // A page turned by a quarter, with the same row across it.
         let turned = p6(900, 1200, |x, y| if y < 280 { if (200..212).contains(&y) && (100..800).contains(&x) && x % 22 < 16 { 20 } else { 235 } } else { line(y - 280, x) });
         near(&turned, &[[430, 700, 460, 760]], 4.5);
