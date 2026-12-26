@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The eight ignored tests of crash recovery for bookmark and page label edits joined the list of tests that CI runs one at a time, now 47; their two child processes are listed as started by a parent (SM0; `sm0/integration-m`).
+
 - Closed two notes from the code review of `a9e3bb5` (SM5; test and comment only).
   - A new test takes a tick placed with Fill & Sign on a tagged PDF through its recovery record, restores it into a fresh tab and saves. The tags stay as they were.
   - The comment at the top of `fill_write.rs` still said that tagged PDFs cannot take comments; it now says which files cannot.

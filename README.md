@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The eight new crash recovery tests for bookmarks and page labels run in the automatic check, each alone (SM0).
 - A test restores a Fill & Sign mark on a tagged PDF from its recovery record and saves it with the tags unchanged (SM5; test and comment only).
 - Merge: comments on tagged PDFs with the limits when opening PDFs; a tagged copy that cannot be read back for lack of memory says so (SM5; source build).
 - Merge: comments on tagged PDFs with Fill & Sign and deleting after reopening; the check on tagged copies allows the deletions (SM5; source build).
