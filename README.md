@@ -129,6 +129,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A comment placed with the mouse now has the cursor in its text box, so typing right away goes into it (SM3; source build).
 - If "Discard text" fails to let the text go, the question now closes so the error can be read (SM3; test only).
 - A test now reads the changed-source sentences from the native code, so new wording there fails it (SM3).
 - The tool guides for forms, comments, pages and image PDFs no longer call working features unavailable (SM6; docs).

@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **A new note takes typing at once (SM3; `sm3/trial-3-nits`; source build).** After placing a comment with the mouse, the focus was on the page and typing was lost: the editor opened on pointer-down and the mouse press then took the focus away. The press is now cancelled for that click. Checked in the source build: new notes by mouse, and existing notes opened by mouse and by Enter. A test covers the cancelled press.
+
 - **A failed discard shows its error (SM3; `sm3/trial-3-nits`; test only).** In Replace strict text, an error after **Discard text** was hidden behind the open question. The question now closes on confirm, in the one hook that Fill forms and the comment editor also use; their close cannot fail. Checked by a test, not in the app.
 
 - **The refused-text advice is tied to the native wording (SM3; `sm3/trial-3-nits`; test only).** The text box and Fill & Sign recognise the changed-source message by its words. A test now reads those sentences from `service.rs`; it fails if they change in a way the advice no longer matches.
