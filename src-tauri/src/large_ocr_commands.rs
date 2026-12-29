@@ -131,6 +131,8 @@ pub(crate) struct LargeOcrJobs {
 
 struct Inner {
     root: PathBuf,
+    /// Where the searchable copies that keep their pages have their jobs. Only their left temporary copies are told here.
+    keep_root: Option<PathBuf>,
     resource_dir: PathBuf,
     service: PdfService,
     available: bool,
@@ -148,6 +150,12 @@ struct Inner {
 struct Discarding<'a>(&'a Inner, PathBuf);
 impl Drop for Discarding<'_> {
     fn drop(&mut self) { self.0.discarding.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|directory| *directory != self.1); }
+}
+
+/// A round of tries for the left temporary copies. However it ends, the time for the next one starts then.
+struct Round(Arc<Mutex<Option<std::time::Instant>>>);
+impl Drop for Round {
+    fn drop(&mut self) { *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(std::time::Instant::now()); }
 }
 
 fn has_saved_job(directory: &Path) -> bool { directory.join(MANIFEST_FILE).exists() }
@@ -183,14 +191,14 @@ fn tidy(path: &Path) {
     if !is_job_folder(path) || job_lock::held(path) { return; }
     // A drive can take long to say that it is away. The job is not held meanwhile, so it stays listed.
     let away = match inspect_manifest(path) {
-        ManifestState::Valid(manifest) => crate::left_copies::away(path, Some(&manifest)),
+        ManifestState::Valid(manifest) => crate::left_copies::away(path, Some(Path::new(&manifest.destination))),
         ManifestState::Missing => crate::left_copies::away(path, None),
         _ => Vec::new(),
     };
     // A job that another window holds is not touched.
     let Ok(_lock) = job_lock::take(path) else { return };
     match inspect_manifest(path) {
-        ManifestState::Valid(manifest) => { let _ = crate::left_copies::clear_but(path, Some(&manifest), 1, &away); }
+        ManifestState::Valid(manifest) => { let _ = crate::left_copies::clear_but(path, Some(Path::new(&manifest.destination)), 1, &away); }
         ManifestState::Missing if crate::left_copies::has_list(path) => {
             if crate::left_copies::clear_but(path, None, 1, &away).is_ok_and(|left| left.is_empty()) { let _ = std::fs::remove_dir_all(path); }
         }
@@ -209,8 +217,16 @@ impl LargeOcrJobs {
         let (done, finished) = std::sync::mpsc::channel();
         let swept = root.clone();
         if std::thread::Builder::new().name("ocr-clean-up".into()).spawn(move || { sweep(&swept); let _ = done.send(()); }).is_ok() { let _ = finished.recv_timeout(SWEEP_WAIT); }
-        Self { inner: Arc::new(Inner { root, resource_dir, service, available, active: Mutex::new(None), interrupted: Mutex::new(None), discarding: Mutex::default(), left_tried: Arc::new(Mutex::new(Some(std::time::Instant::now()))) }) }
+        Self { inner: Arc::new(Inner { root, keep_root: None, resource_dir, service, available, active: Mutex::new(None), interrupted: Mutex::new(None), discarding: Mutex::default(), left_tried: Arc::new(Mutex::new(Some(std::time::Instant::now()))) }) }
     }
+
+    /// Before it is shared: the temporary copies that jobs in `keep_root` left are told and tried here too.
+    pub(crate) fn telling_of(mut self, keep_root: PathBuf) -> Self {
+        if let Some(inner) = Arc::get_mut(&mut self.inner) { inner.keep_root = Some(keep_root); }
+        self
+    }
+
+    fn roots(&self) -> impl Iterator<Item = &PathBuf> { std::iter::once(&self.inner.root).chain(&self.inner.keep_root) }
 
     pub(crate) fn service(&self) -> PdfService { self.inner.service.clone() }
 
@@ -240,28 +256,29 @@ impl LargeOcrJobs {
     /// Read from the lists alone, so that no drive is asked here. While there is something to tell, the copies are
     /// tried again now and then, one round at a time, so that the message goes when they are gone.
     fn leftover(&self) -> Option<Leftover> {
-        let mut folders = std::fs::read_dir(&self.inner.root).ok()?.flatten().map(|entry| entry.path())
+        let mut folders = self.roots().filter_map(|root| std::fs::read_dir(root).ok()).flatten().flatten().map(|entry| entry.path())
             .filter(|path| is_only_a_list(path)).map(|path| (crate::left_copies::to_tell(&path), path)).filter(|(left, _)| !left.is_empty()).collect::<Vec<_>>();
         folders.sort_by(|left, right| left.1.cmp(&right.1));
         let message = crate::left_copies::note(&folders.iter().flat_map(|(left, _)| left.clone()).collect::<Vec<_>>())?;
         let mut tried = self.inner.left_tried.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if tried.is_some_and(|at| at.elapsed() >= LEFT_COPIES_INTERVAL) {
-            let (done, paths) = (self.inner.left_tried.clone(), folders.iter().map(|(_, path)| path.clone()).collect::<Vec<_>>());
-            let started = std::thread::Builder::new().name("ocr-left-copies".into()).spawn(move || {
-                for path in paths { tidy(&path); }
-                *done.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(std::time::Instant::now());
+            *tried = None;
+            let (round, paths) = (Round(self.inner.left_tried.clone()), folders.iter().map(|(_, path)| path.clone()).collect::<Vec<_>>());
+            // A round that could not be started, or a job folder that failed, ends only this round.
+            drop(tried);
+            let _ = std::thread::Builder::new().name("ocr-left-copies".into()).spawn(move || {
+                let _round = round;
+                for path in paths { let _ = std::panic::catch_unwind(|| tidy(&path)); }
             });
-            if started.is_ok() { *tried = None; }
         }
-        drop(tried);
         Some(Leftover { folders: folders.iter().map(|(_, path)| path.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect(), message })
     }
 
     /// The person closes the message about the copies in `folders`. They are still tried, or with `stop_trying`
     /// forgotten; then they stay where they are.
     pub(crate) fn close_leftover(&self, folders: &[String], stop_trying: bool) -> Result<(), String> {
-        for folder in folders {
-            let directory = self.job_directory(folder)?;
+        for folder in folders { self.job_directory(folder)?; }
+        for directory in folders.iter().flat_map(|folder| self.roots().map(move |root| root.join(folder))) {
             if !is_only_a_list(&directory) { continue; }
             const BUSY: &str = "The message could not be closed, because its files are in use. Try again in a moment.";
             let _lock = job_lock::take(&directory).map_err(|_| BUSY)?;
@@ -554,7 +571,7 @@ fn prepare_relocation(app_data: &Path, directory: &Path, manifest: &JobManifest,
         None => return Err("Open the document this OCR job was started from, then choose Save elsewhere again.".into()),
     };
     // One that stays is listed, so another destination can be used when the old one is out of reach.
-    crate::left_copies::clear(directory, Some(manifest), 20).map_err(|error| format!("The saved OCR progress could not be moved: {error}. Try again."))?;
+    crate::left_copies::clear(directory, Some(Path::new(&manifest.destination)), 20).map_err(|error| format!("The saved OCR progress could not be moved: {error}. Try again."))?;
     let manifest = crate::searchable_pdf_stream::set_destination(directory, &destination.to_string_lossy()).map_err(|error| error.to_string())?;
     Ok((manifest, document_id, revision, source))
 }
@@ -929,8 +946,15 @@ mod tests {
             drop(holder);
             set_test_drive(&out, None);
             if held {
+                // A round that fails does not end the tries.
+                let due = || *jobs.inner.left_tried.lock().unwrap() = std::time::Instant::now().checked_sub(LEFT_COPIES_INTERVAL);
+                set_test_drive(&out, Some(TestDrive::Broken));
+                due();
+                assert!(jobs.status().leftover.is_some());
+                while jobs.inner.left_tried.lock().unwrap().is_none_or(|at| at.elapsed() >= LEFT_COPIES_INTERVAL) { std::thread::sleep(std::time::Duration::from_millis(20)); }
+                set_test_drive(&out, None);
                 // It goes while the app is open, and the message with it.
-                *jobs.inner.left_tried.lock().unwrap() = std::time::Instant::now().checked_sub(LEFT_COPIES_INTERVAL);
+                due();
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
                 while jobs.status().leftover.is_some() && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(20)); }
             }

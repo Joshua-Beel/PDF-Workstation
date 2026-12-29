@@ -739,8 +739,10 @@ fn main() {
             let commands = ocr_commands::OcrCommands::new(service.clone(), app.path().resource_dir()?);
             let large_ocr = large_ocr_commands::LargeOcrJobs::new(service.clone(), app.path().resource_dir()?, data_dirs::app_data_dir(app.handle())?.join("ocr-jobs"));
             // Searchable copies that keep their pages. What is finished with, expired or left by a crash goes at every start.
+            let keep_root = data_dirs::app_local_data_dir(app.handle())?.join(searchable_keep_job::ROOT_NAME);
+            let large_ocr = large_ocr.telling_of(keep_root.clone());
             let (engine_id, engine) = searchable_keep_commands::built_in_engine(app.path().resource_dir()?);
-            let searchable = searchable_keep_commands::SearchableJobs::new(service.clone(), data_dirs::app_local_data_dir(app.handle())?.join(searchable_keep_job::ROOT_NAME), engine_id, engine);
+            let searchable = searchable_keep_commands::SearchableJobs::new(service.clone(), keep_root, engine_id, engine);
             searchable.sweep_in_background();
             let close_searchable = searchable.clone();
             let close_commands = commands.clone();

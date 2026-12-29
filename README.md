@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- A searchable copy that keeps its pages treats a temporary copy left on another drive as a large OCR job does: only its own drive counts, and the app says where it is (SM4; source build).
 - The message about a temporary copy left by a large OCR job stays until the file is gone or you close it, and only the file's own drive counts (SM4; source build).
 - The message about a kept OCR result now says when OCR may have to run again, and appears only when the result really is kept (SM4; source build).
 - What is left of a discarded large OCR job offers only Discard, discarding no longer freezes the window, and an unreadable record of saved parts is asked about (SM4; source build).

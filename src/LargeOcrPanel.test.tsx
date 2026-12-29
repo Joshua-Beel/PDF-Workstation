@@ -172,7 +172,7 @@ it('says where a temporary copy is left, with or without a job, and asks how to 
     const { ui } = await mount(calls);
     expect(ui.root.findByProps({ role: 'alert' }).children.join('')).toBe(leftover.message);
     await act(async () => { button(ui, 'Close message').props.onClick(); });
-    expect(text(ui)).toContain('the file stays where it is, if it still exists');
+    expect(text(ui)).toContain('it then tries again each time it starts. If you stop that, the file stays where it is, if it still exists');
     expect(calls.closeLeftover).not.toHaveBeenCalled();
     await act(async () => { button(ui, answer).props.onClick(); });
     expect(calls.closeLeftover).toHaveBeenCalledWith(['a1', 'b2'], stop);

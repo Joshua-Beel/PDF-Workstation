@@ -403,7 +403,7 @@ fn remove_job_folder_waiting(directory: &Path, mut wait: impl FnMut()) -> Result
             Some(copies_left) => copies_left,
             None => {
                 let manifest = crate::searchable_pdf_stream::read_manifest(directory).ok();
-                *left.insert(!crate::left_copies::clear(directory, manifest.as_ref(), std::mem::replace(&mut tries, 1))?.is_empty())
+                *left.insert(!crate::left_copies::clear(directory, manifest.as_ref().map(|manifest| Path::new(&manifest.destination)), std::mem::replace(&mut tries, 1))?.is_empty())
             }
         };
         let mut kept = Ok(());
@@ -450,7 +450,7 @@ pub(crate) fn run_job(
     let size_cap = settings.size_cap.min(MAX_STREAM_OUTPUT_BYTES);
     // The markers are needed for this run's own temporary copies.
     if let JobStart::Resume = settings.start {
-        if let Err(error) = crate::left_copies::clear(&directory, crate::searchable_pdf_stream::read_manifest(&directory).ok().as_ref(), 20) {
+        if let Err(error) = crate::left_copies::clear(&directory, crate::searchable_pdf_stream::read_manifest(&directory).ok().as_ref().map(|manifest| Path::new(&manifest.destination)), 20) {
             return JobOutcome::Paused { reason: PauseReason::Disk(error.to_string()), next_page: 0, report: Vec::new() };
         }
     }

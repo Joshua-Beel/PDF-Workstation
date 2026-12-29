@@ -102,7 +102,7 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
   const leftoverNotice = leftover && <>
     <p role="alert">{leftover.message}</p>
     {closingLeftover === leftoverKey
-      ? <div className={s.actions}><span>Close this message? PDF Workstation can keep trying to remove the file. If you stop that, the file stays where it is, if it still exists.</span><button onClick={() => closeLeftover(false)}>Keep trying</button><button onClick={() => closeLeftover(true)}>Stop trying</button></div>
+      ? <div className={s.actions}><span>Close this message? PDF Workstation can keep trying to remove the file: it then tries again each time it starts. If you stop that, the file stays where it is, if it still exists.</span><button onClick={() => closeLeftover(false)}>Keep trying</button><button onClick={() => closeLeftover(true)}>Stop trying</button></div>
       : <div className={s.actions}><button onClick={() => setClosingLeftover(leftoverKey)}>Close message</button></div>}
   </>;
   if (!job) return leftover && <section className={s.panel} aria-label="Searchable OCR">{leftoverNotice}{error && <p role="alert">{error}</p>}</section>;

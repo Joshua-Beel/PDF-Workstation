@@ -27,6 +27,7 @@ use windows::Win32::Storage::FileSystem::{FileRenameInfo, SetFileInformationByHa
 use crate::job_lock;
 use crate::editor::SourceBytes;
 use crate::large_ocr_commands::TesseractRecognizer;
+use crate::left_copies::{self, LeftCopy};
 use crate::large_ocr_job::{displayed_words, JobControl, KeepAwake, PageError, PageRecognizer, PauseReason};
 use crate::load_budget::LOW_MEMORY;
 use crate::ocr_process::{OcrOperation, OcrProcessError, OcrProcessRunner};
@@ -228,29 +229,38 @@ fn read_base(file: &mut File, job: &str, length: u64) -> std::io::Result<Option<
     }
 }
 
-/// Removes the temporary file beside a destination that a cut-off copy may have left, and then the note of it.
-/// `false` when it may still be there, also when its folder cannot be reached: the note is then kept.
-fn remove_temporary(folder: &Path) -> bool {
-    let marker = folder.join(PUBLISH_TEMP_MARKER);
-    let Ok(noted) = std::fs::read_to_string(&marker) else { return !marker.exists() };
-    crate::redaction_job::remove_publish_temp(folder);
-    let noted = PathBuf::from(noted);
-    let gone = noted.parent().is_some_and(Path::is_dir) && !noted.is_file();
-    gone && std::fs::remove_file(&marker).is_ok()
+/// The destination beside which the noted temporary copy may lie. Without a usable manifest, as in a folder of
+/// which only the note is left, the note speaks for itself.
+fn noted_beside(folder: &Path) -> Option<PathBuf> {
+    let destination = read_manifest(folder).ok().flatten().map(|manifest| manifest.destination);
+    destination.or_else(|| std::fs::read_to_string(folder.join(PUBLISH_TEMP_MARKER)).ok()).map(PathBuf::from)
+}
+
+/// Removes the temporary copy beside a destination that a cut-off save may have left. One that may still be there
+/// is on the job's list then (`left_copies`), and those are returned.
+fn remove_temporary(folder: &Path, tries: u32, away: &[LeftCopy]) -> std::io::Result<Vec<LeftCopy>> {
+    left_copies::clear_but(folder, noted_beside(folder).as_deref(), tries, away)
 }
 
 /// Removes a job folder, the manifest first: a folder without one is never offered again and goes at the next
-/// start. A virus scanner may hold a new file for a moment, so it tries for about a second. `false` if something
-/// is left.
-fn remove_job(folder: &Path) -> bool {
-    if !remove_temporary(folder) {
+/// start. A virus scanner may hold a new file for a moment, so it tries for about a second. If a temporary copy may
+/// still be beside the destination, its list stays, and nothing else. `false` if something of the document is left.
+fn remove_job(folder: &Path, away: &[LeftCopy]) -> bool {
+    let Ok(copies) = remove_temporary(folder, 20, away) else {
         // The note of the file beside the destination stays for the next start; nothing of the document does.
         for name in [MANIFEST, BASE, JOURNAL, OUTPUT] { let _ = std::fs::remove_file(folder.join(name)); }
         return false;
-    }
+    };
+    let all_but_the_list = || -> std::io::Result<()> {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_name() != left_copies::LEFT_COPIES_FILE { std::fs::remove_file(entry.path())?; }
+        }
+        Ok(())
+    };
     for _ in 0..20 {
         let _ = std::fs::remove_file(folder.join(MANIFEST));
-        match std::fs::remove_dir_all(folder) {
+        match if copies.is_empty() { std::fs::remove_dir_all(folder) } else { all_but_the_list() } {
             Ok(()) => return true,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
@@ -293,15 +303,17 @@ fn job_folders(root: &Path) -> Vec<(String, PathBuf)> {
 /// Startup clean-up, to be run at every start. A folder whose lock is held belongs to a running job and is not
 /// touched; the lock is held while another is cleaned, so that no window resumes it meanwhile. One without a
 /// manifest goes at once, and any other after [`KEPT_FOR`]. From a job that stays, a copy that a crash left, here or
-/// beside its destination, goes now.
+/// beside its destination, goes now. A drive can take long to say that it is away, so it is asked before the lock.
 pub(crate) fn sweep(root: &Path) {
     for (_, folder) in job_folders(root) {
+        if job_lock::held(&folder) { continue; }
+        let away = left_copies::away(&folder, noted_beside(&folder).as_deref());
         let Ok(_lock) = job_lock::take(&folder) else { continue };
         if !folder.join(MANIFEST).exists() || idle(&folder) > KEPT_FOR {
-            remove_job(&folder);
+            remove_job(&folder, &away);
         } else {
             let _ = std::fs::remove_file(folder.join(OUTPUT));
-            remove_temporary(&folder);
+            let _ = remove_temporary(&folder, 1, &away);
         }
     }
     job_lock::remove_left(root, is_job_id);
@@ -324,7 +336,7 @@ pub(crate) fn discard(root: &Path, id: &str) -> Result<(), String> {
     if !is_job_id(id) { return Err(DAMAGED.into()); }
     let folder = root.join(id);
     let _lock = job_lock::take(&folder).map_err(|_| "That searchable copy is being made now.".to_owned())?;
-    if remove_job(&folder) { Ok(()) } else { Err(format!("Not everything could be removed.{LEFTOVER}")) }
+    if remove_job(&folder, &[]) { Ok(()) } else { Err(format!("Not everything could be removed.{LEFTOVER}")) }
 }
 
 fn destination_problem(destination: &Path, root: &Path) -> Result<(), String> {
@@ -362,7 +374,7 @@ fn create(root: &Path, base: Vec<u8>, source_name: String, destination: &Path, e
     })();
     match written {
         Ok(base_file) => Ok(Job { id, folder, manifest, base: base.into(), _base_file: base_file, _lock: held }),
-        Err(error) => { remove_job(&folder); Err(failed(error)) }
+        Err(error) => { remove_job(&folder, &[]); Err(failed(error)) }
     }
 }
 
@@ -376,7 +388,7 @@ pub(crate) fn resume(root: &Path, id: &str, engine: &str, destination: Option<&P
     if !folder.is_dir() { return Err(GONE.into()); }
     // What a cut-off run left goes before anything new is noted.
     let _ = std::fs::remove_file(folder.join(OUTPUT));
-    remove_temporary(&folder);
+    remove_temporary(&folder, 1, &[]).map_err(|_| UNREADABLE)?;
     // Only what is wrong in the files is damage. A file that another program holds for a moment can be tried again.
     let unread = |error: std::io::Error| if error.kind() == std::io::ErrorKind::NotFound { DAMAGED.to_owned() } else { UNREADABLE.to_owned() };
     let mut manifest = read_manifest(&folder).map_err(unread)?.ok_or(DAMAGED)?;
@@ -742,10 +754,14 @@ fn copy_then_name(run: &Run<'_>, folder: &Path, sealed: &Sealed, destination: &P
     let parent = destination.parent().ok_or_else(|| Stop::Pause(NOT_SAVED.into()))?;
     let unique = format!("{:?}|{}", SystemTime::now(), std::process::id());
     let temporary = parent.join(format!(".tmp{}", &hex(&sha256(unique.as_bytes()))[..6]));
-    // One note at a time: an earlier temporary file is gone before its name is forgotten.
-    if !remove_temporary(folder) { return Err(Stop::Pause("A temporary file from an earlier try is still beside the chosen file, or its folder cannot be reached. Nothing was saved.".into())); }
-    File::create(folder.join(PUBLISH_TEMP_MARKER)).and_then(|mut note| note.write_all(temporary.as_os_str().as_encoded_bytes()).and_then(|()| note.sync_all())).map_err(failed)?;
-    let mut file = OpenOptions::new().read(true).write(true).create_new(true).access_mode(GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0).share_mode(FILE_SHARE_READ.0).open(&temporary).map_err(failed)?;
+    // One note at a time: an earlier temporary file is gone, or on the list, before its name is forgotten.
+    remove_temporary(folder, 20, &[]).map_err(|_| Stop::Pause("The note about a temporary file from an earlier try could not be updated. Nothing was saved. Try again.".into()))?;
+    left_copies::mark_new(folder, &temporary).map_err(failed)?;
+    let marker = folder.join(PUBLISH_TEMP_MARKER);
+    let made = OpenOptions::new().read(true).write(true).create_new(true).access_mode(GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0).share_mode(FILE_SHARE_READ.0).open(&temporary);
+    // Not made, so what has that name is not this job's.
+    if made.is_err() { left_copies::unmark(&marker); }
+    let mut file = made.map_err(failed)?;
     let named = (|| {
         file.write_all(&sealed.bytes).and_then(|()| file.sync_all()).map_err(failed)?;
         let mut back = Vec::with_capacity(sealed.bytes.len());
@@ -756,7 +772,7 @@ fn copy_then_name(run: &Run<'_>, folder: &Path, sealed: &Sealed, destination: &P
         name_by_handle(&file, destination).map_err(name_problem)
     })();
     drop(file);
-    if named.is_err() { let _ = std::fs::remove_file(&temporary); }
+    if named.is_ok() || std::fs::remove_file(&temporary).is_ok() { left_copies::unmark(&marker); }
     named
 }
 
@@ -838,7 +854,7 @@ pub(crate) fn run(job: Job, run: &Run<'_>) -> Ended {
     // Closes the base and keeps the lock until the folder is gone.
     let Job { folder, _base_file, _lock, .. } = job;
     drop(_base_file);
-    let left = (!remove_job(&folder)).then_some(LEFTOVER);
+    let left = (!remove_job(&folder, &[])).then_some(LEFTOVER);
     match outcome {
         Ok(()) => Ended::Saved { pages },
         Err(Stop::Cancel) => Ended::Cancelled(left.map(|left| left.trim().to_owned())),

@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Left temporary copies: the same protection for searchable copies that keep their pages (SM4; `sm4/ocr-job-followups`; source build).** The running app and a real second drive were not exercised.
+  - **Searchable copies that keep their pages** note the drive of their temporary copy. Only that drive can show that the copy is gone, and nothing is removed from another one. A copy that may be left is on the same list as those of large OCR jobs, with the same message and the same **Close message** choices. Meanwhile the job can be discarded, or saved elsewhere.
+  - **A copy whose drive cannot be told** is never removed by the app. The message says so, and that you can delete the file yourself.
+  - **Keep trying** now says that the app tries again each time it starts. A round of tries that fails does not end the later ones.
+  - **Tests:** a drive that is away at a discard and at a save, another drive with the same letter, a note without a drive, both sentences, a round that fails. TypeScript check and 31 panel tests passed. Of 211 native tests of the OCR, searchable copy and redaction jobs and the source checks, 210 passed together; one that waits for the clean-up at the start failed on the busy computer and passed six times alone. The full suites were not run.
+
 - **Left temporary copies: the message stays, and only the right drive counts (SM4; `sm4/ocr-job-followups`; source build).** The running app and a real second drive were not exercised.
   - **The right drive:** the serial number of the drive is noted with each temporary copy. Only that drive can show that the copy is gone, and nothing is removed from another one.
   - **The message** no longer depends on the job: it stays, also after a restart, until the file is gone or you close it. While it is shown, the app tries again every 30 seconds. On closing it asks whether to keep trying or to stop; if you stop, the file stays where it is.
