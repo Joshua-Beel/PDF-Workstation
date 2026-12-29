@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Pages that share resources keep sharing them after a page edit (SM3; `sm3/combine-followups`; source build).** The running app was not exercised.
+  - **What it does:** a copy with moved, deleted, extracted or split pages used to write shared resources (the lists of fonts and pictures) into each page. They are now one object for the pages that share them, as Combine does. Resources that one page has alone, and ordinary page boxes, are still written into the page. A mark or a comment on one page leaves the other pages' resources as they were, and pictures only removed pages used still leave the copy.
+  - **Compared:** 427 copies of 290 test files, made before and after the change (move, delete, extract two pages, extract one). 365 are the same byte for byte. The other 62 were the same in PDFium and MuPDF (pixels, text), and in pypdf and pdftotext, including comments, links, bookmarks and page labels. Pixels were compared on the first 25 pages at least. Those 62 files went from 597 KB to 547 KB in all; small files grew by up to 30 bytes. Refusals are the same.
+  - **Tests:** sharing (failed before the change), pictures of removed pages in a copy of a copy, and a mark and a comment on pages that share. 430 related native tests passed.
+
 - **Page edits limit how much they copy for bookmarks and named destinations (SM3; `sm3/combine-followups`; source build).** The running app was not exercised.
   - **What it does:** when pages move or leave, a bookmark or named destination that gives its page by number gets its own copy of the destination. These copies are now counted before they are made, up to 256 MiB for bookmarks and as much for names, like the copies in Combine. It covers moving, deleting, extracting and splitting, and combining a file with such edits.
   - **When it is refused:** at the edit, with a plain sentence, and nothing changes. Bookmarks whose copies would be too large cannot be edited, and the panel gives the same reason, so that an edit is not refused only when it is saved. Undo still works.

@@ -1053,6 +1053,7 @@ impl EditSession {
             let output = crate::page_label_edit::output_ranges(ranges, original.len(), plan)?;
             crate::page_label_edit::write(&mut document, &output)?;
         }
+        let mut attributes = if structural { page_attributes(&mut document, plan, &original)? } else { Vec::new() }.into_iter();
         let new_root = structural.then(|| document.new_object_id());
         let mut kids = Vec::new();
         for spec in plan {
@@ -1060,13 +1061,10 @@ impl EditSession {
             let rotation = inherited(&document, id, b"Rotate")?.map(|o| o.as_i64().map_err(|e| e.to_string())).transpose()?.unwrap_or(0);
             if rotation % 90 != 0 { return Err("This document has an unsupported page rotation.".into()); }
             if let Some(crop) = spec.crop { crop.validate_within(visible_box(&document, id)?)?; }
-            let attributes: Vec<_> = if structural {
-                [b"Resources".as_slice(), b"MediaBox", b"CropBox"].iter().map(|key| Ok((key.to_vec(), inherited(&document, id, key)?))).collect::<Result<_, String>>()?
-            } else { Vec::new() };
             let page = document.get_object_mut(id).map_err(|e| e.to_string())?.as_dict_mut().map_err(|e| e.to_string())?;
             page.set("Rotate", (rotation.rem_euclid(360) + i64::from(spec.turns) * 90).rem_euclid(360));
             if let Some(root) = new_root {
-                for (key, value) in attributes { if let Some(value) = value { page.set(key, value); } }
+                for (key, value) in attributes.next().into_iter().flatten() { page.set(key, value); }
                 page.set("Parent", root);
                 kids.push(Object::Reference(id));
             }
@@ -1093,6 +1091,43 @@ impl EditSession {
         }
         Ok(document)
     }
+}
+
+/// The resources and page boxes that each page of `plan` gets in a copy with a new page tree. What one page has alone
+/// is written into the page. What several of them have, by reference or from a node above them, becomes one new object
+/// for these pages only, so that nothing else in the file that refers to the old one is tied to them. An ordinary box is four numbers and is always written into the page. Whatever later changes a
+/// page's resources must make its own copy first, as for any PDF (`fill_write`, `searchable_layer`).
+fn page_attributes(document: &mut Document, plan: &[PageSpec], original: &[ObjectId]) -> Result<Vec<Vec<(&'static str, Object)>>, String> {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum Held { Object(ObjectId), Inside(ObjectId, &'static str) }
+    const KEYS: [&str; 3] = ["Resources", "MediaBox", "CropBox"];
+    let find = |document: &Document, page: ObjectId, key: &'static str| -> Result<Option<(Held, bool)>, String> {
+        let Some((node, value)) = inherited_at(document, page, key.as_bytes())? else { return Ok(None) };
+        let (object, value) = document.dereference(value).map_err(|error| error.to_string())?;
+        let ordinary = key != "Resources" && value.as_array().is_ok_and(|values| values.len() <= 4 && values.iter().all(|value| matches!(value, Object::Integer(_) | Object::Real(_))));
+        Ok(Some((object.map_or(Held::Inside(node, key), Held::Object), ordinary)))
+    };
+    let mut users = std::collections::HashMap::<Held, usize>::new();
+    for spec in plan {
+        for key in KEYS { if let Some((held, false)) = find(document, original[spec.source], key)? { *users.entry(held).or_default() += 1; } }
+    }
+    let mut shared = std::collections::HashMap::<Held, ObjectId>::new();
+    plan.iter().map(|spec| {
+        let page = original[spec.source];
+        let mut attributes = Vec::with_capacity(KEYS.len());
+        for key in KEYS {
+            let Some((held, _)) = find(document, page, key)? else { continue };
+            let value = if users.get(&held).is_some_and(|users| *users > 1) {
+                if !shared.contains_key(&held) {
+                    let value = inherited(document, page, key.as_bytes())?.ok_or("Source page mapping is invalid.")?;
+                    shared.insert(held, document.add_object(value));
+                }
+                Object::Reference(shared[&held])
+            } else { inherited(document, page, key.as_bytes())?.ok_or("Source page mapping is invalid.")? };
+            attributes.push((key, value));
+        }
+        Ok(attributes)
+    }).collect()
 }
 
 /// Cuts every reference to the removed pages (and old page-tree nodes) in `removed`. A `/Dest` or a GoTo

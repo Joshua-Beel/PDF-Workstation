@@ -129,6 +129,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- After pages are moved, deleted, extracted or split, page resources that several pages share stay one object in the copy (SM3; source build).
 - Page edits, extracting and splitting limit how much they copy for bookmarks and named destinations, and say so in plain words before anything changes (SM3; source build).
 - The tool guides for forms, comments, pages and image PDFs no longer call working features unavailable (SM6; docs).
 - The feature list now says which comment, redaction and page-move actions 0.3.1 has, adds "Open with", and corrects the Fill forms limits (SM6; docs).
