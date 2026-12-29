@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Every try to remove a large OCR job's folder now holds the folder and checks that it is not a link (SM4; source build).
 - A temporary copy that a large OCR job cannot remove beside its destination is now named to you and removed at a later start; a missing drive blocks nothing (SM4; source build).
 - The test that stops the OCR engine in the middle of a page no longer depends on how fast the engine is (SM4; tests only).
 - A test shows that a large OCR job begun by an older build resumes to a copy with the right text on every page (SM4; tests only).

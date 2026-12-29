@@ -362,13 +362,29 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
     match removed { Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()), other => other }
 }
 
+/// Opens a job folder so that nobody can move it away or put another in its place while the handle is open.
+/// Refused when it is a link.
+fn hold_folder(directory: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let folder = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0).open(directory)?;
+    let metadata = folder.metadata()?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 { return Err(std::io::Error::other("the job folder is not a plain folder")); }
+    Ok(folder)
+}
+
 /// Removes a saved job; `Ok` only when its whole folder is gone. The journal goes first: while it cannot be
 /// removed the job stays whole, and without it nothing can resume a job that has lost some of its files. The
 /// record of the parts and the description go last, so that a job of which anything stays is still listed and
 /// can be discarded again. A virus scanner may hold a file for a moment, so it tries for about a second.
 /// A temporary copy beside a destination that cannot be removed does not keep the job: then only the list of
-/// those copies stays in the folder, for the next start.
+/// those copies stays in the folder, for the next start. Every try holds the folder itself.
 pub(crate) fn remove_job_folder(directory: &Path) -> Result<(), &'static str> {
+    remove_job_folder_waiting(directory, || std::thread::sleep(Duration::from_millis(50)))
+}
+
+fn remove_job_folder_waiting(directory: &Path, mut wait: impl FnMut()) -> Result<(), &'static str> {
     use crate::searchable_pdf_stream::{JOURNAL_FILE, MANIFEST_FILE};
     let gone = || std::fs::symlink_metadata(directory).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
     if gone() { return Ok(()); }
@@ -378,6 +394,7 @@ pub(crate) fn remove_job_folder(directory: &Path) -> Result<(), &'static str> {
     let listed = crate::left_copies::LEFT_COPIES_FILE;
     let (mut left, mut tries) = (None, 20);
     let mut remove = || -> std::io::Result<()> {
+        let held = hold_folder(directory)?;
         remove_entry(&directory.join(JOURNAL_FILE))?;
         let copies_left = match left {
             Some(copies_left) => copies_left,
@@ -394,14 +411,17 @@ pub(crate) fn remove_job_folder(directory: &Path) -> Result<(), &'static str> {
         kept?;
         for name in last { remove_entry(&directory.join(name))?; }
         if copies_left { return Ok(()); }
+        // An empty folder is all that can go from here, or a link by itself.
+        drop(held);
         std::fs::remove_dir(directory)
     };
     for attempt in 0..20 {
-        if attempt > 0 { std::thread::sleep(Duration::from_millis(50)); }
+        if attempt > 0 { wait(); }
         if remove().is_ok() || gone() { return Ok(()); }
     }
     // Only the empty folder is held: without its description the job would no longer be listed.
-    if let Some(bytes) = manifest.filter(|_| !directory.join(MANIFEST_FILE).exists()) { let _ = std::fs::write(directory.join(MANIFEST_FILE), bytes); }
+    let held = hold_folder(directory);
+    if let Some(bytes) = manifest.filter(|_| held.is_ok() && !directory.join(MANIFEST_FILE).exists()) { let _ = std::fs::write(directory.join(MANIFEST_FILE), bytes); }
     Err(if directory.join(JOURNAL_FILE).exists() { NOT_DISCARDED } else { PARTLY_DISCARDED })
 }
 
@@ -1035,6 +1055,34 @@ pub(crate) mod tests {
         drop(holder);
         remove_job_folder(&directory).unwrap();
         assert!(!copy.exists() && !directory.exists());
+    }
+
+    /// The job folder is moved away between two tries, and a link to another folder takes its name.
+    #[test]
+    fn every_try_to_remove_a_job_checks_the_folder_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let (directory, moved, outside) = (folder.path().join("job"), folder.path().join("moved"), folder.path().join("outside"));
+        drop(PartialWriter::create(&directory, manifest(2, &folder.path().join("out.pdf"))).unwrap());
+        std::fs::create_dir(&outside).unwrap();
+        for name in ["journal", "mine.txt"] { std::fs::write(outside.join(name), b"mine").unwrap(); }
+        let mut in_use = {
+            use std::os::windows::fs::OpenOptionsExt;
+            Some(std::fs::OpenOptions::new().read(true).share_mode(3).open(directory.join(crate::searchable_pdf_stream::JOURNAL_FILE)).unwrap())
+        };
+        assert!(remove_job_folder_waiting(&directory, || if let Some(file) = in_use.take() {
+            drop(file);
+            std::fs::rename(&directory, &moved).unwrap();
+            let made = crate::child_job::test_output(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&directory).arg(&outside)).unwrap();
+            assert!(made.status.success());
+        }).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 2, "nothing was removed from or written to the other folder");
+        assert!(moved.join(crate::searchable_pdf_stream::JOURNAL_FILE).exists());
+        std::fs::remove_dir(&directory).unwrap();
+        let held = hold_folder(&moved).unwrap();
+        assert!(std::fs::rename(&moved, &directory).is_err(), "it cannot be swapped while it is held");
+        drop(held);
+        remove_job_folder(&moved).unwrap();
+        assert!(!moved.exists());
     }
 
     /// Something holds the partial copy when a running job is cancelled.

@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **The job folder is held while a large OCR job is removed (SM4; `sm4/ocr-job-followups`; source build).** Removing a job may take several tries. Each try now opens the folder so that it cannot be moved or replaced, and refuses a link. A test swaps the folder for a link between two tries: nothing in the other folder changes. Counts as in the entry on temporary copies below.
+
 - **Temporary copies of a large OCR job are followed until they are gone (SM4; `sm4/ocr-job-followups`; source build).** The running app was not exercised.
   - **When:** a copy for another drive is first written beside its destination under a temporary name. If that file is in use, or the drive is away, it cannot be removed at once.
   - **Now:** the job keeps its path on a list until the file is gone. After **Discard progress**, **Cancel** or a finished save, the panel says where the file is, that it can show pages, and what to do. The app tries again each time it starts.
