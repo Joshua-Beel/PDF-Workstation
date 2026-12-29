@@ -87,6 +87,8 @@ pub(crate) struct LargeOcrJobStatus {
     pub(crate) report: Vec<PageReport>,
     /// Paused by an earlier app session (not by this one).
     pub(crate) interrupted: bool,
+    /// A temporary copy that a job which is over could not remove, and where it is.
+    pub(crate) leftover: Option<String>,
     /// The saved parts and their page ranges, when the copy was saved in parts.
     pub(crate) parts: Vec<crate::large_ocr_parts::PublishedPart>,
 }
@@ -126,6 +128,7 @@ struct Inner {
 
 fn has_saved_job(directory: &Path) -> bool { directory.join(MANIFEST_FILE).exists() }
 
+const SWEEP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const STALE_FOLDER_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 fn is_job_folder_name(name: &str) -> bool { name.len() == 24 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) }
@@ -133,7 +136,8 @@ fn is_job_folder_name(name: &str) -> bool { name.len() == 24 && name.bytes().all
 /// Startup cleanup, of jobs no window holds: job folders older than a day whose description is missing
 /// or invalid are removed (never one that is only locked or unreadable right
 /// now, or written by a newer app); a temporary copy left next to a
-/// destination by an interrupted cross-volume publish is removed.
+/// destination by an interrupted cross-volume publish is removed, also one
+/// whose job is over (then its list is all that is left of the folder).
 fn sweep(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.flatten() {
@@ -145,7 +149,10 @@ fn sweep(root: &Path) {
         let Ok(_lock) = job_lock::take(&path) else { continue };
         use crate::searchable_pdf_stream::ManifestState;
         match crate::searchable_pdf_stream::inspect_manifest(&path) {
-            ManifestState::Valid(manifest) => remove_stale_publish_temps(&path, &manifest),
+            ManifestState::Valid(manifest) => { let _ = crate::left_copies::clear(&path, Some(&manifest), 1); }
+            ManifestState::Missing if crate::left_copies::has_list(&path) => {
+                if crate::left_copies::clear(&path, None, 1).is_ok_and(|left| left.is_empty()) { let _ = std::fs::remove_dir_all(&path); }
+            }
             ManifestState::Missing | ManifestState::Corrupt => {
                 let old = metadata.modified().ok().and_then(|modified| modified.elapsed().ok()).is_some_and(|age| age > STALE_FOLDER_AGE);
                 if old { let _ = std::fs::remove_dir_all(&path); }
@@ -159,7 +166,10 @@ fn sweep(root: &Path) {
 impl LargeOcrJobs {
     pub(crate) fn new(service: PdfService, resource_dir: PathBuf, root: PathBuf) -> Self {
         let available = matches!(crate::ocr_commands::configured_runner(&resource_dir), Ok(Some(_)));
-        sweep(&root);
+        // A drive that does not answer must not hold up the start: the clean-up then goes on by itself.
+        let (done, finished) = std::sync::mpsc::channel();
+        let swept = root.clone();
+        if std::thread::Builder::new().name("ocr-clean-up".into()).spawn(move || { sweep(&swept); let _ = done.send(()); }).is_ok() { let _ = finished.recv_timeout(SWEEP_WAIT); }
         Self { inner: Arc::new(Inner { root, resource_dir, service, available, active: Mutex::new(None), interrupted: Mutex::new(None) }) }
     }
 
@@ -316,7 +326,10 @@ impl LargeOcrJobs {
         {
             let active = self.inner.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(job) = active.as_ref().filter(|job| job.directory == directory) {
-                if job.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).running {
+                let status = job.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                // Saved in the meantime: that stays what the panel says.
+                if status.progress.state == JobState::Published && !status.running { return Ok(()); }
+                if status.running {
                     refuse_incomplete_set(&directory, keep_saved_parts)?;
                     job.control.cancel();
                     return Ok(());
@@ -327,13 +340,27 @@ impl LargeOcrJobs {
         if std::fs::symlink_metadata(&directory).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) { return Ok(()); }
         let _lock = job_lock::take(&directory).map_err(|_| IN_USE)?;
         refuse_incomplete_set(&directory, keep_saved_parts)?;
+        let shown = crate::searchable_pdf_stream::read_manifest(&directory).ok().map(|manifest| interrupted_status(&directory, &manifest));
+        let shown = shown.or_else(|| {
+            let active = self.inner.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            active.as_ref().filter(|job| job.directory == directory).map(|job| job.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+        });
         let discarded = discard(&directory);
         // A job that is still whole stays as it is shown; one that lost files is shown as what is left of it.
         if discarded.is_err() && !partly_discarded(&directory) { return discarded; }
         self.forget_interrupted();
+        // Asked before the lock, since a drive that is away can take long to answer.
+        let note = discarded.is_ok().then(|| crate::left_copies::note(&directory)).flatten();
         let mut active = self.inner.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let running = active.as_ref().is_some_and(|job| job.status.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).running);
         if active.as_ref().is_some_and(|job| job.directory == directory) { *active = None; }
-        discarded
+        // A temporary copy that stays is said with the job's end, until that is closed.
+        let Some(note) = note else { return discarded };
+        let Some(mut status) = shown.filter(|_| !running) else { return Err(note) };
+        status.progress.state = JobState::Cancelled;
+        (status.pause_reason, status.leftover) = (None, Some(note));
+        *active = Some(ActiveJob { directory, control: JobControl::default(), status: Arc::new(Mutex::new(status)), kept: Arc::default() });
+        Ok(())
     }
 
     /// Clears a finished job's status from the panel.
@@ -361,7 +388,7 @@ impl LargeOcrJobs {
             job: directory.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             source_name: manifest.source_name.clone(), destination: manifest.destination.clone(), running: true,
             progress: JobProgress { state: JobState::Preparing, pages_done: 0, page_count: manifest.page_count, workers, issues: 0, bytes_written: 0, projected_bytes: None, size_warning: false, seconds_left: None, in_parts, part: 1 },
-            pause_reason: None, report: Vec::new(), interrupted: false, parts: crate::large_ocr_parts::published_parts(&directory),
+            pause_reason: None, report: Vec::new(), interrupted: false, leftover: None, parts: crate::large_ocr_parts::published_parts(&directory),
         }));
         let page_source: Arc<dyn PageSource> = Arc::new(InProcessSource {
             service: self.inner.service.clone(), document_id, revision, sizes: source.page_sizes, operation: operation.clone(), render_slot: Mutex::new(()),
@@ -420,7 +447,8 @@ fn prepare_relocation(app_data: &Path, directory: &Path, manifest: &JobManifest,
         Some(_) => return Err("The document has changed since OCR started, so the saved progress can't be used.".into()),
         None => return Err("Open the document this OCR job was started from, then choose Save elsewhere again.".into()),
     };
-    remove_stale_publish_temps(directory, manifest);
+    // One that stays is listed, so another destination can be used when the old one is out of reach.
+    crate::left_copies::clear(directory, Some(manifest), 20).map_err(|error| format!("The saved OCR progress could not be moved: {error}. Try again."))?;
     let manifest = crate::searchable_pdf_stream::set_destination(directory, &destination.to_string_lossy()).map_err(|error| error.to_string())?;
     Ok((manifest, document_id, revision, source))
 }
@@ -433,19 +461,8 @@ fn refuse_incomplete_set(directory: &Path, keep_saved_parts: bool) -> Result<(),
     Err(format!("These parts are already saved and would stay as an incomplete set: {saved}. Confirm to discard the remaining parts anyway."))
 }
 
-/// `Ok` only when the whole job folder is gone.
-fn discard(directory: &Path) -> Result<(), String> {
-    if let Ok(manifest) = crate::searchable_pdf_stream::read_manifest(directory) { remove_stale_publish_temps(directory, &manifest); }
-    remove_job_folder(directory).map_err(str::to_owned)
-}
-
-/// Removes temporary copies left by an interrupted cross-volume publish of the
-/// copy or of any of its parts (each part folder keeps its own marker).
-fn remove_stale_publish_temps(directory: &Path, manifest: &JobManifest) {
-    for folder in crate::large_ocr_parts::part_directories(directory) {
-        crate::searchable_pdf_stream::remove_stale_publish_temp(&folder, manifest);
-    }
-}
+/// `Ok` only when nothing of the job is left but a list of temporary copies elsewhere.
+fn discard(directory: &Path) -> Result<(), String> { remove_job_folder(directory).map_err(str::to_owned) }
 
 pub(crate) fn validate_destination(destination: &Path, app_data: &Path) -> Result<(), String> {
     validate_destination_folder(destination, app_data)?;
@@ -470,7 +487,9 @@ pub(crate) fn validate_destination_folder(destination: &Path, app_data: &Path) -
 /// A paused job lists the parts already saved under their final names.
 fn apply_outcome(status: &Mutex<LargeOcrJobStatus>, outcome: std::thread::Result<JobOutcome>, directory: &Path) {
     let saved_parts = match &outcome { Ok(JobOutcome::Published { .. }) | Ok(JobOutcome::Cancelled) => None, _ => Some(crate::large_ocr_parts::published_parts(directory)) };
+    let leftover = if saved_parts.is_none() { crate::left_copies::note(directory) } else { None };
     let mut status = status.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    status.leftover = leftover;
     if let Some(parts) = saved_parts { status.parts = parts; }
     status.running = false;
     match outcome {
@@ -504,7 +523,7 @@ fn interrupted_status(directory: &Path, manifest: &JobManifest) -> LargeOcrJobSt
             state: JobState::Paused, pages_done, page_count: manifest.page_count, workers: 0, issues: 0, bytes_written: 0, projected_bytes: None, size_warning: false, seconds_left: None,
             in_parts: parts.is_some(), part: parts.map_or(1, |state| state.closed.len() as u32 + 1),
         },
-        pause_reason: Some(if partly_discarded(directory) { PauseReason::Publish(PARTLY_DISCARDED.into()) } else { PauseReason::User }), report: Vec::new(), interrupted: true, parts: crate::large_ocr_parts::published_parts(directory),
+        pause_reason: Some(if partly_discarded(directory) { PauseReason::Publish(PARTLY_DISCARDED.into()) } else { PauseReason::User }), report: Vec::new(), interrupted: true, leftover: None, parts: crate::large_ocr_parts::published_parts(directory),
     }
 }
 
@@ -550,7 +569,7 @@ mod tests {
         let status = Mutex::new(LargeOcrJobStatus {
             job: "a".repeat(24), source_name: "big.pdf".into(), destination: "E:/x.pdf".into(), running: true,
             progress: JobProgress { state: JobState::Running, pages_done: 3, page_count: 9, workers: 1, issues: 0, bytes_written: 0, projected_bytes: None, size_warning: false, seconds_left: None, in_parts: false, part: 1 },
-            pause_reason: None, report: Vec::new(), interrupted: false, parts: Vec::new(),
+            pause_reason: None, report: Vec::new(), interrupted: false, leftover: None, parts: Vec::new(),
         });
         let outcome = std::panic::catch_unwind(|| -> JobOutcome { panic!("simulated job bug") });
         apply_outcome(&status, outcome, Path::new("E:/no-such-ocr-job"));
@@ -618,7 +637,7 @@ mod tests {
         writer.append(&crate::searchable_pdf_stream::tests::synthetic_page(0)).unwrap();
         writer.checkpoint().unwrap();
         drop(writer);
-        let leftover = folder.path().join(".tmpOLD1");
+        let leftover = folder.path().join(".tmpOLD123");
         std::fs::write(&leftover, b"partial copy").unwrap();
         std::fs::write(directory.join(PUBLISH_TEMP_MARKER), leftover.to_string_lossy().as_bytes()).unwrap();
         let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
@@ -711,6 +730,45 @@ mod tests {
         }
     }
 
+    /// A temporary copy beside the destination is in use, or its drive is taken out, when the job is discarded.
+    #[test]
+    fn discard_names_a_temporary_copy_that_stays_and_a_later_start_removes_it() {
+        use crate::searchable_pdf_stream::PUBLISH_TEMP_MARKER;
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("ocr-jobs");
+        let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
+        let window = || LargeOcrJobs::new(service.clone(), folder.path().join("no-engine"), root.clone());
+        let (out, away) = (folder.path().join("out"), folder.path().join("away"));
+        std::fs::create_dir(&out).unwrap();
+        let copy = out.join(".tmpAB12cd");
+        for held in [true, false] {
+            let (id, directory) = job_with_a_part(&root);
+            crate::searchable_pdf_stream::set_destination(&directory, &out.join("copy.pdf").to_string_lossy()).unwrap();
+            std::fs::write(&copy, b"partial").unwrap();
+            std::fs::write(directory.join("part-2").join(PUBLISH_TEMP_MARKER), copy.to_string_lossy().as_bytes()).unwrap();
+            let holder = held.then(|| std::fs::OpenOptions::new().read(true).share_mode(3).open(&copy).unwrap());
+            if !held { std::fs::rename(&out, &away).unwrap(); }
+            let jobs = window();
+            for _ in 0..2 {
+                jobs.cancel(&id, false).unwrap();
+                let shown = jobs.status().job.expect("said until it is closed");
+                assert_eq!(shown.progress.state, JobState::Cancelled);
+                assert!(shown.leftover.is_some_and(|note| note.contains(&*copy.to_string_lossy())));
+                assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1, "only the list is left");
+            }
+            jobs.dismiss();
+            assert!(jobs.status().job.is_none() && jobs.interrupted_job().is_none(), "nothing stands in the way of another job");
+            drop(window());
+            assert!(directory.exists(), "not forgotten while it is there");
+            drop(holder);
+            if !held { std::fs::rename(&away, &out).unwrap(); }
+            let jobs = window();
+            assert!(jobs.status().job.is_none());
+            assert!(!copy.exists() && !directory.exists());
+        }
+    }
+
     /// The folder itself is held, as by a program that has it as its current folder.
     #[test]
     fn a_job_folder_that_stays_empty_is_not_called_discarded() {
@@ -772,7 +830,7 @@ mod tests {
         let saved = LargeOcrJobStatus {
             job: mine.clone(), source_name: "s.pdf".into(), destination: "E:/x.pdf".into(), running: false,
             progress: JobProgress { state: JobState::Published, pages_done: 2, page_count: 2, workers: 1, issues: 0, bytes_written: 0, projected_bytes: None, size_warning: false, seconds_left: None, in_parts: false, part: 1 },
-            pause_reason: None, report: Vec::new(), interrupted: false, parts: Vec::new(),
+            pause_reason: None, report: Vec::new(), interrupted: false, leftover: None, parts: Vec::new(),
         };
         *jobs.inner.active.lock().unwrap() = Some(ActiveJob { directory: root.join(&mine), control: JobControl::default(), status: Arc::new(Mutex::new(saved)), kept: Arc::default() });
         jobs.cancel(&mine, false).unwrap();
@@ -801,12 +859,18 @@ mod tests {
         assert!(prepare_relocation(&app_data, &directory, &manifest, &new_destination, None).is_err(), "pages remain, so the source is needed");
         assert!(prepare_relocation(&app_data, &directory, &manifest, &new_destination, Some((5, 1, source(&"22".repeat(64))))).is_err(), "another document is refused");
         assert!(prepare_relocation(&app_data, &directory, &manifest, &app_data.join("x.pdf"), Some((5, 1, source(&manifest.source_identity)))).is_err());
-        let leftover = old_folder.join(".tmpOLD1");
+        let leftover = old_folder.join(".tmpOLD123");
         std::fs::write(&leftover, b"partial copy").unwrap();
         std::fs::write(directory.join(PUBLISH_TEMP_MARKER), leftover.to_string_lossy().as_bytes()).unwrap();
         let (moved, document_id, _, _) = prepare_relocation(&app_data, &directory, &manifest, &new_destination, Some((5, 1, source(&manifest.source_identity)))).unwrap();
         assert_eq!((document_id, moved.destination.as_str()), (5, new_destination.to_string_lossy().as_ref()));
         assert!(!leftover.exists(), "the temporary copy next to the old destination is removed");
+        // The new destination goes out of reach with a temporary copy: the job can still be moved on.
+        let gone = JobManifest { destination: folder.path().join("gone").join("copy.pdf").to_string_lossy().into_owned(), ..moved.clone() };
+        let copy = folder.path().join("gone").join(".tmpOLD123");
+        std::fs::write(directory.join(PUBLISH_TEMP_MARKER), copy.to_string_lossy().as_bytes()).unwrap();
+        prepare_relocation(&app_data, &directory, &gone, &new_destination, Some((5, 1, source(&manifest.source_identity)))).unwrap();
+        assert!(crate::left_copies::note(&directory).is_some_and(|note| note.contains(&*copy.to_string_lossy())));
 
         let mut writer = PartialWriter::resume(&directory).unwrap();
         writer.append(&crate::searchable_pdf_stream::tests::synthetic_page(1)).unwrap();

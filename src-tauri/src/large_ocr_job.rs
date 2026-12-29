@@ -366,6 +366,8 @@ fn remove_entry(path: &Path) -> std::io::Result<()> {
 /// removed the job stays whole, and without it nothing can resume a job that has lost some of its files. The
 /// record of the parts and the description go last, so that a job of which anything stays is still listed and
 /// can be discarded again. A virus scanner may hold a file for a moment, so it tries for about a second.
+/// A temporary copy beside a destination that cannot be removed does not keep the job: then only the list of
+/// those copies stays in the folder, for the next start.
 pub(crate) fn remove_job_folder(directory: &Path) -> Result<(), &'static str> {
     use crate::searchable_pdf_stream::{JOURNAL_FILE, MANIFEST_FILE};
     let gone = || std::fs::symlink_metadata(directory).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
@@ -373,15 +375,25 @@ pub(crate) fn remove_job_folder(directory: &Path) -> Result<(), &'static str> {
     if !std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink()) { return Err(NOT_DISCARDED); }
     let manifest = std::fs::read(directory.join(MANIFEST_FILE)).ok();
     let last = [crate::large_ocr_parts::PARTS_FILE, MANIFEST_FILE];
-    let remove = || -> std::io::Result<()> {
+    let listed = crate::left_copies::LEFT_COPIES_FILE;
+    let (mut left, mut tries) = (None, 20);
+    let mut remove = || -> std::io::Result<()> {
         remove_entry(&directory.join(JOURNAL_FILE))?;
+        let copies_left = match left {
+            Some(copies_left) => copies_left,
+            None => {
+                let manifest = crate::searchable_pdf_stream::read_manifest(directory).ok();
+                *left.insert(!crate::left_copies::clear(directory, manifest.as_ref(), std::mem::replace(&mut tries, 1))?.is_empty())
+            }
+        };
         let mut kept = Ok(());
         for entry in std::fs::read_dir(directory)? {
             let entry = entry?;
-            if !last.iter().any(|name| entry.file_name() == *name) { kept = remove_entry(&entry.path()).and(kept); }
+            if !last.iter().chain([&listed]).any(|name| entry.file_name() == *name) { kept = remove_entry(&entry.path()).and(kept); }
         }
         kept?;
         for name in last { remove_entry(&directory.join(name))?; }
+        if copies_left { return Ok(()); }
         std::fs::remove_dir(directory)
     };
     for attempt in 0..20 {
@@ -413,6 +425,12 @@ pub(crate) fn run_job(
     let directory = settings.directory.clone();
     let workers = settings.workers.clamp(1, MAX_JOB_WORKERS);
     let size_cap = settings.size_cap.min(MAX_STREAM_OUTPUT_BYTES);
+    // The markers are needed for this run's own temporary copies.
+    if let JobStart::Resume = settings.start {
+        if let Err(error) = crate::left_copies::clear(&directory, crate::searchable_pdf_stream::read_manifest(&directory).ok().as_ref(), 20) {
+            return JobOutcome::Paused { reason: PauseReason::Disk(error.to_string()), next_page: 0, report: Vec::new() };
+        }
+    }
     let opened = match settings.start {
         JobStart::New(manifest) => Output::create(&directory, manifest, size_cap).map(Opened::Output),
         JobStart::Resume => Output::resume(&directory, size_cap),
@@ -420,7 +438,7 @@ pub(crate) fn run_job(
     let mut writer = match opened {
         Ok(Opened::Output(output)) => output,
         Ok(Opened::AlreadyPublished { parts, report }) => {
-            let _ = std::fs::remove_dir_all(&directory);
+            let _ = remove_job_folder(&directory);
             let pages = parts.iter().map(|part| part.pages).sum();
             let bytes = parts.iter().map(|part| part.bytes).sum();
             let path = parts.first().map(|part| PathBuf::from(&part.path)).unwrap_or_default();
@@ -558,7 +576,7 @@ pub(crate) fn run_job(
     if writer.in_parts() {
         return match writer.publish_parts(settings.commit) {
             Ok((parts, report)) => {
-                let _ = std::fs::remove_dir_all(&directory);
+                let _ = remove_job_folder(&directory);
                 let bytes = parts.iter().map(|part| part.bytes).sum();
                 progress(&JobProgress { state: JobState::Published, pages_done: page_count, page_count, workers, issues: report.len() as u32, bytes_written: bytes, projected_bytes: Some(bytes), size_warning: false, seconds_left: Some(0), in_parts: true, part: parts.len() as u32 });
                 JobOutcome::Published { path: parts.first().map(|part| PathBuf::from(&part.path)).unwrap_or_default(), pages: page_count, bytes, report, parts }
@@ -582,7 +600,7 @@ pub(crate) fn run_job(
     let report = report_of(&finished.records, 0);
     match publish_noclobber(&finished.path, &destination, settings.commit) {
         Ok(()) => {
-            let _ = std::fs::remove_dir_all(&directory);
+            let _ = remove_job_folder(&directory);
             progress(&JobProgress { state: JobState::Published, pages_done: page_count, page_count, workers, issues: report.len() as u32, bytes_written: finished.bytes, projected_bytes: Some(finished.bytes), size_warning: false, seconds_left: Some(0), in_parts: false, part: 1 });
             JobOutcome::Published { path: destination, pages: page_count, bytes: finished.bytes, report, parts: Vec::new() }
         }
@@ -993,6 +1011,30 @@ pub(crate) mod tests {
         let stopping = cancelled_at.lock().unwrap().expect("the watcher cancelled").elapsed();
         assert!(stopping < Duration::from_secs(60), "{stopping:?}");
         assert!(!directory.exists() && !destination.exists());
+    }
+
+    /// The temporary copy of an earlier try is still in use when the job is saved.
+    #[test]
+    fn a_saved_job_still_names_a_temporary_copy_that_stays() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _serial = JOB_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let folder = tempfile::tempdir().unwrap();
+        let (directory, destination) = (folder.path().join("job"), folder.path().join("out.pdf"));
+        let mut writer = PartialWriter::create(&directory, manifest(2, &destination)).unwrap();
+        for page in 0..2 { writer.append(&crate::searchable_pdf_stream::tests::synthetic_page(page)).unwrap(); }
+        writer.checkpoint().unwrap();
+        drop(writer);
+        let copy = folder.path().join(".tmpAB12cd");
+        std::fs::write(&copy, b"partial").unwrap();
+        std::fs::write(directory.join(crate::searchable_pdf_stream::PUBLISH_TEMP_MARKER), copy.to_string_lossy().as_bytes()).unwrap();
+        let holder = std::fs::OpenOptions::new().read(true).share_mode(3).open(&copy).unwrap();
+        let outcome = run_job(settings(&directory, 2, &destination, 1, true), Arc::new(FakeSource::new()), Arc::new(FakeEngine::new()), JobControl::default(), silent());
+        assert!(matches!(outcome, JobOutcome::Published { .. }) && destination.exists(), "{outcome:?}");
+        assert!(crate::left_copies::note(&directory).is_some_and(|note| note.contains(&*copy.to_string_lossy())));
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1, "only the list is left");
+        drop(holder);
+        remove_job_folder(&directory).unwrap();
+        assert!(!copy.exists() && !directory.exists());
     }
 
     /// Something holds the partial copy when a running job is cancelled.

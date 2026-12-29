@@ -166,6 +166,7 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
   }
   return <section className={s.panel} aria-label="Searchable OCR">
     {body}
+    {job.leftover && <p role="alert">{job.leftover}</p>}
     {error && <p role="alert">{error}</p>}
     <p role="status" className={s.live}>{announced}</p>
   </section>;

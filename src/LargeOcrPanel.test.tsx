@@ -4,7 +4,7 @@ import LargeOcrPanel, { fileName, partRange, pauseText, timeLeft, type LargeOcrA
 import type { LargeOcrJob, LargeOcrStatus } from './bridge';
 
 const job = (overrides: Partial<LargeOcrJob> = {}, progress: Partial<LargeOcrJob['progress']> = {}): LargeOcrJob => ({
-  job: 'abc', sourceName: 'big.pdf', destination: 'E:/out/big-searchable.pdf', running: true, pauseReason: null, report: [], interrupted: false, parts: [],
+  job: 'abc', sourceName: 'big.pdf', destination: 'E:/out/big-searchable.pdf', running: true, pauseReason: null, report: [], interrupted: false, leftover: null, parts: [],
   progress: { state: 'running', pagesDone: 411, pageCount: 1000, workers: 4, issues: 0, bytesWritten: 1, projectedBytes: null, sizeWarning: false, secondsLeft: 300, inParts: false, part: 1, ...progress },
   ...overrides,
 });
@@ -163,6 +163,17 @@ it('says when a discard could not remove everything, and lets it be tried again'
   await act(async () => { button(ui, 'Discard progress').props.onClick(); });
   expect(calls.cancel).toHaveBeenCalledTimes(2);
   expect(ui.toJSON()).toBeNull();
+});
+
+it('says where a temporary copy is left, after a discard and after a save', async () => {
+  const leftover = 'A temporary copy could not be removed and is still at E:/out/.tmpAB12cd.';
+  for (const state of ['cancelled', 'published'] as const) {
+    const calls = api(status(job({ running: false, leftover }, { state })));
+    const { ui } = await mount(calls);
+    expect(ui.root.findByProps({ role: 'alert' }).children.join('')).toBe(leftover);
+    await act(async () => { button(ui, 'Close').props.onClick(); });
+    expect(calls.dismiss).toHaveBeenCalledOnce();
+  }
 });
 
 it('cannot resume without an open document', async () => {

@@ -133,6 +133,8 @@ mod large_ocr_job;
 #[cfg(windows)]
 mod large_ocr_parts;
 #[cfg(windows)]
+mod left_copies;
+#[cfg(windows)]
 mod large_ocr_commands;
 mod update_attempt;
 mod update_commands;

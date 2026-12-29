@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Temporary copies of a large OCR job are followed until they are gone (SM4; `sm4/ocr-job-followups`; source build).** The running app was not exercised.
+  - **When:** a copy for another drive is first written beside its destination under a temporary name. If that file is in use, or the drive is away, it cannot be removed at once.
+  - **Now:** the job keeps its path on a list until the file is gone. After **Discard progress**, **Cancel** or a finished save, the panel says where the file is, that it can show pages, and what to do. The app tries again each time it starts.
+  - **A drive that is away** does not keep a job: discard and **Save elsewhere** go on, and only the list stays in the job's folder. It does not stand in the way of a new job. The clean-up at start is waited for at most 2 seconds.
+  - **Limits:** only a file with the app's own kind of temporary name, noted beside the chosen destination, is ever removed. The clean-up after a save now follows the same order as a discard.
+  - **Tests:** a file in use, a folder out of reach, a restart, a second discard, a new destination, and files that must stay; one panel test. With all four commits of this set: TypeScript check, 19 panel tests and 187 native tests of the OCR code and the source checks passed; the full suites were not run.
+
 - **The test that stops the OCR engine on a page is no longer timed (SM4; `sm4/ocr-job-followups`; tests only).** It paused 150 ms after the page was handed over, and a fast build could be done by then. Now the pause comes when the engine has started and still waits for its picture, so it cannot finish first. It passed six times in a row with the real engine in a debug build; a release build was not made.
 
 - **Test: a large OCR job begun by an older build resumes (SM4; `sm4/ocr-job-followups`; tests only).** Since `sm3/searchable-joins`, each page's new characters get sorted codes; before, they had codes in order of first use. No fault was found, and nothing in the app changed.
