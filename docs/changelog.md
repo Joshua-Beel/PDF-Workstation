@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Redacted copies: test and wording follow-ups (SM2, SM7 note T-1; `sm2/redact-test-followups`; tests and guide only).** How the app behaves is unchanged.
+  - **Two cover sets read more again.** The second large box is shorter and narrower (400 x 100 and 400 x 160 pixels): 104 covers, before 52; 16 places without text because of the tilt, before 50. The made-up tables have a longer cell between the two covered columns: 568 covers, before 251; 80 places without text, before 397. Both kept no piece and had no page refused; their limits are now 20 and 90.
+  - **Two unit tests:** bars and dashes are not measured (it fails with that rule taken out), and a box over a quarter of the longer side, with lines only right above and below, leaves the page without text, unlike the same box with a line beside it.
+  - **Guide:** the warning against putting a redacted page back into the original now names **Insert pages**, beside **Replace pages** and **Combine files**.
+  - **Tests:** the 44 redaction and preprocessing unit tests, the two changed cover sets with the real engine and the TypeScript check passed. The other cover sets, the release gate and the full suites were not run.
+
 - **A line of text far from a box no longer sets the tilt (SM2, SM7 note L-1 and the code review of `8ad3720`; `sm2/redact-tilt-local`; source build).** The running app was not exercised.
   - **The change:** the nearest line of at least eight letters must lie within 1/30 of the page's longer side above or below a box (0.37 inch on a letter page), or within 1/6 beside it; on small pages at least 40 pixels count as near. Otherwise the marked page gets no searchable text and is named in the review. Before, there was no limit.
   - **Pages that lose all their text:** of 800 real pages, with one box at four places each, 390 of 3,200 (before 180); with all four boxes, 240 of 800 (before 97). Pages with little text around the boxes, and tables with short cells, lose it most often: in the made-up tables, 397 of 648 covers. A box taller than about a quarter of the longer side, with no text beside it, also takes the page's text, even with lines right above and below it; the counts above used small boxes.

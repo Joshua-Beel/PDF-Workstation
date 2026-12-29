@@ -217,8 +217,9 @@ fn no_piece_is_kept_on_tilted_scans() {
 #[test]
 #[ignore = "needs the OCR engine (see the top of this file)"]
 fn no_piece_is_kept_on_a_tilted_page_with_a_second_large_box() {
-    // The size of the box, which lies just above the text.
-    let boxes = [(575, 100), (575, 200)];
+    // The size of the box, which lies just above the text: large, yet short and low enough for a line to be near each
+    // part of it.
+    let boxes = [(400, 100), (400, 160)];
     run("second box", &[2.5, -4.0, 4.5].into_iter().flat_map(|degrees| [(12.0, 0.0), (16.0, 14.0)].into_iter().flat_map(move |(size, spacing)| boxes.into_iter().enumerate().flat_map(move |(at, second_box)| [1, 6].map(|rows| (degrees, size, spacing, at, second_box, rows))))).map(|(degrees, size, spacing, at, second_box, rows)| {
         let mut page = prose(format!("tilt {degrees}, {size} pt, {spacing} pt between letters, box {at}, {rows} lines"), "Helvetica", size, spacing, degrees, false);
         page.rows.truncate(rows);
@@ -227,7 +228,7 @@ fn no_piece_is_kept_on_a_tilted_page_with_a_second_large_box() {
         let (bottom, (across, down)) = ((above / PIXEL) as usize, second_box);
         page.second_box = Some([125, bottom - down, 125 + across, bottom]);
         page
-    }).collect::<Vec<_>>(), 60);
+    }).collect::<Vec<_>>(), 20);
 }
 
 /// Level dark things on a tilted page that are no boxes: the edges of a scan, a frame, a photo.
@@ -437,12 +438,13 @@ fn no_piece_is_kept_in_tables() {
     const NAMES: [&str; 5] = ["Smith, John", "Holloway, Ann", "Montgomery", "Lee, May", "Hollingsworth"];
     const AMOUNTS: [&str; 5] = ["12,500.00", "1,250.75", "480.00", "96,000.10", "7,300.00"];
     /// The columns' widths in characters.
-    const COLUMNS: [f64; 6] = [4.0, 13.0, 3.0, 9.0, 4.0, 5.0];
+    /// The third cell lies between the two covered columns and is long enough to be measured as a line.
+    const COLUMNS: [f64; 6] = [4.0, 13.0, 10.0, 9.0, 4.0, 5.0];
     let mut pages = Vec::new();
     for size in [6.0, 8.0, 10.0, 12.0] { for ruled in [false, true] { for gap in [0.8, 1.5, 3.0] {
         let edges = COLUMNS.iter().scan(40.0, |x, wide| { *x += (wide * 0.52 + gap) * size; Some(*x) }).collect::<Vec<_>>();
         let rows = (0..20).map(|row| {
-            let texts = [format!("{}", 1042 + row * 7), NAMES[row % 5].into(), "1/8".into(), AMOUNTS[(row * 2) % 5].into(), "Paid".into(), "Logan".into()];
+            let texts = [format!("{}", 1042 + row * 7), NAMES[row % 5].into(), "1/8 of all minerals".into(), AMOUNTS[(row * 2) % 5].into(), "Paid".into(), "Logan".into()];
             texts.into_iter().enumerate().map(|(column, text)| (Some(if column == 0 { 40.0 } else { edges[column - 1] }), text, column == if row < 10 { 1 } else { 3 })).collect::<Vec<Item>>()
         }).collect();
         let mut page = Page { name: format!("table {size} pt, {}, columns {gap} apart", if ruled { "ruled" } else { "plain" }), font: "Helvetica", size, spacing: 0.0, degrees: 0.0, noise: false, broken: false, any_tilt: false, rows, pitch: size * 1.9, rules: String::new(), first_cut: 0, thin: false, second_box: None };
@@ -453,7 +455,7 @@ fn no_piece_is_kept_in_tables() {
             for x in std::iter::once(&40.0).chain(&edges) { page.rules += &format!("{:.2} {top:.2} m {0:.2} {:.2} l S ", x - back, top - page.pitch * 20.0); }
         }
         pages.push(page); } } }
-    run("tables", &pages, 420);
+    run("tables", &pages, 90);
 }
 
 #[test]

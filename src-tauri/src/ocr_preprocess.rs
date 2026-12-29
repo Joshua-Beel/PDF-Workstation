@@ -826,6 +826,39 @@ mod tests {
     }
 
     #[test]
+    fn bars_and_dashes_are_not_measured() {
+        // A page of 400 by 300, on which a full piece over 32 pixels long is a bar. Left, top, width, height.
+        let measured = [[20, 20, 12, 6], [60, 20, 32, 32], [100, 20, 10, 32]];
+        let left_out = [[20, 100, 13, 6], [60, 100, 33, 33], [100, 100, 10, 33], [140, 100, 100, 8]];
+        // As long as the last of them, but not full: it can be letters.
+        let frame = [260, 100, 40, 40];
+        let dark = |x: usize, y: usize, [left, top, wide, high]: [usize; 4]| (left..left + wide).contains(&x) && (top..top + high).contains(&y);
+        let page = p6(400, 300, |x, y| {
+            let framed = dark(x, y, frame) && !dark(x, y, [264, 104, 32, 32]);
+            if framed || measured.iter().chain(&left_out).any(|piece| dark(x, y, *piece)) { 20 } else { 255 }
+        });
+        let (width, height, pixels) = gray_of(&page);
+        let found = letters(&Gray { width, height, pixels }, &[]).unwrap().boxes;
+        let expected = measured.iter().chain([&frame]).map(|&[left, top, wide, high]| [left, top, left + wide, top + high].map(|at| at as f64)).collect::<Vec<_>>();
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn a_tall_box_needs_a_line_beside_it() {
+        // A page of 900 by 1200 with a row of letters right above a box and one right below it, and perhaps one beside its
+        // middle. A quarter of the longer side is 300.
+        let page = |high: usize, beside: bool| p6(900, 1200, |x, y| {
+            let row = |from: usize, to: usize, top: usize| (from..to).contains(&x) && (top..top + 12).contains(&y) && (x - from) % 22 < 16;
+            let ink = row(100, 804, 378) || row(100, 804, 400 + high + 10) || (beside && row(500, 676, 400 + high / 2 - 6));
+            if ink { 20 } else { 235 }
+        });
+        let of = |high: usize, beside: bool| tilt_beside(&page(high, beside), &[[300, 400, 440, 400 + high]]).unwrap();
+        assert_eq!(of(300, false), LEVEL);
+        assert_eq!(of(340, false), Tilt::Unclear);
+        assert_eq!(of(340, true), LEVEL);
+    }
+
+    #[test]
     fn a_measured_tilt_is_used_or_the_page_is_refused() {
         let with = |page: &[u8], tilt| preprocess_p6(page, PreprocessOptions { tilt: Some(tilt), ..PreprocessOptions::PRODUCTION }, &never);
         assert_eq!(with(&skewed_lines(900, 1200, 0.0), 2.0).unwrap().skew, Skew::for_test(2.0, 900, 1200));
