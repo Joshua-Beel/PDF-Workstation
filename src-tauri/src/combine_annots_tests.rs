@@ -380,6 +380,36 @@ fn a_finished_file_with_a_forbidden_action_is_not_written() {
     assert!(check_output(&bytes).unwrap_err().contains("should have been left out"));
 }
 
+/// The first page of the sample `count` times, each a page of its own.
+fn many_pages(count: usize) -> Document {
+    let mut document = sample();
+    let first = document.get_dictionary(document.get_pages()[&1]).unwrap().clone();
+    let root = first.get(b"Parent").unwrap().as_reference().unwrap();
+    let kids: Vec<Object> = (0..count).map(|_| document.add_object(first.clone()).into()).collect();
+    let root = document.get_dictionary_mut(root).unwrap();
+    root.set("Kids", kids); root.set("Count", count as i64);
+    document
+}
+
+#[test]
+fn what_shared_links_copy_has_a_limit() {
+    let plain = plain();
+    let source = |words: usize| {
+        let mut document = many_pages(140);
+        let mut shared = link("shared", uri("https://example.test/a")); shared.set("Contents", text(&"w".repeat(words)));
+        let shared = document.add_object(shared);
+        for page in 1..=140 { list(&mut document, page, vec![shared]); }
+        session(document)
+    };
+    assert_eq!(inspect(&source(1_000), &plain, CopyOperation::Combine).unwrap().0, 146);
+    // 2 MiB for each of 139 more pages.
+    let large = source(2 * 1024 * 1024);
+    for (first, second) in [(&large, &plain), (&plain, &large)] {
+        let told = inspect(first, second, CopyOperation::Combine).unwrap_err();
+        assert!(told.contains("too much space in a new file") && told.ends_with("The source PDFs are unchanged."), "{told}");
+    }
+}
+
 /// The sample with one link object listed on pages 1, 2 (twice) and 4, as MuPDF leaves alike links when it cleans up.
 fn shared(link: Dictionary) -> Document {
     let mut document = sample();

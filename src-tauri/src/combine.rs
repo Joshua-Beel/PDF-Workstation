@@ -6,6 +6,8 @@ use std::{collections::HashSet, path::Path};
 mod annots;
 #[path = "combine_bookmarks.rs"]
 mod bookmarks;
+#[path = "combine_copying.rs"]
+mod copying;
 #[path = "combine_refusals.rs"]
 mod refusals;
 #[path = "combine_settings.rs"]
@@ -216,10 +218,11 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
             }
         }
     }
+    let mut copying = copying::Copying::default();
     settings::drop_stray_info(document)?;
     settings::sort(document, &pages, numbers, found)?;
     bookmarks::sort(document, &pages, numbers, found)?;
-    annots::sort(document, &pages, numbers, found)
+    annots::sort(document, &pages, numbers, found, &mut copying)
 }
 
 /// The finished file holds only listed keys on its catalog, page tree and pages, and none of the dropped ones.
@@ -338,6 +341,8 @@ fn checked_document(session: &EditSession, label: &str, kept: &dyn Fn(usize) -> 
     }
     strip(&mut original, &numbers, &mut found).map_err(failed)?;
     sorted_shape(&mut original).map_err(failed)?;
+    // Let go of before the copy is read, so that only one of them is held.
+    drop(original);
     let mut document = crate::load_budget::load(&bytes, crate::load_budget::Purpose::Admitted, None).map_err(|error| failed(error.to_string()))?;
     let numbers = (0..session.plan.len()).map(|index| kept(index).then_some(index)).collect::<Vec<_>>();
     let mut exported = Found::default();

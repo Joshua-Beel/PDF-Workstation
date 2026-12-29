@@ -1,7 +1,7 @@
 //! Comments, links and actions on their way into a new file (SM7 C-19 to C-26). Everything here works on one
 //! source at a time, before the two are joined.
 
-use super::{refusals, Found};
+use super::{copying::Copying, refusals, Found};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
 use std::collections::{HashMap, HashSet};
 
@@ -234,7 +234,7 @@ fn carries_something(document: &Document, comments: &[ObjectId]) -> bool {
 /// `found` what was left out of the pages that go there. A page whose `numbers` entry is `None` will not be in the
 /// new file: links to it are dead, and what it loses itself is not counted. Every kept comment ends up as an
 /// object of its own with its action and destination written inside it.
-pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Option<usize>], found: &mut Found) -> Result<(), String> {
+pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Option<usize>], found: &mut Found, copying: &mut Copying) -> Result<(), String> {
     let staying: HashSet<ObjectId> = pages.iter().enumerate().filter(|(index, _)| numbers.get(*index).copied().flatten().is_some()).map(|(_, page)| *page).collect();
     let in_new_file = |page: ObjectId| staying.contains(&page);
     // Every comment as an object, and the one page that lists it. A link that several pages list gets a copy for each
@@ -261,8 +261,10 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
                 Some(first) if first == page => (),
                 Some(_) => {
                     if !copied.insert((id, *page)) { continue; }
-                    let link = document.get_dictionary(id).map_err(|error| error.to_string())?;
-                    if !may_be_shared(document, link) { return Err(refusals::say(refusals::COMMENT_SHARED)); }
+                    let link = document.get_object(id).map_err(|error| error.to_string())?;
+                    if !link.as_dict().is_ok_and(|link| may_be_shared(document, link)) { return Err(refusals::say(refusals::COMMENT_SHARED)); }
+                    copying.take(link);
+                    copying.check()?;
                     let copy = document.add_object(link.clone());
                     home.insert(copy, *page);
                     list.push(copy);

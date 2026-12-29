@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Combine, Insert and Replace limit how much they copy per file: shared links (SM3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
+  - Each page that shares a link gets its own copy. The copies of one file now have a total limit, checked before each copy: 256 MiB, the same as for a whole new file. Text counts by its length, and every value 64 bytes more.
+  - Over the limit, the message says that links, bookmarks or settings would take up too much space, and to split the file or use a copy without them.
+  - **Room:** 4,090 pages with ten shared page links on each use a quarter of the limit (measured).
+  - The checked original is let go of before the edited copy of the same file is read.
+  - **Tests:** a long shared link on 140 pages is refused on either side, a short one is accepted. The test failed before the change.
+
 - **Combine, Insert and Replace: a stray `/Info` in the catalog is ignored (SM3; app trial 3, bug 3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
   - The PDF standard places the document details (title, author and so on) in the file trailer and gives `/Info` no meaning in the catalog. New files made with MuPDF or PyMuPDF have one there too, naming the producer. Such a file was refused.
   - **Now** the entry is left out without a word. The details in the trailer are kept from the first file, as before.

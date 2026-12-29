@@ -15,6 +15,7 @@ pub(super) const COMMENT_HOLDS: &str = "This file has a comment that holds somet
 pub(super) const COMMENT_USED: &str = "This file has a comment that another part of the file uses, so it cannot be moved safely. Remove that comment in the program that made it, then use the new copy.";
 pub(super) const COMMENTS_DAMAGED: &str = "This file has a damaged list of comments and links on a page. Open it in another program, save it again and use that copy.";
 pub(super) const COMMENTS_MANY: &str = "This file has more comments and links than this app can put into a new file. Split it into smaller files first.";
+pub(super) const COPIES_LARGE: &str = "This file has links, bookmarks or settings that would take up too much space in a new file. Split it into smaller files first, or use a copy without them.";
 pub(super) const PAGES_DAMAGED: &str = "This file has a damaged list of pages. Open it in another program, save it again and use that copy.";
 pub(super) const PAGE_USED: &str = "This file has a part, such as a picture or a font, that points back to a page or to the list of pages, so its pages cannot be moved safely. Open it in another program, save it again and use that copy.";
 pub(super) const VERSION: &str = "This file has a PDF version that this app does not know. Save it as PDF 1.7 in another program and use that copy.";
