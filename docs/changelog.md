@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Discarding a large OCR job is honest about what stays (SM4, SM7 note L4; `sm4/ocr-job-followups`; source build).** The running app was not exercised.
+  - **Before:** **Discard progress** deleted the job's description early. If another file was then in use, it still reported success, the job left the list, and page pictures stayed in the app's data folder.
+  - **Now:** success means that the whole job folder is gone. The record of finished pages goes first: if that one is in use, nothing is removed and the job can still be resumed. If a later file stays, the job stays in the list, says that its saved pages can no longer be used, cannot be resumed, and can be discarded again, also after a restart. It tries for about a second first, since a virus scanner may hold a file for a moment.
+  - **Cancel** of a running job follows the same rule: if something stays, the job ends as paused with that message, not as cancelled.
+  - **Links:** a link inside the job folder is removed itself and never followed. A job folder that is itself a link is left alone, with a message.
+  - **Not changed:** the clean-up after a copy was saved, and a temporary file beside the destination.
+  - **Tests:** new ones hold each kind of file in turn, the folder itself, and the partial copy of a running job; one puts links in the job folder; one panel test. TypeScript check, 15 panel tests and 148 native tests of the OCR code passed, also with the three commits after this one; the source checks for process starts and file loads passed too.
+
 - **A line of text far from a box no longer sets the tilt (SM2, SM7 note L-1 and the code review of `8ad3720`; `sm2/redact-tilt-local`; source build).** The running app was not exercised.
   - **The change:** the nearest line of at least eight letters must lie within 1/30 of the page's longer side above or below a box (0.37 inch on a letter page), or within 1/6 beside it; on small pages at least 40 pixels count as near. Otherwise the marked page gets no searchable text and is named in the review. Before, there was no limit.
   - **Pages that lose all their text:** of 800 real pages, with one box at four places each, 390 of 3,200 (before 180); with all four boxes, 240 of 800 (before 97). Pages with little text around the boxes, and tables with short cells, lose it most often: in the made-up tables, 397 of 648 covers. A box taller than about a quarter of the longer side, with no text beside it, also takes the page's text, even with lines right above and below it; the counts above used small boxes.

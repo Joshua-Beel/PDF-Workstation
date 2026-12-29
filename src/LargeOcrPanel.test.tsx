@@ -152,6 +152,19 @@ it('resumes a paused job with the open document and offers discard', async () =>
   expect(calls.cancel).toHaveBeenCalledOnce();
 });
 
+it('says when a discard could not remove everything, and lets it be tried again', async () => {
+  const message = 'Some files of this OCR job could not be removed.';
+  const calls = api(status(job({ running: false, pauseReason: { kind: 'user' } }, { state: 'paused' })));
+  vi.mocked(calls.cancel).mockRejectedValueOnce(message);
+  const { ui } = await mount(calls);
+  vi.mocked(calls.status).mockResolvedValue(status(job({ running: false, interrupted: true, pauseReason: { kind: 'publish', message } }, { state: 'paused', pagesDone: 0 })));
+  await act(async () => { button(ui, 'Discard progress').props.onClick(); });
+  expect(ui.root.findByProps({ role: 'alert' }).children.join('')).toBe(message);
+  await act(async () => { button(ui, 'Discard progress').props.onClick(); });
+  expect(calls.cancel).toHaveBeenCalledTimes(2);
+  expect(ui.toJSON()).toBeNull();
+});
+
 it('cannot resume without an open document', async () => {
   const { ui } = await mount(api(status(job({ running: false, interrupted: true }, { state: 'paused' }))), null);
   expect(button(ui, 'Resume').props.disabled).toBe(true);
