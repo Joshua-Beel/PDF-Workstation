@@ -1,7 +1,7 @@
 //! Comments, links and actions on their way into a new file (SM7 C-19 to C-26). Everything here works on one
 //! source at a time, before the two are joined.
 
-use super::Found;
+use super::{refusals, Found};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
 use std::collections::{HashMap, HashSet};
 
@@ -24,10 +24,6 @@ const ACTIONS: &[&[u8]] = &[b"GoTo", b"GoToR", b"GoToE", b"Launch", b"Thread", b
 const MAX_COMMENTS: usize = 100_000;
 /// The most actions one `/Next` chain may hold.
 const MAX_STEPS: usize = 32;
-
-const REFUSED: &str = "Combine cannot preserve page feature /Annots in this build";
-
-fn refused(why: &str) -> String { format!("{REFUSED}: {why}. The source PDFs are unchanged.") }
 
 fn resolve<'a>(document: &'a Document, value: &'a Object) -> Option<&'a Object> {
     document.dereference(value).ok().map(|(_, value)| value)
@@ -179,7 +175,7 @@ fn listed(document: &Document, page: ObjectId) -> Result<Option<Vec<Object>>, St
     match resolve(document, value) {
         Some(Object::Array(entries)) => Ok(Some(entries.clone())),
         Some(Object::Null) => Ok(Some(Vec::new())),
-        _ => Err(refused("the comment list is damaged")),
+        _ => Err(refusals::say(refusals::COMMENTS_DAMAGED)),
     }
 }
 
@@ -245,18 +241,18 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
                 Object::Reference(id) => match document.get_object(id) {
                     Ok(Object::Dictionary(_)) => id,
                     Ok(Object::Null) | Err(_) => continue,
-                    _ => return Err(refused("the comment list holds something that is not a comment")),
+                    _ => return Err(refusals::say(refusals::COMMENTS_DAMAGED)),
                 },
                 Object::Dictionary(comment) => document.add_object(comment),
                 Object::Null => continue,
-                _ => return Err(refused("the comment list holds something that is not a comment")),
+                _ => return Err(refusals::say(refusals::COMMENTS_DAMAGED)),
             };
             match home.insert(id, *page) {
                 None => list.push(id),
                 Some(other) if other == *page => (),
-                Some(_) => return Err(refused("one comment is listed on two pages")),
+                Some(_) => return Err(refusals::say(refusals::COMMENT_SHARED)),
             }
-            if home.len() > MAX_COMMENTS { return Err(refused("there are too many comments")); }
+            if home.len() > MAX_COMMENTS { return Err(refusals::say(refusals::COMMENTS_MANY)); }
         }
         lists.push((*page, list));
     }
@@ -266,7 +262,7 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
         for id in list {
             let comment = document.get_dictionary(*id).map_err(|error| error.to_string())?;
             let kind = name(document, comment, b"Subtype").unwrap_or_default();
-            if WAITING.contains(&kind) || comment.has(b"AF") { return Err(refused("it has an attached file or a form field")); }
+            if WAITING.contains(&kind) || comment.has(b"AF") { return Err(refusals::say(if kind == b"Widget" { refusals::FORM } else { refusals::ATTACHED })); }
             if !KEPT.contains(&kind) {
                 dropped.insert(*id);
                 if in_new_file(*page) { found.media += 1; }
@@ -326,12 +322,12 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
                     Err(_) => false,
                     Ok(Object::Reference(to)) => {
                         if home.get(to) == Some(page) { dropped.contains(to) }
-                        else if home.contains_key(to) || page_set.contains(to) || *to == catalog { return Err(refused("a comment points to another page")); }
+                        else if home.contains_key(to) || page_set.contains(to) || *to == catalog { return Err(refusals::say(refusals::COMMENT_ELSEWHERE)); }
                         // Not listed on any page, so never shown: a popup's words are its comment's. Nothing to tell.
                         else { true }
                     }
                     Ok(Object::Null) => true,
-                    Ok(_) => return Err(refused("a comment has a damaged link to another comment")),
+                    Ok(_) => return Err(refusals::say(refusals::COMMENTS_DAMAGED)),
                 };
                 if remove { comment.remove(key); }
             }
@@ -339,7 +335,7 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
         }
     }
     let kept = lists.iter().flat_map(|(_, list)| list).filter(|id| !dropped.contains(id)).copied().collect::<Vec<_>>();
-    if carries_something(document, &kept) { return Err(refused("a comment leads to another comment, an action or an attached file")); }
+    if carries_something(document, &kept) { return Err(refusals::say(refusals::COMMENT_HOLDS)); }
 
     for (page, list) in lists {
         let kept: Vec<Object> = list.into_iter().filter(|id| !dropped.contains(id)).map(Object::Reference).collect();
@@ -354,7 +350,7 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
         if counted { found.actions += 1; }
         document.get_dictionary_mut(id).map_err(|error| error.to_string())?.remove(b"AA");
     }
-    if stray_pointer(document, &page_set, &home) { return Err(refused("something other than a page's comment list points to a comment")); }
+    if stray_pointer(document, &page_set, &home) { return Err(refusals::say(refusals::COMMENT_USED)); }
     Ok(())
 }
 

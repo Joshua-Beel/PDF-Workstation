@@ -6,6 +6,8 @@ use std::{collections::HashSet, path::Path};
 mod annots;
 #[path = "combine_bookmarks.rs"]
 mod bookmarks;
+#[path = "combine_refusals.rs"]
+mod refusals;
 #[path = "combine_settings.rs"]
 mod settings;
 
@@ -32,15 +34,6 @@ fn page_count(first: &EditSession, second: &EditSession) -> Result<usize, String
 
 fn output_size(size: usize) -> Result<(), String> {
     if size > MAX_OUTPUT_BYTES { return Err("The combined PDF exceeds the serialized output limit of 256 MiB. No output was written.".into()); }
-    Ok(())
-}
-
-fn supported_keys(dictionary: &Dictionary, allowed: &[&[u8]], scope: &str) -> Result<(), String> {
-    for (key, _) in dictionary.iter() {
-        if !allowed.contains(&key.as_slice()) {
-            return Err(format!("Combine cannot preserve {scope} feature /{} in this build. The source PDFs are unchanged.", String::from_utf8_lossy(key)));
-        }
-    }
     Ok(())
 }
 
@@ -181,7 +174,7 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
     let catalog = document.get_dictionary(root).map_err(|error| error.to_string())?;
     let untagged = !catalog.has(b"StructTreeRoot");
     // Refused here by its own name. Its tag tree points at comments, which the comment rules would report first.
-    if !untagged { supported_keys(catalog, CATALOG_KEYS, "catalog")?; }
+    if !untagged { return Err(refusals::say(refusals::TAGS)); }
     let value = |value: &Object| document.dereference(value).ok().map(|(_, value)| value.clone());
     let empty_claim = untagged && catalog.get(b"MarkInfo").ok().and_then(value).is_some_and(|info| info.as_dict().is_ok_and(|info|
         info.iter().all(|(key, entry)| MARK_INFO_KEYS.contains(&key.as_slice()) && matches!(value(entry), Some(Object::Boolean(_))))));
@@ -252,29 +245,29 @@ fn check_output(bytes: &[u8]) -> Result<(), String> {
 
 fn supported_shape(document: &Document) -> Result<(), String> {
     let catalog = document.catalog().map_err(|error| error.to_string())?;
-    supported_keys(catalog, CATALOG_KEYS, "catalog")?;
+    refusals::only_known(document, catalog, CATALOG_KEYS, refusals::Place::Document)?;
     let root = catalog.get(b"Pages").and_then(Object::as_reference).map_err(|error| error.to_string())?;
     let mut remaining = vec![(root, None)];
     let mut visited = HashSet::new();
     let mut nodes = Vec::new();
     while let Some((id, parent)) = remaining.pop() {
-        if !visited.insert(id) { return Err("The PDF repeats a page or page-tree object, or contains a cycle. Combine is blocked to preserve it.".into()); }
+        if !visited.insert(id) { return Err(refusals::say(refusals::PAGES_DAMAGED)); }
         let node = document.get_dictionary(id).map_err(|error| error.to_string())?;
         match (parent, node.get(b"Parent").ok()) {
             (None, None) => (),
             (Some(expected), Some(value)) if value.as_reference().ok() == Some(expected) => (),
-            _ => return Err("The PDF has inconsistent page-tree parents. Combine is blocked to preserve it.".into()),
+            _ => return Err(refusals::say(refusals::PAGES_DAMAGED)),
         }
         match node.get(b"Type").and_then(Object::as_name).map_err(|error| error.to_string())? {
             b"Pages" => {
-                supported_keys(node, TREE_KEYS, "page-tree")?;
+                refusals::only_known(document, node, TREE_KEYS, refusals::Place::PageGroup)?;
                 let kids = document.dereference(node.get(b"Kids").map_err(|error| error.to_string())?).map_err(|error| error.to_string())?.1.as_array().map_err(|error| error.to_string())?;
                 let kids = kids.iter().map(|kid| kid.as_reference().map_err(|error| error.to_string())).collect::<Result<Vec<_>, _>>()?;
                 for kid in &kids { remaining.push((*kid, Some(id))); }
                 nodes.push((id, Some(kids)));
             }
-            b"Page" => { supported_keys(node, PAGE_KEYS, "page")?; nodes.push((id, None)); },
-            _ => return Err("The PDF has an unsupported page-tree object. Combine is blocked to preserve it.".into()),
+            b"Page" => { refusals::only_known(document, node, PAGE_KEYS, refusals::Place::Page)?; nodes.push((id, None)); },
+            _ => return Err(refusals::say(refusals::PAGES_DAMAGED)),
         }
     }
     let mut counts = std::collections::HashMap::<ObjectId, usize>::new();
@@ -283,7 +276,7 @@ fn supported_shape(document: &Document) -> Result<(), String> {
             Some(kids) => {
                 let count = kids.iter().try_fold(0usize, |count, kid| count.checked_add(counts[kid]).ok_or("The page-tree count is out of range."))?;
                 let stated = document.get_dictionary(*id).map_err(|error| error.to_string())?.get(b"Count").and_then(Object::as_i64).map_err(|error| error.to_string())?;
-                if stated < 0 || stated as u64 != count as u64 { return Err("The PDF has inconsistent page-tree counts. Combine is blocked to preserve it.".into()); }
+                if stated < 0 || stated as u64 != count as u64 { return Err(refusals::say(refusals::PAGES_DAMAGED)); }
                 count
             }
             None => 1,
@@ -308,7 +301,7 @@ fn opaque_graph<'a>(document: &'a Document, value: &'a Object, page_graph: &Hash
     while let Some(value) = remaining.pop() {
         match value {
             Object::Reference(id) => {
-                if page_graph.contains(id) { return Err("The PDF contains a content/resource or metadata reference to its old catalog or page tree. Combine cannot preserve that reference in this build.".into()); }
+                if page_graph.contains(id) { return Err(refusals::say(refusals::PAGE_USED)); }
                 if walked.insert(*id) { remaining.push(document.get_object(*id).map_err(|error| error.to_string())?); }
             }
             Object::Array(values) => remaining.extend(values),
@@ -403,7 +396,7 @@ pub fn validate_replacement(target: &EditSession, donor: &EditSession, start: us
 fn inherited(document: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option<Object>, String> {
     let mut visited = HashSet::new();
     loop {
-        if !visited.insert(id) { return Err("The page tree contains a cycle.".into()); }
+        if !visited.insert(id) { return Err(refusals::say(refusals::PAGES_DAMAGED)); }
         let node = document.get_dictionary(id).map_err(|error| error.to_string())?;
         if let Ok(value) = node.get(key) { return Ok(Some(document.dereference(value).map_err(|error| error.to_string())?.1.clone())); }
         match node.get(b"Parent") {
@@ -429,7 +422,7 @@ fn version(document: &Document) -> Result<(u8, u8), String> {
         match value {
             "1.0" => Ok((1, 0)), "1.1" => Ok((1, 1)), "1.2" => Ok((1, 2)), "1.3" => Ok((1, 3)),
             "1.4" => Ok((1, 4)), "1.5" => Ok((1, 5)), "1.6" => Ok((1, 6)), "1.7" => Ok((1, 7)), "2.0" => Ok((2, 0)),
-            _ => Err("Combine cannot preserve this PDF version in this build.".into()),
+            _ => Err(refusals::say(refusals::VERSION)),
         }
     };
     let header = parse(&document.version)?;
@@ -576,6 +569,10 @@ pub fn prepare_replacement_and_write(target: &EditSession, donor: &EditSession, 
 }
 
 #[cfg(test)]
+#[path = "combine_refusals_tests.rs"]
+mod refusals_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::editor::{CropBox, PageEdit};
@@ -669,7 +666,7 @@ mod tests {
         for (catalog_extra, page_extra, resources_extra, expected) in [
             ("/SMCustom 6 0 R", "", "", "/SMCustom"),
             ("", "/SMLink [6 0 R]", "", "/SMLink"),
-            ("", "", "/XObject << /X 6 0 R >>", "old catalog or page tree"),
+            ("", "", "/XObject << /X 6 0 R >>", "points back to a page"),
         ] {
             let error = assemble_replacement(&target(catalog_extra, page_extra, resources_extra), &donor, 1, 1).unwrap_err();
             assert!(error.contains(expected), "{error}");
@@ -690,7 +687,7 @@ mod tests {
         for (start,count) in [(0,0),(6,1),(5,2),(usize::MAX,1),(1,usize::MAX)] { assert!(validate_replacement(&target, &donor, start, count).unwrap_err().contains("range")); }
         let mut unsupported = Document::load_mem(&sample()).unwrap(); let removed = unsupported.get_pages()[&3]; unsupported.get_dictionary_mut(removed).unwrap().set("Annots", dictionary! {});
         let mut bytes = Vec::new(); unsupported.save_to(&mut bytes).unwrap(); let unsupported = EditSession::new(bytes, 6);
-        for (start,count) in [(2,1),(0,6)] { assert!(assemble_replacement(&unsupported, &donor, start, count).unwrap_err().contains("Annots"), "Removed pages must still satisfy full-input preservation guards"); }
+        for (start,count) in [(2,1),(0,6)] { assert!(assemble_replacement(&unsupported, &donor, start, count).unwrap_err().contains("damaged list of comments"), "Removed pages must still satisfy full-input preservation guards"); }
         assert!(assemble_replacement(&target, &EditSession::new(b"not a PDF".to_vec(), 6), 0, 6).is_err());
         let mut signed = Document::load_mem(&sample()).unwrap(); signed.add_object(dictionary! { "Type" => "Sig", "ByteRange" => vec![0.into(),1.into(),2.into(),3.into()] });
         let mut bytes = Vec::new(); signed.save_to(&mut bytes).unwrap(); assert!(assemble_replacement(&EditSession::new(bytes, 6), &donor, 0, 6).unwrap_err().contains("Signed"));
@@ -763,7 +760,7 @@ mod tests {
         assert!(assemble_insertion(&target, &EditSession::new(signed_bytes, 6), 0).unwrap_err().contains("Signed"));
         let mut unsupported = Document::load_mem(&sample()).unwrap(); unsupported.catalog_mut().unwrap().set("Dests", dictionary! {});
         let mut bytes = Vec::new(); unsupported.save_to(&mut bytes).unwrap();
-        assert!(assemble_insertion(&EditSession::new(bytes, 6), &donor, 0).unwrap_err().contains("Dests"));
+        assert!(assemble_insertion(&EditSession::new(bytes, 6), &donor, 0).unwrap_err().contains("named places"));
         let mut large = EditSession::new(sample(), 6); large.plan.resize(MAX_PAGES - 5, large.plan[0].clone());
         assert!(validate_insertion(&target, &large, 0).unwrap_err().contains("4096"));
         let folder = tempfile::tempdir().unwrap(); let path = folder.path().join("inserted.pdf");
@@ -989,7 +986,7 @@ mod tests {
     #[test]
     fn combine_unknown_features_and_page_limits_fail_without_an_output() {
         let ordinary = EditSession::new(sample(), 6);
-        for (scope, key) in [("catalog", "Names"), ("catalog", "OCProperties"), ("catalog", "AcroForm"), ("catalog", "Dests"), ("page", "Annots"), ("page", "StructParents"), ("tree", "UnknownInherited")] {
+        for (scope, key, told) in [("catalog", "Names", "/Names"), ("catalog", "OCProperties", "layers"), ("catalog", "AcroForm", "a form"), ("catalog", "Dests", "named places"), ("page", "Annots", "list of comments"), ("page", "StructParents", "/StructParents"), ("tree", "UnknownInherited", "/UnknownInherited")] {
             let mut document = Document::load_mem(&sample()).unwrap();
             if scope == "catalog" { document.catalog_mut().unwrap().set(key, dictionary! { "XFA" => 1 }); }
             else {
@@ -998,7 +995,7 @@ mod tests {
             }
             let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
             let unsupported = EditSession::new(bytes, 6);
-            assert!(validate_sources(&ordinary, &unsupported).unwrap_err().contains(key), "{scope}/{key}");
+            assert!(validate_sources(&ordinary, &unsupported).unwrap_err().contains(told), "{scope}/{key}");
         }
         let mut large = EditSession::new(sample(), 6); large.plan.resize(4091, large.plan[0].clone());
         assert!(validate_sources(&ordinary, &large).unwrap_err().contains("4096"));
@@ -1019,11 +1016,11 @@ mod tests {
         let mut resources = resources.as_dict().unwrap().clone(); resources.set("UnsafePageReference", second);
         document.get_dictionary_mut(first).unwrap().set("Resources", resources);
         let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
-        assert!(assemble(&ordinary, &EditSession::new(bytes, 6)).unwrap_err().contains("old catalog or page tree"));
+        assert!(assemble(&ordinary, &EditSession::new(bytes, 6)).unwrap_err().contains("points back to a page"));
         let mut document = Document::load_mem(&sample()).unwrap();
         let root = document.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
         document.get_dictionary_mut(root).unwrap().set("Count", 5);
-        assert!(supported_shape(&document).unwrap_err().contains("counts"));
+        assert!(supported_shape(&document).unwrap_err().contains("damaged list of pages"));
     }
     #[test]
     fn combine_signed_malformed_repeated_tree_and_exact_limits_fail_before_publishing() {
@@ -1038,11 +1035,11 @@ mod tests {
         let page = repeated.get_pages()[&1];
         repeated.get_dictionary_mut(root).unwrap().set("Kids", vec![Object::Reference(page), Object::Reference(page)]);
         repeated.get_dictionary_mut(root).unwrap().set("Count", 2);
-        assert!(supported_shape(&repeated).unwrap_err().contains("repeats"));
+        assert!(supported_shape(&repeated).unwrap_err().contains("damaged list of pages"));
         let mut cycle = Document::load_mem(&sample()).unwrap();
         let root = cycle.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
         cycle.get_dictionary_mut(root).unwrap().set("Kids", vec![Object::Reference(root)]);
-        assert!(supported_shape(&cycle).unwrap_err().contains("cycle"));
+        assert!(supported_shape(&cycle).unwrap_err().contains("damaged list of pages"));
         let mut boundary = EditSession::new(sample(), 6); boundary.plan.resize(MAX_PAGES - 6, boundary.plan[0].clone());
         assert_eq!(page_count(&ordinary, &boundary).unwrap(), MAX_PAGES);
         boundary.plan.push(boundary.plan[0].clone()); assert!(page_count(&ordinary, &boundary).is_err());

@@ -265,7 +265,7 @@ fn a_comment_is_reached_only_through_its_page_and_its_partners() {
             let source = session(document);
             // Page 2, with the comment the pointer leads to, is replaced.
             // Refused by whichever check meets it first.
-            let why = if from_resources { "points to a comment" } else { "leads to another comment" };
+            let why = if from_resources { "another part of the file uses" } else { "a comment that holds something" };
             assert!(assemble_replacement(&source, &plain, 1, 1).unwrap_err().contains(why));
             assert!(assemble(&source, &plain).unwrap_err().contains(why));
         }
@@ -281,7 +281,7 @@ fn a_tagged_file_with_a_link_is_refused_by_its_tags() {
     let tree = document.add_object(dictionary! { "Type" => "StructTreeRoot", "K" => element });
     document.catalog_mut().unwrap().set("StructTreeRoot", tree);
     let error = inspect(&session(document), &plain(), CopyOperation::Combine).unwrap_err();
-    assert!(error.contains("catalog feature /StructTreeRoot"), "{error}");
+    assert!(error.contains("accessibility tags"), "{error}");
 }
 
 #[test]
@@ -313,7 +313,7 @@ fn nothing_rides_along_on_a_kept_comment() {
         let mut odd = comment("Stamp", "odd"); odd.set("AP", dictionary! { "N" => appearance });
         let odd = document.add_object(odd);
         list(&mut document, 1, vec![odd]);
-        assert!(assemble(&session(document), &plain).unwrap_err().contains("leads to another comment, an action or an attached file"));
+        assert!(assemble(&session(document), &plain).unwrap_err().contains("a comment that holds something"));
     }
 }
 

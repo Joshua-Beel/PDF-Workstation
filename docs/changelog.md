@@ -2,6 +2,14 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Combine, Insert and Replace: refusals in plain words (SM3; app trial 3, bug 3; `sm3/combine-trial-3`; source build).** The running app was not exercised. What is refused did not change.
+  - **Before:** "Combine cannot preserve catalog feature /PageLabels in this build", or "page feature /Annots" for a form. **Now** the message names the thing (page labels, a form to fill in, layers, attached files, scripts, accessibility tags, named places, article threads, signature data and others), says what to do, and says that the source PDFs are unchanged.
+  - **Something the app does not know** gets a general sentence. Its PDF name comes last, in brackets, cut to 40 plain characters.
+  - **More than one reason:** a known thing is named before an unknown one, and page labels last, because the app can remove those itself.
+  - The sentences are together in `combine_refusals.rs`. The messages for signed and encrypted files, used by the whole app, stay as they were.
+  - **Guides:** `organize-pages.md` lists what is refused, page labels included. `comments.md` no longer says that files with comments are refused.
+  - **Tests:** every sentence is brought about by a file that has the thing (the page-list ones partly by the check itself), and a copy whose label ranges were all deleted is accepted. Seven new tests failed before the change. Native tests of combining, page labels, bookmarks, forms, tags, object numbers and pictures passed.
+
 - **Large OCR tests wait for the clean-up at the start (SM4; `sm4/ocr-job-followups`; tests only).** The app waits at most 2 seconds for it; the tests in `large_ocr_commands.rs` now wait until it has ended, for at most 60 seconds. The 15 tests of that file passed five times in a row while other tests ran on the same computer. The app itself did not change.
 
 - **Left temporary copies: the same protection for searchable copies that keep their pages (SM4; `sm4/ocr-job-followups`; source build).** The running app and a real second drive were not exercised.
