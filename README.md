@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Second window: its web view folder is checked again once locked; a stale release line is corrected (SM6; source build).
 - Test: the two content-only render modes are pinned to draw nothing beyond the page content (SM6; tests only).
 - Second window: the place of its own web view folders is now held while it is checked and emptied (SM6, SM7 note; source build).
 - Test: a file dropped during a pen stroke or shape drag is refused and the drawing is kept (SM6; front-end test only).
