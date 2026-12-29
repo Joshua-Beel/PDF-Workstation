@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- With many tabs the active one is scrolled into view and one scroll bar shows; the Pages panel buttons are styled (SM3; source build).
 - The refusal for a PDF changed or removed on disk now says what to do next (SM3; source build).
 - In a low window the quick toolbar is compact and scrolls in its own space, and focus can no longer scroll the whole app (SM3; source build).
 - The searchable copy panel and its "Unfinished searchable copies" button have their own row under the top bar and cover nothing (SM3; source build).

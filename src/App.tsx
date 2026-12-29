@@ -346,6 +346,14 @@ export default function App() {
   const closeSearch = useCallback(() => { setSearchOpen(false); setActiveSearch(null); }, []);
   useEffect(() => { setActiveSearch(null); }, [active, doc?.revision, organizing, searchOpen]);
   useEffect(() => { setCommentMode(false); setHighlightMode(false); setCommentsOpen(false); setCommentEditor(null); setFormsOpen(false); }, [active]);
+  // With many tabs the strip scrolls: the tab that is shown is kept in sight.
+  const tabStrip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const show = () => tabStrip.current?.querySelector?.('[aria-current="page"]')?.parentElement?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    show();
+    window.addEventListener?.('resize', show);
+    return () => window.removeEventListener?.('resize', show);
+  }, [active, view, documents.length]);
   useEffect(() => { setRedactionDraft(null); }, [active, doc?.revision]);
   useEffect(() => { retainedTextHighlightSelection.current = null; pointerTextHighlightSelection.current = null; setTextHighlightSelection(null); }, [active, doc?.revision, hand, commentMode, highlightMode]);
   const annotationsNeeded = commentMode || highlightMode || penMode || shapeMode || textMode || commentsOpen || commentEditor !== null || textHighlightSelection !== null;
@@ -1190,7 +1198,7 @@ export default function App() {
       <div className={s.appMark}><Files size={21} /></div>
       <button ref={menuButton} className={s.menuButton} onClick={() => setMenu(v => !v)} aria-expanded={menu} aria-controls="app-menu"><Menu size={17} /> Menu</button>
       <button className={`${s.homeTab} ${view === 'home' ? s.selectedTab : ''}`} aria-label="Home" aria-current={view === 'home' ? 'page' : undefined} disabled={!!redactionDraft || newCopyModalOpen} onClick={() => { if (!newCopyModalOpen) setView('home'); }}><Home size={19} /></button>
-      <div className={s.documentTabs}>{documents.map(document => <div key={document.id} className={`${s.documentTab} ${view === 'document' && active === document.id ? s.selectedTab : ''}`}><button aria-current={view === 'document' && active === document.id ? 'page' : undefined} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={() => activate(document.id)}><File size={15} /><span>{document.name}{document.dirty || texts.unsavedIn === document.id || fill.unsavedIn === document.id ? ' *' : ''}</span>{recoveryMark(document) && <NoCrashRecoveryMark className={s.tabMark} label={recoveryMark(document)!} />}</button><IconButton icon={X} label={`Close ${document.name}`} disabled={busy || !!redactionDraft || newCopyModalOpen} penClose onClick={() => void close(document.id)} /></div>)}</div>
+      <div ref={tabStrip} className={s.documentTabs}>{documents.map(document => <div key={document.id} className={`${s.documentTab} ${view === 'document' && active === document.id ? s.selectedTab : ''}`}><button aria-current={view === 'document' && active === document.id ? 'page' : undefined} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={() => activate(document.id)}><File size={15} /><span>{document.name}{document.dirty || texts.unsavedIn === document.id || fill.unsavedIn === document.id ? ' *' : ''}</span>{recoveryMark(document) && <NoCrashRecoveryMark className={s.tabMark} label={recoveryMark(document)!} />}</button><IconButton icon={X} label={`Close ${document.name}`} disabled={busy || !!redactionDraft || newCopyModalOpen} penClose onClick={() => void close(document.id)} /></div>)}</div>
       <button className={s.createButton} disabled={busy || !!redactionDraft || newCopyModalOpen} onClick={launchCreate} title="Create a PDF from an image"><Plus size={17} /> Create</button>
       <span className={s.windowTitle}>PDF Workstation</span>
     </header>

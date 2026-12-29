@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Many open tabs, and the Pages panel buttons (SM3; `sm3/trial-3-ui`; source build).** The tab strip shows only a horizontal scroll bar, and the tab being shown is scrolled into view, also after the window changes size. **Bookmarks**, **Page labels** and **Attachments** in the Pages panel look like the buttons of the other side panels. Checked with 8 and 9 open files at 894 x 583 and 1418 x 884, light and dark.
+
 - **A PDF changed outside the app: the refusal says what to do next (SM3; `sm3/trial-3-ui`; source build).** After "...recovery was not updated." it adds "Save a copy of any unsaved edits, then close this tab and open the file again." If the file is no longer there, it adds "Save a copy to keep your unsaved edits." Checked in the source build with a changed file: the message, Save a copy, Discard and close, reopen and a new edit. Five native recovery tests passed.
 
 - **The quick toolbar stays inside the page area (SM3; `sm3/trial-3-ui`; source build).** At the smallest window with a message bar it ran off the bottom, and tabbing to it scrolled the whole app. It is now more compact below 700 px of height, scrolls inside its own space when it still does not fit, and the app frame cannot be scrolled by focus. Checked at 894 x 583 (inside size) with a message bar, light and dark, tabbing to Fill & Sign: the frame did not move. A new test fails without the change.
