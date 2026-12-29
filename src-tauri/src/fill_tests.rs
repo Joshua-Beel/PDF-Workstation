@@ -733,3 +733,33 @@ fn text_boxes_are_measured_for_every_accepted_character() {
         }
     }
 }
+
+/// Eight pages share one list of 40 MiB, held by the page tree, by an object, or as the list of pictures alone.
+#[test]
+fn marks_on_pages_that_share_very_long_lists_are_refused_when_the_mark_is_placed() {
+    for kind in ["page tree", "object", "pictures"] {
+        let mut document = Document::with_version("1.4");
+        let root = document.new_object_id();
+        let large = dictionary! { "Private" => Object::string_literal(vec![b'x'; 40 * 1024 * 1024]) };
+        let resources: Object = match kind { "page tree" => large.into(), "object" => document.add_object(large).into(), _ => { let list = document.add_object(large); dictionary! { "XObject" => list }.into() } };
+        let content = document.add_object(Stream::new(Dictionary::new(), b"q Q".to_vec()));
+        let pages: Vec<Object> = (0..8).map(|_| document.add_object(dictionary! { "Type" => "Page", "Parent" => root, "Contents" => content }).into()).collect();
+        document.objects.insert(root, dictionary! { "Type" => "Pages", "Count" => 8, "Kids" => pages, "Resources" => resources, "MediaBox" => vec![0.into(), 0.into(), 300.into(), 400.into()] }.into());
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+        document.trailer.set("Root", catalog);
+        let mut session = EditSession::new(bytes(&mut document), 8);
+        // Seven marked pages need six more copies, which fit; writing them all is left out here.
+        let mut plan = session.plan.clone();
+        for page in &mut plan[..7] { page.fills.push(item(tick())); }
+        session.commit_comments(plan);
+        let (before, revision) = (session.plan.clone(), session.revision);
+        assert_eq!(session.proposed_fill(7, BOX, 0, BLACK, tick()).err().as_deref(), Some("The pages of this PDF share very long lists of fonts and pictures, and marks on this many pages would take up too much space. Nothing was changed. Save a copy with the marks made so far, then continue in that copy."), "{kind}");
+        assert!(session.plan == before && session.revision == revision, "{kind}");
+        session.apply(crate::editor::PageEdit::Undo).unwrap();
+        // A few marks fit. In the saved copy those pages have their own lists, so only new pages count again.
+        place(&mut session, 0, tick()); place(&mut session, 1, tick());
+        let saved = Document::load_mem(&session.export(None).unwrap()).unwrap();
+        let pages: Vec<ObjectId> = saved.get_pages().into_values().collect();
+        for page in &pages[..2] { assert!(matches!(saved.get_dictionary(*page).unwrap().get(b"Resources").unwrap().as_dict().unwrap().get(b"XObject").unwrap(), Object::Dictionary(_)), "{kind}"); }
+    }
+}

@@ -129,6 +129,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Fill & Sign limits how much it copies when marked pages share very long lists of fonts and pictures, and says so when the mark is placed (SM3; source build).
 - After pages are moved, deleted, extracted or split, page resources that several pages share stay one object in the copy (SM3; source build).
 - Page edits, extracting and splitting limit how much they copy for bookmarks and named destinations, and say so in plain words before anything changes (SM3; source build).
 - The tool guides for forms, comments, pages and image PDFs no longer call working features unavailable (SM6; docs).

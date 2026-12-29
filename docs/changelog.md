@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Fill & Sign limits how much it copies per file (SM3; `sm3/combine-followups`; source build).** The running app was not exercised.
+  - **What it does:** a page with a mark gets its own lists of fonts and pictures. Lists that several marked pages share are now counted before they are copied, up to 256 MiB for one file. Past that the mark is refused when it is placed, in plain words, and nothing changes. The lists stay separate for each marked page, so that a page's marks leave the file with that page.
+  - **Tests:** lists shared through the page tree, as an object, and as the list of pictures alone; the test failed before the change. 551 related native tests passed, together with the next change.
+
 - **Pages that share resources keep sharing them after a page edit (SM3; `sm3/combine-followups`; source build).** The running app was not exercised.
   - **What it does:** a copy with moved, deleted, extracted or split pages used to write shared resources (the lists of fonts and pictures) into each page. They are now one object for the pages that share them, as Combine does. Resources that one page has alone, and ordinary page boxes, are still written into the page. A mark or a comment on one page leaves the other pages' resources as they were, and pictures only removed pages used still leave the copy.
   - **Compared:** 427 copies of 290 test files, made before and after the change (move, delete, extract two pages, extract one). 365 are the same byte for byte. The other 62 were the same in PDFium and MuPDF (pixels, text), and in pypdf and pdftotext, including comments, links, bookmarks and page labels. Pixels were compared on the first 25 pages at least. Those 62 files went from 597 KB to 547 KB in all; small files grew by up to 30 bytes. Refusals are the same.
