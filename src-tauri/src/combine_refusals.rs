@@ -8,6 +8,8 @@ const UNCHANGED: &str = "The source PDFs are unchanged.";
 
 pub(super) const FORM: &str = "This file has a form to fill in, which cannot be put into the new file. Use a copy in which another program has turned the form fields into ordinary page content.";
 pub(super) const ATTACHED: &str = "This file has attached files, which cannot be put into the new file. Save the ones you need with Attachments in the Pages panel, then use a copy without them.";
+/// For files that `attachments` does not list: those of a single page or of an ordinary comment.
+pub(super) const ATTACHED_INSIDE: &str = "This file has attached files that belong to a page or a comment and cannot be put into the new file. Attachments in the Pages panel does not list these. Save the ones you need with another program, then use a copy without them.";
 pub(super) const TAGS: &str = "This file has accessibility tags, which describe it to screen readers and cannot be put into the new file. Use a copy that another program saved without tags.";
 pub(super) const COMMENT_SHARED: &str = "This file has a comment that is on more than one page, so it is not clear where it belongs. Remove that comment in the program that made it, then use the new copy.";
 pub(super) const COMMENT_ELSEWHERE: &str = "This file has a comment that is tied to another page, such as a reply to a comment there. Remove that comment in the program that made it, then use the new copy.";
@@ -38,7 +40,7 @@ const DOCUMENT: &[(&[u8], &str)] = &[
     (b"Threads", ARTICLES), (b"URI", WEB_BASE), (b"PageLabels", PAGE_LABELS),
 ];
 const NAMES: &[(&[u8], &str)] = &[(b"JavaScript", SCRIPTS), (b"EmbeddedFiles", ATTACHED), (b"Dests", PLACES)];
-const PAGE: &[(&[u8], &str)] = &[(b"AF", ATTACHED), (b"B", ARTICLES), (b"Trans", SLIDES), (b"Dur", SLIDES), (b"PresSteps", SLIDES), (b"VP", SCALES)];
+const PAGE: &[(&[u8], &str)] = &[(b"AF", ATTACHED_INSIDE), (b"B", ARTICLES), (b"Trans", SLIDES), (b"Dur", SLIDES), (b"PresSteps", SLIDES), (b"VP", SCALES)];
 /// The longest part of an unknown name that is shown.
 const MAX_NAME: usize = 40;
 

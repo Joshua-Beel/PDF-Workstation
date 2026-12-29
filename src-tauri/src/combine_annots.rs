@@ -307,7 +307,9 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
         for id in list {
             let comment = document.get_dictionary(*id).map_err(|error| error.to_string())?;
             let kind = name(document, comment, b"Subtype").unwrap_or_default();
-            if WAITING.contains(&kind) || comment.has(b"AF") { return Err(refusals::say(if kind == b"Widget" { refusals::FORM } else { refusals::ATTACHED })); }
+            if WAITING.contains(&kind) || comment.has(b"AF") {
+                return Err(refusals::say(if kind == b"Widget" { refusals::FORM } else if comment.has(b"AF") { refusals::ATTACHED_INSIDE } else { refusals::ATTACHED }));
+            }
             if !KEPT.contains(&kind) {
                 dropped.insert(*id);
                 if in_new_file(*page) { found.media += 1; }

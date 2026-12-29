@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Combine, Insert and Replace: advice about attached files that fits the case (SM3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
+  - The message sent everyone to the Attachments panel, which does not list files tied to a single page or to an ordinary comment. For those it now says so, and to save them with another program.
+  - Files in the document's own list, and comments that are attached files, are in the panel; their message stays.
+  - **Tests:** both sentences are checked for each of the places, and the panel's own list is asked in each case.
+
 - **Combine, Insert and Replace limit how much they copy per file: other shared values (SM3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
   - The 256 MiB limit now also covers targets and addresses of links and bookmarks, comment lists that pages share, print colour and extension details, and page boxes. The page boxes, written when the files are joined, have a count of their own with the same limit.
   - **Page resources** (fonts, pictures and so on) that pages share, or have from a group of pages, stay one object in the new file. They used to be written into every page.

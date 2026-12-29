@@ -161,6 +161,36 @@ fn refusals_about_the_page_list_are_in_plain_words() {
     plain_words(&super::version(&document).unwrap_err(), "PDF version");
 }
 
+/// The Attachments panel is named as the way out only where it lists the file.
+#[test]
+fn attached_files_are_sent_to_the_panel_only_when_it_lists_them() {
+    let specification = |document: &mut Document| -> Object {
+        let file = document.add_object(lopdf::Stream::new(dictionary! { "Type" => "EmbeddedFile" }, b"words".to_vec()));
+        document.add_object(dictionary! { "Type" => "Filespec", "F" => text("a.txt"), "EF" => dictionary! { "F" => file } }).into()
+    };
+    let on_comment = |document: &mut Document, kind: &str, key: &str| {
+        let file = specification(document);
+        let mut holder = comment(kind); holder.set(key, if key == "AF" { vec![file].into() } else { file });
+        let id = document.add_object(holder);
+        list(document, 1, vec![id.into()]);
+    };
+    let cases: [(&str, bool, &dyn Fn(&mut Document)); 5] = [
+        ("the list of names", true, &|document| { let file = specification(document); document.catalog_mut().unwrap().set("Names", dictionary! { "EmbeddedFiles" => dictionary! { "Names" => vec![text("a.txt"), file] } }); }),
+        ("the document", true, &|document| { let file = specification(document); document.catalog_mut().unwrap().set("AF", vec![file]); }),
+        ("an attachment comment", true, &|document| on_comment(document, "FileAttachment", "FS")),
+        ("a page", false, &|document| { let file = specification(document); let page = page(document, 1); document.get_dictionary_mut(page).unwrap().set("AF", vec![file]); }),
+        ("an ordinary comment", false, &|document| on_comment(document, "Text", "AF")),
+    ];
+    for (place, listed, change) in cases {
+        let mut document = sample(); change(&mut document);
+        let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
+        assert_eq!(crate::attachments::SessionAttachments::default().list(&bytes).unwrap().items.len(), usize::from(listed), "{place}");
+        let told = refusal(change);
+        plain_words(&told, "attached files");
+        assert_eq!((told.contains("with Attachments in the Pages panel"), told.contains("does not list these")), (listed, !listed), "{place}: {told}");
+    }
+}
+
 /// The way out that the page-label sentence names: delete every range, save a copy, use the copy.
 #[test]
 fn a_copy_without_its_page_labels_is_accepted() {
