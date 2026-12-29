@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- When memory is too short to save a searchable copy after OCR, the OCR result is now kept and the next try saves it without a new OCR (SM4; source build).
 - Discarding a large OCR job reports success only when all its files are gone; if one is in use it says so, and the job can be discarded again (SM4; source build).
 - Redacted copies: a marked page gets no text when no line of text lies close to a box; a far one no longer sets the tilt (SM2; source build).
 - Redacted copies: the tilt of a page is measured from the lines near each box; a page where those lines are missing or differ too much gets no text (SM2; source build).

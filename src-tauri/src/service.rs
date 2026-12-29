@@ -191,6 +191,9 @@ enum Request {
     PreflightSearchableOcr(u64, u64, Reply<SearchableOcrPreflight>),
     #[cfg(windows)]
     PublishSearchableOcr(u64, u64, PathBuf, crate::searchable_ocr_job::PreparedSearchableOcr, Reply<ReplyLease<SavedCopy>>),
+    /// Keeps a recognised document whose copy could not be saved, if one is given, and answers with what is kept.
+    #[cfg(windows)]
+    KeptSearchableOcr(u64, u64, Option<Arc<crate::searchable_ocr_job::RecognizedDocument>>, Reply<Option<Arc<crate::searchable_ocr_job::RecognizedDocument>>>),
     #[cfg(windows)]
     OcrRaster(crate::ocr::OcrPageRequest, crate::ocr_process::OcrCancellation, crate::ocr_process::OcrWorkerHold, Reply<crate::ocr::OcrPageRaster>),
     #[cfg(windows)]
@@ -389,6 +392,9 @@ impl PdfService {
             let mut job_documents = HashMap::<u64, EngineDoc<'_>>::new();
             #[cfg(windows)]
             let mut next_job_document = 1_u64;
+            // What OCR found in one document whose searchable copy could not be saved for lack of memory: at most 96 MiB of pixels and 8 MiB of text.
+            #[cfg(windows)]
+            let mut kept_ocr: KeptOcr = None;
             #[cfg(test)]
             let mut render_work = HashMap::<u64, RenderWork>::new();
             #[cfg(test)]
@@ -400,6 +406,8 @@ impl PdfService {
                 recovery_discarded.retain(|id, _| sessions.get(id).is_some_and(|(session, _)| session.unsaved()));
                 // A claim lasts while a tab here owns the record or has an undecided offer; then another running app may take it.
                 recovery_claims.release_unused(|source| recovery_offers.values().any(|offer| offer.source == *source) || recovery_owned_by_other(&recovery_heads, &recovery_locked, &recovery_discarded, None, *source));
+                #[cfg(windows)]
+                if kept_ocr.as_ref().is_some_and(|(id, revision, _)| sessions.get(id).is_none_or(|(session, _)| session.revision != *revision)) { kept_ocr = None; }
                 let Ok(request) = requests.next(&receiver) else { break };
                 let request = match request {
                     Request::DurableEdit(id,edit,page,reply)=>{recovery_pages.insert(id,page);Request::Edit(id,edit,reply)},
@@ -639,6 +647,10 @@ impl PdfService {
                     #[cfg(windows)]
                     Request::PublishSearchableOcr(id, revision, path, prepared, reply) => {
                         if reply.is_closed() { continue; }
+                        let recognized = prepared.recognized.clone();
+                        let (cancellation, deadline) = (prepared.cancellation.clone(), prepared.deadline);
+                        // Set when the documents that are open leave no room for one more, and when only saving is left.
+                        let (no_room, saving) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
                         let result = (|| {
                             let ensure_active = || -> Result<(), String> {
                                 prepared.cancellation.ensure_runnable().map_err(|error| error.to_string())?;
@@ -649,16 +661,16 @@ impl PdfService {
                             let (session, _) = sessions.get(&id).ok_or("Document is closed")?;
                             let original = documents.get(&id).ok_or("Document is closed")?;
                             // Read first, since the checks below may read the source again, and before the file is written: when there is too little memory, nothing is written, instead of a tab that stays view-only.
-                            let parsed = crate::pdf_load::load_for_admitted(&prepared.bytes).map_err(|error| format!("{error} The OCR result was not kept, so OCR has to run again."))?;
+                            let parsed = crate::pdf_load::load_for_admitted(&prepared.bytes)?;
                             let page_count = checked_searchable_ocr_request(session, original, revision)?;
-                            if page_count != prepared.pages.len() || prepared.expected_characters.len() != page_count { return Err("Searchable OCR output no longer matches the source document.".into()); }
-                            crate::searchable_pdf::verify_searchable_pdf(&prepared.bytes, &prepared.pages)?;
+                            if page_count != prepared.recognized.pages.len() || prepared.recognized.expected_characters.len() != page_count { return Err("Searchable OCR output no longer matches the source document.".into()); }
+                            crate::searchable_pdf::verify_searchable_pdf(&prepared.bytes, &prepared.recognized.pages)?;
                             ensure_active()?;
                             let engine = pdfium.as_ref().map_err(Clone::clone)?;
                             let check = engine.load_from_vec(prepared.bytes.clone(), None).map_err(|error| format!("Searchable OCR output validation failed: {error}"))?;
                             ensure_active()?;
                             if check.page_count() != page_count { return Err("Searchable OCR output page count validation failed.".into()); }
-                            for (index, expected) in prepared.pages.iter().enumerate() {
+                            for (index, expected) in prepared.recognized.pages.iter().enumerate() {
                                 if std::time::Instant::now() >= prepared.deadline { return Err("OCR exceeded its time limit.".into()); }
                                 if reply.is_closed() { return Err("OCR was cancelled.".into()); }
                                 let mut bgra = vec![0; crate::pdf_engine::bgra_len(expected.image_width, expected.image_height).ok_or("Searchable OCR render length overflows.")?];
@@ -678,11 +690,12 @@ impl PdfService {
                                     TextError::Bounds(error) => error,
                                 })?;
                                 ensure_active()?;
-                                if !crate::searchable_pdf::extraction_has_the_word_characters(&text, &prepared.expected_characters[index]) { return Err(format!("Searchable OCR page {} extraction differs from the OCR text.", index + 1)); }
+                                if !crate::searchable_pdf::extraction_has_the_word_characters(&text, &prepared.recognized.expected_characters[index]) { return Err(format!("Searchable OCR page {} extraction differs from the OCR text.", index + 1)); }
                             }
                             ensure_active()?;
                             if reply.is_closed() { return Err("OCR was cancelled.".into()); }
-                            ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit)?;
+                            ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit).inspect_err(|_| no_room.set(true))?;
+                            saving.set(true);
                             publish_searchable_file(&path, &prepared.bytes, prepared.deadline, &prepared.cancellation, None, None)?;
                             let pages = check.page_sizes()?;
                             let new_id = next_id; next_id += 1;
@@ -691,8 +704,24 @@ impl PdfService {
                             documents.insert(new_id, std::rc::Rc::new(check));
                             Ok(SavedCopy { path: path.to_string_lossy().into_owned(), document: info })
                         })();
+                        let result = result.map_err(|error: String| {
+                            let short = crate::searchable_ocr_job::low_memory(&error);
+                            if short.is_some() || no_room.get() {
+                                kept_ocr = Some((id, revision, recognized));
+                                return format!("{} {}", short.unwrap_or(&error), crate::searchable_ocr_job::RESULT_KEPT);
+                            }
+                            // A result that fails its checks would fail them again. A cancel, the time limit or a file that cannot be written says nothing about it.
+                            if !saving.get() && !cancellation.is_cancelled() && !reply.is_closed() && std::time::Instant::now() < deadline { forget_kept_ocr(&mut kept_ocr, id); }
+                            error
+                        });
+                        if result.is_ok() { forget_kept_ocr(&mut kept_ocr, id); }
                         let result = result.map(|saved| { let id = saved.document.id; ReplyLease::new(saved, UnclaimedReply::Document(id), resource_cleanup.clone()) });
                         if let Err(Ok(saved)) = reply.send(result) { documents.remove(&saved.document.id); sessions.remove(&saved.document.id); }
+                    }
+                    #[cfg(windows)]
+                    Request::KeptSearchableOcr(id, revision, recognized, reply) => {
+                        if let Some(recognized) = recognized.filter(|_| sessions.get(&id).is_some_and(|(session, _)| session.revision == revision)) { kept_ocr = Some((id, revision, recognized)); }
+                        let _ = reply.send(Ok(kept_ocr.as_ref().filter(|(document, at, _)| (*document, *at) == (id, revision)).map(|(_, _, recognized)| recognized.clone())));
                     }
                     #[cfg(windows)]
                     Request::OcrRaster(request, cancellation, admission, reply) => {
@@ -2111,6 +2140,10 @@ impl PdfService {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::PreflightSearchableOcr(id, revision, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
     }
     #[cfg(windows)]
+    pub(crate) async fn kept_searchable_ocr(&self, id: u64, revision: u64, keep: Option<Arc<crate::searchable_ocr_job::RecognizedDocument>>) -> Result<Option<Arc<crate::searchable_ocr_job::RecognizedDocument>>, String> {
+        let (tx, rx) = oneshot::channel(); self.sender.send(Request::KeptSearchableOcr(id, revision, keep, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?
+    }
+    #[cfg(windows)]
     pub(crate) async fn publish_searchable_ocr(&self, id: u64, revision: u64, path: PathBuf, prepared: crate::searchable_ocr_job::PreparedSearchableOcr) -> Result<SavedCopy, String> {
         let (tx, rx) = oneshot::channel(); self.sender.send(Request::PublishSearchableOcr(id, revision, path, prepared, tx)).map_err(|error| error.to_string())?; rx.await.map_err(|error| error.to_string())?.map(ReplyLease::accept)
     }
@@ -2880,6 +2913,12 @@ pub(crate) fn checked_text_replacement(session:&EditSession,document:&EngineDoc<
 fn verify_text_pixels(before:&EngineDoc<'_>,after:&EngineDoc<'_>,page:u16,a:&crate::text_edit_commands::TextReplacementBounds,b:&crate::text_edit_commands::TextReplacementBounds)->Result<(),String>{
     const SIDE:i32=1000;let render=|d:&EngineDoc<'_>|->Result<Vec<u8>,String>{let mut bytes=vec![0;(SIDE*SIDE*4) as usize];d.render_bgra_into(PageTarget::Source(usize::from(page)),RenderMode::Plain,SIDE as u32,SIDE as u32,&mut bytes).map_err(|e|render_message(e,"Unexpected text replacement bitmap layout."))?;Ok(bytes)};let x0=((a.x.min(b.x)*SIDE as f32).floor() as i32-1).max(0);let y0=((a.y.min(b.y)*SIDE as f32).floor() as i32-1).max(0);let x1=(((a.x+a.width).max(b.x+b.width)*SIDE as f32).ceil() as i32+1).min(SIDE);let y1=(((a.y+a.height).max(b.y+b.height)*SIDE as f32).ceil() as i32+1).min(SIDE);let lhs=render(before)?;let rhs=render(after)?;if lhs.len()!=rhs.len(){return Err("Text replacement render dimensions changed.".into())}for y in 0..SIDE{for x in 0..SIDE{if (x<x0||x>=x1||y<y0||y>=y1)&&lhs[((y*SIDE+x)*4)as usize..][..4]!=rhs[((y*SIDE+x)*4)as usize..][..4]{return Err("Text replacement changed pixels outside the glyph ink bounds.".into())}}}Ok(())
 }
+
+#[cfg(windows)]
+type KeptOcr = Option<(u64, u64, Arc<crate::searchable_ocr_job::RecognizedDocument>)>;
+
+#[cfg(windows)]
+fn forget_kept_ocr(kept: &mut KeptOcr, id: u64) { if kept.as_ref().is_some_and(|(document, _, _)| *document == id) { *kept = None; } }
 
 #[cfg(windows)]
 fn publish_searchable_file(
@@ -7618,6 +7657,7 @@ mod tests {
             words: vec![crate::searchable_pdf::SearchableWord { x: 10.0, y: 10.0, width: 50.0, height: 12.0, text: "Hello".into() }],
         };
         let bytes = crate::searchable_pdf::write_searchable_pdf(&[page.clone()]).unwrap();
+        let recognized = Arc::new(crate::searchable_ocr_job::RecognizedDocument { pages: vec![page], expected_characters: vec!["Hello".into()] });
         let source_path = folder.path().join("source.pdf");
         std::fs::write(&source_path, &bytes).unwrap();
         let source = call(&service, |reply| Request::Open(source_path.clone(), reply)).unwrap();
@@ -7628,15 +7668,15 @@ mod tests {
         let short = crate::load_budget::lowered::no_memory_left(&bytes);
         assert!(call(&service, |reply| Request::PreflightSearchableOcr(source.id, source.revision, reply)).err().unwrap().ends_with("then try again. Nothing was changed."));
         let refused = crate::searchable_ocr_job::PreparedSearchableOcr {
-            bytes: bytes.clone(), pages: vec![page.clone()], expected_characters: vec!["Hello".into()],
+            bytes: bytes.clone(), recognized: recognized.clone(),
             deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
             cancellation: crate::ocr_process::OcrCancellation::default(),
         };
-        assert!(call(&service, |reply| Request::PublishSearchableOcr(source.id, source.revision, output_path.clone(), refused, reply)).err().unwrap().ends_with("Nothing was changed. The OCR result was not kept, so OCR has to run again."));
+        assert!(call(&service, |reply| Request::PublishSearchableOcr(source.id, source.revision, output_path.clone(), refused, reply)).err().unwrap().ends_with("Nothing was changed. The OCR result is kept until you change or close this PDF, so OCR does not have to run again."));
         assert!(!output_path.exists());
         drop(short);
         let prepared = crate::searchable_ocr_job::PreparedSearchableOcr {
-            bytes: bytes.clone(), pages: vec![page.clone()], expected_characters: vec!["Hello".into()],
+            bytes: bytes.clone(), recognized: recognized.clone(),
             deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
             cancellation: crate::ocr_process::OcrCancellation::default(),
         };
@@ -7649,14 +7689,14 @@ mod tests {
         let cancellation = crate::ocr_process::OcrCancellation::default();
         assert!(cancellation.cancel());
         let cancelled = crate::searchable_ocr_job::PreparedSearchableOcr {
-            bytes: bytes.clone(), pages: vec![page.clone()], expected_characters: vec!["Hello".into()],
+            bytes: bytes.clone(), recognized: recognized.clone(),
             deadline: std::time::Instant::now() + std::time::Duration::from_secs(30), cancellation,
         };
         assert!(call(&service, |reply| Request::PublishSearchableOcr(source.id, source.revision, cancelled_path.clone(), cancelled, reply)).err().unwrap().contains("cancelled"));
         assert!(!cancelled_path.exists());
         let expired_path = folder.path().join("expired.pdf");
         let expired = crate::searchable_ocr_job::PreparedSearchableOcr {
-            bytes, pages: vec![page], expected_characters: vec!["Hello".into()],
+            bytes, recognized,
             deadline: std::time::Instant::now() - std::time::Duration::from_secs(1),
             cancellation: crate::ocr_process::OcrCancellation::default(),
         };

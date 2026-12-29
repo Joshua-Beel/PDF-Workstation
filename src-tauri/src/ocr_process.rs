@@ -221,6 +221,13 @@ impl OcrProcessRunner {
         Ok(Self { engine_path, tessdata_dir, _engine_lock: engine_lock, _model_lock: model_lock })
     }
 
+    /// For tests of what happens without the engine: every page fails.
+    #[cfg(test)]
+    pub(crate) fn that_cannot_run() -> Self {
+        let any = || File::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+        Self { engine_path: "no-engine".into(), tessdata_dir: "no-tessdata".into(), _engine_lock: any(), _model_lock: any() }
+    }
+
     pub(crate) fn recognize_p6(
         &self,
         input: &[u8],
