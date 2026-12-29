@@ -90,24 +90,27 @@ const OWN_WEBVIEWS: usize = 8;
 #[cfg(windows)]
 pub(crate) fn own_webview(root: &Path) -> Option<OwnWebview> {
     std::fs::create_dir_all(root).ok()?;
-    if !is_plain_folder(root) { return None; }
-    (1..=OWN_WEBVIEWS).find_map(|number| take_empty(root, number))
+    let held = HeldFolder::take(root)?;
+    (1..=OWN_WEBVIEWS).find_map(|number| take_empty(&held, number))
 }
 
 /// Removes what copies that have ended left behind. Folders in use stay, and so does everything under another name.
 #[cfg(windows)]
 pub(crate) fn remove_left_webviews(root: &Path) {
-    if !is_plain_folder(root) { return; }
-    for number in 1..=OWN_WEBVIEWS { if root.join(number.to_string()).symlink_metadata().is_ok() { take_empty(root, number); } }
+    let Some(held) = HeldFolder::take(root) else { return };
+    for number in 1..=OWN_WEBVIEWS { if root.join(number.to_string()).symlink_metadata().is_ok() { take_empty(&held, number); } }
 }
 
 /// `None` when the folder is in use or is a link. A browser process that is still ending keeps its files, so it counts as in use.
 /// The lock is taken before anything is removed and is held until the folder is gone, so a copy that starts meanwhile takes another.
 #[cfg(windows)]
-fn take_empty(root: &Path, number: usize) -> Option<OwnWebview> {
+fn take_empty(held: &HeldFolder, number: usize) -> Option<OwnWebview> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+    let root = held.path;
     let _lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(root.join(format!("{number}.lock"))).ok()?;
+    // Checked again now that the lock is open.
+    if !is_plain_folder(root) { return None; }
     let folder = root.join(number.to_string());
     match folder.symlink_metadata() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -117,12 +120,34 @@ fn take_empty(root: &Path, number: usize) -> Option<OwnWebview> {
     Some(OwnWebview { folder, _lock })
 }
 
+/// The folder of the numbered folders, opened, checked and held: while this is open, Windows does not let it be renamed
+/// or removed. `take_empty` checks it again once its lock is open.
+#[cfg(windows)]
+struct HeldFolder<'a> { path: &'a Path, _open: std::fs::File }
+
+#[cfg(windows)]
+impl<'a> HeldFolder<'a> {
+    /// `None` when there is no folder at `path`, it is a link, or it cannot be held. The check is of what was opened.
+    fn take(path: &'a Path) -> Option<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE};
+        let open = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).ok()?;
+        is_plain(&open.metadata().ok()?).then_some(Self { path, _open: open })
+    }
+}
+
 /// A folder that is there and is no link to another place.
 #[cfg(windows)]
 fn is_plain_folder(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|data| is_plain(&data))
+}
+
+#[cfg(windows)]
+fn is_plain(data: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-    path.symlink_metadata().is_ok_and(|data| data.is_dir() && data.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0)
+    data.is_dir() && data.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
 }
 
 /// Where these folders are: beside the usual WebView2 folder, so that an uninstall that deletes the app data takes them too.
@@ -210,6 +235,41 @@ mod tests {
         remove_left_webviews(&elsewhere);
         assert!(own_webview(&elsewhere).is_none() && outside.join("1").exists() && !outside.join("1.lock").exists());
         for made in [root.join("3"), elsewhere] { std::fs::remove_dir(made).unwrap(); }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn checked_webview_place_cannot_be_swapped_while_it_is_used() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, away) = (temp.path().join("webview-apart"), temp.path().join("away"));
+        assert!(HeldFolder::take(&root).is_none());
+        std::fs::create_dir(&root).unwrap();
+        let held = HeldFolder::take(&root).unwrap();
+        assert!(std::fs::rename(&root, &away).is_err() && std::fs::remove_dir(&root).is_err());
+        // What is inside is still made and emptied.
+        std::fs::create_dir_all(root.join("1").join("old")).unwrap();
+        let taken = take_empty(&held, 1).unwrap();
+        assert!(!taken.folder.exists());
+        drop((taken, held));
+        std::fs::rename(&root, &away).unwrap();
+        assert!(crate::child_job::test_output(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).args([&root, &away])).unwrap().status.success());
+        assert!(HeldFolder::take(&root).is_none());
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn held_webview_place_is_checked_again_once_locked() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, outside) = (temp.path().join("webview-apart"), temp.path().join("outside"));
+        for name in ["1", "2"] { std::fs::create_dir_all(outside.join(name)).unwrap(); }
+        std::fs::write(outside.join("held"), b"").unwrap();
+        assert!(crate::child_job::test_output(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).args([&root, &outside])).unwrap().status.success());
+        // As if the folder had become a link after it was checked and held.
+        let held = HeldFolder { path: &root, _open: std::fs::File::open(outside.join("held")).unwrap() };
+        for number in [1, 2] { assert!(take_empty(&held, number).is_none()); }
+        assert!(outside.join("1").exists() && outside.join("2").exists());
+        std::fs::remove_dir(&root).unwrap();
     }
 
     #[test]

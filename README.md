@@ -128,6 +128,12 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Second window: the re-check of its web view folder no longer removes a lock file (SM6; source build).
+- Second window: its web view folder is checked again once locked; a stale release line is corrected (SM6; source build).
+- Test: the two content-only render modes are pinned to draw nothing beyond the page content (SM6; tests only).
+- Second window: the place of its own web view folders is now held while it is checked and emptied (SM6, SM7 note; source build).
+- Test: a file dropped during a pen stroke or shape drag is refused and the drawing is kept (SM6; front-end test only).
+- Docs: the installer OCR section and the roadmap's working rules are up to date; which installer builds are checked is stated exactly (SM6).
 - The file dialog library no longer brings in its Linux desktop packages; the dependency audit is clean again (SM0; source build).
 - Redacted copies: a marked page gets no text when no line of text lies close to a box; a far one no longer sets the tilt (SM2; source build).
 - Redacted copies: the tilt of a page is measured from the lines near each box; a page where those lines are missing or differ too much gets no text (SM2; source build).
@@ -350,7 +356,7 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Organize pages: a slip near the grid edge or a release outside it no longer moves pages, and undo or any outside change clears the page selection (SM2; source build).
 - Organize pages: **Move to page** now takes several selected pages, so a multi-page move works from the keyboard (SM2; source build).
 - Organize pages: drag one page or the whole selection to a new place, with a marker, edge scrolling and Escape to cancel; one undo step per drop (SM2; source build).
-- Review fixes: every installer build and the publisher signer now refuse a debug-only executable; recovery and comments/forms are marked from the 0.3.1 checks (SM6).
+- Review fixes: every hosted installer build and the publisher signer now refuse a debug-only executable (plain `npm run installer` is not checked); recovery and comments/forms are marked from the 0.3.1 checks (SM6).
 - Installer scripts honour `CARGO_TARGET_DIR`, and `release.yml` rechecks the tracked tree after its test gates; not yet run hosted (SM6).
 - Release build: `release.yml` now fails if the packaged executable contains either debug-only setting name; not yet run hosted (SM6).
 - Docs: features that an installed check exercised on 0.3.1 or its signed rehearsal build are now marked "in 0.3.1" instead of "source build" (SM6).

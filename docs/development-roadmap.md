@@ -2,13 +2,10 @@
 
 The README records what is implemented and tested. This plan organizes the remaining work; a completed source feature does not establish that the installed application works. The original brief and `gaps.md` remain the broader feature reference.
 
-## Team rules
+## Working rules
 
-- GPT-6 handles planning, ownership, dependencies and acceptance decisions.
-- GPT-5.6 Sol handles all implementation and code review. Other models may perform bounded read-only exploration when explicitly assigned.
-- Each implementation has explicit file ownership and a defined interface. Agents coordinate shared contracts before editing consumers.
-- Only one native test/build process runs at a time. Combined tests and applicable artifact checks must pass before explicit-path commits and pushes.
-- Each feature receives an independent review where capacity permits. Findings need evidence and regression coverage; unsupported or unverified behavior stays documented.
+- Combined tests and applicable artifact checks must pass before a change is pushed.
+- Changes get an independent review where capacity permits. Findings need evidence and regression coverage; unsupported or unverified behavior stays documented.
 
 ## Work sequence
 
