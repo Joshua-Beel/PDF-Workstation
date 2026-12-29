@@ -1053,6 +1053,8 @@ impl EditSession {
             let output = crate::page_label_edit::output_ranges(ranges, original.len(), plan)?;
             crate::page_label_edit::write(&mut document, &output)?;
         }
+        // What is added from here on is not a node of the old page tree or a link, whatever it says it is.
+        let last_source = document.max_id;
         let mut attributes = if structural { page_attributes(&mut document, plan, &original)? } else { Vec::new() }.into_iter();
         let new_root = structural.then(|| document.new_object_id());
         let mut kids = Vec::new();
@@ -1077,9 +1079,9 @@ impl EditSession {
             // still be referenced from a custom key on a kept page, the catalog or the trailer; null
             // those references so pruning does not keep removed pages alive.
             let kept: HashSet<ObjectId> = plan.iter().map(|spec| original[spec.source]).collect();
-            let old_tree = document.objects.iter().filter(|(id, object)| **id != root && object.as_dict().ok().and_then(|dict| dict.get(b"Type").ok()).and_then(|value| value.as_name().ok()) == Some(b"Pages".as_slice())).map(|(id, _)| *id);
+            let old_tree = document.objects.iter().filter(|(id, object)| id.0 <= last_source && is_tree_node(object)).map(|(id, _)| *id);
             let removed: HashSet<ObjectId> = original.iter().copied().filter(|id| !kept.contains(id)).chain(old_tree).collect();
-            remove_page_references(&mut document, removed);
+            remove_page_references(&mut document, removed, last_source);
         }
         // Keep only objects reachable from the trailer (SM7 L-1): superseded incremental revisions and
         // freed objects reloaded from an object stream never reach a copy, structural edit or not.
@@ -1095,8 +1097,9 @@ impl EditSession {
 
 /// The resources and page boxes that each page of `plan` gets in a copy with a new page tree. What one page has alone
 /// is written into the page. What several of them have, by reference or from a node above them, becomes one new object
-/// for these pages only, so that nothing else in the file that refers to the old one is tied to them. An ordinary box is four numbers and is always written into the page. Whatever later changes a
-/// page's resources must make its own copy first, as for any PDF (`fill_write`, `searchable_layer`).
+/// for these pages only, so that nothing else in the file that refers to the old one is tied to them. An ordinary box
+/// is four numbers and is always written into the page. Whatever later changes a page's resources must make its own
+/// copy first, as for any PDF (`fill_write`, `searchable_layer`).
 fn page_attributes(document: &mut Document, plan: &[PageSpec], original: &[ObjectId]) -> Result<Vec<Vec<(&'static str, Object)>>, String> {
     #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     enum Held { Object(ObjectId), Inside(ObjectId, &'static str) }
@@ -1130,12 +1133,19 @@ fn page_attributes(document: &mut Document, plan: &[PageSpec], original: &[Objec
     }).collect()
 }
 
+/// Whether `object` is a node of a page tree. A dictionary of another kind, such as resources, can carry `/Type /Pages`
+/// by mistake, which readers ignore; without `/Kids` it leads to no page.
+pub(crate) fn is_tree_node(object: &Object) -> bool {
+    object.as_dict().is_ok_and(|dict| dict.has(b"Kids") && dict.get(b"Type").and_then(Object::as_name).is_ok_and(|name| name == b"Pages"))
+}
+
 /// Cuts every reference to the removed pages (and old page-tree nodes) in `removed`. A `/Dest` or a GoTo
 /// `/A` that targets one is dropped rather than left as `[null ...]`, whether the destination array is
 /// inline or an indirect object; a link annotation left with neither because of that is dropped too,
 /// while a link that never had a `/Dest` or `/A` is kept untouched. Nulls left in `/Annots` arrays are
-/// removed. Every other reference becomes null, so pruning cannot keep a removed page alive.
-pub(crate) fn remove_page_references(document: &mut Document, mut removed: HashSet<ObjectId>) {
+/// removed. Every other reference becomes null, so pruning cannot keep a removed page alive. Objects numbered after
+/// `last_source` were added for the copy: references in them are cut too, but none of them is taken for a link.
+pub(crate) fn remove_page_references(document: &mut Document, mut removed: HashSet<ObjectId>, last_source: u32) {
     if removed.is_empty() { return; }
     let first_removed = |array: &Object| matches!(array.as_array().ok().and_then(|array| array.first()), Some(Object::Reference(id)) if removed.contains(id));
     let dead_arrays: HashSet<ObjectId> = document.objects.iter().filter(|(_, object)| first_removed(object)).map(|(id, _)| *id).collect();
@@ -1152,7 +1162,7 @@ pub(crate) fn remove_page_references(document: &mut Document, mut removed: HashS
         if dict.get(b"Dest").is_ok_and(targets_removed) { dict.remove(b"Dest"); dropped = true; }
         let dead_action = match dict.get(b"A") { Ok(Object::Dictionary(action)) => goto_removed(action), Ok(Object::Reference(action)) => dead_actions.contains(action), _ => false };
         if dead_action { dict.remove(b"A"); dropped = true; }
-        if dropped && dict.get(b"Subtype").and_then(Object::as_name).is_ok_and(|name| name == b"Link") && !dict.has(b"Dest") && !dict.has(b"A") { dead_links.push(*id); }
+        if dropped && id.0 <= last_source && dict.get(b"Subtype").and_then(Object::as_name).is_ok_and(|name| name == b"Link") && !dict.has(b"Dest") && !dict.has(b"A") { dead_links.push(*id); }
     }
     removed.extend(dead_links);
     null_references(document, &removed);
@@ -1961,7 +1971,8 @@ mod tests {
             "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /Dest 16 0 R >>".into(),
         ], &[]);
         let mut document = Document::load_mem(&source).unwrap();
-        remove_page_references(&mut document, HashSet::from([(6, 0)]));
+        let last = document.max_id;
+        remove_page_references(&mut document, HashSet::from([(6, 0)]), last);
         let annots = document.get_dictionary((4, 0)).unwrap().get(b"Annots").unwrap().as_array().unwrap().clone();
         assert_eq!(annots, vec![Object::Reference((11, 0)), Object::Reference((12, 0)), Object::Reference((17, 0)), Object::Reference((18, 0))], "dead links leave no null behind in /Annots");
         for number in [8, 9, 10] {

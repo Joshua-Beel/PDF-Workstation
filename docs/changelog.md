@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Shared resources are not taken for part of the page list (SM3; `sm3/combine-followups`; source build).** The running app was not exercised.
+  - **What it does:** a new copy leaves out the old page list. It was found by its label alone, so shared resources (the lists of fonts and pictures) that wrongly carry the same label were left out with it, and the pages lost them. A page list now also has to list pages, and what a page edit adds for the copy is never taken for one, nor for a link to a removed page. This covers moving, deleting, extracting and splitting pages, and Combine, Insert and Replace.
+  - **Compared:** the 427 copies of 290 test files from the change that made pages share resources are the same byte for byte.
+  - **Tests:** resources, and the list of pictures in them, with the wrong label, through move, delete, extract, combine and replace; resources that look like a link to a removed page (both failed before the change); pages with empty resources, edited again after a save (passed before too). 262 related native tests passed.
+
 - **Comments limit how much they copy per file (SM3; `sm3/combine-followups`; source build).** The running app was not exercised.
   - **What it does:** a page whose comments change gets its own list of comments and links. A list that several of these pages share is now counted before it is copied, up to 256 MiB for one file. Past that the comment is refused when it is made, in plain words, and nothing changes.
   - **Tests:** through the document service, seven pages that share a long list take a comment, the eighth is refused, and editing, Undo and saving go on; the test failed before the change. 551 related native tests passed, together with the change before.

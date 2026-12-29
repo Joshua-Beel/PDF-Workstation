@@ -129,6 +129,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Pages keep fonts and pictures when their shared resources are wrongly labelled as a page list, after page edits and in Combine, Insert and Replace (SM3; source build).
 - Comments limit how much they copy when pages share one very long list of comments and links, and say so when the comment is made (SM3; source build).
 - Fill & Sign limits how much it copies when marked pages share very long lists of fonts and pictures, and says so when the mark is placed (SM3; source build).
 - After pages are moved, deleted, extracted or split, page resources that several pages share stay one object in the copy (SM3; source build).

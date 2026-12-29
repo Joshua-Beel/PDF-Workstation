@@ -422,3 +422,76 @@ fn a_mark_or_comment_on_one_page_leaves_the_pages_that_share_its_resources_alone
     assert!(holds(&third.export(None).unwrap(), &ink), "it moves with its page");
     assert!(!holds(&third.export(Some(&[1, 3])).unwrap(), &ink), "and is in no other page's copy");
 }
+
+/// The pictures that `page` can draw, wherever its resources are written.
+fn listed_pictures(document: &Document, page: usize) -> Option<usize> {
+    let resources = page_value(document, page, b"Resources");
+    let resources = document.dereference(&resources).ok()?.1.as_dict().ok()?;
+    Some(document.dereference(resources.get(b"XObject").ok()?).ok()?.1.as_dict().ok()?.iter().filter(|(_, value)| value.as_reference().is_ok()).count())
+}
+
+/// `marked` or `marked_above` with `/Type /Pages` on the shared resources, or on the list of pictures in them.
+fn typed_as_pages(above: bool, list: bool) -> Document {
+    let mut document = if above { marked_above(false) } else { marked(false) };
+    let first = document.get_pages()[&1];
+    let mut target = crate::editor::inherited_at(&document, first, b"Resources").unwrap().unwrap().1.as_reference().unwrap();
+    if list { target = document.get_dictionary(target).unwrap().get(b"XObject").unwrap().as_reference().unwrap(); }
+    document.get_dictionary_mut(target).unwrap().set("Type", "Pages");
+    document
+}
+
+#[test]
+fn shared_resources_that_call_themselves_a_page_tree_stay_with_their_pages() {
+    use crate::editor::PageEdit;
+    for (above, list) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut moved = session(typed_as_pages(above, list));
+        moved.apply(PageEdit::Move { from: 0, to: 5 }).unwrap();
+        let mut deleted = session(typed_as_pages(above, list));
+        deleted.apply(PageEdit::Delete { pages: vec![0] }).unwrap();
+        let extracted = session(typed_as_pages(above, list)).export(Some(&[1, 2])).unwrap();
+        let joined = crate::combine::assemble(&session(typed_as_pages(above, list)), &moved);
+        let replaced = crate::combine::assemble_replacement(&session(typed_as_pages(above, list)), &session(sample()), 0, 1);
+        for (output, pages, first, name) in [
+            (moved.export(None).unwrap(), 6, 0, "move"), (deleted.export(None).unwrap(), 5, 0, "delete"), (extracted, 2, 0, "extract"),
+            (joined.unwrap(), 12, 0, "combine"), (replaced.unwrap(), 11, 6, "replace"),
+        ] {
+            let copy = Document::load_mem(&output).unwrap();
+            assert_eq!(copy.get_pages().len(), pages, "{name}");
+            for page in first..pages { assert!(listed_pictures(&copy, page).is_some_and(|count| count >= 5), "{name}, {above}, {list}: page {page}"); }
+            if matches!(name, "delete" | "extract" | "replace") { without_page_one(&output, name); }
+        }
+    }
+}
+
+#[test]
+fn shared_resources_that_look_like_a_link_to_a_removed_page_stay_with_their_pages() {
+    let mut document = marked(false);
+    let first = document.get_pages()[&1];
+    let resources = page_value(&document, 0, b"Resources").as_reference().unwrap();
+    let resources = document.get_dictionary_mut(resources).unwrap();
+    resources.set("Subtype", "Link");
+    resources.set("Dest", vec![first.into(), "Fit".into()]);
+    let mut source = session(document);
+    source.apply(crate::editor::PageEdit::Delete { pages: vec![0] }).unwrap();
+    let output = source.export(None).unwrap();
+    let copy = Document::load_mem(&output).unwrap();
+    for page in 0..5 { assert!(listed_pictures(&copy, page).is_some_and(|count| count >= 5), "page {page}"); }
+    without_page_one(&output, "delete");
+}
+
+#[test]
+fn pages_whose_resources_are_null_can_be_edited_again_after_a_save() {
+    use crate::{editor::{CropBox, PageEdit}, fill_items::{FillKind, Mark}};
+    let mut document = sample();
+    for page in document.get_pages().into_values().take(2) { document.get_dictionary_mut(page).unwrap().set("Resources", Object::Null); }
+    let mut first = session(document);
+    first.apply(PageEdit::Move { from: 0, to: 5 }).unwrap();
+    let mut second = EditSession::new(first.export(None).unwrap(), 6);
+    second.apply(PageEdit::Move { from: 5, to: 0 }).unwrap();
+    let place = CropBox { left: 50.0, bottom: 60.0, right: 150.0, top: 100.0 };
+    let next = second.proposed_fill(0, place, 0, [0.0; 3], FillKind::Mark { mark: Mark::Tick, width: 2.0 }).unwrap(); second.commit_comments(next);
+    let copy = Document::load_mem(&second.export(None).unwrap()).unwrap();
+    assert_eq!(copy.get_pages().len(), 6);
+    assert_eq!(listed_pictures(&copy, 0), Some(1), "the mark");
+    assert_eq!(listed_pictures(&copy, 1), None);
+}
