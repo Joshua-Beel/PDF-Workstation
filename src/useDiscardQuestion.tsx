@@ -27,6 +27,6 @@ export function useDiscardQuestion({ dialog, changed, working, close, title, mes
         if (!event.repeat) leave();
       },
     },
-    question: asking ? <ConfirmDialog title={title} message={message} confirmLabel={confirmLabel} onCancel={() => setAsking(false)} onConfirm={close} /> : null,
+    question: asking ? <ConfirmDialog title={title} message={message} confirmLabel={confirmLabel} onCancel={() => setAsking(false)} onConfirm={() => { setAsking(false); close(); }} /> : null,
   };
 }

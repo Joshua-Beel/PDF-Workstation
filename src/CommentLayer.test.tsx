@@ -17,6 +17,16 @@ describe('CommentLayer', () => {
     const preview = ui.root.findAllByProps({ 'aria-hidden': 'true' }).find(node => node.props.style?.left === '10%');
     expect(preview?.props.style).toMatchObject({ left:'10%', top:'20%', width:'20%', height:'30%' });
   });
+  it('stops the mouse press from taking focus out of the new note it opens', () => {
+    const create_ = vi.fn(), preventDefault = vi.fn();
+    let ui!: ReactTestRenderer;
+    act(() => { ui = create(<CommentLayer page={0} pageWidth={400} pageHeight={200} creatingComment creatingHighlight={false} onCommentCreate={create_} onHighlightCreate={vi.fn()} onSelect={vi.fn()} imageBounds={imageBounds} annotations={[]} />); });
+    const layer = ui.root.findByProps({ 'data-testid': 'comment-layer' }), target = {};
+    act(() => layer.props.onPointerDown({ button: 0, target, currentTarget: target, clientX: 210, clientY: 120, preventDefault }));
+    expect(create_).toHaveBeenCalled();
+    expect(preventDefault).toHaveBeenCalled();
+    act(() => ui.unmount());
+  });
   it('creates a centered 20-point displayed-page rectangle and clamps it at the edge', () => {
     expect(commentRectAtPoint(.5, .5, 200, 100)).toEqual({ x: .45, y: .4, width: .1, height: .2 });
     expect(commentRectAtPoint(0, 1, 200, 100)).toEqual({ x: 0, y: .8, width: .1, height: .2 });
@@ -78,10 +88,10 @@ describe('CommentLayer', () => {
     act(() => { ui = create(<CommentLayer page={0} pageWidth={200} pageHeight={100} creatingComment creatingHighlight={false} onCommentCreate={createComment} onHighlightCreate={vi.fn()} onSelect={vi.fn()} imageBounds={imageBounds} annotations={[]} />); });
     const layer = ui.root.findByProps({ 'data-testid': 'comment-layer' });
     const target = { setPointerCapture: vi.fn() };
-    act(() => layer.props.onPointerDown({ button: 0, target, currentTarget: target, clientX: 210, clientY: 120 }));
+    act(() => layer.props.onPointerDown({ button: 0, target, currentTarget: target, clientX: 210, clientY: 120, preventDefault: vi.fn() }));
     expect(createComment).toHaveBeenCalledWith(0, { x: .45, y: .4, width: .1, height: .2 });
     act(() => { ui.update(<CommentLayer page={0} pageWidth={200} pageHeight={100} creatingComment={false} creatingHighlight={false} onCommentCreate={createComment} onHighlightCreate={vi.fn()} onSelect={vi.fn()} imageBounds={imageBounds} annotations={[]} />); });
-    act(() => layer.props.onPointerDown({ button: 0, target, currentTarget: target, clientX: 210, clientY: 120 }));
+    act(() => layer.props.onPointerDown({ button: 0, target, currentTarget: target, clientX: 210, clientY: 120, preventDefault: vi.fn() }));
     expect(createComment).toHaveBeenCalledTimes(1);
   });
 

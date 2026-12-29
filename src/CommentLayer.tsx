@@ -50,7 +50,8 @@ export default function CommentLayer({ page, pageWidth, pageHeight, annotations,
     if (creatingComment) {
       const at = point(event, bounds);
       const rect = commentRectAtPoint(at.x, at.y, pageWidth, pageHeight);
-      if (rect) onCommentCreate(page, rect);
+      // The note's box opens at once; the mouse press that follows would take the focus back out of it.
+      if (rect) { event.preventDefault(); onCommentCreate(page, rect); }
       return;
     }
     if (!creatingHighlight && !creatingRedaction) return;
