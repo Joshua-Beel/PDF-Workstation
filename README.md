@@ -128,6 +128,8 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Redacted copies, tests: the made-up tables no longer print one cell over the next (SM2; tests only).
+- Redacted copies: stronger cover tests, unit tests for bars and tall boxes, and the guide names Insert pages too (SM2; tests and guide only).
 - Second window: the re-check of its web view folder no longer removes a lock file (SM6; source build).
 - Second window: its web view folder is checked again once locked; a stale release line is corrected (SM6; source build).
 - Test: the two content-only render modes are pinned to draw nothing beyond the page content (SM6; tests only).

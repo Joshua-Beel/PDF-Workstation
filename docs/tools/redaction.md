@@ -46,7 +46,7 @@ The width of a box can help someone guess what was under it. For sensitive words
 - The copy can be at most 1 GiB, and must fit beside the PDFs already open. After 16 pages the job stops early if the expected size is more than twice the limit.
 - An area may reach 0.01 pt past the page edge through rounding and is cut there. Any other area that is not added is reported.
 - Encrypted, restricted, signed or certified PDFs are refused. For a PDF opened with its owner password, save an unlocked copy first and redact that.
-- Do not put a redacted page back into the original file with Replace or Combine and treat the result as redacted. Parts of the old page, and the file's properties and bookmarks, can stay inside. Share the redacted copy itself.
+- Do not put a redacted page back into the original file with **Replace pages**, **Insert pages** or **Combine files** and treat the result as redacted. Parts of the old page, and the file's properties and bookmarks, can stay inside. Share the redacted copy itself.
 
 ## If something goes wrong
 
