@@ -2,8 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Redacted copies, tests: the made-up tables print no cell over another (SM2, SM7 note T-3; `sm2/redact-test-followups`; tests only).** The longer cell ran into the amounts in 16 of the 24 tables. Its column is now wide enough, seen by eye on all 24 page pictures. The tables set was run again with the real engine: 648 covers, no piece kept, no page without text. The counts in the entry below are corrected.
+
 - **Redacted copies: test and wording follow-ups (SM2, SM7 note T-1; `sm2/redact-test-followups`; tests and guide only).** How the app behaves is unchanged.
-  - **Two cover sets read more again.** The second large box is shorter and narrower (400 x 100 and 400 x 160 pixels): 104 covers, before 52; 16 places without text because of the tilt, before 50. The made-up tables have a longer cell between the two covered columns: 568 covers, before 251; 80 places without text, before 397. Both kept no piece and had no page refused; their limits are now 20 and 90.
+  - **Two cover sets read more again.** The second large box is shorter and narrower (400 x 100 and 400 x 160 pixels): 104 covers, before 52; 16 places without text because of the tilt, before 50. The made-up tables have a longer cell, in a column wide enough for it, between the two covered columns: 648 covers, before 251; no place without text, before 397. Both kept no piece and had no page refused; their limits are now 20 and 0.
   - **Two unit tests:** bars and dashes are not measured (it fails with that rule taken out), and a box over a quarter of the longer side, with lines only right above and below, leaves the page without text, unlike the same box with a line beside it.
   - **Guide:** the warning against putting a redacted page back into the original now names **Insert pages**, beside **Replace pages** and **Combine files**.
   - **Tests:** the 44 redaction and preprocessing unit tests, the two changed cover sets with the real engine and the TypeScript check passed. The other cover sets, the release gate and the full suites were not run.

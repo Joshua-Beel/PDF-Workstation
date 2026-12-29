@@ -438,8 +438,8 @@ fn no_piece_is_kept_in_tables() {
     const NAMES: [&str; 5] = ["Smith, John", "Holloway, Ann", "Montgomery", "Lee, May", "Hollingsworth"];
     const AMOUNTS: [&str; 5] = ["12,500.00", "1,250.75", "480.00", "96,000.10", "7,300.00"];
     /// The columns' widths in characters.
-    /// The third cell lies between the two covered columns and is long enough to be measured as a line.
-    const COLUMNS: [f64; 6] = [4.0, 13.0, 10.0, 9.0, 4.0, 5.0];
+    /// The third cell, between the two covered columns, is long enough to be measured as a line and fits its column.
+    const COLUMNS: [f64; 6] = [4.0, 13.0, 16.0, 9.0, 4.0, 5.0];
     let mut pages = Vec::new();
     for size in [6.0, 8.0, 10.0, 12.0] { for ruled in [false, true] { for gap in [0.8, 1.5, 3.0] {
         let edges = COLUMNS.iter().scan(40.0, |x, wide| { *x += (wide * 0.52 + gap) * size; Some(*x) }).collect::<Vec<_>>();
@@ -455,7 +455,7 @@ fn no_piece_is_kept_in_tables() {
             for x in std::iter::once(&40.0).chain(&edges) { page.rules += &format!("{:.2} {top:.2} m {0:.2} {:.2} l S ", x - back, top - page.pitch * 20.0); }
         }
         pages.push(page); } } }
-    run("tables", &pages, 90);
+    run("tables", &pages, 0);
 }
 
 #[test]
