@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Test: a large OCR job begun by an older build resumes (SM4; `sm4/ocr-job-followups`; tests only).** Since `sm3/searchable-joins`, each page's new characters get sorted codes; before, they had codes in order of first use. No fault was found, and nothing in the app changed.
+  - The test writes the older order, and a second test shows with the older build's own checksums that this is byte for byte what that build wrote.
+  - One copy stopped after 3 of 60 pages, and one in parts with the first part finished and the second begun, resume at the right page. PDFium reads the right words on every page of the saved files. The test passed.
+
 - **A finished OCR result survives a shortage of memory (SM4; `sm4/ocr-job-followups`; source build).** This is the searchable copy of up to 32 pages. The running app was not exercised.
   - **Before:** if there was too little memory to read the new copy back, or no room for one more open PDF, the finished recognition was thrown away and OCR had to run again. When it happened while the copy was being put together, the message wrongly said that the page could not be prepared.
   - **Now:** the result is kept in memory, and the next try saves it without running OCR. Every check of the copy still runs. The message says that it is kept.

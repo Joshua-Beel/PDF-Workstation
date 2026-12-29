@@ -150,7 +150,7 @@ pub(crate) struct PageRecord {
     text_sha256: [u8; 32],
     pub(crate) words: u32,
     pub(crate) dropped_words: u32,
-    new_characters: Vec<char>,
+    pub(crate) new_characters: Vec<char>,
 }
 
 #[derive(Debug)]
@@ -472,6 +472,8 @@ impl PartialWriter {
             kept.push(word);
         }
         // Sorted, so the font's map says nothing about the order of the page's words.
+        #[cfg(test)]
+        let fresh = tests::in_writer_order(&kept, fresh);
         for character in fresh {
             self.characters.push(character);
             self.ids.insert(character, self.characters.len() as u16);
@@ -1139,6 +1141,20 @@ pub(crate) mod tests {
         }
     }
 
+    thread_local! {
+        /// Writers on this thread give codes in order of first use, as before `sm3/searchable-joins`.
+        pub(crate) static FIRST_USE_ORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    pub(super) fn in_writer_order(kept: &[&SearchableWord], fresh: std::collections::BTreeSet<char>) -> Vec<char> {
+        if !FIRST_USE_ORDER.get() { return fresh.into_iter().collect(); }
+        let mut ordered = Vec::new();
+        for character in kept.iter().flat_map(|word| word.text.chars()) {
+            if fresh.contains(&character) && !ordered.contains(&character) { ordered.push(character); }
+        }
+        ordered
+    }
+
     fn write_all(directory: &Path, pages: u32) -> FinishedCopy {
         let mut writer = PartialWriter::create(directory, manifest(pages, Path::new("E:/unused.pdf"))).unwrap();
         for index in 0..pages { writer.append(&synthetic_page(index)).unwrap(); }
@@ -1164,6 +1180,30 @@ pub(crate) mod tests {
             "e122aac934bf8e60c429bf26d16927bf146d7127c320c8bb632fe01d8dab5fd0",
             "3b9ffd0da004c1622b0e93a01a71f827ed8c99b945103111930db64ba3166070",
             "42d3091e8dcaad27d1e6fe506883763053b224969968e5b2dbffc2cbea47602d",
+        ]);
+    }
+
+    /// The hashes this test had before the codes were sorted: the first-use order the resume tests write with is
+    /// byte for byte what the older build wrote.
+    #[test]
+    fn the_first_use_order_of_the_tests_is_that_of_the_older_build() {
+        let folder = tempfile::tempdir().unwrap();
+        FIRST_USE_ORDER.set(true);
+        let mut hashes = Vec::new();
+        for pages in [1, 7, 300] {
+            let directory = folder.path().join(format!("job-{pages}"));
+            let finished = write_all(&directory, pages);
+            hashes.push(hex(&sha256(&std::fs::read(&finished.path).unwrap())));
+            hashes.push(hex(&sha256(&std::fs::read(directory.join(JOURNAL_FILE)).unwrap())));
+        }
+        FIRST_USE_ORDER.set(false);
+        assert_eq!(hashes, [
+            "1b1693960050c9cce480f6cfdcd9f7de066c8de9041c0c5920197ad4d96d8831",
+            "a377d6294c5228e803f431aa86b6074001a3d948a76747efba8c3d0893c09f24",
+            "4982c570edbaeee7a48a889cfdd59e3cbd67cfc44569e7e41320d1d9b6cca80c",
+            "74ca6a427903b1e7329c56d46b58e3ef6f45997cf1d1a6f00020d88f970d13b5",
+            "129c8d1e8282a7bec04f5d2e5de11e4ee24a89bda452e248c0b1c8c2ba28b77c",
+            "554986d90f8a871e5cb8686dd607bf6bccfb5e8e724103fea130854747257983",
         ]);
     }
 
