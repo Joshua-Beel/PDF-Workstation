@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **The test that stops the OCR engine on a page is no longer timed (SM4; `sm4/ocr-job-followups`; tests only).** It paused 150 ms after the page was handed over, and a fast build could be done by then. Now the pause comes when the engine has started and still waits for its picture, so it cannot finish first. It passed six times in a row with the real engine in a debug build; a release build was not made.
+
 - **Test: a large OCR job begun by an older build resumes (SM4; `sm4/ocr-job-followups`; tests only).** Since `sm3/searchable-joins`, each page's new characters get sorted codes; before, they had codes in order of first use. No fault was found, and nothing in the app changed.
   - The test writes the older order, and a second test shows with the older build's own checksums that this is byte for byte what that build wrote.
   - One copy stopped after 3 of 60 pages, and one in parts with the first part finished and the second begun, resume at the right page. PDFium reads the right words on every page of the saved files. The test passed.

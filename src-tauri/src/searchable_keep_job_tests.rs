@@ -730,24 +730,24 @@ fn the_ocr_engine_reads_made_up_pages_and_pause_stops_the_page_being_read() {
     let source = typed_scan(&service(), 2);
     let fixture = Fixture::new(&source);
 
-    /// The engine, paused shortly after it is given its first page.
-    struct PausedWhileReading<'a> { engine: &'a TesseractRecognizer, control: &'a JobControl, stopped: std::sync::Mutex<Vec<bool>> }
+    /// The engine, paused when it has started on its first page and before it has the picture, so it cannot finish first.
+    struct PausedWhileReading<'a> { engine: &'a TesseractRecognizer, control: &'a JobControl, started: Arc<AtomicUsize>, stopped: std::sync::Mutex<Vec<bool>> }
     impl PageRecognizer for PausedWhileReading<'_> {
         fn recognize_tsv(&self, p6: &[u8], cancellation: &OcrCancellation) -> Result<(String, Skew), PageError> {
-            std::thread::scope(|scope| {
-                scope.spawn(|| { std::thread::sleep(Duration::from_millis(150)); self.control.pause(); });
-                let result = self.engine.recognize_tsv(p6, cancellation);
-                self.stopped.lock().unwrap().push(matches!(result, Err(PageError::Cancelled)));
-                result
-            })
+            let (control, started) = (self.control.clone(), self.started.clone());
+            crate::ocr_process::ENGINE_RUNS.set(Some(Box::new(move || { started.fetch_add(1, Ordering::AcqRel); control.pause(); })));
+            let result = self.engine.recognize_tsv(p6, cancellation);
+            self.stopped.lock().unwrap().push(matches!(result, Err(PageError::Cancelled)));
+            result
         }
     }
 
     let control = JobControl::default();
     let engine = engine_recognizer(runner, &control).unwrap();
-    let pausing = PausedWhileReading { engine: &engine, control: &control, stopped: Default::default() };
+    let pausing = PausedWhileReading { engine: &engine, control: &control, started: Default::default(), stopped: Default::default() };
     let ended = run(fixture.start(), &Run { service: &fixture.service, recognizer: &pausing, control: &control, workers: 1, progress: &|_| {}, at: &nothing });
     assert!(matches!(ended, Ended::Paused(_)), "{ended:?}");
+    assert_eq!(pausing.started.load(Ordering::Acquire), 1, "the engine was running when the pause came");
     assert_eq!(*pausing.stopped.lock().unwrap(), [true], "the engine was stopped on the page it was reading");
     assert!(!fixture.destination().exists());
     drop(engine);

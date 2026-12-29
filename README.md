@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The test that stops the OCR engine in the middle of a page no longer depends on how fast the engine is (SM4; tests only).
 - A test shows that a large OCR job begun by an older build resumes to a copy with the right text on every page (SM4; tests only).
 - When memory is too short to save a searchable copy after OCR, the OCR result is now kept and the next try saves it without a new OCR (SM4; source build).
 - Discarding a large OCR job reports success only when all its files are gone; if one is in use it says so, and the job can be discarded again (SM4; source build).

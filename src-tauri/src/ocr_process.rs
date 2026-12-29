@@ -48,6 +48,13 @@ const RUN_STATE_CANCELLED: u8 = 1;
 const RUN_STATE_COMPLETED: u8 = 2;
 
 #[cfg(test)]
+thread_local! {
+    /// Called once, on this thread, when the engine of its next background page has started and before the page is
+    /// given to it: the engine waits for its input, so it cannot finish first.
+    pub(crate) static ENGINE_RUNS: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
 pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
     let guard = OCR_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
@@ -295,6 +302,10 @@ impl OcrProcessRunner {
         let mut options = RunOptions::production();
         options.background = true;
         options.preprocess.tilt = tilt;
+        #[cfg(test)]
+        let engine_runs = ENGINE_RUNS.take();
+        #[cfg(test)]
+        { options.after_resume = engine_runs.as_deref(); }
         self.recognize_inner_admitted(input, options, OcrOutputProfile::Tsv, operation)
     }
 
