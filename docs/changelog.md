@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- The file dialog library (`rfd`) is used without its default features (SM0; `sm0/dialog-features`; source build). Those only serve Linux desktops, and the app only shows Windows dialogs.
+  - **Why:** the dependency audit failed on a notice published on 2026-12-26 for `zbus` (RUSTSEC-2026-0724), a Linux messaging package. No Windows build ever contained it. Without those features 54 packages leave `Cargo.lock`, `zbus` with them, so no exception is needed.
+  - The dialogs themselves are unchanged on Windows.
+
 - **A line of text far from a box no longer sets the tilt (SM2, SM7 note L-1 and the code review of `8ad3720`; `sm2/redact-tilt-local`; source build).** The running app was not exercised.
   - **The change:** the nearest line of at least eight letters must lie within 1/30 of the page's longer side above or below a box (0.37 inch on a letter page), or within 1/6 beside it; on small pages at least 40 pixels count as near. Otherwise the marked page gets no searchable text and is named in the review. Before, there was no limit.
   - **Pages that lose all their text:** of 800 real pages, with one box at four places each, 390 of 3,200 (before 180); with all four boxes, 240 of 800 (before 97). Pages with little text around the boxes, and tables with short cells, lose it most often: in the made-up tables, 397 of 648 covers. A box taller than about a quarter of the longer side, with no text beside it, also takes the page's text, even with lines right above and below it; the counts above used small boxes.
