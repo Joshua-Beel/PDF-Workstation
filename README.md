@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Escape and Cancel in Replace strict text ask before typed text is discarded; the comment question was checked in the source build (SM3).
 - Under typed text refused because the source changed, the message names the step that works first: copy it, Discard, then save a copy (SM3; source build).
 - With many tabs the active one is scrolled into view and one scroll bar shows; the Pages panel buttons are styled (SM3; source build).
 - The refusal for a PDF changed or removed on disk now says what to do next (SM3; source build).
