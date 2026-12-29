@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Docs: the installer OCR section and the roadmap's working rules are up to date; which installer builds are checked is stated exactly (SM6).
 - Redacted copies: a marked page gets no text when no line of text lies close to a box; a far one no longer sets the tilt (SM2; source build).
 - Redacted copies: the tilt of a page is measured from the lines near each box; a page where those lines are missing or differ too much gets no text (SM2; source build).
 - A large OCR test no longer freezes the test run when the PC is very busy (SM0; tests only).
@@ -349,7 +350,7 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - Organize pages: a slip near the grid edge or a release outside it no longer moves pages, and undo or any outside change clears the page selection (SM2; source build).
 - Organize pages: **Move to page** now takes several selected pages, so a multi-page move works from the keyboard (SM2; source build).
 - Organize pages: drag one page or the whole selection to a new place, with a marker, edge scrolling and Escape to cancel; one undo step per drop (SM2; source build).
-- Review fixes: every installer build and the publisher signer now refuse a debug-only executable; recovery and comments/forms are marked from the 0.3.1 checks (SM6).
+- Review fixes: every hosted installer build and the publisher signer now refuse a debug-only executable (plain `npm run installer` is not checked); recovery and comments/forms are marked from the 0.3.1 checks (SM6).
 - Installer scripts honour `CARGO_TARGET_DIR`, and `release.yml` rechecks the tracked tree after its test gates; not yet run hosted (SM6).
 - Release build: `release.yml` now fails if the packaged executable contains either debug-only setting name; not yet run hosted (SM6).
 - Docs: features that an installed check exercised on 0.3.1 or its signed rehearsal build are now marked "in 0.3.1" instead of "source build" (SM6).
