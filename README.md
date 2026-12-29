@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Combine, Insert and Replace accept a PDF in which several pages share one link, as some programs write it: each page gets its own link (SM3; source build).
 - Combine, Insert and Replace say in plain words what a refused PDF has, such as page labels or layers, and what to do about it (SM3; source build).
 - The tests of large OCR jobs wait for the clean-up at the start to end, so they also hold on a busy computer (SM4; tests only).
 - A searchable copy that keeps its pages treats a temporary copy left on another drive as a large OCR job does: only its own drive counts, and the app says where it is (SM4; source build).

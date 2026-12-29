@@ -379,3 +379,94 @@ fn a_finished_file_with_a_forbidden_action_is_not_written() {
     let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
     assert!(check_output(&bytes).unwrap_err().contains("should have been left out"));
 }
+
+/// The sample with one link object listed on pages 1, 2 (twice) and 4, as MuPDF leaves alike links when it cleans up.
+fn shared(link: Dictionary) -> Document {
+    let mut document = sample();
+    let link = document.add_object(link);
+    for (page, times) in [(1, 1), (2, 2), (4, 1)] { list(&mut document, page, vec![link; times]); }
+    document
+}
+
+#[test]
+fn a_link_shared_by_pages_becomes_a_link_of_its_own_on_each_page() {
+    let plain = plain();
+    for by_dest in [false, true] {
+        let mut document = sample();
+        let pages = document.get_pages();
+        let to = document.add_object(Object::Array(vec![pages[&3].into(), "XYZ".into(), 0.into(), 100.into(), Object::Null]));
+        let mut go = comment("Link", "shared");
+        if by_dest { go.set("Dest", to); } else {
+            let action = document.add_object(dictionary! { "S" => "GoTo", "D" => to });
+            go.set("A", action);
+        }
+        go.set("P", pages[&1]); go.set("StructParent", 7); go.set("NM", text("one"));
+        let go = document.add_object(go);
+        for (page, times) in [(1, 1), (2, 2), (4, 1)] { list(&mut document, page, vec![go; times]); }
+        let source = session(document);
+        // The output, where pages 1, 2 and 4 of the source are in it, and where its page 3 is (all from 0).
+        let check = |bytes: Vec<u8>, at: &[usize], third: usize| {
+            assert!(check_output(&bytes).is_ok());
+            let output = Document::load_mem(&bytes).unwrap();
+            let pages = output.get_pages().into_values().collect::<Vec<_>>();
+            let mut seen = std::collections::HashSet::new();
+            for (index, page) in pages.iter().enumerate() {
+                let links = comments_on(&output, *page);
+                assert_eq!(links.len(), usize::from(at.contains(&index)), "page {index}");
+                for (id, link) in links {
+                    assert!(seen.insert(id), "each page has a link of its own");
+                    assert_eq!(link.get(b"P").unwrap().as_reference().unwrap(), *page);
+                    assert!(!link.has(b"StructParent"));
+                    let to = if by_dest { link.get(b"Dest").unwrap() } else { link.get(b"A").unwrap().as_dict().unwrap().get(b"D").unwrap() }.as_array().unwrap();
+                    assert_eq!(to[0].as_reference().unwrap(), pages[third]);
+                    assert_eq!((to.len(), to[1].as_name().unwrap()), (5, b"XYZ".as_slice()));
+                }
+            }
+        };
+        check(assemble(&source, &plain).unwrap(), &[0, 1, 3], 2);
+        check(assemble(&plain, &source).unwrap(), &[6, 7, 9], 8);
+        check(assemble_insertion(&source, &plain, 1).unwrap(), &[0, 7, 9], 8);
+        check(assemble_insertion(&plain, &source, 2).unwrap(), &[2, 3, 5], 4);
+        // The page that listed the link first is replaced: the others keep theirs.
+        check(assemble_replacement(&source, &plain, 0, 1).unwrap(), &[6, 8], 7);
+        assert_eq!(inspect(&source, &plain, CopyOperation::Combine).unwrap().1, [Losses::default(), Losses::default()]);
+        // Its target is replaced: all three links go, and are told.
+        let output = Document::load_mem(&assemble_replacement(&source, &plain, 2, 1).unwrap()).unwrap();
+        assert!(output.get_pages().into_values().all(|page| comments_on(&output, page).is_empty()));
+        assert_eq!(inspect(&source, &plain, CopyOperation::Replace { start: 2, count: 1 }).unwrap().1[0].question, [format!("3 links that {DEAD}")]);
+    }
+    // The action rules hold for every copy.
+    let source = session(shared(link(MARKER, dictionary! { "S" => "Launch", "F" => text(MARKER) })));
+    assert!(!holds(&assemble(&source, &plain).unwrap(), MARKER));
+    assert!(inspect(&source, &plain, CopyOperation::Combine).unwrap().1[0].question[0].starts_with("3 links or actions"));
+}
+
+#[test]
+fn only_a_plain_link_may_be_shared_by_pages() {
+    let plain = plain();
+    let refused = |document: Document, what: &str| {
+        let source = session(document);
+        for (first, second) in [(&source, &plain), (&plain, &source)] {
+            assert!(assemble(first, second).unwrap_err().contains("more than one page"), "{what}");
+        }
+    };
+    for kind in ["Text", "Highlight", "Popup", "Stamp", "Redact"] { refused(shared(comment(kind, "twice")), kind); }
+    // A link that has a pop-up or answers a comment belongs to one page.
+    for key in ["Popup", "Parent", "IRT"] {
+        let mut document = shared(link("tied", uri("https://example.test/a")));
+        let page = document.get_pages()[&1];
+        let tied = comments_on(&document, page)[0].0;
+        let partner = document.add_object(comment("Text", "partner"));
+        document.get_dictionary_mut(tied).unwrap().set(key, partner);
+        list(&mut document, 1, vec![tied, partner]);
+        refused(document, key);
+    }
+    // A comment on a later page that points to the shared link still points to another page.
+    let mut document = shared(link("shared", uri("https://example.test/a")));
+    let page = document.get_pages()[&2];
+    let target = comments_on(&document, page)[0].0;
+    let mut reply = comment("Text", "reply"); reply.set("IRT", target);
+    let reply = document.add_object(reply);
+    list(&mut document, 2, vec![target, reply]);
+    assert!(assemble(&session(document), &plain).is_err());
+}

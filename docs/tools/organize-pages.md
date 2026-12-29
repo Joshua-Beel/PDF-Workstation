@@ -17,7 +17,7 @@ Open a PDF, then choose **Organize pages** in All tools. Click thumbnails, Ctrl+
 - accessibility tags;
 - named places that links can jump to, article threads, a base address for web links, slide show settings, and scales for measuring on a page;
 - a signature or data about one, or encryption;
-- a comment that is on more than one page, is tied to a comment on another page, holds something that cannot be checked, or is used by another part of the file;
+- a comment that is on more than one page (a link may be: each page gets its own), is tied to a comment on another page, holds something that cannot be checked, or is used by another part of the file;
 - a damaged list of pages or comments, or a part that points back to a page;
 - anything this app does not know. Only then does the message end with the PDF name of the entry, in brackets.
 

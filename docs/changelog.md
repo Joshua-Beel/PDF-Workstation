@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Combine, Insert and Replace: a link shared by several pages is accepted (SM3; app trial 3, bug 3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
+  - MuPDF stores alike links once and lists that one on every page when it cleans up a file. Such a file was refused.
+  - **Now** each page gets a link of its own. Its page entry names that page, its place in a tag tree is removed, and its target follows the page it leads to, under the same rules as every link. If the target page is replaced, every one of these links is counted in the question.
+  - **Still refused:** any other comment on more than one page, a pop-up among them, and a shared link that has a pop-up or answers a comment. So is a comment on a later page that points to the shared link.
+  - **Tests:** the new test of shared links failed before the change; a second one holds what stays refused. Both cover links by action and by destination. Native tests of combining and of the parts that use it passed. Files made and cleaned with PyMuPDF were combined, inserted and replaced; PyMuPDF and pypdf found every link on its page, with the right target.
+
 - **Combine, Insert and Replace: refusals in plain words (SM3; app trial 3, bug 3; `sm3/combine-trial-3`; source build).** The running app was not exercised. What is refused did not change.
   - **Before:** "Combine cannot preserve catalog feature /PageLabels in this build", or "page feature /Annots" for a form. **Now** the message names the thing (page labels, a form to fill in, layers, attached files, scripts, accessibility tags, named places, article threads, signature data and others), says what to do, and says that the source PDFs are unchanged.
   - **Something the app does not know** gets a general sentence. Its PDF name comes last, in brackets, cut to 40 plain characters.

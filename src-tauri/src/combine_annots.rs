@@ -179,6 +179,13 @@ fn listed(document: &Document, page: ObjectId) -> Result<Option<Vec<Object>>, St
     }
 }
 
+/// A link that several pages may list, as programs write it when they store alike links once. It has nothing that
+/// ties it to one page; its `/P` and `/StructParent` are set right or removed for every link.
+fn may_be_shared(document: &Document, comment: &Dictionary) -> bool {
+    name(document, comment, b"Subtype") == Some(b"Link".as_slice())
+        && [b"Popup".as_slice(), b"Parent", b"IRT"].iter().all(|key| comment.get(key).map_or(true, |value| matches!(value, Object::Null)))
+}
+
 /// A destination or a GoTo action that names its page by number, made to name the page object.
 pub(super) fn by_reference(document: &Document, value: &Object, pages: &[ObjectId]) -> Object {
     let to_page = |value: &Object| {
@@ -230,8 +237,10 @@ fn carries_something(document: &Document, comments: &[ObjectId]) -> bool {
 pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Option<usize>], found: &mut Found) -> Result<(), String> {
     let staying: HashSet<ObjectId> = pages.iter().enumerate().filter(|(index, _)| numbers.get(*index).copied().flatten().is_some()).map(|(_, page)| *page).collect();
     let in_new_file = |page: ObjectId| staying.contains(&page);
-    // Every comment as an object, and the one page that lists it.
+    // Every comment as an object, and the one page that lists it. A link that several pages list gets a copy for each
+    // page after the first; `copied` holds the shared link with each such page.
     let mut home = HashMap::<ObjectId, ObjectId>::new();
+    let mut copied = HashSet::new();
     let mut lists = Vec::new();
     for page in pages {
         let Some(entries) = listed(document, *page)? else { continue };
@@ -247,10 +256,17 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
                 Object::Null => continue,
                 _ => return Err(refusals::say(refusals::COMMENTS_DAMAGED)),
             };
-            match home.insert(id, *page) {
-                None => list.push(id),
-                Some(other) if other == *page => (),
-                Some(_) => return Err(refusals::say(refusals::COMMENT_SHARED)),
+            match home.get(&id) {
+                None => { home.insert(id, *page); list.push(id); }
+                Some(first) if first == page => (),
+                Some(_) => {
+                    if !copied.insert((id, *page)) { continue; }
+                    let link = document.get_dictionary(id).map_err(|error| error.to_string())?;
+                    if !may_be_shared(document, link) { return Err(refusals::say(refusals::COMMENT_SHARED)); }
+                    let copy = document.add_object(link.clone());
+                    home.insert(copy, *page);
+                    list.push(copy);
+                }
             }
             if home.len() > MAX_COMMENTS { return Err(refusals::say(refusals::COMMENTS_MANY)); }
         }
