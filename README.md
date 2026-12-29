@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Second window: the place of its own web view folders is now held while it is checked and emptied (SM6, SM7 note; source build).
 - Test: a file dropped during a pen stroke or shape drag is refused and the drawing is kept (SM6; front-end test only).
 - Docs: the installer OCR section and the roadmap's working rules are up to date; which installer builds are checked is stated exactly (SM6).
 - Redacted copies: a marked page gets no text when no line of text lies close to a box; a far one no longer sets the tilt (SM2; source build).
