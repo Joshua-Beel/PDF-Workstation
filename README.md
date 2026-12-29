@@ -21,6 +21,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 **[Reading and navigation](docs/features.md#reading-and-navigation)**
 - Reading: tabs, scrolling, pan, jump to page, zoom 10–400%, fit width or page; the source build restores each tab's last page for the session.
 - Drop to open (source build): drop one `.pdf` onto the window; native drag/drop remains unverified.
+- Open with (source build only; not in 0.3.1): open PDFs from Windows; the app never makes itself the default.
 - Pages sidebar (source build): renders only nearby rows, with keyboard navigation.
 - Page labels (source build): PDF page labels beside physical page numbers. [Guide](docs/tools/page-labels.md)
 - Attachments (source build): list files stored in a PDF and save them one at a time; never opened or previewed. [Guide](docs/tools/attachments.md)
@@ -128,6 +129,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The feature list now says which comment, redaction and page-move actions 0.3.1 has, adds "Open with", and corrects the Fill forms limits (SM6; docs).
 - The tests of large OCR jobs wait for the clean-up at the start to end, so they also hold on a busy computer (SM4; tests only).
 - A searchable copy that keeps its pages treats a temporary copy left on another drive as a large OCR job does: only its own drive counts, and the app says where it is (SM4; source build).
 - The message about a temporary copy left by a large OCR job stays until the file is gone or you close it, and only the file's own drive counts (SM4; source build).
