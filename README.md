@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Several message bars share at most 30% of the window height and scroll, so the status bar stays in reach (SM3; source build).
 - Escape and Cancel in Replace strict text ask before typed text is discarded; the comment question was checked in the source build (SM3).
 - Under typed text refused because the source changed, the message names the step that works first: copy it, Discard, then save a copy (SM3; source build).
 - With many tabs the active one is scrolled into view and one scroll bar shows; the Pages panel buttons are styled (SM3; source build).

@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Many message bars no longer push the status bar away (review C-3; SM3; `sm3/trial-3-ui`; source build).** At 600 px high, six bars with the searchable copy panel open left 5 px for the page, and a long failed-files list could push further. The bars now share at most 30% of the height and scroll; the searchable copy panel keeps its own limit. Checked at 894 x 583 with six bars (five of them stand-in copies of a real one). A new test covers the rule.
+
 - **Replace strict text asks before typed text is discarded (review C-2; SM3; `sm3/trial-3-ui`).** Escape and Cancel ask "Discard what you typed?" (**Cancel** / **Discard text**). Checked by a test; this dialog was not run in the app. The comment editor's question was looked at in the source build, light and dark, with Escape by Windows key messages.
 
 - **Refused text on a changed source: advice that can be followed (review C-1; SM3; `sm3/trial-3-ui`; source build).** Save stops while refused text is still open, so under a text box or Fill & Sign text the message now reads "...recovery was not updated. A saved copy will not include this text: copy it if you need it, choose Discard, then save a copy of any unsaved edits, close this tab and open the file again." Save itself did not change. Checked with a text box in the source build: the message, then Discard and Save a copy. Fill & Sign by tests only.
