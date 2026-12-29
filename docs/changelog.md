@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **A file dropped while drawing is covered by a test (SM6; `sm6/small-followups`; tests only).** With the real drawing layers, a file dropped in the middle of a pen stroke or a shape drag is not opened, the app says to finish first, and the drawing is completed as if nothing had happened. This is how the app already behaved; both tests fail without the guard. 2 new tests; the existing drop tests and the TypeScript check passed. The drop in the running app was not exercised.
+
 - **Stale wording corrected (SM6; `sm6/small-followups`; docs only).** `docs/releases.md` no longer says that the OCR build and release paths have not run hosted: 0.3.1 was published with OCR, and the validation workflow has passed with it. The README no longer says that every installer build is checked for a debug-only executable; plain `npm run installer` is not. The roadmap's internal process notes were replaced by two working rules. `docs/decisions.md` on Save a Copy was compared with the code and left as it is. Checked against `gh run` and `gh release` output; the workflow contract tests passed.
 
 - **A line of text far from a box no longer sets the tilt (SM2, SM7 note L-1 and the code review of `8ad3720`; `sm2/redact-tilt-local`; source build).** The running app was not exercised.
