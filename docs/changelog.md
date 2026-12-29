@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **The content-only render modes are pinned (SM6, SM7 note G2; `sm6/small-followups`; tests only).** `render_bgra_into` returns early for them, before the configuration that would also draw form fields. No test failed without that return. The engine equivalence test now compares both modes with the content-only drawing on every fixture, turn and crop; with the return removed it fails on the form fixture. The test passed with the return in place.
+
 - **The second window's web view folders are held while they are used (SM6, SM7 P3 note; `sm6/small-followups`; source build).** The running app was not exercised. The folder that holds them was checked first and used afterwards. It is now opened and checked as one step, and kept open until the work is done, so that it cannot be renamed, removed or replaced in between. A folder that is a link, or that cannot be held, is not used, as before. One new native test; 7 data folder tests passed.
 
 - **A file dropped while drawing is covered by a test (SM6; `sm6/small-followups`; tests only).** With the real drawing layers, a file dropped in the middle of a pen stroke or a shape drag is not opened, the app says to finish first, and the drawing is completed as if nothing had happened. This is how the app already behaved; both tests fail without the guard. 2 new tests; the existing drop tests and the TypeScript check passed. The drop in the running app was not exercised.

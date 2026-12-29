@@ -764,6 +764,13 @@ mod tests {
                             assert!(before == after, "{} page {source} turns {turns} crop {} {mode:?} differs", path.display(), crop.is_some());
                             compared += 1;
                         }
+                        // The two content modes return before that configuration, which would draw form fields too.
+                        for printing in [false, true] {
+                            let (mut after, mut content) = (vec![0; bgra_len(613, 457).unwrap()], vec![0; bgra_len(613, 457).unwrap()]);
+                            document.render_bgra_into(PageTarget::Planned(&spec), if printing { RenderMode::PrintContent } else { RenderMode::Content }, 613, 457, &mut after).unwrap();
+                            with_planned_page(&document.inner, &spec, |page| Ok(document.draw_content(page, printing, 613, 457, &mut content))).unwrap().unwrap();
+                            assert!(after == content, "{} page {source} turns {turns} crop {} printing {printing}: more than the page content was drawn", path.display(), crop.is_some());
+                        }
                     }
                 }
             }
