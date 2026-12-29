@@ -108,11 +108,9 @@ fn take_empty(held: &HeldFolder, number: usize) -> Option<OwnWebview> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
     let root = held.path;
-    let lock_file = root.join(format!("{number}.lock"));
-    let made = lock_file.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-    let _lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(&lock_file).ok()?;
-    // Checked again now that the lock is open. A lock file that this call made goes again.
-    if !is_plain_folder(root) { drop(_lock); if made { let _ = std::fs::remove_file(&lock_file); } return None; }
+    let _lock = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(root.join(format!("{number}.lock"))).ok()?;
+    // Checked again now that the lock is open.
+    if !is_plain_folder(root) { return None; }
     let folder = root.join(number.to_string());
     match folder.symlink_metadata() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -265,13 +263,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (root, outside) = (temp.path().join("webview-apart"), temp.path().join("outside"));
         for name in ["1", "2"] { std::fs::create_dir_all(outside.join(name)).unwrap(); }
-        std::fs::write(outside.join("2.lock"), b"").unwrap();
+        std::fs::write(outside.join("held"), b"").unwrap();
         assert!(crate::child_job::test_output(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).args([&root, &outside])).unwrap().status.success());
         // As if the folder had become a link after it was checked and held.
-        let held = HeldFolder { path: &root, _open: std::fs::File::open(outside.join("2.lock")).unwrap() };
+        let held = HeldFolder { path: &root, _open: std::fs::File::open(outside.join("held")).unwrap() };
         for number in [1, 2] { assert!(take_empty(&held, number).is_none()); }
         assert!(outside.join("1").exists() && outside.join("2").exists());
-        assert!(!outside.join("1.lock").exists() && outside.join("2.lock").exists(), "only a lock file made here is removed");
         std::fs::remove_dir(&root).unwrap();
     }
 
