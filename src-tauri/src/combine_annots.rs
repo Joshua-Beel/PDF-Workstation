@@ -1,8 +1,9 @@
 //! Comments, links and actions on their way into a new file (SM7 C-19 to C-26). Everything here works on one
 //! source at a time, before the two are joined.
 
-use super::Found;
+use super::{copying::Copying, refusals, Found};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// Comment types that are carried over. Any other type is dropped and told, except those in `WAITING`.
@@ -25,10 +26,6 @@ const MAX_COMMENTS: usize = 100_000;
 /// The most actions one `/Next` chain may hold.
 const MAX_STEPS: usize = 32;
 
-const REFUSED: &str = "Combine cannot preserve page feature /Annots in this build";
-
-fn refused(why: &str) -> String { format!("{REFUSED}: {why}. The source PDFs are unchanged.") }
-
 fn resolve<'a>(document: &'a Document, value: &'a Object) -> Option<&'a Object> {
     document.dereference(value).ok().map(|(_, value)| value)
 }
@@ -45,8 +42,9 @@ pub(super) enum Verdict {
     Forbidden,
 }
 
-/// A destination in the same file: a page that goes into the new file, then only numbers, names and nulls.
-pub(super) fn destination(document: &Document, value: &Object, pages: &HashSet<ObjectId>) -> Verdict {
+/// A destination in the same file: a page that goes into the new file, then only numbers, names and nulls. Here and
+/// in `action`, what is written out counts in `copying`; the caller asks it whether the limit was passed.
+pub(super) fn destination(document: &Document, value: &Object, pages: &HashSet<ObjectId>, copying: &mut Copying) -> Verdict {
     let Some(Object::Array(items)) = resolve(document, value) else { return Verdict::Dead };
     match items.first() {
         Some(Object::Reference(page)) if pages.contains(page) => (),
@@ -55,7 +53,10 @@ pub(super) fn destination(document: &Document, value: &Object, pages: &HashSet<O
     let mut kept = vec![items[0].clone()];
     for item in &items[1..] {
         match resolve(document, item) {
-            Some(value @ (Object::Integer(_) | Object::Real(_) | Object::Name(_) | Object::Null)) => kept.push(value.clone()),
+            Some(value @ (Object::Integer(_) | Object::Real(_) | Object::Name(_) | Object::Null)) => {
+                if !copying.take(value) { return Verdict::Forbidden; }
+                kept.push(value.clone());
+            }
             _ => return Verdict::Dead,
         }
     }
@@ -98,15 +99,17 @@ fn relative_file(document: &Document, value: &Object) -> bool {
 }
 
 /// One action without its `/Next`, rebuilt from the entries that are allowed.
-fn step(document: &Document, action: &Dictionary, pages: &HashSet<ObjectId>) -> Result<Dictionary, Verdict> {
+fn step(document: &Document, action: &Dictionary, pages: &HashSet<ObjectId>, copying: &mut Copying) -> Result<Dictionary, Verdict> {
     let entry = |key: &[u8]| action.get(key).ok().and_then(|value| resolve(document, value));
     match name(document, action, b"S") {
-        Some(b"GoTo") => match action.get(b"D").ok().map(|value| destination(document, value, pages)) {
+        Some(b"GoTo") => match action.get(b"D").ok().map(|value| destination(document, value, pages, copying)) {
             Some(Verdict::Keep(to)) => Ok(dictionary! { "S" => "GoTo", "D" => to }),
+            Some(Verdict::Forbidden) => Err(Verdict::Forbidden),
             _ => Err(Verdict::Dead),
         },
         Some(b"URI") => match entry(b"URI") {
             Some(Object::String(address, format)) if WEB_SCHEMES.iter().any(|scheme| address.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme.as_bytes()))) => {
+                if !copying.bytes(address.len()) { return Err(Verdict::Forbidden); }
                 let mut kept = dictionary! { "S" => "URI", "URI" => Object::String(address.clone(), *format) };
                 if matches!(entry(b"IsMap"), Some(Object::Boolean(true))) { kept.set("IsMap", true); }
                 Ok(kept)
@@ -118,6 +121,16 @@ fn step(document: &Document, action: &Dictionary, pages: &HashSet<ObjectId>) -> 
             _ => Err(Verdict::Forbidden),
         },
         Some(b"GoToR") => {
+            // The file and the place in it, as far as they are written out below.
+            for key in [b"F".as_slice(), b"D"] {
+                let fits = match entry(key) {
+                    Some(Object::Dictionary(entries)) => entries.iter().all(|(key, value)| copying.bytes(key.len()) && resolve(document, value).is_none_or(|value| copying.take(value))),
+                    Some(Object::Array(items)) => items.iter().all(|item| resolve(document, item).is_none_or(|value| copying.take(value))),
+                    Some(value) => copying.take(value),
+                    None => true,
+                };
+                if !fits { return Err(Verdict::Forbidden); }
+            }
             let file = action.get(b"F").ok().filter(|value| relative_file(document, value));
             let to = match entry(b"D") {
                 Some(value @ (Object::Name(_) | Object::String(..))) => Some(value.clone()),
@@ -143,18 +156,18 @@ fn step(document: &Document, action: &Dictionary, pages: &HashSet<ObjectId>) -> 
 
 /// An action with its `/Next` chain. If any step is not allowed the whole chain goes; `steps` bounds its length,
 /// so a loop ends too.
-pub(super) fn action(document: &Document, value: &Object, pages: &HashSet<ObjectId>, steps: &mut usize) -> Verdict {
+pub(super) fn action(document: &Document, value: &Object, pages: &HashSet<ObjectId>, steps: &mut usize, copying: &mut Copying) -> Verdict {
     *steps += 1;
     if *steps > MAX_STEPS { return Verdict::Forbidden; }
     let Some(Object::Dictionary(source)) = resolve(document, value) else { return Verdict::Forbidden };
-    let own = step(document, source, pages);
+    let own = step(document, source, pages, copying);
     if matches!(own, Err(Verdict::Forbidden)) { return Verdict::Forbidden; }
     let mut dead = own.is_err();
     let mut next = Vec::new();
     if let Ok(value) = source.get(b"Next") {
         let following = match resolve(document, value) { Some(Object::Array(items)) => items.iter().collect(), Some(Object::Null) => Vec::new(), _ => vec![value] };
         for value in following {
-            match action(document, value, pages, steps) {
+            match action(document, value, pages, steps, copying) {
                 Verdict::Keep(kept) => next.push(kept),
                 Verdict::Dead => dead = true,
                 Verdict::Forbidden => return Verdict::Forbidden,
@@ -172,32 +185,48 @@ fn does_something(document: &Document, value: &Object) -> bool {
     !matches!(resolve(document, value), Some(Object::Null) | None) && !resolve(document, value).and_then(|value| value.as_dict().ok()).is_some_and(|actions| actions.is_empty())
 }
 
-/// The comment list of one page; `None` when the page has none.
-fn listed(document: &Document, page: ObjectId) -> Result<Option<Vec<Object>>, String> {
+/// The comment list of one page; `None` when the page has none. `read` holds the lists already seen: one that pages
+/// share is written out for each of them.
+fn listed(document: &Document, page: ObjectId, read: &mut HashSet<ObjectId>, copying: &mut Copying) -> Result<Option<Vec<Object>>, String> {
     let page = document.get_dictionary(page).map_err(|error| error.to_string())?;
     let Ok(value) = page.get(b"Annots") else { return Ok(None) };
+    if let Ok((Some(id), list)) = document.dereference(value) {
+        if !read.insert(id) { copying.take(list); copying.check()?; }
+    }
     match resolve(document, value) {
         Some(Object::Array(entries)) => Ok(Some(entries.clone())),
         Some(Object::Null) => Ok(Some(Vec::new())),
-        _ => Err(refused("the comment list is damaged")),
+        _ => Err(refusals::say(refusals::COMMENTS_DAMAGED)),
     }
 }
 
+/// A link that several pages may list, as programs write it when they store alike links once. It has nothing that
+/// ties it to one page; its `/P` and `/StructParent` are set right or removed for every link.
+fn may_be_shared(document: &Document, comment: &Dictionary) -> bool {
+    name(document, comment, b"Subtype") == Some(b"Link".as_slice())
+        && [b"Popup".as_slice(), b"Parent", b"IRT"].iter().all(|key| comment.get(key).map_or(true, |value| matches!(value, Object::Null)))
+}
+
 /// A destination or a GoTo action that names its page by number, made to name the page object.
-pub(super) fn by_reference(document: &Document, value: &Object, pages: &[ObjectId]) -> Object {
-    let to_page = |value: &Object| {
-        let mut items = resolve(document, value)?.as_array().ok()?.clone();
+pub(super) fn by_reference<'a>(document: &'a Document, value: &'a Object, pages: &[ObjectId], copying: &mut Copying) -> Cow<'a, Object> {
+    let mut to_page = |value: &Object| {
+        let list = resolve(document, value)?;
+        let items = list.as_array().ok()?;
         let index = usize::try_from(resolve(document, items.first()?)?.as_i64().ok()?).ok()?;
-        items[0] = Object::Reference(*pages.get(index)?);
+        let page = *pages.get(index)?;
+        if !copying.take(list) { return None; }
+        let mut items = items.clone();
+        items[0] = Object::Reference(page);
         Some(Object::Array(items))
     };
-    if let Some(found) = to_page(value) { return found; }
-    let Some(Object::Dictionary(action)) = resolve(document, value) else { return value.clone() };
-    if name(document, action, b"S") != Some(b"GoTo".as_slice()) { return value.clone(); }
-    let Some(to) = action.get(b"D").ok().and_then(to_page) else { return value.clone() };
+    if let Some(found) = to_page(value) { return Cow::Owned(found); }
+    let Some(whole @ Object::Dictionary(action)) = resolve(document, value) else { return Cow::Borrowed(value) };
+    if name(document, action, b"S") != Some(b"GoTo".as_slice()) { return Cow::Borrowed(value); }
+    let Some(to) = action.get(b"D").ok().and_then(to_page) else { return Cow::Borrowed(value) };
+    if !copying.take(whole) { return Cow::Borrowed(value); }
     let mut action = action.clone();
     action.set("D", to);
-    Object::Dictionary(action)
+    Cow::Owned(Object::Dictionary(action))
 }
 
 /// True when something a kept comment holds, other than its checked links, leads to a comment, an action or an
@@ -231,32 +260,44 @@ fn carries_something(document: &Document, comments: &[ObjectId]) -> bool {
 /// `found` what was left out of the pages that go there. A page whose `numbers` entry is `None` will not be in the
 /// new file: links to it are dead, and what it loses itself is not counted. Every kept comment ends up as an
 /// object of its own with its action and destination written inside it.
-pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Option<usize>], found: &mut Found) -> Result<(), String> {
+pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Option<usize>], found: &mut Found, copying: &mut Copying) -> Result<(), String> {
     let staying: HashSet<ObjectId> = pages.iter().enumerate().filter(|(index, _)| numbers.get(*index).copied().flatten().is_some()).map(|(_, page)| *page).collect();
     let in_new_file = |page: ObjectId| staying.contains(&page);
-    // Every comment as an object, and the one page that lists it.
+    // Every comment as an object, and the one page that lists it. A link that several pages list gets a copy for each
+    // page after the first; `copied` holds the shared link with each such page.
     let mut home = HashMap::<ObjectId, ObjectId>::new();
+    let mut copied = HashSet::new();
+    let mut read = HashSet::new();
     let mut lists = Vec::new();
     for page in pages {
-        let Some(entries) = listed(document, *page)? else { continue };
+        let Some(entries) = listed(document, *page, &mut read, copying)? else { continue };
         let mut list = Vec::new();
         for entry in entries {
             let id = match entry {
                 Object::Reference(id) => match document.get_object(id) {
                     Ok(Object::Dictionary(_)) => id,
                     Ok(Object::Null) | Err(_) => continue,
-                    _ => return Err(refused("the comment list holds something that is not a comment")),
+                    _ => return Err(refusals::say(refusals::COMMENTS_DAMAGED)),
                 },
                 Object::Dictionary(comment) => document.add_object(comment),
                 Object::Null => continue,
-                _ => return Err(refused("the comment list holds something that is not a comment")),
+                _ => return Err(refusals::say(refusals::COMMENTS_DAMAGED)),
             };
-            match home.insert(id, *page) {
-                None => list.push(id),
-                Some(other) if other == *page => (),
-                Some(_) => return Err(refused("one comment is listed on two pages")),
+            match home.get(&id) {
+                None => { home.insert(id, *page); list.push(id); }
+                Some(first) if first == page => (),
+                Some(_) => {
+                    if !copied.insert((id, *page)) { continue; }
+                    let link = document.get_object(id).map_err(|error| error.to_string())?;
+                    if !link.as_dict().is_ok_and(|link| may_be_shared(document, link)) { return Err(refusals::say(refusals::COMMENT_SHARED)); }
+                    copying.take(link);
+                    copying.check()?;
+                    let copy = document.add_object(link.clone());
+                    home.insert(copy, *page);
+                    list.push(copy);
+                }
             }
-            if home.len() > MAX_COMMENTS { return Err(refused("there are too many comments")); }
+            if home.len() > MAX_COMMENTS { return Err(refusals::say(refusals::COMMENTS_MANY)); }
         }
         lists.push((*page, list));
     }
@@ -266,7 +307,9 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
         for id in list {
             let comment = document.get_dictionary(*id).map_err(|error| error.to_string())?;
             let kind = name(document, comment, b"Subtype").unwrap_or_default();
-            if WAITING.contains(&kind) || comment.has(b"AF") { return Err(refused("it has an attached file or a form field")); }
+            if WAITING.contains(&kind) || comment.has(b"AF") {
+                return Err(refusals::say(if kind == b"Widget" { refusals::FORM } else if comment.has(b"AF") { refusals::ATTACHED_INSIDE } else { refusals::ATTACHED }));
+            }
             if !KEPT.contains(&kind) {
                 dropped.insert(*id);
                 if in_new_file(*page) { found.media += 1; }
@@ -292,9 +335,12 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
             let extras = others.iter().any(|key| comment.get(key).is_ok_and(|value| !matches!(resolve(document, value), Some(Object::Null) | None)));
             for key in others { comment.remove(&key); }
             for key in [b"A".as_slice(), b"PA", b"Dest"] {
-                let Ok(value) = comment.get(key) else { continue };
-                let value = by_reference(document, value, pages);
-                let verdict = if key == b"Dest" { destination(document, &value, &staying) } else { action(document, &value, &staying, &mut 0) };
+                let verdict = {
+                    let Ok(value) = comment.get(key) else { continue };
+                    let value = by_reference(document, value, pages, copying);
+                    if key == b"Dest" { destination(document, &value, &staying, copying) } else { action(document, &value, &staying, &mut 0, copying) }
+                };
+                copying.check()?;
                 match verdict {
                     Verdict::Keep(kept) => comment.set(key, kept),
                     Verdict::Dead => { comment.remove(key); dead = true; }
@@ -326,12 +372,12 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
                     Err(_) => false,
                     Ok(Object::Reference(to)) => {
                         if home.get(to) == Some(page) { dropped.contains(to) }
-                        else if home.contains_key(to) || page_set.contains(to) || *to == catalog { return Err(refused("a comment points to another page")); }
+                        else if home.contains_key(to) || page_set.contains(to) || *to == catalog { return Err(refusals::say(refusals::COMMENT_ELSEWHERE)); }
                         // Not listed on any page, so never shown: a popup's words are its comment's. Nothing to tell.
                         else { true }
                     }
                     Ok(Object::Null) => true,
-                    Ok(_) => return Err(refused("a comment has a damaged link to another comment")),
+                    Ok(_) => return Err(refusals::say(refusals::COMMENTS_DAMAGED)),
                 };
                 if remove { comment.remove(key); }
             }
@@ -339,7 +385,7 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
         }
     }
     let kept = lists.iter().flat_map(|(_, list)| list).filter(|id| !dropped.contains(id)).copied().collect::<Vec<_>>();
-    if carries_something(document, &kept) { return Err(refused("a comment leads to another comment, an action or an attached file")); }
+    if carries_something(document, &kept) { return Err(refusals::say(refusals::COMMENT_HOLDS)); }
 
     for (page, list) in lists {
         let kept: Vec<Object> = list.into_iter().filter(|id| !dropped.contains(id)).map(Object::Reference).collect();
@@ -354,7 +400,7 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
         if counted { found.actions += 1; }
         document.get_dictionary_mut(id).map_err(|error| error.to_string())?.remove(b"AA");
     }
-    if stray_pointer(document, &page_set, &home) { return Err(refused("something other than a page's comment list points to a comment")); }
+    if stray_pointer(document, &page_set, &home) { return Err(refusals::say(refusals::COMMENT_USED)); }
     Ok(())
 }
 
@@ -409,7 +455,7 @@ pub(super) fn hide_page_pointers(document: &mut Document) -> Vec<(ObjectId, Obje
     let mut saved = Vec::new();
     let pages = document.get_pages().into_values().collect::<Vec<_>>();
     for page in pages {
-        let Ok(Some(entries)) = listed(document, page) else { continue };
+        let Ok(Some(entries)) = listed(document, page, &mut HashSet::new(), &mut Copying::default()) else { continue };
         for entry in entries {
             let Ok(id) = entry.as_reference() else { continue };
             let Ok(comment) = document.get_dictionary_mut(id) else { continue };

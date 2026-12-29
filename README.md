@@ -128,6 +128,12 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The Combine message about attached files says when the Attachments panel does not list them (SM3; source build).
+- Combine, Insert and Replace count every shared value they write out more than once in the same limit, and keep shared page resources as one object (SM3; source build).
+- Combine, Insert and Replace limit how much they copy per file when pages share links, and say so in plain words (SM3; source build).
+- Combine, Insert and Replace ignore a second set of document details that MuPDF writes where it has no meaning (SM3; source build).
+- Combine, Insert and Replace accept a PDF in which several pages share one link, as some programs write it: each page gets its own link (SM3; source build).
+- Combine, Insert and Replace say in plain words what a refused PDF has, such as page labels or layers, and what to do about it (SM3; source build).
 - The tests of large OCR jobs wait for the clean-up at the start to end, so they also hold on a busy computer (SM4; tests only).
 - A searchable copy that keeps its pages treats a temporary copy left on another drive as a large OCR job does: only its own drive counts, and the app says where it is (SM4; source build).
 - The message about a temporary copy left by a large OCR job stays until the file is gone or you close it, and only the file's own drive counts (SM4; source build).

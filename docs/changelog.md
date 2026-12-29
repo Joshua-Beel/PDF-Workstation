@@ -2,6 +2,43 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Combine, Insert and Replace: advice about attached files that fits the case (SM3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
+  - The message sent everyone to the Attachments panel, which does not list files tied to a single page or to an ordinary comment. For those it now says so, and to save them with another program.
+  - Files in the document's own list, and comments that are attached files, are in the panel; their message stays.
+  - **Tests:** both sentences are checked for each of the places, and the panel's own list is asked in each case.
+
+- **Combine, Insert and Replace limit how much they copy per file: other shared values (SM3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
+  - The 256 MiB limit now also covers targets and addresses of links and bookmarks, comment lists that pages share, print colour and extension details, and page boxes. The page boxes, written when the files are joined, have a count of their own with the same limit.
+  - **Page resources** (fonts, pictures and so on) that pages share, or have from a group of pages, stay one object in the new file. They used to be written into every page.
+  - **Tests:** seven kinds of shared values are refused above the limit on either side; six of them are also accepted when small. Resources shared by 50 pages stay one object after Combine and Replace. The tests failed before the change. Native tests of combining and of the parts that use it passed.
+
+- **Combine, Insert and Replace limit how much they copy per file: shared links (SM3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
+  - Each page that shares a link gets its own copy. The copies of one file now have a total limit, checked before each copy: 256 MiB, the same as for a whole new file. Text counts by its length, and every value 64 bytes more.
+  - Over the limit, the message says that links, bookmarks or settings would take up too much space, and to split the file or use a copy without them.
+  - **Room:** 4,090 pages with ten shared page links on each use a quarter of the limit (measured).
+  - The checked original is let go of before the edited copy of the same file is read.
+  - **Tests:** a long shared link on 140 pages is refused on either side, a short one is accepted. The test failed before the change.
+
+- **Combine, Insert and Replace: a stray `/Info` in the catalog is ignored (SM3; app trial 3, bug 3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
+  - The PDF standard places the document details (title, author and so on) in the file trailer and gives `/Info` no meaning in the catalog. New files made with MuPDF or PyMuPDF have one there too, naming the producer. Such a file was refused.
+  - **Now** the entry is left out without a word. The details in the trailer are kept from the first file, as before.
+  - **Still refused** when it does not look like document details: it must be the file's own details, empty, or hold at least one standard entry and only text (`/Trapped` may be a name or a truth value).
+  - **Tests:** the new test failed before the change; a second one holds eight things that stay refused. Files made with PyMuPDF were combined, inserted and replaced; the title was right in PyMuPDF and pypdf, and the entry was gone.
+
+- **Combine, Insert and Replace: a link shared by several pages is accepted (SM3; app trial 3, bug 3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
+  - MuPDF stores alike links once and lists that one on every page when it cleans up a file. Such a file was refused.
+  - **Now** each page gets a link of its own. Its page entry names that page, its place in a tag tree is removed, and its target follows the page it leads to, under the same rules as every link. If the target page is replaced, every one of these links is counted in the question.
+  - **Still refused:** any other comment on more than one page, a pop-up among them, and a shared link that has a pop-up or answers a comment. So is a comment on a later page that points to the shared link.
+  - **Tests:** the new test of shared links failed before the change; a second one holds what stays refused. The first covers links by action and by destination. Native tests of combining and of the parts that use it passed. Files made and cleaned with PyMuPDF were combined, inserted and replaced; PyMuPDF and pypdf found every link on its page, with the right target.
+
+- **Combine, Insert and Replace: refusals in plain words (SM3; app trial 3, bug 3; `sm3/combine-trial-3`; source build).** The running app was not exercised. What is refused did not change.
+  - **Before:** "Combine cannot preserve catalog feature /PageLabels in this build", or "page feature /Annots" for a form. **Now** the message names the thing (page labels, a form to fill in, layers, attached files, scripts, accessibility tags, named places, article threads, signature data and others), says what to do, and says that the source PDFs are unchanged.
+  - **Something the app does not know** gets a general sentence. Its PDF name comes last, in brackets, cut to 40 plain characters.
+  - **More than one reason:** a known thing is named before an unknown one, and page labels last, because the app can remove those itself.
+  - The sentences are together in `combine_refusals.rs`. The messages for signed and encrypted files, used by the whole app, stay as they were.
+  - **Guides:** `organize-pages.md` lists what is refused, page labels included. `comments.md` no longer says that files with comments are refused.
+  - **Tests:** every sentence is brought about by a file that has the thing (the page-list ones partly by the check itself), and a copy whose label ranges were all deleted is accepted. Seven new tests failed before the change. Native tests of combining, page labels, bookmarks, forms, tags, object numbers and pictures passed.
+
 - **Large OCR tests wait for the clean-up at the start (SM4; `sm4/ocr-job-followups`; tests only).** The app waits at most 2 seconds for it; the tests in `large_ocr_commands.rs` now wait until it has ended, for at most 60 seconds. The 15 tests of that file passed five times in a row while other tests ran on the same computer. The app itself did not change.
 
 - **Left temporary copies: the same protection for searchable copies that keep their pages (SM4; `sm4/ocr-job-followups`; source build).** The running app and a real second drive were not exercised.

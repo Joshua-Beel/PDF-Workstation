@@ -1,7 +1,7 @@
 //! Bookmarks on their way into a new file (SM7 C-23, C-28, C-33). Each file's tree is cleaned on its own, under the
 //! same action rules as links, and the two are then joined.
 
-use super::{annots, Found};
+use super::{annots, copying::Copying, Found};
 use crate::outline_edit::{self, Entry};
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::HashSet;
@@ -24,7 +24,7 @@ fn page_of(destination: &Object) -> Option<ObjectId> {
 
 /// Rewrites the bookmarks of one file so that they hold only what goes into a new file. A tree that cannot be read
 /// whole is left out; a bookmark whose page will not be in the new file goes, and its children move up.
-pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Option<usize>], found: &mut Found) -> Result<(), String> {
+pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Option<usize>], found: &mut Found, copying: &mut Copying) -> Result<(), String> {
     let root = document.trailer.get(b"Root").and_then(Object::as_reference).map_err(|error| error.to_string())?;
     if !document.get_dictionary(root).map_err(|error| error.to_string())?.has(b"Outlines") { return Ok(()); }
     let mut entries = match outline_edit::read(document) {
@@ -46,6 +46,12 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
         // Only what a viewer shows. The tree links are set again when the tree is written.
         for key in [b"Title".as_slice(), b"C", b"F", b"Type"] {
             let Ok(value) = item.get(key) else { continue };
+            let fits = match resolve(document, value) {
+                Some(Object::Array(items)) => items.iter().all(|item| resolve(document, item).is_none_or(|item| copying.take(item))),
+                Some(value) => copying.take(value),
+                None => true,
+            };
+            if !fits { break; }
             let kept = match (key, resolve(document, value)) {
                 (b"Title", Some(value @ Object::String(..))) | (b"F", Some(value @ Object::Integer(_))) | (b"Type", Some(value @ Object::Name(_))) => Some(value.clone()),
                 (b"C", Some(Object::Array(items))) => items.iter().map(|item| resolve(document, item).filter(|item| item.as_float().is_ok()).cloned()).collect::<Option<Vec<_>>>().map(Object::Array),
@@ -53,6 +59,13 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
             };
             if let Some(kept) = kept { clean.set(key, kept); }
         }
+        // The target is written out more than once on its way; each time is no larger than this.
+        for key in [b"A".as_slice(), b"Dest"] {
+            let Some(value) = item.get(key).ok().and_then(|value| resolve(document, value)) else { continue };
+            copying.take(value);
+            if let Some(to) = value.as_dict().ok().and_then(|action| action.get(b"D").ok()).and_then(|to| resolve(document, to)) { copying.take(to); }
+        }
+        copying.check()?;
         let (mut target, mut dead, mut live, mut forbidden) = (None, false, false, item.has(b"AA"));
         if let Ok(value) = item.get(b"A") {
             let mut action = resolve(document, value).and_then(|value| value.as_dict().ok()).cloned();
@@ -67,7 +80,7 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
                 }
             }
             let value = action.map_or_else(|| value.clone(), Object::Dictionary);
-            match annots::action(document, &value, &staying, &mut 0) {
+            match annots::action(document, &value, &staying, &mut 0, copying) {
                 annots::Verdict::Keep(kept) => {
                     target = kept.as_dict().ok().filter(|action| crate::named_dests::is_goto(document, action)).and_then(|action| action.get(b"D").ok()).and_then(page_of);
                     clean.set("A", kept); live = true;
@@ -77,11 +90,12 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
             }
         }
         if let Ok(value) = item.get(b"Dest") {
-            match annots::destination(document, &by_reference(document, value, numbered, pages.len()), &staying) {
+            match annots::destination(document, &by_reference(document, value, numbered, pages.len()), &staying, copying) {
                 annots::Verdict::Keep(to) => { target = page_of(&to); clean.set("Dest", to); live = true; }
                 _ => dead = true,
             }
         }
+        copying.check()?;
         if forbidden { found.actions += 1; }
         entry.source_page = if dead && !(live && target.is_some()) { removed += 1; Some(usize::MAX) } else { target.and_then(|page| pages.iter().position(|one| *one == page)) };
         document.objects.insert(id, Object::Dictionary(clean));

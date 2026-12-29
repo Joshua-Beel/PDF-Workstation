@@ -234,7 +234,7 @@ fn label_only_edits_are_recovery_points_can_be_discarded_and_block_combining() {
     edited.label_edit(version, set(0, Some(Style::RomanLower), "", 1)).unwrap();
     let other = EditSession::new(bytes, 6);
     let error = crate::combine::validate_sources(&edited, &other).err().unwrap();
-    assert!(error.contains("PageLabels"), "combining a session with pending labels is refused rather than dropping them: {error}");
+    assert!(error.contains("page labels"), "combining a session with pending labels is refused rather than dropping them: {error}");
     direct(&service, |reply| Request::Close(info.id, reply)).expect("close after a label-only edit");
 }
 

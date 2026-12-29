@@ -173,3 +173,51 @@ fn languages_differ_only_beyond_capitals_and_that_is_noted() {
         assert_eq!(lost[1].note.len(), note, "{second}");
     }
 }
+
+#[test]
+fn a_stray_document_information_entry_in_the_catalog_is_ignored() {
+    let plain = plain();
+    let details = || dictionary! { "Producer" => text(MARKER), "Title" => text(MARKER), "Trapped" => "False", "Custom" => text(MARKER), "Author" => Object::Null };
+    for kind in ["direct", "reference", "the file's own", "empty", "null"] {
+        let mut document = sample();
+        let own = document.add_object(dictionary! { "Title" => text("own title"), "Pages" => 6 });
+        document.trailer.set("Info", own);
+        let stray = match kind {
+            "direct" => details().into(),
+            "reference" => document.add_object(details()).into(),
+            "the file's own" => own.into(),
+            "empty" => Dictionary::new().into(),
+            _ => Object::Null,
+        };
+        document.catalog_mut().unwrap().set("Info", stray);
+        let source = session(document);
+        for bytes in [assemble(&source, &plain).unwrap(), assemble(&plain, &source).unwrap(), assemble_insertion(&source, &plain, 2).unwrap(), assemble_replacement(&plain, &source, 0, 1).unwrap()] {
+            assert!(!catalog(&bytes).0.has(b"Info") && !holds(&bytes, MARKER), "{kind}");
+        }
+        let output = Document::load_mem(&assemble(&source, &plain).unwrap()).unwrap();
+        let title = output.dereference(output.trailer.get(b"Info").unwrap()).unwrap().1.as_dict().unwrap().get(b"Title").unwrap().as_str().unwrap().to_vec();
+        assert_eq!(title, b"own title", "{kind}");
+        assert_eq!(inspect(&source, &plain, CopyOperation::Combine).unwrap().1, [Losses::default(), Losses::default()], "{kind}");
+    }
+}
+
+#[test]
+fn a_catalog_info_entry_that_is_something_else_is_refused() {
+    let plain = plain();
+    let script = dictionary! { "S" => "JavaScript", "JS" => text("x") };
+    for (what, stray) in [
+        ("a script", script.clone().into()),
+        ("a script beside a title", dictionary! { "Title" => text("x"), "Next" => script }.into()),
+        ("a file", dictionary! { "F" => text("x.txt") }.into()),
+        ("a title that is no text", dictionary! { "Title" => 4 }.into()),
+        ("an unknown entry that is no text", dictionary! { "Title" => text("x"), "Custom" => vec![1.into()] }.into()),
+        ("text", text("x")),
+        ("nothing there", Object::Reference((999, 0))),
+        ("a page", Object::Reference(sample().get_pages()[&2])),
+    ] {
+        let mut document = sample();
+        document.catalog_mut().unwrap().set("Info", stray);
+        let source = session(document);
+        for (first, second) in [(&source, &plain), (&plain, &source)] { assert!(assemble(first, second).unwrap_err().contains("/Info"), "{what}"); }
+    }
+}

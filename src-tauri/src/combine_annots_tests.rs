@@ -265,7 +265,7 @@ fn a_comment_is_reached_only_through_its_page_and_its_partners() {
             let source = session(document);
             // Page 2, with the comment the pointer leads to, is replaced.
             // Refused by whichever check meets it first.
-            let why = if from_resources { "points to a comment" } else { "leads to another comment" };
+            let why = if from_resources { "another part of the file uses" } else { "a comment that holds something" };
             assert!(assemble_replacement(&source, &plain, 1, 1).unwrap_err().contains(why));
             assert!(assemble(&source, &plain).unwrap_err().contains(why));
         }
@@ -281,7 +281,7 @@ fn a_tagged_file_with_a_link_is_refused_by_its_tags() {
     let tree = document.add_object(dictionary! { "Type" => "StructTreeRoot", "K" => element });
     document.catalog_mut().unwrap().set("StructTreeRoot", tree);
     let error = inspect(&session(document), &plain(), CopyOperation::Combine).unwrap_err();
-    assert!(error.contains("catalog feature /StructTreeRoot"), "{error}");
+    assert!(error.contains("accessibility tags"), "{error}");
 }
 
 #[test]
@@ -313,7 +313,7 @@ fn nothing_rides_along_on_a_kept_comment() {
         let mut odd = comment("Stamp", "odd"); odd.set("AP", dictionary! { "N" => appearance });
         let odd = document.add_object(odd);
         list(&mut document, 1, vec![odd]);
-        assert!(assemble(&session(document), &plain).unwrap_err().contains("leads to another comment, an action or an attached file"));
+        assert!(assemble(&session(document), &plain).unwrap_err().contains("a comment that holds something"));
     }
 }
 
@@ -378,4 +378,223 @@ fn a_finished_file_with_a_forbidden_action_is_not_written() {
     list(&mut document, 1, vec![item]);
     let mut bytes = Vec::new(); document.save_to(&mut bytes).unwrap();
     assert!(check_output(&bytes).unwrap_err().contains("should have been left out"));
+}
+
+/// The first page of the sample `count` times, each a page of its own.
+fn many_pages(count: usize) -> Document {
+    let mut document = sample();
+    let first = document.get_dictionary(document.get_pages()[&1]).unwrap().clone();
+    let root = first.get(b"Parent").unwrap().as_reference().unwrap();
+    let kids: Vec<Object> = (0..count).map(|_| document.add_object(first.clone()).into()).collect();
+    let root = document.get_dictionary_mut(root).unwrap();
+    root.set("Kids", kids); root.set("Count", count as i64);
+    document
+}
+
+#[test]
+fn what_shared_links_copy_has_a_limit() {
+    let plain = plain();
+    let source = |words: usize| {
+        let mut document = many_pages(140);
+        let mut shared = link("shared", uri("https://example.test/a")); shared.set("Contents", text(&"w".repeat(words)));
+        let shared = document.add_object(shared);
+        for page in 1..=140 { list(&mut document, page, vec![shared]); }
+        session(document)
+    };
+    assert_eq!(inspect(&source(1_000), &plain, CopyOperation::Combine).unwrap().0, 146);
+    // 2 MiB for each of 139 more pages.
+    let large = source(2 * 1024 * 1024);
+    for (first, second) in [(&large, &plain), (&plain, &large)] {
+        let told = inspect(first, second, CopyOperation::Combine).unwrap_err();
+        assert!(told.contains("too much space in a new file") && told.ends_with("The source PDFs are unchanged."), "{told}");
+    }
+}
+
+#[test]
+fn what_is_written_out_for_each_user_of_a_shared_value_has_a_limit() {
+    let plain = plain();
+    // One value of `size` bytes, used 140 times.
+    let cases: [(&str, fn(usize) -> Document); 7] = [
+        ("web addresses", |size| {
+            let mut document = sample();
+            let address = document.add_object(text(&format!("https://example.test/{}", "w".repeat(size))));
+            let links = (0..140).map(|_| document.add_object(link("web", dictionary! { "S" => "URI", "URI" => address }))).collect();
+            list(&mut document, 1, links); document
+        }),
+        ("actions", |size| {
+            let mut document = sample();
+            let action = document.add_object(uri(&format!("https://example.test/{}", "w".repeat(size))));
+            let links = (0..140).map(|_| { let mut one = comment("Link", "web"); one.set("A", action); document.add_object(one) }).collect();
+            list(&mut document, 1, links); document
+        }),
+        ("page targets", |size| {
+            let mut document = sample();
+            let page = document.get_pages()[&2];
+            let to = document.add_object(Object::Array(vec![page.into(), Object::Name(vec![b'w'; size])]));
+            let links = (0..140).map(|_| { let mut one = comment("Link", "go"); one.set("Dest", to); document.add_object(one) }).collect();
+            list(&mut document, 1, links); document
+        }),
+        ("lists of comments", |size| {
+            let mut document = many_pages(140);
+            let shared = document.add_object(Object::Array(vec![comment("Text", &"w".repeat(size)).into()]));
+            for page in document.get_pages().into_values() { document.get_dictionary_mut(page).unwrap().set("Annots", shared); }
+            document
+        }),
+        ("bookmarks", |size| {
+            let mut document = sample();
+            let action = document.add_object(uri(&format!("https://example.test/{}", "w".repeat(size))));
+            let root = document.new_object_id();
+            let items = (0..140).map(|_| document.new_object_id()).collect::<Vec<_>>();
+            for (index, id) in items.iter().enumerate() {
+                let mut item = dictionary! { "Title" => text("web"), "Parent" => root, "A" => action };
+                if index > 0 { item.set("Prev", items[index - 1]); }
+                if let Some(next) = items.get(index + 1) { item.set("Next", *next); }
+                document.objects.insert(*id, item.into());
+            }
+            document.objects.insert(root, dictionary! { "Type" => "Outlines", "First" => items[0], "Last" => items[139], "Count" => 140 }.into());
+            document.catalog_mut().unwrap().set("Outlines", root); document
+        }),
+        ("extension details", |size| {
+            let mut document = sample();
+            let shared = document.add_object(text(&"w".repeat(size)));
+            let mut entry = dictionary! { "BaseVersion" => "1.7" };
+            for index in 0..140 { entry.set(format!("K{index}"), shared); }
+            document.catalog_mut().unwrap().set("Extensions", dictionary! { "SM" => entry }); document
+        }),
+        ("page boxes", |size| {
+            let mut document = many_pages(140);
+            let root = document.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+            let mut shape: Vec<Object> = vec![0.into(), 0.into(), 300.into(), 400.into()];
+            shape.extend(std::iter::repeat_n(Object::Null, size / 60));
+            for page in document.get_pages().into_values() { document.get_dictionary_mut(page).unwrap().remove(b"CropBox"); }
+            document.get_dictionary_mut(root).unwrap().set("CropBox", shape); document
+        }),
+    ];
+    for (what, make) in cases {
+        let small = session(make(1_000));
+        if what != "page boxes" { assert!(assemble(&small, &plain).is_ok() && assemble(&plain, &small).is_ok(), "{what}"); }
+        let large = session(make(2 * 1024 * 1024));
+        for (first, second) in [(&large, &plain), (&plain, &large)] {
+            let told = assemble(first, second).err().unwrap_or_default();
+            assert!(told.contains("too much space in a new file"), "{what}: {told}");
+        }
+    }
+}
+
+#[test]
+fn resources_that_pages_share_stay_shared() {
+    let plain = plain();
+    for by_reference in [false, true] {
+        let mut document = many_pages(50);
+        let pages = document.get_pages().into_values().collect::<Vec<_>>();
+        let mut resources = crate::editor::inherited(&document, pages[0], b"Resources").unwrap().unwrap().as_dict().unwrap().clone();
+        resources.set("Properties", dictionary! { "Kept" => dictionary! { "Words" => text(&"w".repeat(1_000)) } });
+        let resources: Object = if by_reference { document.add_object(resources).into() } else { resources.into() };
+        for page in &pages { document.get_dictionary_mut(*page).unwrap().remove(b"Resources"); }
+        let root = document.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+        document.get_dictionary_mut(root).unwrap().set("Resources", resources);
+        // Two groups of pages, so that the resources come from further up.
+        let kids = pages.iter().map(|page| Object::Reference(*page)).collect::<Vec<_>>();
+        let groups = [&kids[..20], &kids[20..]].map(|kids| document.add_object(dictionary! { "Type" => "Pages", "Parent" => root, "Kids" => kids.to_vec(), "Count" => kids.len() as i64 }));
+        for (group, pages) in [(groups[0], &pages[..20]), (groups[1], &pages[20..])] { for page in pages { document.get_dictionary_mut(*page).unwrap().set("Parent", group); } }
+        document.get_dictionary_mut(root).unwrap().set("Kids", groups.map(Object::Reference).to_vec());
+        let source = session(document);
+        for (bytes, from, count) in [(assemble(&source, &plain).unwrap(), 0, 50), (assemble(&plain, &source).unwrap(), 6, 50), (assemble_replacement(&source, &plain, 0, 1).unwrap(), 6, 49)] {
+            let output = Document::load_mem(&bytes).unwrap();
+            let used = output.get_pages().into_values().skip(from).take(count).map(|page| output.get_dictionary(page).unwrap().get(b"Resources").unwrap().as_reference().unwrap()).collect::<std::collections::HashSet<_>>();
+            assert_eq!(used.len(), 1);
+            assert!(output.get_dictionary(*used.iter().next().unwrap()).unwrap().has(b"Font"));
+        }
+    }
+}
+
+/// The sample with one link object listed on pages 1, 2 (twice) and 4, as MuPDF leaves alike links when it cleans up.
+fn shared(link: Dictionary) -> Document {
+    let mut document = sample();
+    let link = document.add_object(link);
+    for (page, times) in [(1, 1), (2, 2), (4, 1)] { list(&mut document, page, vec![link; times]); }
+    document
+}
+
+#[test]
+fn a_link_shared_by_pages_becomes_a_link_of_its_own_on_each_page() {
+    let plain = plain();
+    for by_dest in [false, true] {
+        let mut document = sample();
+        let pages = document.get_pages();
+        let to = document.add_object(Object::Array(vec![pages[&3].into(), "XYZ".into(), 0.into(), 100.into(), Object::Null]));
+        let mut go = comment("Link", "shared");
+        if by_dest { go.set("Dest", to); } else {
+            let action = document.add_object(dictionary! { "S" => "GoTo", "D" => to });
+            go.set("A", action);
+        }
+        go.set("P", pages[&1]); go.set("StructParent", 7); go.set("NM", text("one"));
+        let go = document.add_object(go);
+        for (page, times) in [(1, 1), (2, 2), (4, 1)] { list(&mut document, page, vec![go; times]); }
+        let source = session(document);
+        // The output, where pages 1, 2 and 4 of the source are in it, and where its page 3 is (all from 0).
+        let check = |bytes: Vec<u8>, at: &[usize], third: usize| {
+            assert!(check_output(&bytes).is_ok());
+            let output = Document::load_mem(&bytes).unwrap();
+            let pages = output.get_pages().into_values().collect::<Vec<_>>();
+            let mut seen = std::collections::HashSet::new();
+            for (index, page) in pages.iter().enumerate() {
+                let links = comments_on(&output, *page);
+                assert_eq!(links.len(), usize::from(at.contains(&index)), "page {index}");
+                for (id, link) in links {
+                    assert!(seen.insert(id), "each page has a link of its own");
+                    assert_eq!(link.get(b"P").unwrap().as_reference().unwrap(), *page);
+                    assert!(!link.has(b"StructParent"));
+                    let to = if by_dest { link.get(b"Dest").unwrap() } else { link.get(b"A").unwrap().as_dict().unwrap().get(b"D").unwrap() }.as_array().unwrap();
+                    assert_eq!(to[0].as_reference().unwrap(), pages[third]);
+                    assert_eq!((to.len(), to[1].as_name().unwrap()), (5, b"XYZ".as_slice()));
+                }
+            }
+        };
+        check(assemble(&source, &plain).unwrap(), &[0, 1, 3], 2);
+        check(assemble(&plain, &source).unwrap(), &[6, 7, 9], 8);
+        check(assemble_insertion(&source, &plain, 1).unwrap(), &[0, 7, 9], 8);
+        check(assemble_insertion(&plain, &source, 2).unwrap(), &[2, 3, 5], 4);
+        // The page that listed the link first is replaced: the others keep theirs.
+        check(assemble_replacement(&source, &plain, 0, 1).unwrap(), &[6, 8], 7);
+        assert_eq!(inspect(&source, &plain, CopyOperation::Combine).unwrap().1, [Losses::default(), Losses::default()]);
+        // Its target is replaced: all three links go, and are told.
+        let output = Document::load_mem(&assemble_replacement(&source, &plain, 2, 1).unwrap()).unwrap();
+        assert!(output.get_pages().into_values().all(|page| comments_on(&output, page).is_empty()));
+        assert_eq!(inspect(&source, &plain, CopyOperation::Replace { start: 2, count: 1 }).unwrap().1[0].question, [format!("3 links that {DEAD}")]);
+    }
+    // The action rules hold for every copy.
+    let source = session(shared(link(MARKER, dictionary! { "S" => "Launch", "F" => text(MARKER) })));
+    assert!(!holds(&assemble(&source, &plain).unwrap(), MARKER));
+    assert!(inspect(&source, &plain, CopyOperation::Combine).unwrap().1[0].question[0].starts_with("3 links or actions"));
+}
+
+#[test]
+fn only_a_plain_link_may_be_shared_by_pages() {
+    let plain = plain();
+    let refused = |document: Document, what: &str| {
+        let source = session(document);
+        for (first, second) in [(&source, &plain), (&plain, &source)] {
+            assert!(assemble(first, second).unwrap_err().contains("more than one page"), "{what}");
+        }
+    };
+    for kind in ["Text", "Highlight", "Popup", "Stamp", "Redact"] { refused(shared(comment(kind, "twice")), kind); }
+    // A link that has a pop-up or answers a comment belongs to one page.
+    for key in ["Popup", "Parent", "IRT"] {
+        let mut document = shared(link("tied", uri("https://example.test/a")));
+        let page = document.get_pages()[&1];
+        let tied = comments_on(&document, page)[0].0;
+        let partner = document.add_object(comment("Text", "partner"));
+        document.get_dictionary_mut(tied).unwrap().set(key, partner);
+        list(&mut document, 1, vec![tied, partner]);
+        refused(document, key);
+    }
+    // A comment on a later page that points to the shared link still points to another page.
+    let mut document = shared(link("shared", uri("https://example.test/a")));
+    let page = document.get_pages()[&2];
+    let target = comments_on(&document, page)[0].0;
+    let mut reply = comment("Text", "reply"); reply.set("IRT", target);
+    let reply = document.add_object(reply);
+    list(&mut document, 2, vec![target, reply]);
+    assert!(assemble(&session(document), &plain).is_err());
 }

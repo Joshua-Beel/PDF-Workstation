@@ -6,7 +6,21 @@ Open a PDF, then choose **Organize pages** in All tools. Click thumbnails, Ctrl+
 
 **Insert pages** is available from Organize Pages. Choose distinct target and donor PDFs, then a boundary from 0 before the target’s first page through its page count after the last page. The new copy contains the target prefix, every current edited donor page, then the target suffix. The target PDF’s Info/XMP metadata is retained; both source tabs stay unchanged.
 
-**What a copy of two files takes along (source build).** Combine, Insert and Replace carry over pages with their comments, popups, replies and links. Links stay when they go to a page of the same file, to an `http`, `https` or `mailto` address, to the next, previous, first or last page, or to another PDF named by a plain relative path. Before saving you are told how many links, scripted actions and media items will not be in the new file, that other programs' private data is left out, and how many redaction marks were never applied. Bookmarks of both files are kept, a chapter staying whole, and follow the same rules as links. Viewer settings, the page shown on opening, language, print colour profile and extension details come from the first (or open) file, and you are told when the other file differs. Title and author come from that file too. Stored page previews, details stored about single pages, an empty form with no fields, and a claim of accessibility tags in a file that has none are left out and noted after saving. Forms with fields, tagged files, attached files, layers, and signed or encrypted files are still refused.
+**What a copy of two files takes along (source build).** Combine, Insert and Replace carry over pages with their comments, popups, replies and links. Links stay when they go to a page of the same file, to an `http`, `https` or `mailto` address, to the next, previous, first or last page, or to another PDF named by a plain relative path. Before saving you are told how many links, scripted actions and media items will not be in the new file, that other programs' private data is left out, and how many redaction marks were never applied. Bookmarks of both files are kept, a chapter staying whole, and follow the same rules as links. Viewer settings, the page shown on opening, language, print colour profile and extension details come from the first (or open) file, and you are told when the other file differs. Title and author come from that file too. Stored page previews, details stored about single pages, an empty form with no fields, and a claim of accessibility tags in a file that has none are left out and noted after saving.
+
+**What is refused (source build).** Combine, Insert and Replace make no new file when one of the two PDFs has something that would be lost or could break. The message names the thing and says what to do; both PDFs stay unchanged. For Replace this also counts for the pages that are replaced. Refused are PDFs with:
+- page labels (their own page numbers, such as i, ii, iii). To go on, delete every range under **Page labels** in the Pages panel, save a copy and use that copy;
+- a form to fill in. An empty form without fields is left out instead;
+- layers;
+- attached files, also those on a page or a comment, and PDF portfolios;
+- scripts stored for the whole document;
+- accessibility tags;
+- named places that links can jump to, article threads, a base address for web links, slide show settings, and scales for measuring on a page;
+- a signature or data about one, or encryption;
+- a comment that is on more than one page (a link may be: each page gets its own), is tied to a comment on another page, holds something that cannot be checked, or is used by another part of the file;
+- links, bookmarks or settings that would take up too much space in a new file: at most 256 MiB is copied for one file;
+- a damaged list of pages or comments, or a part that points back to a page;
+- anything this app does not know. Only then does the message end with the PDF name of the entry, in brackets.
 
 **Replace pages** is available from Organize Pages. Select one contiguous target range, choose a distinct donor PDF, and save a new copy. The new copy contains the target prefix, every current edited donor page, then the target suffix. The target PDF’s Info/XMP metadata is retained even when the selected range is the whole target; both source tabs stay unchanged.
 
