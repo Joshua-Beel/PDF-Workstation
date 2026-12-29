@@ -13,7 +13,7 @@ type Feature = {
 };
 
 export const features: Feature[] = [
-  { name: 'reading', docs: ['Reading', 'Drop to open', 'Pages sidebar', 'Page labels', 'Bookmarks', 'Passwords', 'Document properties'] },
+  { name: 'reading', docs: ['Reading', 'Drop to open', 'Open with', 'Pages sidebar', 'Page labels', 'Bookmarks', 'Passwords', 'Document properties'] },
   { name: 'text selection and search', docs: ['Page text', 'On-page text selection', 'Search'] },
   { name: 'saving attachments', docs: ['Attachments'] },
   { name: 'printing', docs: ['Printing'] },

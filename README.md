@@ -21,6 +21,7 @@ Version 0.3.1 is the current published release (2026-10-27): publisher-signed in
 **[Reading and navigation](docs/features.md#reading-and-navigation)**
 - Reading: tabs, scrolling, pan, jump to page, zoom 10–400%, fit width or page; the source build restores each tab's last page for the session.
 - Drop to open (source build): drop one `.pdf` onto the window; native drag/drop remains unverified.
+- Open with (source build only; not in 0.3.1): open PDFs from Windows; the app never makes itself the default.
 - Pages sidebar (source build): renders only nearby rows, with keyboard navigation.
 - Page labels (source build): PDF page labels beside physical page numbers. [Guide](docs/tools/page-labels.md)
 - Attachments (source build): list files stored in a PDF and save them one at a time; never opened or previewed. [Guide](docs/tools/attachments.md)
@@ -128,6 +129,8 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The tool guides for forms, comments, pages and image PDFs no longer call working features unavailable (SM6; docs).
+- The feature list now says which comment, redaction and page-move actions 0.3.1 has, adds "Open with", and corrects the Fill forms limits (SM6; docs).
 - Several message bars share at most 30% of the window height and scroll, so the status bar stays in reach (SM3; source build).
 - Escape and Cancel in Replace strict text ask before typed text is discarded; the comment question was checked in the source build (SM3).
 - Under typed text refused because the source changed, the message names the step that works first: copy it, Discard, then save a copy (SM3; source build).
