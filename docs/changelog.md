@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Large OCR tests wait for the clean-up at the start (SM4; `sm4/ocr-job-followups`; tests only).** The app waits at most 2 seconds for it; the tests in `large_ocr_commands.rs` now wait until it has ended, for at most 60 seconds. The 15 tests of that file passed five times in a row while other tests ran on the same computer. The app itself did not change.
+
 - **Left temporary copies: the same protection for searchable copies that keep their pages (SM4; `sm4/ocr-job-followups`; source build).** The running app and a real second drive were not exercised.
   - **Searchable copies that keep their pages** note the drive of their temporary copy. Only that drive can show that the copy is gone, and nothing is removed from another one. A copy that may be left is on the same list as those of large OCR jobs, with the same message and the same **Close message** choices. Meanwhile the job can be discarded, or saved elsewhere.
   - **A copy whose drive cannot be told** is never removed by the app. The message says so, and that you can delete the file yourself.

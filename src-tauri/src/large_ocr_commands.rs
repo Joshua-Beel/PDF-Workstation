@@ -767,7 +767,7 @@ mod tests {
         std::fs::write(&leftover, b"partial copy").unwrap();
         crate::left_copies::mark_for_test(&directory, &leftover);
         let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
-        let window = || LargeOcrJobs::new(service.clone(), folder.path().join("no-engine"), root.clone());
+        let window = || started(service.clone(), folder.path().join("no-engine"), root.clone());
 
         let first = job_lock::take(&directory).unwrap();
         let second = window();
@@ -799,6 +799,26 @@ mod tests {
         assert!(!directory.exists() && third.status().job.is_none());
     }
 
+    /// For what another thread does: soon, or much later on a busy computer.
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !done() {
+            assert!(std::time::Instant::now() < until, "waited too long: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// A window whose clean-up has ended. The app waits only `SWEEP_WAIT` for it, so on a busy computer it may still
+    /// hold a job. Its last step removes lock files that nobody holds, so one that is put there says when it is done.
+    fn started(service: PdfService, resource_dir: PathBuf, root: PathBuf) -> LargeOcrJobs {
+        std::fs::create_dir_all(&root).unwrap();
+        let left = root.join("0".repeat(24)).with_extension("lock");
+        std::fs::write(&left, b"").unwrap();
+        let jobs = LargeOcrJobs::new(service, resource_dir, root);
+        wait_until("the clean-up at the start", || !left.exists());
+        jobs
+    }
+
     /// A saved job with a part folder, as a paused copy in parts leaves it.
     fn job_with_a_part(root: &Path) -> (String, PathBuf) {
         use crate::searchable_pdf_stream::PartialWriter;
@@ -828,7 +848,7 @@ mod tests {
         let source = OcrJobSource { page_count: 4, page_sizes: vec![(612.0, 792.0); 4], identity: "00".into(), suggested_name: String::new(), source_name: "s.pdf".into() };
         for held in ["output.part", "part-2/output.part", "part-2/journal", "parts.json", "manifest.json", "journal"] {
             let (id, directory) = job_with_a_part(&root);
-            let jobs = LargeOcrJobs::new(service.clone(), folder.path().join("no-engine"), root.clone());
+            let jobs = started(service.clone(), folder.path().join("no-engine"), root.clone());
             assert_eq!(jobs.status().job.unwrap().progress.pages_done, 2, "{held}");
             let holder = hold(&directory.join(held));
             let unknown = held == "parts.json" || held == "manifest.json";
@@ -845,7 +865,7 @@ mod tests {
                 assert_eq!(message, PARTLY_DISCARDED, "{held}");
             }
             drop(holder);
-            for jobs in [jobs, LargeOcrJobs::new(service.clone(), folder.path().join("no-engine"), root.clone())] {
+            for jobs in [jobs, started(service.clone(), folder.path().join("no-engine"), root.clone())] {
                 let shown = jobs.status().job.expect("still listed, also after a restart");
                 assert_eq!(shown.job, id);
                 if held == "journal" {
@@ -855,7 +875,7 @@ mod tests {
                     assert_eq!(jobs.resume(&id, 1, 1, source.clone(), false).err().as_deref(), Some(LEFT_OVER));
                 }
             }
-            let jobs = LargeOcrJobs::new(service.clone(), folder.path().join("no-engine"), root.clone());
+            let jobs = started(service.clone(), folder.path().join("no-engine"), root.clone());
             jobs.cancel(&id, false).unwrap();
             assert!(!directory.exists() && jobs.status().job.is_none(), "{held}");
         }
@@ -868,7 +888,7 @@ mod tests {
         let root = folder.path().join("ocr-jobs");
         let (id, directory) = job_with_a_part(&root);
         let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
-        let mut jobs = LargeOcrJobs::new(service, folder.path().join("no-engine"), root.clone());
+        let mut jobs = started(service, folder.path().join("no-engine"), root.clone());
         let source = OcrJobSource { page_count: 4, page_sizes: vec![(612.0, 792.0); 4], identity: "00".into(), suggested_name: String::new(), source_name: "s.pdf".into() };
         Arc::get_mut(&mut jobs.inner).unwrap().available = true;
         assert!(jobs.status().job.is_some());
@@ -901,7 +921,7 @@ mod tests {
         for name in ["journal", "output.part", "parts.json"] { std::fs::remove_file(directory.join(name)).unwrap(); }
         std::fs::remove_dir_all(directory.join("part-2")).unwrap();
         let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
-        let jobs = LargeOcrJobs::new(service, folder.path().join("no-engine"), root.clone());
+        let jobs = started(service, folder.path().join("no-engine"), root.clone());
         let shown = jobs.status().job.unwrap();
         assert_eq!((shown.discard_only, shown.pause_reason), (true, Some(PauseReason::Publish(LEFT_OVER.into()))));
         jobs.cancel(&id, false).unwrap();
@@ -916,7 +936,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().join("ocr-jobs");
         let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
-        let window = || LargeOcrJobs::new(service.clone(), folder.path().join("no-engine"), root.clone());
+        let window = || started(service.clone(), folder.path().join("no-engine"), root.clone());
         let out = folder.path().join("out");
         std::fs::create_dir(&out).unwrap();
         let copy = out.join(".tmpAB12cd");
@@ -950,13 +970,14 @@ mod tests {
                 let due = || *jobs.inner.left_tried.lock().unwrap() = std::time::Instant::now().checked_sub(LEFT_COPIES_INTERVAL);
                 set_test_drive(&out, Some(TestDrive::Broken));
                 due();
+                let began = std::time::Instant::now();
                 assert!(jobs.status().leftover.is_some());
-                while jobs.inner.left_tried.lock().unwrap().is_none_or(|at| at.elapsed() >= LEFT_COPIES_INTERVAL) { std::thread::sleep(std::time::Duration::from_millis(20)); }
+                wait_until("the round that fails", || jobs.inner.left_tried.lock().unwrap().is_some_and(|at| at >= began));
                 set_test_drive(&out, None);
                 // It goes while the app is open, and the message with it.
                 due();
-                let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                while jobs.status().leftover.is_some() && std::time::Instant::now() < until { std::thread::sleep(std::time::Duration::from_millis(20)); }
+                wait_until("the message goes", || jobs.status().leftover.is_none());
+                wait_until("the round ends", || jobs.inner.left_tried.lock().unwrap().is_some());
             }
             let jobs = window();
             assert!(jobs.status().leftover.is_none() && !directory.exists());
@@ -1004,7 +1025,7 @@ mod tests {
         let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
         for made in [true, false] {
             let (id, directory) = job_with_a_part(&root);
-            let jobs = LargeOcrJobs::new(service.clone(), folder.path().join("no-engine"), root.clone());
+            let jobs = started(service.clone(), folder.path().join("no-engine"), root.clone());
             let status = Arc::new(Mutex::new(jobs.status().job.unwrap()));
             if made { std::fs::remove_file(directory.join("journal")).unwrap(); } else { std::fs::remove_dir_all(&directory).unwrap(); }
             *jobs.inner.active.lock().unwrap() = Some(ActiveJob { directory: directory.clone(), control: JobControl::default(), status: status.clone(), kept: Arc::new(AtomicBool::new(made)) });
@@ -1025,7 +1046,7 @@ mod tests {
         let root = folder.path().join("ocr-jobs");
         let (id, directory) = job_with_a_part(&root);
         let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
-        let jobs = LargeOcrJobs::new(service, folder.path().join("no-engine"), root.clone());
+        let jobs = started(service, folder.path().join("no-engine"), root.clone());
         // FILE_FLAG_BACKUP_SEMANTICS opens a folder; read and write are shared, delete is not.
         let holder = std::fs::OpenOptions::new().read(true).share_mode(3).custom_flags(0x0200_0000).open(&directory).unwrap();
         assert_eq!(jobs.cancel(&id, false).unwrap_err(), crate::large_ocr_job::PARTLY_DISCARDED);
@@ -1074,7 +1095,7 @@ mod tests {
         let manifest = crate::searchable_pdf_stream::tests::manifest(2, &folder.path().join("copy.pdf"));
         drop(PartialWriter::create(&root.join(&other), manifest).unwrap());
         let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
-        let jobs = LargeOcrJobs::new(service, folder.path().join("no-engine"), root.clone());
+        let jobs = started(service, folder.path().join("no-engine"), root.clone());
         let saved = LargeOcrJobStatus {
             job: mine.clone(), source_name: "s.pdf".into(), destination: "E:/x.pdf".into(), running: false,
             progress: JobProgress { state: JobState::Published, pages_done: 2, page_count: 2, workers: 1, issues: 0, bytes_written: 0, projected_bytes: None, size_warning: false, seconds_left: None, in_parts: false, part: 1 },
