@@ -129,6 +129,10 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Comments limit how much they copy when pages share one very long list of comments and links, and say so when the comment is made (SM3; source build).
+- Fill & Sign limits how much it copies when marked pages share very long lists of fonts and pictures, and says so when the mark is placed (SM3; source build).
+- After pages are moved, deleted, extracted or split, page resources that several pages share stay one object in the copy (SM3; source build).
+- Page edits, extracting and splitting limit how much they copy for bookmarks and named destinations, and say so in plain words before anything changes (SM3; source build).
 - The tool guides for forms, comments, pages and image PDFs no longer call working features unavailable (SM6; docs).
 - The feature list now says which comment, redaction and page-move actions 0.3.1 has, adds "Open with", and corrects the Fill forms limits (SM6; docs).
 - Several message bars share at most 30% of the window height and scroll, so the status bar stays in reach (SM3; source build).
@@ -140,7 +144,7 @@ Full history: [docs/changelog.md](docs/changelog.md)
 - The searchable copy panel and its "Unfinished searchable copies" button have their own row under the top bar and cover nothing (SM3; source build).
 - Escape and Cancel in Fill forms and in the comment editor ask before typed work is discarded (SM3; source build).
 - The Combine message about attached files says when the Attachments panel does not list them (SM3; source build).
-- Combine, Insert and Replace count every shared value they write out more than once in the same limit, and keep shared page resources as one object (SM3; source build).
+- Combine, Insert and Replace count shared values they write out more than once in the same limit, and keep shared page resources as one object (SM3; source build).
 - Combine, Insert and Replace limit how much they copy per file when pages share links, and say so in plain words (SM3; source build).
 - Combine, Insert and Replace ignore a second set of document details that MuPDF writes where it has no meaning (SM3; source build).
 - Combine, Insert and Replace accept a PDF in which several pages share one link, as some programs write it: each page gets its own link (SM3; source build).

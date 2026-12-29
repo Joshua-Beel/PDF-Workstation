@@ -370,7 +370,7 @@ impl Expected {
             walk.visit()?;
             let Object::Dictionary(before) = object(source, id) else { return Err(Fault::Changed("bookmark")) };
             let mut expected = before.clone();
-            if let Some(page) = entry.source_page.and_then(|page| pages.get(page)) { crate::outline_edit::retarget_page_number(source, &mut expected, *page, pages.len()); }
+            if let Some(page) = entry.source_page.and_then(|page| pages.get(page)) { crate::outline_edit::retarget_page_number(source, &mut expected, *page, pages.len(), &mut crate::copying::Copying::for_page_edit()); }
             let mut free: Vec<&'static [u8]> = vec![b"Parent", b"First", b"Last", b"Prev", b"Next", b"Count"];
             if entry.renamed { free.push(b"Title"); }
             walk.dictionary(&expected, &free)?;

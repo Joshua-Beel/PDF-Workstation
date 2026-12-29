@@ -328,3 +328,97 @@ fn kept_pages_of_real_files_render_the_same() {
     println!("{tried} copies tried, {cleaned} had something removed, {pages} kept pages drawn twice, {different} copies differ, {unsure} left whole as unsure or tagged");
     assert_eq!(different, 0);
 }
+
+/// `marked` with the resources held by the page tree instead of by each page.
+fn marked_above(direct: bool) -> Document {
+    let mut document = marked(direct);
+    let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
+    let resources = document.get_dictionary(pages[0]).unwrap().get(b"Resources").unwrap().clone();
+    let tree = document.get_dictionary(pages[0]).unwrap().get(b"Parent").unwrap().as_reference().unwrap();
+    for page in pages { document.get_dictionary_mut(page).unwrap().remove(b"Resources"); }
+    document.get_dictionary_mut(tree).unwrap().set("Resources", resources);
+    document
+}
+
+fn page_value(document: &Document, page: usize, key: &[u8]) -> Object {
+    document.get_dictionary(document.get_pages().into_values().nth(page).unwrap()).unwrap().get(key).unwrap().clone()
+}
+
+#[test]
+fn pages_that_share_resources_or_a_box_keep_one_object_and_a_page_alone_has_its_own() {
+    for above in [false, true] {
+        let mut document = if above { marked_above(true) } else { marked(false) };
+        let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
+        let tree = document.get_dictionary(pages[0]).unwrap().get(b"Parent").unwrap().as_reference().unwrap();
+        for page in &pages { document.get_dictionary_mut(*page).unwrap().remove(b"MediaBox"); }
+        // Two megabytes in the resources and one in the box, neither of which may be written once for each page.
+        let large = |size: usize| Object::string_literal(vec![b'x'; size]);
+        document.get_dictionary_mut(tree).unwrap().set("MediaBox", vec![0.into(), 0.into(), 612.into(), 792.into(), large(1024 * 1024)]);
+        let holder = if above { tree } else { document.get_dictionary(pages[0]).unwrap().get(b"Resources").unwrap().as_reference().unwrap() };
+        let holder = document.get_dictionary_mut(holder).unwrap();
+        if above { holder.get_mut(b"Resources").unwrap().as_dict_mut().unwrap().set("Private", large(2 * 1024 * 1024)); } else { holder.set("Private", large(2 * 1024 * 1024)); }
+        let own = dictionary! { "Font" => dictionary! {} };
+        document.get_dictionary_mut(pages[4]).unwrap().set("Resources", own.clone());
+        let mut source = session(document);
+        source.apply(crate::editor::PageEdit::Move { from: 0, to: 5 }).unwrap();
+        let output = source.export(None).unwrap();
+        assert!(output.len() < 4 * 1024 * 1024, "{above}: {}", output.len());
+        let copy = Document::load_mem(&output).unwrap();
+        for key in [b"Resources".as_slice(), b"MediaBox"] {
+            let shared = page_value(&copy, 0, key);
+            assert!(matches!(shared, Object::Reference(_)), "{above}");
+            for page in [1, 2, 4, 5] { assert_eq!(page_value(&copy, page, key), shared, "{above}: page {page}"); }
+        }
+        assert_eq!(page_value(&copy, 3, b"Resources"), Object::Dictionary(own), "{above}: the page with resources of its own");
+        let alone = Document::load_mem(&source.export(Some(&[0])).unwrap()).unwrap();
+        assert!(matches!(page_value(&alone, 0, b"Resources"), Object::Dictionary(_)), "{above}: one page shares with nobody");
+    }
+}
+
+/// Once more after the copy is opened again: its pages now refer to one object.
+#[test]
+fn pictures_of_removed_pages_leave_a_copy_of_a_copy_too() {
+    for above in [false, true] {
+        for direct in [false, true] {
+            let mut first = session(if above { marked_above(direct) } else { marked(direct) });
+            first.apply(crate::editor::PageEdit::Move { from: 0, to: 5 }).unwrap();
+            let copy = first.export(None).unwrap();
+            assert!(holds(&copy, "ONLYPAGEONE"));
+            let mut second = EditSession::new(copy, 6);
+            without_page_one(&second.export(Some(&[0, 1])).unwrap(), "extract from the copy");
+            second.apply(crate::editor::PageEdit::Delete { pages: vec![5] }).unwrap();
+            without_page_one(&second.export(None).unwrap(), "delete from the copy");
+        }
+    }
+}
+
+#[test]
+fn a_mark_or_comment_on_one_page_leaves_the_pages_that_share_its_resources_alone() {
+    use crate::{editor::{CropBox, PageEdit}, fill_items::{FillKind, Mark}};
+    let mut first = session(marked_above(true));
+    first.apply(PageEdit::Move { from: 0, to: 5 }).unwrap();
+    let copy = first.export(None).unwrap();
+    let before = Document::load_mem(&copy).unwrap();
+    let mut second = EditSession::new(copy, 6);
+    let place = CropBox { left: 50.0, bottom: 60.0, right: 150.0, top: 100.0 };
+    let next = second.proposed_fill(1, place, 0, [0.0; 3], FillKind::Mark { mark: Mark::Tick, width: 2.0 }).unwrap(); second.commit_comments(next);
+    let next = second.proposed_comment(Some((2, place)), None, Some("Note")).unwrap(); second.commit_comments(next);
+    let output = second.export(None).unwrap();
+    let after = Document::load_mem(&output).unwrap();
+    let shared = page_value(&before, 0, b"Resources").as_reference().unwrap();
+    assert_eq!(before.get_object(shared).unwrap(), after.get_object(shared).unwrap(), "the shared object is as it was");
+    for page in [0, 2, 3, 4, 5] {
+        assert_eq!(page_value(&before, page, b"Resources"), page_value(&after, page, b"Resources"), "page {page}");
+        assert_eq!(page_value(&before, page, b"Contents"), page_value(&after, page, b"Contents"), "page {page}");
+    }
+    let marked = page_value(&after, 1, b"Resources");
+    let form = marked.as_dict().unwrap().get(b"XObject").unwrap().as_dict().unwrap().get(b"PdfWorkstationMarks0").unwrap().as_reference().unwrap();
+    let Object::Stream(form) = after.get_object(form).unwrap() else { panic!("the mark is a form") };
+    let ink = String::from_utf8(form.content.clone()).unwrap();
+    assert!(holds(&output, &ink));
+    // The mark leaves with its page, also when the pages were moved before.
+    let mut third = EditSession::new(output, 6);
+    third.apply(PageEdit::Move { from: 1, to: 0 }).unwrap();
+    assert!(holds(&third.export(None).unwrap(), &ink), "it moves with its page");
+    assert!(!holds(&third.export(Some(&[1, 3])).unwrap(), &ink), "and is in no other page's copy");
+}

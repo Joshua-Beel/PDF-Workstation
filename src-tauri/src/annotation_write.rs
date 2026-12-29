@@ -160,6 +160,8 @@ pub struct Written {
     pub others: HashSet<ObjectId>,
 }
 
+const TOO_LARGE: &str = "The pages of this PDF share a very long list of comments and links, and comments on this many pages would take up too much space. Nothing was changed. Comment on fewer pages.";
+
 /// Writes the planned app annotations. Only pages whose app annotations changed are touched. On such a
 /// page every other `/Annots` entry (other apps' annotations, links, widgets, inline or malformed entries)
 /// is kept, in order; each kept app annotation is regenerated in its place, deleted ones are dropped with
@@ -196,6 +198,13 @@ pub fn write(document: &mut Document, plan: &[PageSpec]) -> Result<Written, Stri
         let shapes = spec.shapes.iter().map(|shape| Ok((shape.id.clone(), Prepared::Shape(crate::annotation_shapes::prepare_shape(&shape.id, &shape.shape, Some(&shape.created), Some(&shape.modified))?))));
         let text_boxes = spec.text_boxes.iter().map(|text_box| Ok((text_box.id.clone(), Prepared::TextBox(crate::annotation_freetext_plan::prepare_freetext(text_box)?))));
         items.insert(spec.source, drawings.chain(shapes).chain(text_boxes).collect::<Result<_, String>>()?);
+    }
+    // A list that several of these pages share becomes a list of its own on each. Counted before anything is changed.
+    let (mut copying, mut copied) = (crate::copying::Copying::new(TOO_LARGE.into()), HashSet::new());
+    for spec in plan.iter().filter(|spec| touched(spec)) {
+        let Some((Some(list), entries)) = page_annots(document, page_ids[spec.source])? else { continue };
+        if !copied.insert(list) { for entry in entries { if !copying.take(entry) { break; } } }
+        copying.check()?;
     }
     let mut written = Written::default();
     // S8, S13: patches replay in plan order (ascending object id per page; shapes, then text boxes), each checked

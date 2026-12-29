@@ -11,7 +11,7 @@
 //! Every page is read before the document is changed. The caller discards the document when this fails, since some
 //! pages may have been written by then.
 
-use crate::{editor::{inherited, visible_box, CropBox, PageSpec}, fill_content, fill_items::{self, FillImage, FillItem, FillKind, FillText, Mark, Signature}, forms};
+use crate::{copying::Copying, editor::{inherited, inherited_at, visible_box, CropBox, PageSpec}, fill_content, fill_items::{self, FillImage, FillItem, FillKind, FillText, Mark, Signature}, forms};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use std::{collections::{HashMap, HashSet}, fmt::Write as _, sync::Arc};
 
@@ -49,6 +49,7 @@ pub(crate) fn write_within(document: &mut Document, plan: &[PageSpec], pages: &[
     fill_items::validate_plan(plan)?;
     refuse_document(document)?;
     let mut passed = Vec::new();
+    let (mut copying, mut copied) = (Copying::new(TOO_LARGE.into()), HashSet::new());
     let mut prepared: Vec<(ObjectId, &PageSpec, fill_content::PageContent, Dictionary)> = Vec::new();
     for spec in plan.iter().filter(|spec| !spec.fills.is_empty()) {
         let id = *pages.get(spec.source).ok_or("Source page mapping is invalid.")?;
@@ -62,6 +63,8 @@ pub(crate) fn write_within(document: &mut Document, plan: &[PageSpec], pages: &[
                 content
             }
         };
+        count_shared(document, id, &mut copied, &mut copying);
+        copying.check()?;
         prepared.push((id, spec, content, page_resources(document, id)?));
     }
     // A picture's opacity mask needs PDF 1.4.
@@ -127,6 +130,19 @@ fn claims_archival(document: &Document, catalog: &Dictionary) -> Result<bool, St
     Ok(text.windows(PDFA_NAMESPACE.len()).any(|window| window == PDFA_NAMESPACE))
 }
 const PDFA_NAMESPACE: &[u8] = b"www.aiim.org/pdfa/ns/id";
+
+const TOO_LARGE: &str = "The pages of this PDF share very long lists of fonts and pictures, and marks on this many pages would take up too much space. Nothing was changed. Save a copy with the marks made so far, then continue in that copy.";
+
+/// Counts the lists that `page` shares with a marked page before it (`copied`), before they are copied for it. They
+/// are not shared by the marked pages: a page's marks must leave the file with that page, whatever else it holds.
+fn count_shared(document: &Document, page: ObjectId, copied: &mut HashSet<ObjectId>, copying: &mut Copying) {
+    let Ok(Some((node, value))) = inherited_at(document, page, b"Resources") else { return };
+    let Ok((object, resources)) = document.dereference(value) else { return };
+    let holder = object.unwrap_or(node);
+    if holder != page && !copied.insert(holder) { copying.take(resources); }
+    let list = resources.as_dict().ok().and_then(|resources| resources.get(b"XObject").ok()).and_then(|list| document.dereference(list).ok());
+    if let Some((Some(id), list)) = list { if !copied.insert(id) { copying.take(list); } }
+}
 
 /// A copy of the page's own or inherited resources, to change without touching the original. A null entry counts as
 /// absent, so resources further up apply, but not every viewer looks there. Such a page would change in some of them.

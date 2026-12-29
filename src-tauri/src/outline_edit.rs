@@ -5,6 +5,7 @@
 //! actions, colours and flags are never rewritten; only the tree links (`/Parent /First /Last /Prev /Next
 //! /Count`) are regenerated when a copy is written, and `/Title` when the title was edited. New bookmarks get
 //! a fresh dictionary with an `/XYZ` destination that keeps the viewer's zoom.
+use crate::copying::Copying;
 use crate::editor::PageSpec;
 use lopdf::{dictionary, Document, Object, ObjectId};
 use serde::{Deserialize, Serialize};
@@ -241,17 +242,33 @@ fn refuse_aliased_items(document: &Document, items: &HashSet<ObjectId>, root_id:
 
 /// A kept bookmark whose `/Dest` or GoTo `/D` is a page number (`[3 /Fit]`) gets an inline copy that names
 /// its page object instead, so the copy still opens that page after pages move or are removed (SM2). The
-/// original destination or action object is left untouched.
-pub(crate) fn retarget_page_number(document: &Document, dict: &mut lopdf::Dictionary, page: ObjectId, page_count: usize) {
+/// original destination or action object is left untouched. Copies count in `copying`; past its limit nothing changes.
+pub(crate) fn retarget_page_number(document: &Document, dict: &mut lopdf::Dictionary, page: ObjectId, page_count: usize, copying: &mut Copying) {
     if let Ok(dest) = dict.get(b"Dest") {
-        if let Some(fixed) = crate::named_dests::with_page_reference(document, dest, page, page_count) { dict.set("Dest", fixed); }
+        if let Some(fixed) = crate::named_dests::with_page_reference(document, dest, page, page_count, copying) { dict.set("Dest", fixed); }
         return;
     }
-    let Some(action) = dict.get(b"A").ok().and_then(|action| document.dereference(action).ok()).and_then(|(_, action)| action.as_dict().ok()) else { return };
+    let Some(whole) = dict.get(b"A").ok().and_then(|action| document.dereference(action).ok()).map(|(_, action)| action) else { return };
+    let Ok(action) = whole.as_dict() else { return };
     if !crate::named_dests::is_goto(document, action) { return; }
-    let Some(fixed) = action.get(b"D").ok().and_then(|dest| crate::named_dests::with_page_reference(document, dest, page, page_count)) else { return };
+    let Some(fixed) = action.get(b"D").ok().and_then(|dest| crate::named_dests::with_page_reference(document, dest, page, page_count, copying)) else { return };
+    if !copying.take(whole) { return; }
     let mut action = action.clone(); action.set("D", fixed);
     dict.set("A", Object::Dictionary(action));
+}
+
+/// Refuses bookmarks whose copies would be too large with every page kept. Asked before they can be edited: no later
+/// edit, Undo or restored edit holds more of the PDF's own bookmarks than this, so none is refused only when saving.
+pub(crate) fn check_copies(document: &Document, entries: &[Entry]) -> Result<(), String> {
+    let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
+    let mut copying = Copying::for_page_edit();
+    for entry in entries {
+        let (Some(origin), Some(page)) = (entry.origin, entry.source_page.and_then(|page| pages.get(page))) else { continue };
+        let mut dict = document.get_dictionary(origin).map_err(|error| error.to_string())?.clone();
+        retarget_page_number(document, &mut dict, *page, pages.len(), &mut copying);
+        copying.check()?;
+    }
+    Ok(())
 }
 
 /// Writes the entries as the document's outline. `page_object` maps a source page index to its page object,
@@ -306,6 +323,8 @@ pub fn write(document: &mut Document, entries: &[Entry], page_object: &dyn Fn(us
     let root_id = match &existing_root { Some(Ok(id)) => *id, _ => document.new_object_id() };
     let ids: Vec<ObjectId> = kept.iter().map(|item| item.entry.origin.unwrap_or_else(|| document.new_object_id())).collect();
     let page_count = document.get_pages().len();
+    let mut copying = Copying::for_page_edit();
+    let mut items = Vec::with_capacity(count);
     for index in 0..count {
         let item = &kept[index];
         let mut dict = match item.entry.origin {
@@ -315,7 +334,7 @@ pub fn write(document: &mut Document, entries: &[Entry], page_object: &dyn Fn(us
                 dictionary! { "Dest" => vec![Object::Reference(page), Object::Name(b"XYZ".to_vec()), Object::Null, Object::Null, Object::Null] }
             }
         };
-        if let (Some(_), Some(page)) = (item.entry.origin, item.page) { retarget_page_number(document, &mut dict, page, page_count); }
+        if let (Some(_), Some(page)) = (item.entry.origin, item.page) { retarget_page_number(document, &mut dict, page, page_count, &mut copying); copying.check()?; }
         if item.entry.origin.is_none() || item.entry.renamed { dict.set("Title", pdf_text(&item.entry.title)); }
         dict.set("Parent", Object::Reference(parent[index].map_or(root_id, |p| ids[p])));
         for (key, link) in [("First", first_child[index]), ("Last", last_child[index]), ("Prev", previous[index]), ("Next", next[index])] {
@@ -325,8 +344,9 @@ pub fn write(document: &mut Document, entries: &[Entry], page_object: &dyn Fn(us
             Some(_) => dict.set("Count", if item.entry.open { visible[index] } else { -visible[index] }),
             None => { dict.remove(b"Count"); }
         }
-        document.objects.insert(ids[index], Object::Dictionary(dict));
+        items.push((ids[index], Object::Dictionary(dict)));
     }
+    document.objects.extend(items);
     let mut root = match existing_root {
         Some(Ok(id)) => document.get_dictionary(id).map_err(|_| "The bookmark list is not a dictionary.".to_owned())?.clone(),
         Some(Err(dict)) => dict,
