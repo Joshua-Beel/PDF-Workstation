@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- In a low window the quick toolbar is compact and scrolls in its own space, and focus can no longer scroll the whole app (SM3; source build).
 - The searchable copy panel and its "Unfinished searchable copies" button have their own row under the top bar and cover nothing (SM3; source build).
 - Escape and Cancel in Fill forms and in the comment editor ask before typed work is discarded (SM3; source build).
 - The tests of large OCR jobs wait for the clean-up at the start to end, so they also hold on a busy computer (SM4; tests only).
