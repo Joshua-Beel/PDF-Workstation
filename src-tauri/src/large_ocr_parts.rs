@@ -448,4 +448,71 @@ mod tests {
         save_state(folder.path(), &good).unwrap();
         assert_eq!(load_state(folder.path(), &manifest).unwrap(), Some(good));
     }
+
+    /// Which pages of a saved folder gave their new characters codes out of sorted order.
+    fn unsorted_pages(folder: &Path) -> usize { saved_records(folder).iter().filter(|record| !record.new_characters.is_sorted()).count() }
+
+    fn check_text(service: &crate::service::PdfService, copy: &Path, first: u32, pages: u32) {
+        let document = lopdf::Document::load(copy).unwrap();
+        assert_eq!(document.get_pages().len(), pages as usize);
+        let opened = tauri::async_runtime::block_on(service.open(copy.to_path_buf())).unwrap().ocr_request(0);
+        for page in 0..pages {
+            let text = tauri::async_runtime::block_on(service.text(opened.document_id, page as u16, opened.revision)).unwrap();
+            let expected = crate::searchable_pdf_stream::tests::synthetic_page(first + page).words.into_iter().map(|word| word.text).collect::<Vec<_>>();
+            assert_eq!(text.split_whitespace().collect::<Vec<_>>(), expected, "page {}", first + page + 1);
+        }
+        tauri::async_runtime::block_on(service.close(opened.document_id)).unwrap();
+    }
+
+    /// Saved pages of a build before `sm3/searchable-joins` have their characters in order of first use.
+    #[test]
+    fn a_job_begun_by_an_older_build_resumes_to_a_copy_with_the_right_text_on_every_page() {
+        use crate::searchable_pdf_stream::tests::{manifest, synthetic_page, FIRST_USE_ORDER};
+        let _serial = crate::large_ocr_job::tests::JOB_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let service = crate::service::PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
+        let folder = tempfile::tempdir().unwrap();
+        let open = |root: &Path, cap: u64| match Output::resume(root, cap).unwrap() { Opened::Output(output) => output, Opened::AlreadyPublished { .. } => panic!("not saved yet") };
+
+        // One copy, stopped after 3 of 60 pages, so that later pages still bring new characters.
+        let (root, destination) = (folder.path().join("single"), folder.path().join("single.pdf"));
+        FIRST_USE_ORDER.set(true);
+        let mut older = Output::create(&root, manifest(60, &destination), u64::MAX).unwrap();
+        for page in 0..3 { older.append(&synthetic_page(page), false).unwrap(); }
+        older.checkpoint().unwrap();
+        drop(older);
+        FIRST_USE_ORDER.set(false);
+        assert!(unsorted_pages(&root) > 0, "the older order is really there");
+        let mut output = open(&root, u64::MAX);
+        assert_eq!(output.next_page(), 3, "nothing of the older build is lost");
+        for page in 3..60 { output.append(&synthetic_page(page), false).unwrap(); }
+        let finished = output.finalize_single().unwrap();
+        assert!(finished.records[3..].iter().any(|record| !record.new_characters.is_empty()) && finished.records[3..].iter().all(|record| record.new_characters.is_sorted()));
+        let whole = finished.bytes;
+        crate::searchable_pdf_stream::publish_noclobber(&finished.path, &destination, || Ok(())).unwrap();
+        check_text(&service, &destination, 0, 60);
+
+        // In parts: the first is finished and the second begun by the older build.
+        let (root, destination, cap) = (folder.path().join("parts"), folder.path().join("parts.pdf"), whole * 2 / 3);
+        FIRST_USE_ORDER.set(true);
+        let mut older = Output::create(&root, manifest(60, &destination), cap).unwrap();
+        let mut page = 0;
+        while older.part() == 1 { older.append(&synthetic_page(page), true).unwrap(); page += 1; }
+        for _ in 0..2 { older.append(&synthetic_page(page), true).unwrap(); page += 1; }
+        older.checkpoint().unwrap();
+        drop(older);
+        FIRST_USE_ORDER.set(false);
+        assert!(unsorted_pages(&root) > 0 && unsorted_pages(&part_directory(&root, 1)) > 0);
+        let mut output = open(&root, cap);
+        assert_eq!((output.part(), output.next_page()), (2, page));
+        for page in page..60 { output.append(&synthetic_page(page), true).unwrap(); }
+        let (parts, _) = output.publish_parts(|| Ok(())).map_err(|(error, _)| error).unwrap();
+        assert!(parts.len() >= 2);
+        let mut next = 0;
+        for part in &parts {
+            assert_eq!(part.first_page, next);
+            check_text(&service, Path::new(&part.path), part.first_page, part.pages);
+            next += part.pages;
+        }
+        assert_eq!(next, 60);
+    }
 }

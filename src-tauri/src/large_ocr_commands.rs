@@ -12,8 +12,8 @@ use serde::Serialize;
 
 use crate::job_lock;
 use crate::large_ocr_job::{
-    automatic_workers, run_job, unfinished_jobs, JobControl, JobOutcome, JobProgress, JobSettings, JobStart, JobState,
-    PageError, PageRecognizer, PageReport, PageSource, PauseReason, RenderedPage,
+    automatic_workers, partly_discarded, remove_job_folder, run_job, unfinished_jobs, usable_pages, JobControl, JobOutcome, JobProgress, JobSettings, JobStart, JobState,
+    PageError, PageRecognizer, PageReport, PageSource, PauseReason, RenderedPage, PARTLY_DISCARDED,
 };
 use crate::ocr::{OcrJobRaster, OcrJobSource, OcrPageRequest};
 use crate::ocr_process::{OcrCancellation, OcrOperation, OcrProcessError, OcrProcessRunner};
@@ -208,6 +208,7 @@ impl LargeOcrJobs {
         let directory = self.job_directory(job)?;
         if !has_saved_job(&directory) { return Err(NO_SAVED_JOB.into()); }
         let held = job_lock::take(&directory).map_err(|_| IN_USE)?;
+        if partly_discarded(&directory) { return Err(PARTLY_DISCARDED.into()); }
         // Read now that no other window can change it.
         let manifest = crate::searchable_pdf_stream::read_manifest(&directory).map_err(|_| NO_SAVED_JOB)?;
         Ok((directory, manifest, held))
@@ -323,15 +324,16 @@ impl LargeOcrJobs {
             }
         }
         // Already saved, cancelled or discarded: nothing is left to do.
-        if !directory.is_dir() { return Ok(()); }
+        if std::fs::symlink_metadata(&directory).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) { return Ok(()); }
         let _lock = job_lock::take(&directory).map_err(|_| IN_USE)?;
         refuse_incomplete_set(&directory, keep_saved_parts)?;
-        discard(&directory);
-        if has_saved_job(&directory) { return Err("The saved OCR progress could not be discarded. Try again.".into()); }
+        let discarded = discard(&directory);
+        // A job that is still whole stays as it is shown; one that lost files is shown as what is left of it.
+        if discarded.is_err() && !partly_discarded(&directory) { return discarded; }
         self.forget_interrupted();
         let mut active = self.inner.active.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if active.as_ref().is_some_and(|job| job.directory == directory) { *active = None; }
-        Ok(())
+        discarded
     }
 
     /// Clears a finished job's status from the panel.
@@ -431,9 +433,10 @@ fn refuse_incomplete_set(directory: &Path, keep_saved_parts: bool) -> Result<(),
     Err(format!("These parts are already saved and would stay as an incomplete set: {saved}. Confirm to discard the remaining parts anyway."))
 }
 
-fn discard(directory: &Path) {
+/// `Ok` only when the whole job folder is gone.
+fn discard(directory: &Path) -> Result<(), String> {
     if let Ok(manifest) = crate::searchable_pdf_stream::read_manifest(directory) { remove_stale_publish_temps(directory, &manifest); }
-    let _ = std::fs::remove_dir_all(directory);
+    remove_job_folder(directory).map_err(str::to_owned)
 }
 
 /// Removes temporary copies left by an interrupted cross-volume publish of the
@@ -492,7 +495,7 @@ fn apply_outcome(status: &Mutex<LargeOcrJobStatus>, outcome: std::thread::Result
 }
 
 fn interrupted_status(directory: &Path, manifest: &JobManifest) -> LargeOcrJobStatus {
-    let pages_done = crate::large_ocr_parts::saved_progress(directory, manifest);
+    let pages_done = usable_pages(directory, manifest);
     let parts = crate::large_ocr_parts::load_state(directory, manifest).ok().flatten();
     LargeOcrJobStatus {
         job: directory.file_name().unwrap_or_default().to_string_lossy().into_owned(),
@@ -501,7 +504,7 @@ fn interrupted_status(directory: &Path, manifest: &JobManifest) -> LargeOcrJobSt
             state: JobState::Paused, pages_done, page_count: manifest.page_count, workers: 0, issues: 0, bytes_written: 0, projected_bytes: None, size_warning: false, seconds_left: None,
             in_parts: parts.is_some(), part: parts.map_or(1, |state| state.closed.len() as u32 + 1),
         },
-        pause_reason: Some(PauseReason::User), report: Vec::new(), interrupted: true, parts: crate::large_ocr_parts::published_parts(directory),
+        pause_reason: Some(if partly_discarded(directory) { PauseReason::Publish(PARTLY_DISCARDED.into()) } else { PauseReason::User }), report: Vec::new(), interrupted: true, parts: crate::large_ocr_parts::published_parts(directory),
     }
 }
 
@@ -649,6 +652,108 @@ mod tests {
         assert!(third.status().job.is_some());
         third.cancel(&id, false).unwrap();
         assert!(!directory.exists() && third.status().job.is_none());
+    }
+
+    /// A saved job with a part folder, as a paused copy in parts leaves it.
+    fn job_with_a_part(root: &Path) -> (String, PathBuf) {
+        use crate::searchable_pdf_stream::PartialWriter;
+        std::fs::create_dir_all(root).unwrap();
+        let (id, destination) = ("a".repeat(24), root.with_file_name("copy.pdf"));
+        let directory = root.join(&id);
+        for (folder, pages) in [(directory.clone(), 4), (directory.join("part-2"), 3)] {
+            let mut writer = PartialWriter::create(&folder, crate::searchable_pdf_stream::tests::manifest(pages, &destination)).unwrap();
+            writer.append(&crate::searchable_pdf_stream::tests::synthetic_page(0)).unwrap();
+            writer.checkpoint().unwrap();
+        }
+        std::fs::write(directory.join(crate::large_ocr_parts::PARTS_FILE), r#"{"format":1,"closed":[1],"published":0,"publishing":null}"#).unwrap();
+        (id, directory)
+    }
+
+    fn hold(path: &Path) -> File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap()
+    }
+
+    #[test]
+    fn discard_succeeds_only_when_the_whole_job_folder_is_gone() {
+        use crate::large_ocr_job::NOT_DISCARDED;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("ocr-jobs");
+        let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
+        let source = OcrJobSource { page_count: 4, page_sizes: vec![(612.0, 792.0); 4], identity: "00".into(), suggested_name: String::new(), source_name: "s.pdf".into() };
+        for held in ["output.part", "part-2/output.part", "part-2/journal", "parts.json", "manifest.json", "journal"] {
+            let (id, directory) = job_with_a_part(&root);
+            let jobs = LargeOcrJobs::new(service.clone(), folder.path().join("no-engine"), root.clone());
+            assert_eq!(jobs.status().job.unwrap().progress.pages_done, 2, "{held}");
+            let holder = hold(&directory.join(held));
+            let message = jobs.cancel(&id, false).unwrap_err();
+            assert!(directory.join(held).exists(), "{held}");
+            if held == "journal" {
+                assert_eq!(message, NOT_DISCARDED);
+                assert!(directory.join("output.part").exists() && directory.join("part-2/output.part").exists(), "nothing was removed");
+            } else {
+                assert_eq!(message, PARTLY_DISCARDED, "{held}");
+            }
+            drop(holder);
+            for jobs in [jobs, LargeOcrJobs::new(service.clone(), folder.path().join("no-engine"), root.clone())] {
+                let shown = jobs.status().job.expect("still listed, also after a restart");
+                assert_eq!(shown.job, id);
+                if held == "journal" {
+                    assert_eq!((shown.progress.pages_done, shown.pause_reason), (2, Some(PauseReason::User)));
+                } else {
+                    assert_eq!((shown.progress.pages_done, shown.pause_reason), (0, Some(PauseReason::Publish(PARTLY_DISCARDED.into()))), "{held}");
+                    assert_eq!(jobs.resume(&id, 1, 1, source.clone(), false).err().as_deref(), Some(PARTLY_DISCARDED));
+                }
+            }
+            let jobs = LargeOcrJobs::new(service.clone(), folder.path().join("no-engine"), root.clone());
+            jobs.cancel(&id, false).unwrap();
+            assert!(!directory.exists() && jobs.status().job.is_none(), "{held}");
+        }
+    }
+
+    /// The folder itself is held, as by a program that has it as its current folder.
+    #[test]
+    fn a_job_folder_that_stays_empty_is_not_called_discarded() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("ocr-jobs");
+        let (id, directory) = job_with_a_part(&root);
+        let service = PdfService::start(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
+        let jobs = LargeOcrJobs::new(service, folder.path().join("no-engine"), root.clone());
+        // FILE_FLAG_BACKUP_SEMANTICS opens a folder; read and write are shared, delete is not.
+        let holder = std::fs::OpenOptions::new().read(true).share_mode(3).custom_flags(0x0200_0000).open(&directory).unwrap();
+        assert_eq!(jobs.cancel(&id, false).unwrap_err(), PARTLY_DISCARDED);
+        assert!(jobs.status().job.is_some_and(|job| job.job == id), "still listed");
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1, "only its description");
+        drop(holder);
+        jobs.cancel(&id, false).unwrap();
+        assert!(!directory.exists() && jobs.status().job.is_none());
+    }
+
+    #[test]
+    fn discard_never_follows_a_link_out_of_the_job_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("ocr-jobs");
+        let (_, directory) = job_with_a_part(&root);
+        let outside = folder.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("mine.txt"), b"mine").unwrap();
+        let junction = |link: &Path| {
+            let made = crate::child_job::test_output(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(&outside)).unwrap();
+            assert!(made.status.success());
+        };
+        std::fs::remove_dir_all(directory.join("part-2")).unwrap();
+        for link in ["part-2", "part-3", "elsewhere"] { junction(&directory.join(link)); }
+        std::fs::create_dir(directory.join("part-4")).unwrap();
+        junction(&directory.join("part-4").join("inner"));
+        discard(&directory).unwrap();
+        assert!(!directory.exists());
+        assert_eq!(std::fs::read(outside.join("mine.txt")).unwrap(), b"mine");
+        // A job folder that is itself a link is not touched at all.
+        junction(&directory);
+        assert!(discard(&directory).is_err());
+        assert!(outside.join("mine.txt").exists() && std::fs::symlink_metadata(&directory).is_ok());
+        std::fs::remove_dir(&directory).unwrap();
     }
 
     /// Cancel pressed just as this window's job was saved: another window's

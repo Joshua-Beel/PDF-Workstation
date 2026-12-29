@@ -2,6 +2,26 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **The test that stops the OCR engine on a page is no longer timed (SM4; `sm4/ocr-job-followups`; tests only).** It paused 150 ms after the page was handed over, and a fast build could be done by then. Now the pause comes when the engine has started and still waits for its picture, so it cannot finish first. It passed six times in a row with the real engine in a debug build; a release build was not made.
+
+- **Test: a large OCR job begun by an older build resumes (SM4; `sm4/ocr-job-followups`; tests only).** Since `sm3/searchable-joins`, each page's new characters get sorted codes; before, they had codes in order of first use. No fault was found, and nothing in the app changed.
+  - The test writes the older order, and a second test shows with the older build's own checksums that this is byte for byte what that build wrote.
+  - One copy stopped after 3 of 60 pages, and one in parts with the first part finished and the second begun, resume at the right page. PDFium reads the right words on every page of the saved files. The test passed.
+
+- **A finished OCR result survives a shortage of memory (SM4; `sm4/ocr-job-followups`; source build).** This is the searchable copy of up to 32 pages. The running app was not exercised.
+  - **Before:** if there was too little memory to read the new copy back, or no room for one more open PDF, the finished recognition was thrown away and OCR had to run again. When it happened while the copy was being put together, the message wrongly said that the page could not be prepared.
+  - **Now:** the result is kept in memory, and the next try saves it without running OCR. Every check of the copy still runs. The message says that it is kept.
+  - **Limits:** one result at a time, at most 96 MiB of page pictures and 8 MiB of text. It goes when the copy is saved, the document is changed or closed, or the app ends. If Windows refuses memory outright the app still ends, and the result with it.
+  - **Tests:** a new test with an engine that cannot run: two tries with too little memory, a name that is taken and a cancel keep the result; the next try saves the right copy; a change and a close drop it. The limit on open PDFs has no test of its own here. Counts as in the entry on discarding below.
+
+- **Discarding a large OCR job is honest about what stays (SM4, SM7 note L4; `sm4/ocr-job-followups`; source build).** The running app was not exercised.
+  - **Before:** **Discard progress** deleted the job's description early. If another file was then in use, it still reported success, the job left the list, and page pictures stayed in the app's data folder.
+  - **Now:** success means that the whole job folder is gone. The record of finished pages goes first: if that one is in use, nothing is removed and the job can still be resumed. If a later file stays, the job stays in the list, says that its saved pages can no longer be used, cannot be resumed, and can be discarded again, also after a restart. It tries for about a second first, since a virus scanner may hold a file for a moment.
+  - **Cancel** of a running job follows the same rule: if something stays, the job ends as paused with that message, not as cancelled.
+  - **Links:** a link inside the job folder is removed itself and never followed. A job folder that is itself a link is left alone, with a message.
+  - **Not changed:** the clean-up after a copy was saved, and a temporary file beside the destination.
+  - **Tests:** new ones hold each kind of file in turn, the folder itself, and the partial copy of a running job; one puts links in the job folder; one panel test. TypeScript check, 15 panel tests and 148 native tests of the OCR code passed, also with the three commits after this one; the source checks for process starts and file loads passed too.
+
 - **Redacted copies, tests: the made-up tables print no cell over another (SM2, SM7 note T-3; `sm2/redact-test-followups`; tests only).** The longer cell ran into the amounts in 16 of the 24 tables. Its column is now wide enough, seen by eye on all 24 page pictures. The tables set was run again with the real engine: 648 covers, no piece kept, no page without text. The counts in the entry below are corrected.
 
 - **Redacted copies: test and wording follow-ups (SM2, SM7 note T-1; `sm2/redact-test-followups`; tests and guide only).** How the app behaves is unchanged.

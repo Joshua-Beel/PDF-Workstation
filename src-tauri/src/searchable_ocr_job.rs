@@ -17,10 +17,22 @@ const _: () = assert!(
 pub(crate) const MAX_DOCUMENT_PAGES: usize = 32;
 pub(crate) const MAX_DOCUMENT_RUNTIME: Duration = Duration::from_secs(300);
 
-pub(crate) struct PreparedSearchableOcr {
-    pub(crate) bytes: Vec<u8>,
+/// What OCR found in a document: everything the searchable copy is made from.
+pub(crate) struct RecognizedDocument {
     pub(crate) pages: Vec<SearchableRasterPage>,
     pub(crate) expected_characters: Vec<String>,
+}
+
+/// Added to a refusal for lack of memory: the PDF worker keeps the result (one at a time) while the document is
+/// open and unchanged, and the next try uses it.
+pub(crate) const RESULT_KEPT: &str = "The OCR result is kept until you change or close this PDF, so OCR does not have to run again.";
+
+/// The part of `error` meant for the user, when it says that there is not enough memory right now.
+pub(crate) fn low_memory(error: &str) -> Option<&str> { error.find(crate::load_budget::LOW_MEMORY).map(|at| &error[at..]) }
+
+pub(crate) struct PreparedSearchableOcr {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) recognized: Arc<RecognizedDocument>,
     pub(crate) deadline: Instant,
     pub(crate) cancellation: OcrCancellation,
 }
@@ -35,19 +47,15 @@ impl SearchableOcrCoordinator {
         Self { service, runner: Arc::new(runner) }
     }
 
-    async fn prepare(
+    async fn recognize(
         &self,
         document_id: u64,
         revision: u64,
         page_count: usize,
-        cancellation: OcrCancellation,
-    ) -> Result<(PreparedSearchableOcr, OcrOperation), OcrProcessError> {
-        if page_count == 0 || page_count > MAX_DOCUMENT_PAGES {
-            return Err(OcrProcessError::Document("Searchable OCR supports 1 to 32 current pages.".into()));
-        }
-        let started = Instant::now();
-        let deadline = started + MAX_DOCUMENT_RUNTIME;
-        let mut operation = OcrOperation::try_begin(&cancellation)?;
+        started: Instant,
+        cancellation: &OcrCancellation,
+        mut operation: OcrOperation,
+    ) -> Result<(RecognizedDocument, OcrOperation), OcrProcessError> {
         macro_rules! finish_try {
             ($value:expr) => {
                 match $value { Ok(value) => value, Err(error) => return operation.finish(Err(error)) }
@@ -104,10 +112,45 @@ impl SearchableOcrCoordinator {
             });
         }
         if started.elapsed() > MAX_DOCUMENT_RUNTIME { return operation.finish(Err(OcrProcessError::TimedOut)); }
-        let bytes = finish_try!(write_searchable_pdf(&pages).map_err(OcrProcessError::InvalidInput));
+        Ok((RecognizedDocument { pages, expected_characters }, operation))
+    }
+
+    async fn prepare(
+        &self,
+        document_id: u64,
+        revision: u64,
+        page_count: usize,
+        cancellation: OcrCancellation,
+    ) -> Result<(PreparedSearchableOcr, OcrOperation), OcrProcessError> {
+        if page_count == 0 || page_count > MAX_DOCUMENT_PAGES {
+            return Err(OcrProcessError::Document("Searchable OCR supports 1 to 32 current pages.".into()));
+        }
+        let started = Instant::now();
+        let deadline = started + MAX_DOCUMENT_RUNTIME;
+        let operation = OcrOperation::try_begin(&cancellation)?;
+        // Kept when an earlier try had too little memory to save it.
+        let kept = match self.service.kept_searchable_ocr(document_id, revision, None).await {
+            Ok(kept) => kept.filter(|kept| kept.pages.len() == page_count),
+            Err(error) => return operation.finish(Err(OcrProcessError::Document(error))),
+        };
+        let (recognized, operation) = match kept {
+            Some(kept) => (kept, operation),
+            None => {
+                let (recognized, operation) = self.recognize(document_id, revision, page_count, started, &cancellation, operation).await?;
+                (Arc::new(recognized), operation)
+            }
+        };
+        let bytes = match write_searchable_pdf(&recognized.pages) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                let Some(message) = low_memory(&error) else { return operation.finish(Err(OcrProcessError::InvalidInput(error))) };
+                let kept = self.service.kept_searchable_ocr(document_id, revision, Some(recognized)).await.is_ok_and(|kept| kept.is_some());
+                return operation.finish(Err(OcrProcessError::Document(if kept { format!("{message} {RESULT_KEPT}") } else { message.to_owned() })));
+            }
+        };
         if Instant::now() >= deadline { return operation.finish(Err(OcrProcessError::TimedOut)); }
-        finish_try!(cancellation.ensure_runnable());
-        Ok((PreparedSearchableOcr { bytes, pages, expected_characters, deadline, cancellation }, operation))
+        if let Err(error) = cancellation.ensure_runnable() { return operation.finish(Err(error)); }
+        Ok((PreparedSearchableOcr { bytes, recognized, deadline, cancellation }, operation))
     }
 
     pub(crate) async fn create(
@@ -136,6 +179,71 @@ fn p6_rgb(input: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The engine here cannot run, so every copy that is saved was made from the kept result.
+    #[test]
+    fn a_result_that_memory_was_too_short_for_is_saved_by_the_next_try_without_ocr() {
+        let _serial = crate::ocr_process::test_lock();
+        let service = PdfService::start(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/pdfium/bin/pdfium.dll"));
+        let coordinator = SearchableOcrCoordinator::new(service.clone(), OcrProcessRunner::that_cannot_run());
+        let folder = tempfile::tempdir().unwrap();
+        let page = |word: &str| SearchableRasterPage {
+            page_width: 100.0, page_height: 100.0, image_width: 10, image_height: 10, rgb: vec![255; 300],
+            words: vec![SearchableWord { x: 10.0, y: 10.0, width: 50.0, height: 12.0, text: word.into() }],
+        };
+        let source = folder.path().join("source.pdf");
+        std::fs::write(&source, write_searchable_pdf(&[page("Source")]).unwrap()).unwrap();
+        let bytes = write_searchable_pdf(&[page("Hello")]).unwrap();
+        let prepared = || PreparedSearchableOcr {
+            bytes: bytes.clone(), recognized: Arc::new(RecognizedDocument { pages: vec![page("Hello")], expected_characters: vec!["Hello".into()] }),
+            deadline: Instant::now() + Duration::from_secs(120), cancellation: OcrCancellation::default(),
+        };
+        let open = || { let opened = tauri::async_runtime::block_on(service.open(source.clone())).unwrap().ocr_request(0); (opened.document_id, opened.revision) };
+        let (id, revision) = open();
+        let output = |name: &str| folder.path().join(name);
+        let create = |id, revision, name: &str| tauri::async_runtime::block_on(coordinator.create(id, revision, 1, output(name), OcrCancellation::default()));
+        let publish = |id, revision, name: &str| tauri::async_runtime::block_on(service.publish_searchable_ocr(id, revision, output(name), prepared())).map_err(OcrProcessError::Document);
+        let ends_kept = |result: Result<crate::service::SavedCopy, OcrProcessError>| {
+            let Err(OcrProcessError::Document(message)) = result else { panic!("not a refusal") };
+            assert_eq!(message, format!("There is not enough memory right now to read this PDF. Close other files or programs, then try again. Nothing was changed. {RESULT_KEPT}"));
+        };
+        assert!(create(id, revision, "none.pdf").is_err(), "nothing is kept yet, and the engine cannot run");
+
+        let short = crate::load_budget::lowered::no_memory_left(&bytes);
+        ends_kept(publish(id, revision, "a.pdf"));
+        // Still too little memory: the copy is not even written, and the result stays.
+        ends_kept(create(id, revision, "a.pdf"));
+        assert!(!output("a.pdf").exists());
+        drop(short);
+        // A name that is taken does not cost the result either.
+        std::fs::write(output("taken.pdf"), b"mine").unwrap();
+        assert!(create(id, revision, "taken.pdf").is_err());
+        assert_eq!(std::fs::read(output("taken.pdf")).unwrap(), b"mine");
+        let cancelled = OcrCancellation::default();
+        assert!(cancelled.cancel());
+        assert!(tauri::async_runtime::block_on(coordinator.create(id, revision, 1, output("a.pdf"), cancelled)).is_err());
+        let saved = create(id, revision, "a.pdf").unwrap();
+        assert_eq!(std::fs::read(output("a.pdf")).unwrap(), bytes);
+        let text = tauri::async_runtime::block_on(service.text(saved.document.id, 0, 0)).unwrap();
+        assert_eq!(text.trim(), "Hello");
+        assert!(create(id, revision, "b.pdf").is_err(), "once saved it is no longer kept");
+
+        // A change to the document drops it, and so does closing it.
+        let short = crate::load_budget::lowered::no_memory_left(&bytes);
+        ends_kept(publish(id, revision, "b.pdf"));
+        let kept = |id, revision| tauri::async_runtime::block_on(service.kept_searchable_ocr(id, revision, None)).unwrap().is_some();
+        assert!(kept(id, revision));
+        let changed = tauri::async_runtime::block_on(service.edit(id, crate::editor::PageEdit::Rotate { pages: vec![0], clockwise: true }, 0)).unwrap();
+        assert!(!kept(id, revision) && !kept(id, changed.revision));
+        let (other, revision) = open();
+        ends_kept(publish(other, revision, "b.pdf"));
+        assert!(kept(other, revision) && !kept(id, revision));
+        tauri::async_runtime::block_on(service.close(other)).unwrap();
+        assert!(!kept(other, revision));
+        drop(short);
+        assert!(!output("b.pdf").exists());
+        for id in [id, saved.document.id] { tauri::async_runtime::block_on(service.close(id)).unwrap(); }
+    }
 
     fn smoke_png(pnm: &std::path::Path, png_path: &std::path::Path) {
         let p6 = std::fs::read(pnm).unwrap();

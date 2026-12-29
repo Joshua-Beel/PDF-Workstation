@@ -335,6 +335,71 @@ fn pause_for(error: StreamError) -> PauseReason {
     }
 }
 
+/// Nothing of the job was removed, so it can still be resumed.
+pub(crate) const NOT_DISCARDED: &str = "The saved OCR progress could not be discarded, because a file is in use or protected. Nothing was removed. Try again.";
+/// The journal is gone, so what is left can only be discarded.
+pub(crate) const PARTLY_DISCARDED: &str = "Some files of this OCR job could not be removed, because they are in use or protected. The saved pages can no longer be used. Choose Discard progress to try again.";
+
+/// Whether a discard of this job stopped halfway.
+pub(crate) fn partly_discarded(directory: &Path) -> bool {
+    use crate::searchable_pdf_stream::{JOURNAL_FILE, MANIFEST_FILE};
+    directory.join(MANIFEST_FILE).exists()
+        && std::fs::symlink_metadata(directory.join(JOURNAL_FILE)).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Pages a resume can still use: none once a discard stopped halfway.
+pub(crate) fn usable_pages(directory: &Path, manifest: &JobManifest) -> u32 {
+    if partly_discarded(directory) { 0 } else { crate::large_ocr_parts::saved_progress(directory, manifest) }
+}
+
+/// Removes one entry of a job folder. A link is removed itself; what it points to is never touched.
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    let removed = std::fs::symlink_metadata(path).and_then(|metadata| match metadata.file_type() {
+        kind if kind.is_symlink() => std::fs::remove_dir(path).or_else(|_| std::fs::remove_file(path)),
+        kind if kind.is_dir() => std::fs::remove_dir_all(path),
+        _ => std::fs::remove_file(path),
+    });
+    match removed { Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()), other => other }
+}
+
+/// Removes a saved job; `Ok` only when its whole folder is gone. The journal goes first: while it cannot be
+/// removed the job stays whole, and without it nothing can resume a job that has lost some of its files. The
+/// record of the parts and the description go last, so that a job of which anything stays is still listed and
+/// can be discarded again. A virus scanner may hold a file for a moment, so it tries for about a second.
+pub(crate) fn remove_job_folder(directory: &Path) -> Result<(), &'static str> {
+    use crate::searchable_pdf_stream::{JOURNAL_FILE, MANIFEST_FILE};
+    let gone = || std::fs::symlink_metadata(directory).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    if gone() { return Ok(()); }
+    if !std::fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink()) { return Err(NOT_DISCARDED); }
+    let manifest = std::fs::read(directory.join(MANIFEST_FILE)).ok();
+    let last = [crate::large_ocr_parts::PARTS_FILE, MANIFEST_FILE];
+    let remove = || -> std::io::Result<()> {
+        remove_entry(&directory.join(JOURNAL_FILE))?;
+        let mut kept = Ok(());
+        for entry in std::fs::read_dir(directory)? {
+            let entry = entry?;
+            if !last.iter().any(|name| entry.file_name() == *name) { kept = remove_entry(&entry.path()).and(kept); }
+        }
+        kept?;
+        for name in last { remove_entry(&directory.join(name))?; }
+        std::fs::remove_dir(directory)
+    };
+    for attempt in 0..20 {
+        if attempt > 0 { std::thread::sleep(Duration::from_millis(50)); }
+        if remove().is_ok() || gone() { return Ok(()); }
+    }
+    // Only the empty folder is held: without its description the job would no longer be listed.
+    if let Some(bytes) = manifest.filter(|_| !directory.join(MANIFEST_FILE).exists()) { let _ = std::fs::write(directory.join(MANIFEST_FILE), bytes); }
+    Err(if directory.join(JOURNAL_FILE).exists() { NOT_DISCARDED } else { PARTLY_DISCARDED })
+}
+
+/// How a cancelled job ends: cancelled only if nothing of it stays, else paused, so that it can be discarded again.
+fn end_cancelled(directory: &Path) -> JobOutcome {
+    let Err(message) = remove_job_folder(directory) else { return JobOutcome::Cancelled };
+    let next_page = crate::searchable_pdf_stream::read_manifest(directory).map_or(0, |manifest| usable_pages(directory, &manifest));
+    JobOutcome::Paused { reason: PauseReason::Publish(message.into()), next_page, report: Vec::new() }
+}
+
 /// Runs (or resumes) a job on the calling thread until it is published,
 /// paused or cancelled.
 pub(crate) fn run_job(
@@ -476,9 +541,11 @@ pub(crate) fn run_job(
 
     if control.requested() == REQUEST_CANCEL {
         drop(writer);
-        let _ = std::fs::remove_dir_all(&directory);
-        progress(&JobProgress { state: JobState::Cancelled, pages_done: 0, page_count, workers, issues: 0, bytes_written: 0, projected_bytes: None, size_warning: false, seconds_left: None, in_parts: false, part: 1 });
-        return JobOutcome::Cancelled;
+        let outcome = end_cancelled(&directory);
+        if matches!(outcome, JobOutcome::Cancelled) {
+            progress(&JobProgress { state: JobState::Cancelled, pages_done: 0, page_count, workers, issues: 0, bytes_written: 0, projected_bytes: None, size_warning: false, seconds_left: None, in_parts: false, part: 1 });
+        }
+        return outcome;
     }
     if let Some(reason) = stop_reason {
         let checkpoint = writer.checkpoint();
@@ -498,8 +565,7 @@ pub(crate) fn run_job(
             }
             Err((error, report)) => {
                 if control.requested() == REQUEST_CANCEL && !crate::large_ocr_parts::any_published(&directory) {
-                    let _ = std::fs::remove_dir_all(&directory);
-                    return JobOutcome::Cancelled;
+                    return end_cancelled(&directory);
                 }
                 let reason = match error { StreamError::NotCommitted(_) => PauseReason::User, StreamError::Io(message) => PauseReason::Disk(message), other => PauseReason::Publish(other.to_string()) };
                 JobOutcome::Paused { reason, next_page: page_count, report }
@@ -523,8 +589,7 @@ pub(crate) fn run_job(
         Err(error) => {
             let _ = crate::searchable_pdf_stream::reopen_for_resume(&finished.path);
             if control.requested() == REQUEST_CANCEL {
-                let _ = std::fs::remove_dir_all(&directory);
-                return JobOutcome::Cancelled;
+                return end_cancelled(&directory);
             }
             let reason = match error { StreamError::NotCommitted(_) => PauseReason::User, other => PauseReason::Publish(other.to_string()) };
             JobOutcome::Paused { reason, next_page: page_count, report }
@@ -928,6 +993,33 @@ pub(crate) mod tests {
         let stopping = cancelled_at.lock().unwrap().expect("the watcher cancelled").elapsed();
         assert!(stopping < Duration::from_secs(60), "{stopping:?}");
         assert!(!directory.exists() && !destination.exists());
+    }
+
+    /// Something holds the partial copy when a running job is cancelled.
+    #[test]
+    fn a_cancelled_job_that_cannot_be_removed_ends_paused_and_can_be_discarded_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _serial = JOB_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let folder = tempfile::tempdir().unwrap();
+        let (directory, destination) = (folder.path().join("job"), folder.path().join("out.pdf"));
+        let mut engine = FakeEngine::new();
+        engine.hang_after_calls = Some(10);
+        let engine = Arc::new(engine);
+        let control = JobControl::default();
+        let held = Arc::new(Mutex::new(None));
+        // Read and write are shared, as the job has the file open; delete is not.
+        let watcher = when_calls_reach(engine.clone(), 11, { let (control, held, part) = (control.clone(), held.clone(), directory.join(crate::searchable_pdf_stream::PART_FILE)); move || {
+            *held.lock().unwrap() = Some(std::fs::OpenOptions::new().read(true).share_mode(3).open(part).unwrap());
+            control.cancel();
+        } });
+        let outcome = run_job(settings(&directory, 100, &destination, 2, false), Arc::new(FakeSource::new()), engine, control, silent());
+        watcher.join().unwrap();
+        assert_eq!(outcome, JobOutcome::Paused { reason: PauseReason::Publish(PARTLY_DISCARDED.into()), next_page: 0, report: Vec::new() });
+        assert!(partly_discarded(&directory) && !destination.exists());
+        assert!(PartialWriter::resume(&directory).is_err(), "what is left cannot be resumed");
+        drop(held.lock().unwrap().take());
+        remove_job_folder(&directory).unwrap();
+        assert!(!directory.exists());
     }
 
     #[test]
