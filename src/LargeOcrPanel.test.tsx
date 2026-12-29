@@ -4,15 +4,15 @@ import LargeOcrPanel, { fileName, partRange, pauseText, timeLeft, type LargeOcrA
 import type { LargeOcrJob, LargeOcrStatus } from './bridge';
 
 const job = (overrides: Partial<LargeOcrJob> = {}, progress: Partial<LargeOcrJob['progress']> = {}): LargeOcrJob => ({
-  job: 'abc', sourceName: 'big.pdf', destination: 'E:/out/big-searchable.pdf', running: true, pauseReason: null, report: [], interrupted: false, parts: [],
+  job: 'abc', sourceName: 'big.pdf', destination: 'E:/out/big-searchable.pdf', running: true, pauseReason: null, report: [], interrupted: false, discardOnly: false, partsUnknown: false, parts: [],
   progress: { state: 'running', pagesDone: 411, pageCount: 1000, workers: 4, issues: 0, bytesWritten: 1, projectedBytes: null, sizeWarning: false, secondsLeft: 300, inParts: false, part: 1, ...progress },
   ...overrides,
 });
-const status = (value: LargeOcrJob | null): LargeOcrStatus => ({ available: true, reason: null, maxPages: 10_000, job: value });
+const status = (value: LargeOcrJob | null, leftover: LargeOcrStatus['leftover'] = null): LargeOcrStatus => ({ available: true, reason: null, maxPages: 10_000, job: value, leftover });
 const api = (current: LargeOcrStatus): LargeOcrApi & { [key: string]: ReturnType<typeof vi.fn> } => ({
   status: vi.fn().mockResolvedValue(current), pause: vi.fn().mockResolvedValue(current), cancel: vi.fn().mockResolvedValue(status(null)),
   resume: vi.fn().mockResolvedValue(current), dismiss: vi.fn().mockResolvedValue(status(null)), relocate: vi.fn().mockResolvedValue(null),
-  saveInParts: vi.fn().mockResolvedValue(current),
+  closeLeftover: vi.fn().mockResolvedValue(status(null)), saveInParts: vi.fn().mockResolvedValue(current),
 });
 const flatten = (node: unknown): string => typeof node === 'string' ? node : Array.isArray(node) ? node.map(flatten).join('') : node && typeof node === 'object' && 'children' in node ? flatten((node as { children: unknown }).children) : '';
 const text = (ui: ReactTestRenderer) => flatten(ui.toJSON());
@@ -163,6 +163,61 @@ it('says when a discard could not remove everything, and lets it be tried again'
   await act(async () => { button(ui, 'Discard progress').props.onClick(); });
   expect(calls.cancel).toHaveBeenCalledTimes(2);
   expect(ui.toJSON()).toBeNull();
+});
+
+it('says where a temporary copy is left, with or without a job, and asks how to close that', async () => {
+  const leftover = { folders: ['a1', 'b2'], message: 'A temporary copy could not be removed and is still at E:/out/.tmpAB12cd.' };
+  for (const [shown, answer, stop] of [[null, 'Stop trying', true], [job({ running: false }, { state: 'published' }), 'Keep trying', false]] as const) {
+    const calls = api(status(shown, leftover));
+    const { ui } = await mount(calls);
+    expect(ui.root.findByProps({ role: 'alert' }).children.join('')).toBe(leftover.message);
+    await act(async () => { button(ui, 'Close message').props.onClick(); });
+    expect(text(ui)).toContain('it then tries again each time it starts. If you stop that, the file stays where it is, if it still exists');
+    expect(calls.closeLeftover).not.toHaveBeenCalled();
+    await act(async () => { button(ui, answer).props.onClick(); });
+    expect(calls.closeLeftover).toHaveBeenCalledWith(['a1', 'b2'], stop);
+    expect(ui.toJSON()).toBeNull();
+  }
+});
+
+it('says that a full disk kept a job from starting', async () => {
+  const { ui } = await mount(api(status(job({ running: false, discardOnly: true, pauseReason: { kind: 'disk', message: 'There is not enough space on the disk.' } }, { state: 'paused', pagesDone: 0 }))));
+  expect(text(ui)).toContain('OCR could not start: its files could not be written (There is not enough space on the disk.). Free some space');
+  expect(ui.root.findAllByType('button').map(item => item.children.join(''))).toEqual(['Discard progress']);
+});
+
+it('offers only Discard for what is left of a job, and only once while it is at work', async () => {
+  const message = 'Some files of an OCR job are left over.';
+  const calls = api(status(job({ running: false, discardOnly: true, pauseReason: { kind: 'publish', message } }, { state: 'paused', pagesDone: 0 })));
+  let finish!: (value: LargeOcrStatus) => void;
+  vi.mocked(calls.cancel).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const { ui } = await mount(calls);
+  expect(text(ui)).toContain(message);
+  expect(text(ui)).not.toContain('will be saved as');
+  expect(ui.root.findAllByType('button').map(item => item.children.join(''))).toEqual(['Discard progress']);
+  await act(async () => { button(ui, 'Discard progress').props.onClick(); });
+  expect(button(ui, 'Discarding…').props.disabled).toBe(true);
+  vi.mocked(calls.status).mockResolvedValue(status(null));
+  await act(async () => { finish(status(null)); });
+  expect(ui.toJSON()).toBeNull();
+});
+
+it('holds Resume and Save elsewhere while a discard is at work', async () => {
+  const calls = api(status(job({ running: false }, { state: 'paused' })));
+  vi.mocked(calls.cancel).mockReturnValue(new Promise(() => {}));
+  const { ui } = await mount(calls);
+  await act(async () => { button(ui, 'Discard progress').props.onClick(); });
+  for (const label of ['Resume', 'Save elsewhere…', 'Discarding…']) expect(button(ui, label).props.disabled).toBe(true);
+});
+
+it('asks before a discard when it cannot tell which parts are saved', async () => {
+  const calls = api(status(job({ running: false, partsUnknown: true }, { state: 'paused' })));
+  const { ui } = await mount(calls);
+  await act(async () => { button(ui, 'Discard progress').props.onClick(); });
+  expect(calls.cancel).not.toHaveBeenCalled();
+  expect(text(ui)).toContain('Parts that are already saved will stay as an incomplete set.');
+  await act(async () => { button(ui, 'Discard anyway').props.onClick(); });
+  expect(calls.cancel).toHaveBeenCalledWith('abc', true);
 });
 
 it('cannot resume without an open document', async () => {

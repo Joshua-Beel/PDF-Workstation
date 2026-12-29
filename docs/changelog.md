@@ -2,6 +2,37 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Left temporary copies: the same protection for searchable copies that keep their pages (SM4; `sm4/ocr-job-followups`; source build).** The running app and a real second drive were not exercised.
+  - **Searchable copies that keep their pages** note the drive of their temporary copy. Only that drive can show that the copy is gone, and nothing is removed from another one. A copy that may be left is on the same list as those of large OCR jobs, with the same message and the same **Close message** choices. Meanwhile the job can be discarded, or saved elsewhere.
+  - **A copy whose drive cannot be told** is never removed by the app. The message says so, and that you can delete the file yourself.
+  - **Keep trying** now says that the app tries again each time it starts. A round of tries that fails does not end the later ones.
+  - **Tests:** a drive that is away at a discard and at a save, another drive with the same letter, a note without a drive, both sentences, a round that fails. TypeScript check and 31 panel tests passed. Of 211 native tests of the OCR, searchable copy and redaction jobs and the source checks, 210 passed together; one that waits for the clean-up at the start failed on the busy computer and passed six times alone. The full suites were not run.
+
+- **Left temporary copies: the message stays, and only the right drive counts (SM4; `sm4/ocr-job-followups`; source build).** The running app and a real second drive were not exercised.
+  - **The right drive:** the serial number of the drive is noted with each temporary copy. Only that drive can show that the copy is gone, and nothing is removed from another one.
+  - **The message** no longer depends on the job: it stays, also after a restart, until the file is gone or you close it. While it is shown, the app tries again every 30 seconds. On closing it asks whether to keep trying or to stop; if you stop, the file stays where it is.
+  - **A drive that does not answer** at the start neither hides a saved job nor holds it, and no second job can start beside it.
+  - **Other messages:** a job that could not start because its files could not be written says so. Discarding what is left of a job no longer ends with "No file was saved". If the record of saved parts cannot be read, **Cancel** says that OCR goes on. A start while the closing app finishes a discard is told that the app is closing.
+  - **Tests:** another serial number, none, a missing folder on the right drive, a drive that does not answer, both ways to close the message, a restart, a job that could not be made, and a new job during a discard. TypeScript check, 20 panel tests and 207 native tests of the OCR and redaction jobs and the source checks passed; the full suites were not run.
+
+- **The message about a kept OCR result is exact (SM4; `sm4/ocr-job-followups`; source build).** One result is kept at a time, as before. The message now says that OCR may have to run again after a change, a close, or when another PDF's result is kept instead. It appears only when the result is kept for the version that is open; a try for an older version no longer replaces a kept result.
+  - **Tests:** two PDFs in turn, an older version, and the limit on open PDFs, which had no test before. Counts as in the entry on temporary copies below.
+
+- **Discarding a large OCR job: clearer and without a freeze (SM4; `sm4/ocr-job-followups`; source build).** The running app was not exercised.
+  - **What is left of a job** offers only **Discard progress**, and no longer says where a copy will be saved. Its text is now also right when the app stopped while it made or cleaned up a job.
+  - **Discarding** runs beside the window. The buttons wait meanwhile; a second click, a resume or a new job cannot get in between. Closing the window waits up to 3 seconds for it; what is cut off is listed at the next start.
+  - **Saved parts:** if their record cannot be read, the app says so and asks before it discards.
+  - **Tests:** four native tests new or extended, and three new panel tests. Counts as in the entry on temporary copies below.
+
+- **The job folder is held while a large OCR job is removed (SM4; `sm4/ocr-job-followups`; source build).** Removing a job may take several tries. Each try now opens the folder so that it cannot be moved or replaced, and refuses a link. A test swaps the folder for a link between two tries: nothing in the other folder changes. Counts as in the entry on temporary copies below.
+
+- **Temporary copies of a large OCR job are followed until they are gone (SM4; `sm4/ocr-job-followups`; source build).** The running app was not exercised.
+  - **When:** a copy for another drive is first written beside its destination under a temporary name. If that file is in use, or the drive is away, it cannot be removed at once.
+  - **Now:** the job keeps its path on a list until the file is gone. After **Discard progress**, **Cancel** or a finished save, the panel says where the file is, that it can show pages, and what to do. The app tries again each time it starts.
+  - **A drive that is away** does not keep a job: discard and **Save elsewhere** go on, and only the list stays in the job's folder. It does not stand in the way of a new job. The clean-up at start is waited for at most 2 seconds.
+  - **Limits:** only a file with the app's own kind of temporary name, noted beside the chosen destination, is ever removed. The clean-up after a save now follows the same order as a discard.
+  - **Tests:** a file in use, a folder out of reach, a restart, a second discard, a new destination, and files that must stay; one panel test. With all four commits of this set: TypeScript check, 19 panel tests and 187 native tests of the OCR code and the source checks passed; the full suites were not run.
+
 - **The test that stops the OCR engine on a page is no longer timed (SM4; `sm4/ocr-job-followups`; tests only).** It paused 150 ms after the page was handed over, and a fast build could be done by then. Now the pause comes when the engine has started and still waits for its picture, so it cannot finish first. It passed six times in a row with the real engine in a debug build; a release build was not made.
 
 - **Test: a large OCR job begun by an older build resumes (SM4; `sm4/ocr-job-followups`; tests only).** Since `sm3/searchable-joins`, each page's new characters get sorted codes; before, they had codes in order of first use. No fault was found, and nothing in the app changed.

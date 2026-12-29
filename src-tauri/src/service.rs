@@ -694,6 +694,8 @@ impl PdfService {
                             }
                             ensure_active()?;
                             if reply.is_closed() { return Err("OCR was cancelled.".into()); }
+                            #[cfg(test)]
+                            let document_limit = if NO_ROOM_FOR.lock().unwrap().as_ref() == Some(&path) { sessions.len() } else { document_limit };
                             ensure_copy_capacity(&sessions, prepared.bytes.len(), document_limit).inspect_err(|_| no_room.set(true))?;
                             saving.set(true);
                             publish_searchable_file(&path, &prepared.bytes, prepared.deadline, &prepared.cancellation, None, None)?;
@@ -707,6 +709,8 @@ impl PdfService {
                         let result = result.map_err(|error: String| {
                             let short = crate::searchable_ocr_job::low_memory(&error);
                             if short.is_some() || no_room.get() {
+                                // Kept only for the version that is open, else the next try could not use it.
+                                if sessions.get(&id).is_none_or(|(session, _)| session.revision != revision) { return short.unwrap_or(&error).to_owned(); }
                                 kept_ocr = Some((id, revision, recognized));
                                 return format!("{} {}", short.unwrap_or(&error), crate::searchable_ocr_job::RESULT_KEPT);
                             }
@@ -2914,6 +2918,9 @@ fn verify_text_pixels(before:&EngineDoc<'_>,after:&EngineDoc<'_>,page:u16,a:&cra
     const SIDE:i32=1000;let render=|d:&EngineDoc<'_>|->Result<Vec<u8>,String>{let mut bytes=vec![0;(SIDE*SIDE*4) as usize];d.render_bgra_into(PageTarget::Source(usize::from(page)),RenderMode::Plain,SIDE as u32,SIDE as u32,&mut bytes).map_err(|e|render_message(e,"Unexpected text replacement bitmap layout."))?;Ok(bytes)};let x0=((a.x.min(b.x)*SIDE as f32).floor() as i32-1).max(0);let y0=((a.y.min(b.y)*SIDE as f32).floor() as i32-1).max(0);let x1=(((a.x+a.width).max(b.x+b.width)*SIDE as f32).ceil() as i32+1).min(SIDE);let y1=(((a.y+a.height).max(b.y+b.height)*SIDE as f32).ceil() as i32+1).min(SIDE);let lhs=render(before)?;let rhs=render(after)?;if lhs.len()!=rhs.len(){return Err("Text replacement render dimensions changed.".into())}for y in 0..SIDE{for x in 0..SIDE{if (x<x0||x>=x1||y<y0||y>=y1)&&lhs[((y*SIDE+x)*4)as usize..][..4]!=rhs[((y*SIDE+x)*4)as usize..][..4]{return Err("Text replacement changed pixels outside the glyph ink bounds.".into())}}}Ok(())
 }
 
+/// The output for which the documents that are open leave no room.
+#[cfg(all(test, windows))]
+pub(crate) static NO_ROOM_FOR: Mutex<Option<PathBuf>> = Mutex::new(None);
 #[cfg(windows)]
 type KeptOcr = Option<(u64, u64, Arc<crate::searchable_ocr_job::RecognizedDocument>)>;
 
@@ -7672,7 +7679,7 @@ mod tests {
             deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
             cancellation: crate::ocr_process::OcrCancellation::default(),
         };
-        assert!(call(&service, |reply| Request::PublishSearchableOcr(source.id, source.revision, output_path.clone(), refused, reply)).err().unwrap().ends_with("Nothing was changed. The OCR result is kept until you change or close this PDF, so OCR does not have to run again."));
+        assert!(call(&service, |reply| Request::PublishSearchableOcr(source.id, source.revision, output_path.clone(), refused, reply)).err().unwrap().ends_with("Nothing was changed. The OCR result is kept for the next try. OCR may have to run again if you change or close this PDF, or if the result of another PDF is kept instead."));
         assert!(!output_path.exists());
         drop(short);
         let prepared = crate::searchable_ocr_job::PreparedSearchableOcr {

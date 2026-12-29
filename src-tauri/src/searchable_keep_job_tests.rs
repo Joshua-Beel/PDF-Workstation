@@ -384,7 +384,7 @@ fn a_temporary_file_left_by_a_crash_goes_at_the_next_start_and_at_resume() {
     let leave = || {
         std::fs::write(&temporary, b"a whole copy").unwrap();
         std::fs::write(folder.join(OUTPUT), b"a whole copy").unwrap();
-        std::fs::write(folder.join(PUBLISH_TEMP_MARKER), temporary.as_os_str().as_encoded_bytes()).unwrap();
+        left_copies::mark_for_test(&folder, &temporary);
     };
     leave();
     sweep(&root);
@@ -393,20 +393,71 @@ fn a_temporary_file_left_by_a_crash_goes_at_the_next_start_and_at_resume() {
     let job = resume(&root, &id, ENGINE, None).unwrap();
     assert!(!temporary.exists() && !folder.join(OUTPUT).exists());
     assert!(matches!(fixture.run(job, &Reads::new(), &JobControl::default(), &nothing), Ended::Saved { .. }));
+}
 
-    std::fs::remove_file(fixture.destination()).unwrap();
-    // While its folder cannot be reached the note stays, and nothing of the document with it.
+/// The drive of the chosen file is away when a cut-off save is discarded, or when its job is run again.
+#[test]
+fn a_temporary_file_whose_drive_is_away_is_told_and_stands_in_the_way_of_nothing() {
+    use crate::left_copies::{mark_for_test, set_test_drive, TestDrive};
+    let fixture = Fixture::new(&scan(1));
+    let root = fixture.root();
+    let jobs = crate::large_ocr_commands::LargeOcrJobs::new(fixture.service.clone(), fixture.folder.path().join("no-engine"), fixture.folder.path().join("data").join("ocr-jobs")).telling_of(root.clone());
+    let copy = fixture.folder.path().join(".tmpA1b2C3");
+    let only_the_list = |folder: &Path| {
+        let names: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(names, [left_copies::LEFT_COPIES_FILE], "nothing of the document stays");
+        assert!(list(&root).is_empty());
+    };
+    for saved in [false, true] {
+        let job = fixture.start();
+        let (id, folder) = (job.id.clone(), job.folder.clone());
+        drop(job);
+        std::fs::write(&copy, b"a whole copy").unwrap();
+        mark_for_test(&folder, &copy);
+        set_test_drive(fixture.folder.path(), Some(TestDrive::Away));
+        sweep(&root);
+        assert_eq!(list(&root).len(), 1, "a kept job stays");
+        if saved {
+            let job = resume(&root, &id, ENGINE, None).unwrap();
+            assert!(matches!(fixture.run(job, &Reads::new(), &JobControl::default(), &nothing), Ended::Saved { .. }));
+        } else {
+            discard(&root, &id).unwrap();
+        }
+        only_the_list(&folder);
+        sweep(&root);
+        only_the_list(&folder);
+        let told = jobs.status().leftover.expect("told");
+        assert!(told.message.starts_with(&format!("A temporary copy may still be at {}.", copy.display())) && told.folders == [id.clone()], "{}", told.message);
+        if saved { jobs.close_leftover(&[id], true).unwrap(); }
+        set_test_drive(fixture.folder.path(), None);
+        sweep(&root);
+        assert!(jobs.status().leftover.is_none() && !folder.exists());
+        assert_eq!(copy.exists(), saved, "a forgotten copy stays");
+    }
+    // An earlier version left a folder with only the note, and no drive in it.
+    let folder = root.join("ab".repeat(12));
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join(PUBLISH_TEMP_MARKER), copy.as_os_str().as_encoded_bytes()).unwrap();
+    sweep(&root);
+    only_the_list(&folder);
+    assert!(copy.exists() && jobs.status().leftover.is_some_and(|told| told.message.contains("cannot tell which drive")));
+}
+
+/// Another drive has the letter of the one that holds the copy.
+#[test]
+fn a_file_on_another_drive_is_never_taken_for_the_temporary_file() {
+    let fixture = Fixture::new(&scan(1));
     let job = fixture.start();
     let folder = job.folder.clone();
     drop(job);
-    let away = fixture.folder.path().join("away").join(".tmpA1b2C3");
-    std::fs::write(folder.join(PUBLISH_TEMP_MARKER), away.as_os_str().as_encoded_bytes()).unwrap();
-    assert!(discard(&root, &folder.file_name().unwrap().to_string_lossy()).is_err());
-    assert!(!folder.join(BASE).exists() && folder.join(PUBLISH_TEMP_MARKER).exists());
-    std::fs::create_dir(away.parent().unwrap()).unwrap();
-    std::fs::write(&away, b"a whole copy").unwrap();
-    sweep(&root);
-    assert!(!away.exists() && !folder.exists());
+    let copy = fixture.folder.path().join(".tmpA1b2C3");
+    std::fs::write(&copy, b"another drive's file").unwrap();
+    left_copies::mark_for_test(&folder, &copy);
+    let volume = folder.join(left_copies::PUBLISH_TEMP_VOLUME);
+    let noted: u32 = std::fs::read_to_string(&volume).unwrap().parse().unwrap();
+    std::fs::write(&volume, (noted ^ 1).to_string()).unwrap();
+    discard(&fixture.root(), &folder.file_name().unwrap().to_string_lossy()).unwrap();
+    assert!(copy.exists() && left_copies::has_list(&folder) && !folder.join(BASE).exists());
 }
 
 #[test]

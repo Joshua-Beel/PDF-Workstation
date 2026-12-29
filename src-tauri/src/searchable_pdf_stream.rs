@@ -881,7 +881,7 @@ pub(crate) fn publish_noclobber(
     }
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(io)?;
     let marker = finished.with_file_name(PUBLISH_TEMP_MARKER);
-    std::fs::write(&marker, temporary.path().as_os_str().as_encoded_bytes()).map_err(io)?;
+    crate::left_copies::mark(&marker, temporary.path(), temporary.as_file()).map_err(io)?;
     let mut source = File::open(finished).map_err(io)?;
     std::io::copy(&mut source, temporary.as_file_mut()).map_err(io)?;
     temporary.as_file().sync_all().map_err(io)?;
@@ -893,25 +893,9 @@ pub(crate) fn publish_noclobber(
 }
 
 /// The name of the file that records where a cross-volume publish put its
-/// temporary copy, so a crash before the rename does not leave it behind.
+/// temporary copy, so a crash before the rename does not leave it behind
+/// (`left_copies` removes it). A run clears the marker of an earlier one first.
 pub(crate) const PUBLISH_TEMP_MARKER: &str = "publish-temp";
-
-/// Removes a temporary copy left by an interrupted cross-volume publish. Only
-/// a `.tmp*` file directly in the destination's folder is ever removed.
-pub(crate) fn remove_stale_publish_temp(directory: &Path, manifest: &JobManifest) {
-    let marker = directory.join(PUBLISH_TEMP_MARKER);
-    let Ok(file) = File::open(&marker) else { return };
-    let mut bytes = Vec::new();
-    if file.take(8 * 1024).read_to_end(&mut bytes).is_err() { return; }
-    let Ok(text) = String::from_utf8(bytes) else { let _ = std::fs::remove_file(&marker); return };
-    let temporary = PathBuf::from(text);
-    let expected_folder = Path::new(&manifest.destination).parent();
-    let safe = temporary.is_absolute() && temporary.parent().is_some() && temporary.parent() == expected_folder
-        && temporary.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(".tmp"))
-        && std::fs::symlink_metadata(&temporary).is_ok_and(|metadata| metadata.is_file());
-    if safe { let _ = std::fs::remove_file(&temporary); }
-    let _ = std::fs::remove_file(&marker);
-}
 
 /// Points a saved job at a new destination (Save elsewhere).
 pub(crate) fn set_destination(directory: &Path, destination: &str) -> Result<JobManifest, StreamError> {
@@ -1356,23 +1340,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stale_publish_temp_is_removed_only_next_to_the_destination() {
+    fn a_saved_job_can_be_pointed_at_another_destination() {
         let folder = tempfile::tempdir().unwrap();
         let directory = folder.path().join("job");
         let destination = folder.path().join("out").join("copy.pdf");
         std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
         let writer = PartialWriter::create(&directory, manifest(1, &destination)).unwrap();
         drop(writer);
-        let leftover = destination.parent().unwrap().join(".tmpAB12");
-        std::fs::write(&leftover, b"partial").unwrap();
-        let elsewhere = folder.path().join(".tmpCD34");
-        std::fs::write(&elsewhere, b"keep").unwrap();
-        std::fs::write(directory.join(PUBLISH_TEMP_MARKER), elsewhere.to_string_lossy().as_bytes()).unwrap();
-        remove_stale_publish_temp(&directory, &read_manifest(&directory).unwrap());
-        assert!(elsewhere.exists(), "a file outside the destination folder is never removed");
-        std::fs::write(directory.join(PUBLISH_TEMP_MARKER), leftover.to_string_lossy().as_bytes()).unwrap();
-        remove_stale_publish_temp(&directory, &read_manifest(&directory).unwrap());
-        assert!(!leftover.exists() && !directory.join(PUBLISH_TEMP_MARKER).exists());
         let moved = set_destination(&directory, &folder.path().join("other.pdf").to_string_lossy()).unwrap();
         assert_eq!(read_manifest(&directory).unwrap(), moved);
     }

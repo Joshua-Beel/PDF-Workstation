@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { cancelLargeOcr, dismissLargeOcr, largeOcrStatus, pauseLargeOcr, relocateLargeOcr, resumeLargeOcr, saveLargeOcrInParts, type LargeOcrJob, type LargeOcrPageReport, type LargeOcrPart, type LargeOcrPauseReason, type LargeOcrStatus } from './bridge';
+import { cancelLargeOcr, closeLargeOcrLeftover, dismissLargeOcr, largeOcrStatus, pauseLargeOcr, relocateLargeOcr, resumeLargeOcr, saveLargeOcrInParts, type LargeOcrJob, type LargeOcrPageReport, type LargeOcrPart, type LargeOcrPauseReason, type LargeOcrStatus } from './bridge';
 import s from './LargeOcrPanel.module.css';
 
 export type LargeOcrApi = {
@@ -8,11 +8,12 @@ export type LargeOcrApi = {
   cancel: (job: string, keepSavedParts: boolean) => Promise<LargeOcrStatus>;
   resume: (job: string, documentId: number, revision: number) => Promise<LargeOcrStatus>;
   dismiss: () => Promise<LargeOcrStatus>;
+  closeLeftover: (folders: string[], stopTrying: boolean) => Promise<LargeOcrStatus>;
   relocate: (job: string, documentId: number | null, revision: number | null) => Promise<LargeOcrStatus | null>;
   saveInParts: (job: string, documentId: number | null, revision: number | null) => Promise<LargeOcrStatus>;
 };
 
-const defaultApi: LargeOcrApi = { status: () => largeOcrStatus(), pause: () => pauseLargeOcr(), cancel: (job, keepSavedParts) => cancelLargeOcr(job, keepSavedParts), resume: (job, documentId, revision) => resumeLargeOcr(job, documentId, revision), dismiss: () => dismissLargeOcr(), relocate: (job, documentId, revision) => relocateLargeOcr(job, documentId, revision), saveInParts: (job, documentId, revision) => saveLargeOcrInParts(job, documentId, revision) };
+const defaultApi: LargeOcrApi = { status: () => largeOcrStatus(), pause: () => pauseLargeOcr(), cancel: (job, keepSavedParts) => cancelLargeOcr(job, keepSavedParts), resume: (job, documentId, revision) => resumeLargeOcr(job, documentId, revision), dismiss: () => dismissLargeOcr(), closeLeftover: (folders, stopTrying) => closeLargeOcrLeftover(folders, stopTrying), relocate: (job, documentId, revision) => relocateLargeOcr(job, documentId, revision), saveInParts: (job, documentId, revision) => saveLargeOcrInParts(job, documentId, revision) };
 
 export function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
@@ -65,6 +66,8 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
   const [confirming, setConfirming] = useState('');
   // A pause can take a while on a slow disk; the button says it was accepted.
   const [pausing, setPausing] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  const [closingLeftover, setClosingLeftover] = useState('');
   const [announced, setAnnounced] = useState('');
   const lastDecile = useRef(-1);
   const poll = useCallback(async () => {
@@ -86,10 +89,27 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
       setAnnounced(job.running ? `Searchable OCR ${decile * 10}% done.` : job.progress.state === 'published' ? 'Searchable OCR copy saved.' : job.progress.state === 'paused' ? 'Searchable OCR paused.' : '');
     }
   }, [job]);
-  if (!job) return null;
   const act = async (action: () => Promise<LargeOcrStatus>) => {
     setError('');
     try { setStatus(await action()); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+  };
+  const leftover = status?.leftover ?? null;
+  const leftoverKey = leftover?.folders.join() ?? '';
+  const closeLeftover = (stopTrying: boolean) => {
+    setClosingLeftover('');
+    if (leftover) void act(() => api.closeLeftover(leftover.folders, stopTrying));
+  };
+  const leftoverNotice = leftover && <>
+    <p role="alert">{leftover.message}</p>
+    {closingLeftover === leftoverKey
+      ? <div className={s.actions}><span>Close this message? PDF Workstation can keep trying to remove the file: it then tries again each time it starts. If you stop that, the file stays where it is, if it still exists.</span><button onClick={() => closeLeftover(false)}>Keep trying</button><button onClick={() => closeLeftover(true)}>Stop trying</button></div>
+      : <div className={s.actions}><button onClick={() => setClosingLeftover(leftoverKey)}>Close message</button></div>}
+  </>;
+  if (!job) return leftover && <section className={s.panel} aria-label="Searchable OCR">{leftoverNotice}{error && <p role="alert">{error}</p>}</section>;
+  const discardNow = (keepSavedParts: boolean) => {
+    setConfirming('');
+    setDiscarding(true);
+    void act(() => api.cancel(job.job, keepSavedParts).catch(async reason => { await poll(); throw reason; })).finally(() => setDiscarding(false));
   };
   const pause = () => {
     setPausing(true);
@@ -107,9 +127,11 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
     <ul className={s.parts}>{job.parts.map(part => <li key={part.path}><strong>{fileName(part.path)}</strong> — {partRange(part)}</li>)}</ul>
   </>;
   const discard = confirming === job.job
-    ? <div className={s.actions}><span>Discard progress? These parts are already saved and will stay as an incomplete set: {savedNames}. The remaining pages will not be saved.</span><button onClick={() => setConfirming('')}>Keep progress</button><button onClick={() => { setConfirming(''); void act(() => api.cancel(job.job, true)); }}>Discard anyway</button></div>
+    ? <div className={s.actions}><span>{hasSaved
+        ? `Discard progress? These parts are already saved and will stay as an incomplete set: ${savedNames}. The remaining pages will not be saved.`
+        : 'Discard progress? The record of the parts cannot be read. Parts that are already saved will stay as an incomplete set. The remaining pages will not be saved.'}</span><button onClick={() => setConfirming('')}>Keep progress</button><button onClick={() => discardNow(true)}>Discard anyway</button></div>
     : null;
-  const discardButton = <button onClick={() => hasSaved ? setConfirming(job.job) : void act(() => api.cancel(job.job, false))}>Discard progress</button>;
+  const discardButton = <button disabled={discarding} onClick={() => hasSaved || job.partsUnknown ? setConfirming(job.job) : discardNow(false)}>{discarding ? 'Discarding…' : 'Discard progress'}</button>;
   let body: JSX.Element;
   if (job.running) {
     body = <>
@@ -140,13 +162,20 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
       <div className={s.actions}><button onClick={() => openCopy(job.destination)}>Open copy</button><button onClick={() => void act(api.dismiss)}>Close</button></div>
     </>;
   } else if (progress.state === 'cancelled') {
-    body = <><p>{hasSaved ? `OCR cancelled. The parts already saved stay as an incomplete set: ${savedNames}. The rest was not saved; the source document is unchanged.` : 'OCR cancelled. No file was saved; the source document is unchanged.'}</p><div className={s.actions}><button onClick={() => void act(api.dismiss)}>Close</button></div></>;
+    body = <><p>{hasSaved ? `OCR cancelled. The parts already saved stay as an incomplete set: ${savedNames}. The rest was not saved; the source document is unchanged.` : job.partsUnknown ? 'OCR cancelled. Parts that were already saved stay as an incomplete set. The rest was not saved; the source document is unchanged.' : 'OCR cancelled. No file was saved; the source document is unchanged.'}</p><div className={s.actions}><button onClick={() => void act(api.dismiss)}>Close</button></div></>;
+  } else if (job.discardOnly) {
+    body = <>
+      <p>{job.pauseReason?.kind === 'disk' ? `OCR could not start: its files could not be written (${job.pauseReason.message}). Free some space, choose Discard progress, then start OCR again.` : job.pauseReason && 'message' in job.pauseReason ? job.pauseReason.message : pauseText(job.pauseReason, job)}</p>
+      {savedList}
+      <div className={s.actions}>{discardButton}</div>
+      {discard}
+    </>;
   } else if (job.pauseReason?.kind === 'sizeLimit') {
     body = <>
       <p>{pauseText(job.pauseReason, job)}</p>
       <p>The parts will be saved next to <strong>{job.destination}</strong>.</p>
       <div className={s.actions}>
-        <button disabled={!document} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.saveInParts(job.job, document.id, document.revision))}>Save in parts</button>
+        <button disabled={!document || discarding} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.saveInParts(job.job, document.id, document.revision))}>Save in parts</button>
         {discardButton}
       </div>
       {discard}
@@ -157,8 +186,8 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
       <p>{progress.inParts ? <>The copy is being saved in parts next to <strong>{job.destination}</strong>.</> : <>The copy will be saved as <strong>{job.destination}</strong>.</>}</p>
       {savedList}
       <div className={s.actions}>
-        <button disabled={!document} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.resume(job.job, document.id, document.revision))}>Resume</button>
-        {!hasSaved && <button onClick={() => void act(async () => (await api.relocate(job.job, document?.id ?? null, document?.revision ?? null)) ?? await api.status())}>Save elsewhere…</button>}
+        <button disabled={!document || discarding} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.resume(job.job, document.id, document.revision))}>Resume</button>
+        {!hasSaved && <button disabled={discarding} onClick={() => void act(async () => (await api.relocate(job.job, document?.id ?? null, document?.revision ?? null)) ?? await api.status())}>Save elsewhere…</button>}
         {discardButton}
       </div>
       {discard}
@@ -166,6 +195,7 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
   }
   return <section className={s.panel} aria-label="Searchable OCR">
     {body}
+    {leftoverNotice}
     {error && <p role="alert">{error}</p>}
     <p role="status" className={s.live}>{announced}</p>
   </section>;

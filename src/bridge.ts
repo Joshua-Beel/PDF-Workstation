@@ -65,8 +65,8 @@ export type LargeOcrPauseReason = { kind: 'user' } | { kind: 'sizeLimit' } | { k
 export type LargeOcrPageReport = { page: number; outcome: 'text' | 'imageOnly' | 'placeholder'; issue: 'none' | 'timedOut' | 'engineStopped' | 'engineOutputRefused' | 'renderFailed' | 'tooManyCharacters' | 'internalError'; reducedResolution: boolean; droppedWords: number };
 export type LargeOcrProgress = { state: 'preparing' | 'running' | 'finalising' | 'published' | 'paused' | 'cancelled'; pagesDone: number; pageCount: number; workers: number; issues: number; bytesWritten: number; projectedBytes: number | null; sizeWarning: boolean; secondsLeft: number | null; inParts: boolean; part: number };
 export type LargeOcrPart = { path: string; firstPage: number; pages: number; bytes: number };
-export type LargeOcrJob = { job: string; sourceName: string; destination: string; running: boolean; progress: LargeOcrProgress; pauseReason: LargeOcrPauseReason | null; report: LargeOcrPageReport[]; interrupted: boolean; parts: LargeOcrPart[] };
-export type LargeOcrStatus = { available: boolean; reason: string | null; maxPages: number; job: LargeOcrJob | null };
+export type LargeOcrJob = { job: string; sourceName: string; destination: string; running: boolean; progress: LargeOcrProgress; pauseReason: LargeOcrPauseReason | null; report: LargeOcrPageReport[]; interrupted: boolean; discardOnly: boolean; partsUnknown: boolean; parts: LargeOcrPart[] };
+export type LargeOcrStatus = { available: boolean; reason: string | null; maxPages: number; job: LargeOcrJob | null; leftover: { folders: string[]; message: string } | null };
 export const largeOcrStatus = () => invoke<LargeOcrStatus>('large_ocr_status');
 export const startLargeOcr = (documentId: number, revision: number) => invoke<LargeOcrStatus | null>('start_large_ocr', { documentId, revision });
 export const resumeLargeOcr = (job: string, documentId: number, revision: number) => invoke<LargeOcrStatus>('resume_large_ocr', { job, documentId, revision });
@@ -75,6 +75,7 @@ export const relocateLargeOcr = (job: string, documentId: number | null, revisio
 export const pauseLargeOcr = () => invoke<LargeOcrStatus>('pause_large_ocr');
 export const cancelLargeOcr = (job: string, keepSavedParts = false) => invoke<LargeOcrStatus>('cancel_large_ocr', { job, keepSavedParts });
 export const dismissLargeOcr = () => invoke<LargeOcrStatus>('dismiss_large_ocr');
+export const closeLargeOcrLeftover = (folders: string[], stopTrying: boolean) => invoke<LargeOcrStatus>('close_large_ocr_leftover', { folders, stopTrying });
 export type PrintResult = { status: 'cancelled' } | { status: 'submitted'; pages: number };
 export const printDocument = (id: number, revision: number, currentPage: number, requestId: string) => invoke<PrintResult>('print_document', { id, revision, currentPage, requestId });
 export const cancelPrint = (requestId: string) => invoke<void>('cancel_print', { requestId });

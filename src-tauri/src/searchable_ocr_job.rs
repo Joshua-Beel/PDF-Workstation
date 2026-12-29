@@ -25,7 +25,7 @@ pub(crate) struct RecognizedDocument {
 
 /// Added to a refusal for lack of memory: the PDF worker keeps the result (one at a time) while the document is
 /// open and unchanged, and the next try uses it.
-pub(crate) const RESULT_KEPT: &str = "The OCR result is kept until you change or close this PDF, so OCR does not have to run again.";
+pub(crate) const RESULT_KEPT: &str = "The OCR result is kept for the next try. OCR may have to run again if you change or close this PDF, or if the result of another PDF is kept instead.";
 
 /// The part of `error` meant for the user, when it says that there is not enough memory right now.
 pub(crate) fn low_memory(error: &str) -> Option<&str> { error.find(crate::load_budget::LOW_MEMORY).map(|at| &error[at..]) }
@@ -238,10 +238,31 @@ mod tests {
         let (other, revision) = open();
         ends_kept(publish(other, revision, "b.pdf"));
         assert!(kept(other, revision) && !kept(id, revision));
+        // One place: the latest result takes it. A try for a version that is gone is not kept, says nothing of it and takes nothing away.
+        let (latest, revision) = open();
+        ends_kept(publish(latest, revision, "b.pdf"));
+        assert!(kept(latest, revision) && !kept(other, revision));
+        let Err(OcrProcessError::Document(message)) = publish(id, revision, "b.pdf") else { panic!("not a refusal") };
+        assert!(message.ends_with("Nothing was changed."), "{message}");
+        assert!(kept(latest, revision));
+        tauri::async_runtime::block_on(service.close(latest)).unwrap();
+        assert!(!kept(latest, revision));
         tauri::async_runtime::block_on(service.close(other)).unwrap();
         assert!(!kept(other, revision));
         drop(short);
         assert!(!output("b.pdf").exists());
+
+        // No room for one more open PDF keeps it too.
+        let (full, revision) = open();
+        *crate::service::NO_ROOM_FOR.lock().unwrap() = Some(output("full.pdf"));
+        let refused = publish(full, revision, "full.pdf");
+        *crate::service::NO_ROOM_FOR.lock().unwrap() = None;
+        let Err(OcrProcessError::Document(message)) = refused else { panic!("not a refusal") };
+        assert!(message.contains("PDFs can be open at once.") && message.ends_with(RESULT_KEPT), "{message}");
+        assert!(!output("full.pdf").exists());
+        let copy = create(full, revision, "full.pdf").unwrap();
+        assert_eq!(std::fs::read(output("full.pdf")).unwrap(), bytes);
+        for id in [full, copy.document.id] { tauri::async_runtime::block_on(service.close(id)).unwrap(); }
         for id in [id, saved.document.id] { tauri::async_runtime::block_on(service.close(id)).unwrap(); }
     }
 
