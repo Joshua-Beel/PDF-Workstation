@@ -4,7 +4,7 @@ import LargeOcrPanel, { fileName, partRange, pauseText, timeLeft, type LargeOcrA
 import type { LargeOcrJob, LargeOcrStatus } from './bridge';
 
 const job = (overrides: Partial<LargeOcrJob> = {}, progress: Partial<LargeOcrJob['progress']> = {}): LargeOcrJob => ({
-  job: 'abc', sourceName: 'big.pdf', destination: 'E:/out/big-searchable.pdf', running: true, pauseReason: null, report: [], interrupted: false, leftover: null, parts: [],
+  job: 'abc', sourceName: 'big.pdf', destination: 'E:/out/big-searchable.pdf', running: true, pauseReason: null, report: [], interrupted: false, leftover: null, discardOnly: false, partsUnknown: false, parts: [],
   progress: { state: 'running', pagesDone: 411, pageCount: 1000, workers: 4, issues: 0, bytesWritten: 1, projectedBytes: null, sizeWarning: false, secondsLeft: 300, inParts: false, part: 1, ...progress },
   ...overrides,
 });
@@ -174,6 +174,40 @@ it('says where a temporary copy is left, after a discard and after a save', asyn
     await act(async () => { button(ui, 'Close').props.onClick(); });
     expect(calls.dismiss).toHaveBeenCalledOnce();
   }
+});
+
+it('offers only Discard for what is left of a job, and only once while it is at work', async () => {
+  const message = 'Some files of an OCR job are left over.';
+  const calls = api(status(job({ running: false, discardOnly: true, pauseReason: { kind: 'publish', message } }, { state: 'paused', pagesDone: 0 })));
+  let finish!: (value: LargeOcrStatus) => void;
+  vi.mocked(calls.cancel).mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const { ui } = await mount(calls);
+  expect(text(ui)).toContain(message);
+  expect(text(ui)).not.toContain('will be saved as');
+  expect(ui.root.findAllByType('button').map(item => item.children.join(''))).toEqual(['Discard progress']);
+  await act(async () => { button(ui, 'Discard progress').props.onClick(); });
+  expect(button(ui, 'Discarding…').props.disabled).toBe(true);
+  vi.mocked(calls.status).mockResolvedValue(status(null));
+  await act(async () => { finish(status(null)); });
+  expect(ui.toJSON()).toBeNull();
+});
+
+it('holds Resume and Save elsewhere while a discard is at work', async () => {
+  const calls = api(status(job({ running: false }, { state: 'paused' })));
+  vi.mocked(calls.cancel).mockReturnValue(new Promise(() => {}));
+  const { ui } = await mount(calls);
+  await act(async () => { button(ui, 'Discard progress').props.onClick(); });
+  for (const label of ['Resume', 'Save elsewhere…', 'Discarding…']) expect(button(ui, label).props.disabled).toBe(true);
+});
+
+it('asks before a discard when it cannot tell which parts are saved', async () => {
+  const calls = api(status(job({ running: false, partsUnknown: true }, { state: 'paused' })));
+  const { ui } = await mount(calls);
+  await act(async () => { button(ui, 'Discard progress').props.onClick(); });
+  expect(calls.cancel).not.toHaveBeenCalled();
+  expect(text(ui)).toContain('Parts that are already saved will stay as an incomplete set.');
+  await act(async () => { button(ui, 'Discard anyway').props.onClick(); });
+  expect(calls.cancel).toHaveBeenCalledWith('abc', true);
 });
 
 it('cannot resume without an open document', async () => {

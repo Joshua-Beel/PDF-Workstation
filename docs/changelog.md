@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Discarding a large OCR job: clearer and without a freeze (SM4; `sm4/ocr-job-followups`; source build).** The running app was not exercised.
+  - **What is left of a job** offers only **Discard progress**, and no longer says where a copy will be saved. Its text is now also right when the app stopped while it made or cleaned up a job.
+  - **Discarding** runs beside the window. The buttons wait meanwhile; a second click, a resume or a new job cannot get in between. Closing the window waits up to 3 seconds for it; what is cut off is listed at the next start.
+  - **Saved parts:** if their record cannot be read, the app says so and asks before it discards.
+  - **Tests:** four native tests new or extended, and three new panel tests. Counts as in the entry on temporary copies below.
+
 - **The job folder is held while a large OCR job is removed (SM4; `sm4/ocr-job-followups`; source build).** Removing a job may take several tries. Each try now opens the folder so that it cannot be moved or replaced, and refuses a link. A test swaps the folder for a link between two tries: nothing in the other folder changes. Counts as in the entry on temporary copies below.
 
 - **Temporary copies of a large OCR job are followed until they are gone (SM4; `sm4/ocr-job-followups`; source build).** The running app was not exercised.

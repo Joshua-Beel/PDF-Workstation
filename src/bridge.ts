@@ -65,7 +65,7 @@ export type LargeOcrPauseReason = { kind: 'user' } | { kind: 'sizeLimit' } | { k
 export type LargeOcrPageReport = { page: number; outcome: 'text' | 'imageOnly' | 'placeholder'; issue: 'none' | 'timedOut' | 'engineStopped' | 'engineOutputRefused' | 'renderFailed' | 'tooManyCharacters' | 'internalError'; reducedResolution: boolean; droppedWords: number };
 export type LargeOcrProgress = { state: 'preparing' | 'running' | 'finalising' | 'published' | 'paused' | 'cancelled'; pagesDone: number; pageCount: number; workers: number; issues: number; bytesWritten: number; projectedBytes: number | null; sizeWarning: boolean; secondsLeft: number | null; inParts: boolean; part: number };
 export type LargeOcrPart = { path: string; firstPage: number; pages: number; bytes: number };
-export type LargeOcrJob = { job: string; sourceName: string; destination: string; running: boolean; progress: LargeOcrProgress; pauseReason: LargeOcrPauseReason | null; report: LargeOcrPageReport[]; interrupted: boolean; leftover: string | null; parts: LargeOcrPart[] };
+export type LargeOcrJob = { job: string; sourceName: string; destination: string; running: boolean; progress: LargeOcrProgress; pauseReason: LargeOcrPauseReason | null; report: LargeOcrPageReport[]; interrupted: boolean; leftover: string | null; discardOnly: boolean; partsUnknown: boolean; parts: LargeOcrPart[] };
 export type LargeOcrStatus = { available: boolean; reason: string | null; maxPages: number; job: LargeOcrJob | null };
 export const largeOcrStatus = () => invoke<LargeOcrStatus>('large_ocr_status');
 export const startLargeOcr = (documentId: number, revision: number) => invoke<LargeOcrStatus | null>('start_large_ocr', { documentId, revision });

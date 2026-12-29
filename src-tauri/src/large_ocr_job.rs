@@ -340,7 +340,10 @@ pub(crate) const NOT_DISCARDED: &str = "The saved OCR progress could not be disc
 /// The journal is gone, so what is left can only be discarded.
 pub(crate) const PARTLY_DISCARDED: &str = "Some files of this OCR job could not be removed, because they are in use or protected. The saved pages can no longer be used. Choose Discard progress to try again.";
 
-/// Whether a discard of this job stopped halfway.
+/// The same for a job found that way, also after a crash while it was made or cleaned up.
+pub(crate) const LEFT_OVER: &str = "Some files of an OCR job are left over. No saved pages in them can be used. Choose Discard progress to remove them.";
+
+/// Whether a discard of this job stopped halfway, or the app stopped while the job was made or cleaned up.
 pub(crate) fn partly_discarded(directory: &Path) -> bool {
     use crate::searchable_pdf_stream::{JOURNAL_FILE, MANIFEST_FILE};
     directory.join(MANIFEST_FILE).exists()
@@ -602,7 +605,7 @@ pub(crate) fn run_job(
                 JobOutcome::Published { path: parts.first().map(|part| PathBuf::from(&part.path)).unwrap_or_default(), pages: page_count, bytes, report, parts }
             }
             Err((error, report)) => {
-                if control.requested() == REQUEST_CANCEL && !crate::large_ocr_parts::any_published(&directory) {
+                if control.requested() == REQUEST_CANCEL && !crate::large_ocr_parts::any_published(&directory) && !crate::large_ocr_parts::parts_unknown(&directory) {
                     return end_cancelled(&directory);
                 }
                 let reason = match error { StreamError::NotCommitted(_) => PauseReason::User, StreamError::Io(message) => PauseReason::Disk(message), other => PauseReason::Publish(other.to_string()) };

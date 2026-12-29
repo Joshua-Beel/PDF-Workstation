@@ -117,6 +117,14 @@ pub(crate) fn any_published(root: &Path) -> bool {
         .is_some_and(|state| state.published > 0 || state.publishing.is_some())
 }
 
+/// True when there is a record of parts that cannot be read, so that some may be saved already.
+pub(crate) fn parts_unknown(root: &Path) -> bool {
+    match read_manifest(root) {
+        Ok(manifest) => load_state(root, &manifest).is_err(),
+        Err(_) => std::fs::symlink_metadata(root.join(PARTS_FILE)).is_ok(),
+    }
+}
+
 /// Pages saved so far, read only, for a job from an earlier session.
 pub(crate) fn saved_progress(root: &Path, manifest: &JobManifest) -> u32 {
     match load_state(root, manifest) {

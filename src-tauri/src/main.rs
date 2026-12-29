@@ -285,7 +285,10 @@ async fn relocate_large_ocr(app: tauri::AppHandle, jobs: State<'_, large_ocr_com
 fn pause_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>) -> large_ocr_commands::LargeOcrStatus { jobs.pause(); jobs.status() }
 #[cfg(windows)]
 #[tauri::command]
-fn cancel_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, job: String, keep_saved_parts: Option<bool>) -> Result<large_ocr_commands::LargeOcrStatus, String> { jobs.cancel(&job, keep_saved_parts.unwrap_or(false))?; Ok(jobs.status()) }
+async fn cancel_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>, job: String, keep_saved_parts: Option<bool>) -> Result<large_ocr_commands::LargeOcrStatus, String> {
+    let jobs = jobs.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || jobs.cancel(&job, keep_saved_parts.unwrap_or(false)).map(|()| jobs.status())).await.map_err(|error| error.to_string())?
+}
 #[cfg(windows)]
 #[tauri::command]
 fn dismiss_large_ocr(jobs: State<'_, large_ocr_commands::LargeOcrJobs>) -> large_ocr_commands::LargeOcrStatus { jobs.dismiss(); jobs.status() }
@@ -738,7 +741,7 @@ fn main() {
             let close_large_ocr = large_ocr.clone();
             if let Some(window) = app.get_webview_window("main") {
                 window.on_window_event(move |event| {
-                    if matches!(event, tauri::WindowEvent::Destroyed) { close_commands.cancel_active(); close_large_ocr.pause(); close_searchable.pause(); }
+                    if matches!(event, tauri::WindowEvent::Destroyed) { close_commands.cancel_active(); close_large_ocr.pause(); close_searchable.pause(); close_large_ocr.finish_discarding(); }
                 });
             }
             app.manage(commands);

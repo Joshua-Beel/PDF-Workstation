@@ -65,6 +65,7 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
   const [confirming, setConfirming] = useState('');
   // A pause can take a while on a slow disk; the button says it was accepted.
   const [pausing, setPausing] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   const [announced, setAnnounced] = useState('');
   const lastDecile = useRef(-1);
   const poll = useCallback(async () => {
@@ -91,6 +92,11 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
     setError('');
     try { setStatus(await action()); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
   };
+  const discardNow = (keepSavedParts: boolean) => {
+    setConfirming('');
+    setDiscarding(true);
+    void act(() => api.cancel(job.job, keepSavedParts).catch(async reason => { await poll(); throw reason; })).finally(() => setDiscarding(false));
+  };
   const pause = () => {
     setPausing(true);
     setAnnounced('Pausing…');
@@ -107,9 +113,11 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
     <ul className={s.parts}>{job.parts.map(part => <li key={part.path}><strong>{fileName(part.path)}</strong> — {partRange(part)}</li>)}</ul>
   </>;
   const discard = confirming === job.job
-    ? <div className={s.actions}><span>Discard progress? These parts are already saved and will stay as an incomplete set: {savedNames}. The remaining pages will not be saved.</span><button onClick={() => setConfirming('')}>Keep progress</button><button onClick={() => { setConfirming(''); void act(() => api.cancel(job.job, true)); }}>Discard anyway</button></div>
+    ? <div className={s.actions}><span>{hasSaved
+        ? `Discard progress? These parts are already saved and will stay as an incomplete set: ${savedNames}. The remaining pages will not be saved.`
+        : 'Discard progress? The record of the parts cannot be read. Parts that are already saved will stay as an incomplete set. The remaining pages will not be saved.'}</span><button onClick={() => setConfirming('')}>Keep progress</button><button onClick={() => discardNow(true)}>Discard anyway</button></div>
     : null;
-  const discardButton = <button onClick={() => hasSaved ? setConfirming(job.job) : void act(() => api.cancel(job.job, false))}>Discard progress</button>;
+  const discardButton = <button disabled={discarding} onClick={() => hasSaved || job.partsUnknown ? setConfirming(job.job) : discardNow(false)}>{discarding ? 'Discarding…' : 'Discard progress'}</button>;
   let body: JSX.Element;
   if (job.running) {
     body = <>
@@ -140,13 +148,20 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
       <div className={s.actions}><button onClick={() => openCopy(job.destination)}>Open copy</button><button onClick={() => void act(api.dismiss)}>Close</button></div>
     </>;
   } else if (progress.state === 'cancelled') {
-    body = <><p>{hasSaved ? `OCR cancelled. The parts already saved stay as an incomplete set: ${savedNames}. The rest was not saved; the source document is unchanged.` : 'OCR cancelled. No file was saved; the source document is unchanged.'}</p><div className={s.actions}><button onClick={() => void act(api.dismiss)}>Close</button></div></>;
+    body = <><p>{hasSaved ? `OCR cancelled. The parts already saved stay as an incomplete set: ${savedNames}. The rest was not saved; the source document is unchanged.` : job.partsUnknown ? 'OCR cancelled. Parts that were already saved stay as an incomplete set. The rest was not saved; the source document is unchanged.' : 'OCR cancelled. No file was saved; the source document is unchanged.'}</p><div className={s.actions}><button onClick={() => void act(api.dismiss)}>Close</button></div></>;
+  } else if (job.discardOnly) {
+    body = <>
+      <p>{job.pauseReason && 'message' in job.pauseReason ? job.pauseReason.message : pauseText(job.pauseReason, job)}</p>
+      {savedList}
+      <div className={s.actions}>{discardButton}</div>
+      {discard}
+    </>;
   } else if (job.pauseReason?.kind === 'sizeLimit') {
     body = <>
       <p>{pauseText(job.pauseReason, job)}</p>
       <p>The parts will be saved next to <strong>{job.destination}</strong>.</p>
       <div className={s.actions}>
-        <button disabled={!document} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.saveInParts(job.job, document.id, document.revision))}>Save in parts</button>
+        <button disabled={!document || discarding} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.saveInParts(job.job, document.id, document.revision))}>Save in parts</button>
         {discardButton}
       </div>
       {discard}
@@ -157,8 +172,8 @@ export default function LargeOcrPanel({ document, refresh, openCopy, api = defau
       <p>{progress.inParts ? <>The copy is being saved in parts next to <strong>{job.destination}</strong>.</> : <>The copy will be saved as <strong>{job.destination}</strong>.</>}</p>
       {savedList}
       <div className={s.actions}>
-        <button disabled={!document} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.resume(job.job, document.id, document.revision))}>Resume</button>
-        {!hasSaved && <button onClick={() => void act(async () => (await api.relocate(job.job, document?.id ?? null, document?.revision ?? null)) ?? await api.status())}>Save elsewhere…</button>}
+        <button disabled={!document || discarding} title={document ? undefined : 'Open the document this OCR job was started from.'} onClick={() => document && void act(() => api.resume(job.job, document.id, document.revision))}>Resume</button>
+        {!hasSaved && <button disabled={discarding} onClick={() => void act(async () => (await api.relocate(job.job, document?.id ?? null, document?.revision ?? null)) ?? await api.status())}>Save elsewhere…</button>}
         {discardButton}
       </div>
       {discard}
