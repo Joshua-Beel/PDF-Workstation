@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Shared resources are not taken for part of the page list (SM3; `sm3/combine-followups`; source build).** The running app was not exercised.
+  - **What it does:** a new copy leaves out the old page list. It was found by its label alone, so shared resources (the lists of fonts and pictures) that wrongly carry the same label were left out with it, and the pages lost them. A page list now also has to list pages, and what a page edit adds for the copy is never taken for one, nor for a link to a removed page. This covers moving, deleting, extracting and splitting pages, and Combine, Insert and Replace.
+  - **Compared:** the 427 copies of 290 test files from the change that made pages share resources are the same byte for byte.
+  - **Tests:** resources, and the list of pictures in them, with the wrong label, through move, delete, extract, combine and replace; resources that look like a link to a removed page (both failed before the change); pages with empty resources, edited again after a save (passed before too). 262 related native tests passed.
+
 - **A new note takes typing at once (SM3; `sm3/trial-3-nits`; source build).** After placing a comment with the mouse, the focus was on the page and typing was lost: the editor opened on pointer-down and the mouse press then took the focus away. The press is now cancelled for that click. Checked in the source build: new notes by mouse, and existing notes opened by mouse and by Enter. A test covers the cancelled press.
 
 - **A failed discard shows its error (SM3; `sm3/trial-3-nits`; test only).** In Replace strict text, an error after **Discard text** was hidden behind the open question. The question now closes on confirm, in the one hook that Fill forms and the comment editor also use; their close cannot fail. Checked by a test, not in the app.

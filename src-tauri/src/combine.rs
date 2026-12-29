@@ -232,7 +232,7 @@ fn check_output(bytes: &[u8]) -> Result<(), String> {
     for object in document.objects.values() {
         if private_stream(object) { return Err(LEFT.into()); }
         let Ok(dictionary) = object.as_dict() else { continue };
-        let allowed = match dictionary.get(b"Type").and_then(Object::as_name) { Ok(b"Pages") => TREE_KEYS, Ok(b"Page") => PAGE_KEYS, _ => continue };
+        let allowed = match dictionary.get(b"Type").and_then(Object::as_name) { Ok(b"Pages") if crate::editor::is_tree_node(object) => TREE_KEYS, Ok(b"Page") => PAGE_KEYS, _ => continue };
         if !only(dictionary, allowed) { return Err(LEFT.into()); }
     }
     // Run again on the result, the same rules find nothing to take out. Redaction marks stay, so they do not count.
@@ -556,10 +556,11 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     // Defence in depth for SM7 F-1: `supported_shape` already refuses custom catalog and page keys and
     // any resource or metadata reference into the page tree, so no kept object should reference a
     // replaced page or an old page-tree node; cut any such reference anyway before pruning.
-    removed.extend(output.objects.iter().filter(|(id, object)| **id != root && object.as_dict().ok().and_then(|dict| dict.get(b"Type").ok()).and_then(|value| value.as_name().ok()) == Some(b"Pages".as_slice())).map(|(id, _)| *id));
+    removed.extend(output.objects.iter().filter(|(id, object)| **id != root && crate::editor::is_tree_node(object)).map(|(id, _)| *id));
     let at = match sequence { CopyOperation::Combine => None, CopyOperation::Insert { at } => Some(at), CopyOperation::Replace { start, .. } => Some(start) };
     let mut joined = bookmarks::join(&mut output, trees.0, trees.1, at, &order)?;
-    crate::editor::remove_page_references(&mut output, removed);
+    let last = output.max_id;
+    crate::editor::remove_page_references(&mut output, removed, last);
     crate::pdf_load::prune_unreachable(&mut output);
     // Replaced pages take along what only they used (SM7 R-3). The second file was cleaned when it was exported.
     if matches!(sequence, CopyOperation::Replace { .. }) { crate::unused_pictures::drop_undrawn(&mut output, start); }

@@ -1,6 +1,7 @@
 //! How much is copied inside one file. A link that pages share, and a value that several links, bookmarks, names or
 //! pages refer to, is written out once for each of them; the total has a limit. Combine, Insert and Replace count with
-//! this, and so do the copies that follow a page edit (`named_dests`, `outline_edit`).
+//! this, and so do the copies that follow a page edit (`named_dests`, `outline_edit`), a mark (`fill_write`) and a
+//! comment (`annotation_write`).
 
 use lopdf::Object;
 

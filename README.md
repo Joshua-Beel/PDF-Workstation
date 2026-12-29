@@ -129,6 +129,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Pages keep fonts and pictures when their shared resources are wrongly labelled as a page list, after page edits and in Combine, Insert and Replace (SM3; source build).
 - A comment placed with the mouse now has the cursor in its text box, so typing right away goes into it (SM3; source build).
 - If "Discard text" fails to let the text go, the question now closes so the error can be read (SM3; test only).
 - A test now reads the changed-source sentences from the native code, so new wording there fails it (SM3).
