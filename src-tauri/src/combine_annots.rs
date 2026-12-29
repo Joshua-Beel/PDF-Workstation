@@ -1,7 +1,8 @@
 //! Comments, links and actions on their way into a new file (SM7 C-19 to C-26). Everything here works on one
 //! source at a time, before the two are joined.
 
-use super::{copying::Copying, refusals, Found};
+use super::{refusals, Found};
+use crate::copying::Copying;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -455,7 +456,7 @@ pub(super) fn hide_page_pointers(document: &mut Document) -> Vec<(ObjectId, Obje
     let mut saved = Vec::new();
     let pages = document.get_pages().into_values().collect::<Vec<_>>();
     for page in pages {
-        let Ok(Some(entries)) = listed(document, page, &mut HashSet::new(), &mut Copying::default()) else { continue };
+        let Ok(Some(entries)) = listed(document, page, &mut HashSet::new(), &mut refusals::copying()) else { continue };
         for entry in entries {
             let Ok(id) = entry.as_reference() else { continue };
             let Ok(comment) = document.get_dictionary_mut(id) else { continue };

@@ -1,7 +1,8 @@
 //! How a document opens and is marked: viewer settings, the opening page, language, print colour profile and
 //! extensions. The first (or target) file's are kept; a second file's are left out and told when they differ.
 
-use super::{annots, copying::Copying, Found};
+use super::{annots, Found};
+use crate::copying::Copying;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};

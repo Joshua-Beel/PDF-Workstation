@@ -6,15 +6,13 @@ use std::{collections::HashSet, path::Path};
 mod annots;
 #[path = "combine_bookmarks.rs"]
 mod bookmarks;
-#[path = "combine_copying.rs"]
-mod copying;
 #[path = "combine_refusals.rs"]
 mod refusals;
 #[path = "combine_settings.rs"]
 mod settings;
 
 const MAX_PAGES: usize = 4_096;
-const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024;
 // The closed list (design A2, SM7 C-1 to C-6). A key in none of these lists refuses the file.
 const CATALOG_KEYS: &[&[u8]] = &[b"Type", b"Pages", b"Version", b"Metadata", b"ViewerPreferences", b"PageLayout", b"PageMode", b"OpenAction", b"Outlines", b"Lang", b"OutputIntents", b"Extensions"];
 const TREE_KEYS: &[&[u8]] = &[b"Type", b"Parent", b"Kids", b"Count", b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
@@ -218,7 +216,7 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
             }
         }
     }
-    let mut copying = copying::Copying::default();
+    let mut copying = refusals::copying();
     settings::drop_stray_info(document)?;
     settings::sort(document, &pages, numbers, found, &mut copying)?;
     bookmarks::sort(document, &pages, numbers, found, &mut copying)?;
@@ -421,7 +419,7 @@ fn inherited(document: &Document, id: ObjectId, key: &[u8]) -> Result<Option<Obj
 /// Gives every page the entries it has from a group of pages. Resources stay one object for all its pages; the
 /// page boxes and the rotation are written into each page. Before the files get their new object numbers.
 fn flatten_pages(document: &mut Document) -> Result<(), String> {
-    let mut copying = copying::Copying::default();
+    let mut copying = refusals::copying();
     let mut shared = std::collections::HashMap::<ObjectId, Object>::new();
     for id in document.get_pages().into_values().collect::<Vec<_>>() {
         if let Some((holder, value)) = held(document, id, b"Resources")?.filter(|(holder, _)| *holder != id) {

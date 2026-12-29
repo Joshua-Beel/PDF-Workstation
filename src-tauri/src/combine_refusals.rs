@@ -46,6 +46,8 @@ const MAX_NAME: usize = 40;
 
 pub(super) fn say(sentence: &str) -> String { format!("{sentence} {UNCHANGED}") }
 
+pub(super) fn copying() -> crate::copying::Copying { crate::copying::Copying::new(say(COPIES_LARGE)) }
+
 /// Where a key that is on no list was found.
 #[derive(Clone, Copy)]
 pub(super) enum Place { Document, PageGroup, Page }

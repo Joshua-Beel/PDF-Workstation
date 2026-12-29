@@ -48,6 +48,7 @@ mod text_edit;
 mod text_edit_commands;
 mod split;
 mod combine;
+mod copying;
 mod compare;
 mod compare_diff;
 mod annotations;

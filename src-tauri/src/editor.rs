@@ -348,7 +348,11 @@ impl EditSession {
     /// As `load_labels`.
     pub(crate) fn load_outline(&mut self) -> Result<(), String> {
         if self.outline.loaded() { return Ok(()); }
-        let result = self.supported_source()?.and_then(|document| crate::outline_edit::read(&document));
+        let result = self.supported_source()?.and_then(|document| {
+            let entries = crate::outline_edit::read(&document)?;
+            crate::outline_edit::check_copies(&document, &entries)?;
+            Ok(entries)
+        });
         self.outline.load(result);
         Ok(())
     }

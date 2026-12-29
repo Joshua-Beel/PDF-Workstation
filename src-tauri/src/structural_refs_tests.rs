@@ -404,3 +404,100 @@ fn removed_page_references_treat_an_indirect_goto_subtype_as_goto() {
     crate::editor::remove_page_references(&mut document, std::collections::HashSet::from([page]));
     assert!(!document.get_dictionary(link).unwrap().has(b"A"), "a GoTo whose /S is a reference to the name is dropped like a direct one (SM7 P3-1)");
 }
+
+const TOO_LARGE: &str = "This PDF has bookmarks or named destinations that would take up too much space in a new copy, so this cannot be done. Nothing was changed. Use a copy that another program saved without them.";
+const SHARED_KINDS: [&str; 6] = ["bookmarks", "bookmark actions", "shared action", "names", "names with dictionaries", "name tree"];
+
+/// `count` bookmarks or names that share one destination of 4 MiB on page 1, given by its number.
+fn sharing(kind: &str, count: usize) -> lopdf::Document {
+    let mut document = sample();
+    let large = Object::Array(vec![0.into(), "Fit".into(), Object::string_literal(vec![b'a'; 4 * 1024 * 1024])]);
+    let inside = |value: Object| Object::Dictionary(dictionary! { "S" => "GoTo", "D" => value });
+    let shared = document.add_object(match kind { "shared action" | "names with dictionaries" => inside(large), _ => large });
+    let bookmark = |target: Target| node("Shared", target, vec![]);
+    match kind {
+        "bookmarks" => add_outline(&mut document, (0..count).map(|_| bookmark(Target::Dest(shared.into()))).collect()),
+        "bookmark actions" => add_outline(&mut document, (0..count).map(|_| bookmark(Target::Action(inside(shared.into())))).collect()),
+        "shared action" => add_outline(&mut document, (0..count).map(|_| bookmark(Target::Action(shared.into()))).collect()),
+        "name tree" => {
+            let pairs = (0..count).flat_map(|index| [string(&format!("n{index:03}")), shared.into()]).collect::<Vec<Object>>();
+            let leaf = document.add_object(dictionary! { "Names" => pairs });
+            document.catalog_mut().unwrap().set("Names", dictionary! { "Dests" => leaf });
+        }
+        _ => {
+            let mut names = lopdf::Dictionary::new();
+            for index in 0..count { names.set(format!("n{index:03}"), Object::Reference(shared)); }
+            document.catalog_mut().unwrap().set("Dests", names);
+        }
+    }
+    document
+}
+
+#[test]
+fn a_page_edit_whose_copies_would_be_too_large_is_refused_and_changes_nothing() {
+    for kind in SHARED_KINDS {
+        let bytes = save_bytes(&mut sharing(kind, 70));
+        let mut session = EditSession::new(bytes.clone(), 6);
+        assert_eq!(session.apply(PageEdit::Move { from: 0, to: 1 }).err().as_deref(), Some(TOO_LARGE), "{kind}");
+        assert_eq!((session.revision, session.can_undo(), session.dirty()), (0, false, false), "{kind}");
+        assert!(session.source == bytes, "{kind}");
+        assert_eq!(session.export(Some(&[0, 1])).err().as_deref(), Some(TOO_LARGE), "{kind}: extracting and splitting");
+        // Without the page they lead to there is nothing to copy; Undo, Redo and other edits still work and save.
+        session.apply(PageEdit::Delete { pages: vec![0] }).unwrap();
+        assert!(session.export(None).is_ok(), "{kind}: deleted");
+        for edit in [PageEdit::Undo, PageEdit::Redo, PageEdit::Undo, PageEdit::Rotate { pages: vec![2], clockwise: true }] {
+            session.apply(edit).unwrap();
+            assert!(session.export(None).is_ok(), "{kind}: undo, redo and turn");
+        }
+    }
+}
+
+#[test]
+fn a_refused_rewrite_leaves_the_document_as_it_was() {
+    for kind in SHARED_KINDS {
+        let mut document = sharing(kind, 70);
+        let before = document.objects.clone();
+        let pages: Vec<ObjectId> = document.get_pages().into_values().collect();
+        let entries = crate::outline_edit::read(&document).unwrap();
+        let refused = if entries.is_empty() { crate::named_dests::rewrite(&mut document, &pages, &Default::default()) } else { crate::outline_edit::write(&mut document, &entries, &|page| pages.get(page).copied()) };
+        assert_eq!(refused.err().as_deref(), Some(TOO_LARGE), "{kind}");
+        assert!(document.objects == before, "{kind}");
+    }
+}
+
+/// Saving would copy them too, so the bookmarks say so before they are edited, not when the copy is saved.
+#[test]
+fn bookmarks_whose_copies_would_be_too_large_cannot_be_edited() {
+    for kind in &SHARED_KINDS[..3] {
+        let mut session = EditSession::new(save_bytes(&mut sharing(kind, 70)), 6);
+        let view = session.bookmark_view();
+        assert_eq!((view.editable, view.reason.as_deref()), (false, Some(TOO_LARGE)), "{kind}");
+        assert_eq!(session.bookmark_edit(view.version, BookmarkOp::Add { page: 1, title: "New".into(), after: None }).err().as_deref(), Some(TOO_LARGE), "{kind}");
+        assert!(!session.unsaved() && session.export(None).is_ok(), "{kind}");
+    }
+}
+
+#[test]
+fn a_restored_page_edit_near_or_over_the_copy_limit_can_be_saved_or_undone() {
+    for kind in SHARED_KINDS {
+        let restored = |count: usize| {
+            let mut session = EditSession::new(save_bytes(&mut sharing(kind, count)), 6);
+            // As a version without the limit would have recorded it.
+            let mut plan = session.plan.clone();
+            plan.swap(0, 1);
+            session.commit_comments(plan);
+            let record = recovery_record(&session, recovery_source_identity(&session.source).unwrap(), 1, 0, 6).unwrap();
+            let mut fresh = EditSession::new(session.source.clone(), 6);
+            restore_recovery_session(&mut fresh, &record).unwrap();
+            fresh
+        };
+        let mut within = restored(30);
+        assert!(within.export(None).is_ok(), "{kind}");
+        within.apply(PageEdit::Undo).unwrap();
+        assert!(within.export(None).is_ok(), "{kind}");
+        let mut over = restored(70);
+        assert_eq!(over.export(None).err().as_deref(), Some(TOO_LARGE), "{kind}");
+        over.apply(PageEdit::Undo).unwrap();
+        assert!(!over.unsaved() && over.export(None).is_ok(), "{kind}: undone");
+    }
+}

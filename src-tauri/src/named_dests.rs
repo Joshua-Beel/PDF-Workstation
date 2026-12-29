@@ -6,6 +6,7 @@
 //! whose destination targets a removed page and turns page-number destinations (`[3 /Fit]`, which PDFium
 //! follows as a page index) into page references, by writing a fresh `/Dests` dictionary, name-tree leaf and
 //! `/Names` dictionary and pointing the catalog at them, so no existing object is ever rewritten.
+use crate::copying::Copying;
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::{HashMap, HashSet};
 
@@ -71,16 +72,21 @@ pub fn destination_page_number(document: &Document, value: &Object, page_count: 
 }
 
 /// A new, inline copy of `value` with its page number replaced by `page`, or `None` when `value` is not a
-/// page-number destination. The original objects are left untouched.
-pub fn with_page_reference(document: &Document, value: &Object, page: ObjectId, page_count: usize) -> Option<Object> {
-    let fix = |array: &Vec<Object>| -> Option<Object> {
+/// page-number destination. The original objects are left untouched. Each copy counts in `copying` before it is made;
+/// past the limit there is none, and the caller asks `copying.check()`.
+pub fn with_page_reference(document: &Document, value: &Object, page: ObjectId, page_count: usize, copying: &mut Copying) -> Option<Object> {
+    let mut fix = |array: &Object| -> Option<Object> {
+        let counted = array;
+        let array = array.as_array().ok()?;
         page_number(document, array, page_count)?;
+        if !copying.take(counted) { return None; }
         let mut array = array.clone(); array[0] = Object::Reference(page); Some(Object::Array(array))
     };
     match follow(document, value)? {
-        Object::Array(array) => fix(array),
-        Object::Dictionary(dict) => {
-            let fixed = fix(follow(document, dict.get(b"D").ok()?)?.as_array().ok()?)?;
+        array @ Object::Array(_) => fix(array),
+        whole @ Object::Dictionary(dict) => {
+            let fixed = fix(follow(document, dict.get(b"D").ok()?)?)?;
+            if !copying.take(whole) { return None; }
             let mut dict = dict.clone(); dict.set("D", fixed); Some(Object::Dictionary(dict))
         }
         _ => None,
@@ -192,21 +198,27 @@ impl NamedDests {
 }
 
 /// For a structural copy whose source pages are `pages` (source order): drops every named destination that
-/// targets a page in `removed`, and turns page-number destinations into references to the page they named.
+/// targets a page in `removed`, and turns page-number destinations into references to the page they named. Refused
+/// before anything is written when the copies would be too large.
 pub fn rewrite(document: &mut Document, pages: &[ObjectId], removed: &HashSet<ObjectId>) -> Result<(), String> {
     let named = read(document)?;
-    let updated = |value: &Object| -> Option<Option<Object>> {
+    let mut copying = Copying::for_page_edit();
+    // What becomes of each value: nothing (`None`), dropped (`Some(None)`) or replaced.
+    let mut updated = |value: &Object| -> Result<Option<Option<Object>>, String> {
         let target = destination_target(document, value, pages);
-        if target.is_some_and(|page| removed.contains(&page)) { return Some(None); }
-        target.and_then(|page| with_page_reference(document, value, page, pages.len())).map(Some)
+        if target.is_some_and(|page| removed.contains(&page)) { return Ok(Some(None)); }
+        let fixed = target.and_then(|page| with_page_reference(document, value, page, pages.len(), &mut copying)).map(Some);
+        copying.check().map(|()| fixed)
     };
-    let dests: Option<Dictionary> = named.dests.as_ref().filter(|entries| entries.iter().any(|(_, value)| updated(value).is_some())).map(|entries| {
+    let in_dests = named.dests.iter().flatten().map(|(_, value)| updated(value)).collect::<Result<Vec<_>, _>>()?;
+    let in_tree = named.tree.iter().flatten().map(|(_, value)| updated(value)).collect::<Result<Vec<_>, _>>()?;
+    let dests: Option<Dictionary> = named.dests.filter(|_| in_dests.iter().any(Option::is_some)).map(|entries| {
         let mut dict = Dictionary::new();
-        for (key, value) in entries { match updated(value) { None => dict.set(key.clone(), value.clone()), Some(Some(fixed)) => dict.set(key.clone(), fixed), Some(None) => {} } }
+        for ((key, value), updated) in entries.into_iter().zip(in_dests) { match updated { None => dict.set(key, value), Some(Some(fixed)) => dict.set(key, fixed), Some(None) => {} } }
         dict
     });
-    let tree: Option<Vec<Object>> = named.tree.as_ref().filter(|pairs| pairs.iter().any(|(_, value)| updated(value).is_some())).map(|pairs| {
-        pairs.iter().filter_map(|(key, value)| match updated(value) { None => Some([key.clone(), value.clone()]), Some(Some(fixed)) => Some([key.clone(), fixed]), Some(None) => None }).flatten().collect()
+    let tree: Option<Vec<Object>> = named.tree.filter(|_| in_tree.iter().any(Option::is_some)).map(|pairs| {
+        pairs.into_iter().zip(in_tree).filter_map(|((key, value), updated)| match updated { None => Some([key, value]), Some(Some(fixed)) => Some([key, fixed]), Some(None) => None }).flatten().collect()
     });
     let names = match &tree {
         Some(_) => Some(follow(document, document.catalog().map_err(|error| error.to_string())?.get(b"Names").map_err(|_| REFUSAL)?).and_then(|names| names.as_dict().ok()).ok_or(REFUSAL)?.clone()),

@@ -1,7 +1,8 @@
 //! Bookmarks on their way into a new file (SM7 C-23, C-28, C-33). Each file's tree is cleaned on its own, under the
 //! same action rules as links, and the two are then joined.
 
-use super::{annots, copying::Copying, Found};
+use super::{annots, Found};
+use crate::copying::Copying;
 use crate::outline_edit::{self, Entry};
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use std::collections::HashSet;
@@ -15,7 +16,7 @@ fn resolve<'a>(document: &'a Document, value: &'a Object) -> Option<&'a Object> 
 
 /// A destination naming its page by number, rewritten to name the page object.
 fn by_reference(document: &Document, value: &Object, page: Option<ObjectId>, count: usize) -> Object {
-    page.and_then(|page| crate::named_dests::with_page_reference(document, value, page, count)).unwrap_or_else(|| value.clone())
+    page.and_then(|page| crate::named_dests::with_page_reference(document, value, page, count, &mut Copying::for_page_edit())).unwrap_or_else(|| value.clone())
 }
 
 fn page_of(destination: &Object) -> Option<ObjectId> {
