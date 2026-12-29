@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **A failed discard shows its error (SM3; `sm3/trial-3-nits`; test only).** In Replace strict text, an error after **Discard text** was hidden behind the open question. The question now closes on confirm, in the one hook that Fill forms and the comment editor also use; their close cannot fail. Checked by a test, not in the app.
+
 - **The refused-text advice is tied to the native wording (SM3; `sm3/trial-3-nits`; test only).** The text box and Fill & Sign recognise the changed-source message by its words. A test now reads those sentences from `service.rs`; it fails if they change in a way the advice no longer matches.
 
 - **Tool guides no longer deny what works (SM6; `sm6/feature-list`; docs only).** `forms.md`: editable combo boxes and multi-select and scrollable lists can be filled (checked in `forms.rs`). `comments.md`: Combine, Insert and Replace take comments and links, and leave an empty form out. `organize-pages.md`: page labels can be edited. `create-pdf.md`: several images can make one PDF. Compared with the code; no tests or app run.

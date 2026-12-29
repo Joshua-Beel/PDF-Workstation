@@ -129,6 +129,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- If "Discard text" fails to let the text go, the question now closes so the error can be read (SM3; test only).
 - A test now reads the changed-source sentences from the native code, so new wording there fails it (SM3).
 - The tool guides for forms, comments, pages and image PDFs no longer call working features unavailable (SM6; docs).
 - The feature list now says which comment, redaction and page-move actions 0.3.1 has, adds "Open with", and corrects the Fill forms limits (SM6; docs).
