@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { heldRefusal } from './heldRefusal';
 import { createTextBox, deleteTextBox, editOtherTextBox, moveOtherTextBox, otherTextBox, updateTextBox, type AppTextBox, type CommentRect, type DocumentAnnotations, type TextBoxEditInput, type TextBoxInput } from './bridge';
 import type { DocumentInfo } from './model';
 import { altGraph, MODIFIER_KEYS, textField } from './PenTool';
@@ -73,7 +74,7 @@ export function useTextBoxTool({ doc, busy, annotations, active, setActive, othe
       });
       hold(null);
       if (cut) tell(TEXT_CUT);
-    } catch (reason) { if (draftRef.current) hold({ ...draftRef.current, error: `The text box was not added. ${String(reason)}`, refusals: current.refusals + 1 }); }
+    } catch (reason) { if (draftRef.current) hold({ ...draftRef.current, error: heldRefusal('The text box was not added.', String(reason)), refusals: current.refusals + 1 }); }
     finally { sendingRef.current = false; setSending(false); }
   }, []);
   const place = useCallback((page: number, rect: CommentRect) => {
