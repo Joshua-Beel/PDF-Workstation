@@ -3,8 +3,8 @@
   "target": "x86_64-pc-windows-msvc",
   "coverage": "Conservative resolved Cargo Windows graph, including build/auxiliary packages, plus non-development npm lock entries. Runtime-candidate is not proof of linked code. PDFium notices are packaged separately. Five exact MPL-2.0 crate source archives are packaged with verified locations and hashes. PDF Workstation itself is MIT-licensed; this collection records third-party notices and is not a legal licensing review. The ocr-engine records cover the Tesseract engine, Leptonica and the English model packaged under resources/ocr/ by an installer built with an OCR setup root; their license texts are checked against scripts/ocr/pins.json. The vendored-data record covers data taken from outside any package and compiled into the application; its notice text is checked against a hash pinned in scripts/dependency-notices.mjs.",
   "inputHashes": {
-    "src-tauri/Cargo.lock": "17f8f691c2d5b642a3d107065ffe8678f701a05fb3f3f78e6db45055fbe1d167",
-    "src-tauri/Cargo.toml": "4930aa4812105007bd84a2a28b9453c181b9c447c17911dd25894a23cd76822a",
+    "src-tauri/Cargo.lock": "49f524e3b9f14e01ec82df8ec46a548ca7cb2e9c40e42cc551ce5c6e31305a76",
+    "src-tauri/Cargo.toml": "b8749ed20976af296685a69cef35eff1d5fed479d8d2387d0445a45ba160d5e8",
     "package-lock.json": "a0da5cf71a8785ee6abdbd1efbd3c4cc5fc58f936adbd2e3f12925e7bfb3c8cd",
     "package.json": "587d232633ae2b0ec2fde6e4ef15ffbf6504c8a1e96d56fb9dc90aa4e542dffb",
     "scripts/notice-supplements/manifest.json": "f0700cbb9d20d43f42d709852e7961194d22937a41bf1fad5063e27f5fae2121",
@@ -4959,20 +4959,6 @@
         {
           "path": "LICENSE",
           "sha256": "4249c8e6c5ebb85f97c77e6457c6fafc1066406eb8f1ef61e796fbdc5ff18482"
-        }
-      ]
-    },
-    {
-      "ecosystem": "cargo",
-      "name": "tracing-attributes",
-      "version": "0.1.31",
-      "license": "MIT",
-      "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "scope": "build-or-auxiliary",
-      "notices": [
-        {
-          "path": "LICENSE",
-          "sha256": "898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1"
         }
       ]
     },
