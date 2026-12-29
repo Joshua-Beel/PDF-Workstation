@@ -125,7 +125,7 @@ fn a_moved_or_changed_source_can_be_copied_undone_discarded_and_closed() {
     rotate(service, tab.id).unwrap();
     let edited = rotate(service, tab.id).unwrap();
     std::fs::write(&fixture.path, b"changed").unwrap();
-    assert!(rotate(service, tab.id).err().unwrap().contains("changed outside"), "a new edit could not be recovered after a crash");
+    let why = rotate(service, tab.id).err().unwrap(); assert!(why.contains("changed outside") && why.ends_with("then close this tab and open the file again."), "a new edit could not be recovered after a crash: {why}");
     let copy = fixture._folder.path().join("copy.pdf");
     let saved = direct(service, |reply| Request::Save(tab.id, None, copy.clone(), reply)).unwrap();
     assert!(saved.document.dirty && saved.document.revision == edited.revision);
@@ -157,7 +157,7 @@ fn a_moved_or_changed_source_can_be_copied_undone_discarded_and_closed() {
     rotate(service, tab.id).unwrap();
     rotate(service, tab.id).unwrap();
     std::fs::rename(&fixture.path, &moved).unwrap();
-    assert!(rotate(service, tab.id).err().unwrap().contains("became unavailable"));
+    let why = rotate(service, tab.id).err().unwrap(); assert!(why.contains("became unavailable") && why.ends_with("Save a copy to keep your unsaved edits."), "{why}");
     step(tab.id, PageEdit::Undo).unwrap();
     direct(service, |reply| Request::Close(tab.id, reply)).unwrap();
     let (tab, offered, _) = open(service, &moved);

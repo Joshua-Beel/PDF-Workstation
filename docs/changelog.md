@@ -2,6 +2,26 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Many message bars no longer push the status bar away (review C-3; SM3; `sm3/trial-3-ui`; source build).** At 600 px high, six bars with the searchable copy panel open left 5 px for the page, and a long failed-files list could push further. The bars now share at most 30% of the height and scroll; the searchable copy panel keeps its own limit. Checked at 894 x 583 with six bars (five of them stand-in copies of a real one). A new test covers the rule.
+
+- **Replace strict text asks before typed text is discarded (review C-2; SM3; `sm3/trial-3-ui`).** Escape and Cancel ask "Discard what you typed?" (**Cancel** / **Discard text**). Checked by a test; this dialog was not run in the app. The comment editor's question was looked at in the source build, light and dark, with Escape by Windows key messages.
+
+- **Refused text on a changed source: advice that can be followed (review C-1; SM3; `sm3/trial-3-ui`; source build).** Save stops while refused text is still open, so under a text box or Fill & Sign text the message now reads "...recovery was not updated. A saved copy will not include this text: copy it if you need it, choose Discard, then save a copy of any unsaved edits, close this tab and open the file again." Save itself did not change. Checked with a text box in the source build: the message, then Discard and Save a copy. Fill & Sign by tests only.
+
+- **Many open tabs, and the Pages panel buttons (SM3; `sm3/trial-3-ui`; source build).** The tab strip shows only a horizontal scroll bar, and the tab being shown is scrolled into view, also after the window changes size. **Bookmarks**, **Page labels** and **Attachments** in the Pages panel look like the buttons of the other side panels. Checked with 8 and 9 open files at 894 x 583 and 1418 x 884, light and dark.
+
+- **A PDF changed outside the app: the refusal says what to do next (SM3; `sm3/trial-3-ui`; source build).** After "...recovery was not updated." it adds "Save a copy of any unsaved edits, then close this tab and open the file again." If the file is no longer there, it adds "Save a copy to keep your unsaved edits." Checked in the source build with a changed file: the message, Save a copy, Discard and close, reopen and a new edit. Five native recovery tests passed.
+
+- **The quick toolbar stays inside the page area (SM3; `sm3/trial-3-ui`; source build).** At the smallest window with a message bar it ran off the bottom, and tabbing to it scrolled the whole app. It is now more compact below 700 px of height, scrolls inside its own space when it still does not fit, and the app frame cannot be scrolled by focus. Checked at 894 x 583 (inside size) with a message bar, light and dark, tabbing to Fill & Sign: the frame did not move. A new test fails without the change.
+
+- **The searchable copy panel covers nothing (SM3; `sm3/trial-3-ui`; source build).** It floated over Print, theme, help and "Open a file". It now has its own row between the top bar and the page, for a running, paused or finished copy and for the "Unfinished searchable copies" button after **Not now**. In a low window the row scrolls inside itself. Checked after Pause and Not now at 1418 x 884 and 894 x 583 (inside size), light and dark: no control lay under the panel. The panel of a large OCR job was not changed. A new test fails without the change.
+
+- **Fill forms and the comment editor ask before typed work is discarded (SM3; `sm3/trial-3-ui`; source build).**
+  - **Fill forms:** with a field changed, Escape and Cancel ask "Discard these entries?" (**Cancel** / **Discard entries**). Cancel and Escape on the question return to the form with the values kept. An unchanged form closes at once. Escape in an open pick list still closes only the list.
+  - **Comment and highlight editor:** it had the same fault and now asks "Discard what you typed?" (**Cancel** / **Discard text**).
+  - Every confirmation dialog now takes Escape at the key press, so a second Escape cannot close it behind the app.
+  - **Checked:** 7 new tests that fail without the change; Fill forms with Windows key messages in the source build. The comment editor's question was checked by tests only; the installed app was not exercised.
+
 - **Combine, Insert and Replace: advice about attached files that fits the case (SM3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
   - The message sent everyone to the Attachments panel, which does not list files tied to a single page or to an ordinary comment. For those it now says so, and to save them with another program.
   - Files in the document's own list, and comments that are attached files, are in the panel; their message stays.

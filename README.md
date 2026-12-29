@@ -128,6 +128,14 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Several message bars share at most 30% of the window height and scroll, so the status bar stays in reach (SM3; source build).
+- Escape and Cancel in Replace strict text ask before typed text is discarded; the comment question was checked in the source build (SM3).
+- Under typed text refused because the source changed, the message names the step that works first: copy it, Discard, then save a copy (SM3; source build).
+- With many tabs the active one is scrolled into view and one scroll bar shows; the Pages panel buttons are styled (SM3; source build).
+- The refusal for a PDF changed or removed on disk now says what to do next (SM3; source build).
+- In a low window the quick toolbar is compact and scrolls in its own space, and focus can no longer scroll the whole app (SM3; source build).
+- The searchable copy panel and its "Unfinished searchable copies" button have their own row under the top bar and cover nothing (SM3; source build).
+- Escape and Cancel in Fill forms and in the comment editor ask before typed work is discarded (SM3; source build).
 - The Combine message about attached files says when the Attachments panel does not list them (SM3; source build).
 - Combine, Insert and Replace count every shared value they write out more than once in the same limit, and keep shared page resources as one object (SM3; source build).
 - Combine, Insert and Replace limit how much they copy per file when pages share links, and say so in plain words (SM3; source build).

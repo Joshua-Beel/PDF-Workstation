@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { heldRefusal } from './heldRefusal';
 import { deleteMark, documentMarks, forgetSignaturePicture, placeMark, updateMark, type CommentRect, type MarkChange, type MarkInput, type MarkList, type PlacedMark, type ShapePoint } from './bridge';
 import type { DocumentInfo } from './model';
 import type { FillSignView } from './FillSignLayer';
@@ -86,7 +87,7 @@ export function useFillSignTool({ doc, busy, active, setActive, otherToolActive,
     try {
       await add(current.page, { x: current.corner[0], y: current.corner[1], colour: chosen.colour, kind: { text: { text: current.text.trim(), size: chosen.textSize } } });
       hold(null);
-    } catch (reason) { if (draftRef.current) hold({ ...draftRef.current, error: `The text was not added. ${String(reason)}`, refusals: current.refusals + 1 }); }
+    } catch (reason) { if (draftRef.current) hold({ ...draftRef.current, error: heldRefusal('The text was not added.', String(reason)), refusals: current.refusals + 1 }); }
     finally { sendingRef.current = false; setSending(false); }
   }, []);
   const place = useCallback(async (page: number, point: ShapePoint) => {

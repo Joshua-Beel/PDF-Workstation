@@ -236,7 +236,7 @@ fn a_failed_write_takes_the_edit_back_and_an_unconfirmed_one_locks_the_tab() {
     drop(writer);
     // The file on disk changed: a new edit is refused, and Undo still works.
     let source = std::fs::read(&fixture.path).unwrap(); std::fs::write(&fixture.path, b"other").unwrap();
-    assert!(bookmark(service, id, add("Three")).err().unwrap().contains("changed outside the app")); assert_eq!(fixture.state(&info), before);
+    let refusal = bookmark(service, id, add("Three")).err().unwrap(); assert!(refusal.contains("changed outside the app") && refusal.ends_with("Save a copy of any unsaved edits, then close this tab and open the file again."), "{refusal}"); assert_eq!(fixture.state(&info), before);
     assert!(label(service, id, set("Three-")).err().unwrap().contains("changed outside the app")); assert_eq!(fixture.state(&info), before);
     label(service, id, LabelOp::Undo).unwrap(); label(service, id, LabelOp::Redo).unwrap();
     std::fs::write(&fixture.path, source).unwrap();

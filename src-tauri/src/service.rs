@@ -2637,13 +2637,19 @@ fn write_recovery_verified(root: &std::path::Path, record: &crate::recovery_jour
         if error.published { format!("{RECOVERY_COMMITTED_REOPEN_REQUIRED}: Recovery was published but could not be verified. Close and reopen this PDF.") } else if error.message == "Recovery record is too large." { RECOVERY_FULL.into() } else { error.message }
     })
 }
+/// The refusal for a source file that is no longer the one the tab opened, and the way on: the tab stays bound to what
+/// it opened, so it can still be saved as a copy, and only opening the file again takes new edits.
+fn source_refusal(what: &str, path: &str) -> String {
+    let next = if std::path::Path::new(path).is_file() { "Save a copy of any unsaved edits, then close this tab and open the file again." } else { "Save a copy to keep your unsaved edits." };
+    format!("The source PDF {what}; recovery was not updated. {next}")
+}
 /// `journal_recovery_state` for a new edit: refused when the file on disk is no longer the one this session opened,
 /// because reopening it after a crash could not offer the edit.
 fn persist_recovery_state(root: Option<&std::path::Path>, floors: &mut HashMap<crate::recovery_journal::SourceIdentity, crate::recovery_journal::RecoveryRecord>, session: &EditSession, original: &DocumentInfo, current_page: u32) -> Result<Option<crate::recovery_journal::RecoveryRecord>, String> {
     let Some(root) = root else { return Ok(None); };
     if session.owner_unlocked() { return Ok(None); }
-    let disk =crate::open_limits::read_bounded(std::path::Path::new(&original.path), session.source.len() as u64).map_err(|_| "The source PDF changed or became unavailable; recovery was not updated.".to_owned())?;
-    if disk != session.source { return Err("The source PDF changed outside the app; recovery was not updated.".into()); }
+    let disk =crate::open_limits::read_bounded(std::path::Path::new(&original.path), session.source.len() as u64).map_err(|_| source_refusal("changed or became unavailable", &original.path))?;
+    if disk != session.source { return Err(source_refusal("changed outside the app", &original.path)); }
     journal_recovery_state(Some(root), floors, session, original, current_page)
 }
 /// Keeps the session's state for recovery against the bytes it opened, without looking at the file on disk.
@@ -2692,8 +2698,8 @@ fn recovery_checkpoint_current(root: &std::path::Path, head: Option<&(crate::rec
     let Some(current) = crate::recovery_store::read_recovery(root, source, None, 0)? else { return Ok(false); };
     if !current.active || head != Some(&(source, current.generation)) || current.revision != session.revision || current.current_page != current_page { return Ok(false); }
     if recovery_record(session, source, current.generation, current_page, original.pages.len())? != current { return Ok(false); }
-    let disk = crate::open_limits::read_bounded(std::path::Path::new(&original.path), session.source.len() as u64).map_err(|_| "The source PDF changed or became unavailable; recovery was not updated.".to_owned())?;
-    if disk != session.source { return Err("The source PDF changed outside the app; recovery was not updated.".into()); }
+    let disk = crate::open_limits::read_bounded(std::path::Path::new(&original.path), session.source.len() as u64).map_err(|_| source_refusal("changed or became unavailable", &original.path))?;
+    if disk != session.source { return Err(source_refusal("changed outside the app", &original.path)); }
     Ok(true)
 }
 /// The current record, with an unreadable one reported as the user-facing notice rather than a raw decode error
