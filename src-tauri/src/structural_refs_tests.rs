@@ -501,3 +501,32 @@ fn a_restored_page_edit_near_or_over_the_copy_limit_can_be_saved_or_undone() {
         assert!(!over.unsaved() && over.export(None).is_ok(), "{kind}: undone");
     }
 }
+
+/// Eight pages share one list of links that counts 40 MiB. Each comment is refused or accepted when it is made.
+#[test]
+fn comments_on_pages_that_share_a_very_long_list_are_refused_when_they_are_made() {
+    let mut document = lopdf::Document::with_version("1.7");
+    let tree = document.new_object_id();
+    let link = dictionary! { "Type" => "Annot", "Subtype" => "Link", "Rect" => vec![0.into(), 0.into(), 9.into(), 9.into()], "Private" => vec![Object::Null; 40 * 1024 * 1024 / 64] };
+    let list = document.add_object(vec![Object::Dictionary(link)]);
+    let kids: Vec<Object> = (0..8).map(|_| document.add_object(dictionary! { "Type" => "Page", "Parent" => tree, "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()], "Annots" => list }).into()).collect();
+    document.objects.insert(tree, dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 8 }.into());
+    let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => tree });
+    document.trailer.set("Root", catalog);
+    let service = service(); let folder = tempfile::tempdir().unwrap();
+    let source = folder.path().join("source.pdf");
+    document.save(&source).unwrap();
+    let mut info = open(&service, &source);
+    let place = || CropRect { x: 0.2, y: 0.3, width: 0.15, height: 0.15 };
+    let comment = |info: &DocumentInfo, page| direct(&service, |reply| Request::Comment(info.id, info.revision, CommentMutation::Create(page, place(), "Note".into()), reply));
+    for page in 0..7 { info = comment(&info, page).unwrap(); }
+    assert_eq!(comment(&info, 7).err().as_deref(), Some("The pages of this PDF share a very long list of comments and links, and comments on this many pages would take up too much space. Nothing was changed. Comment on fewer pages."));
+    // Nothing changed: the same revision still takes an edit, a page with a comment takes another, and it saves.
+    info = comment(&info, 0).unwrap();
+    info = direct(&service, |reply| Request::Edit(info.id, PageEdit::Undo, reply)).unwrap();
+    let saved = folder.path().join("saved.pdf");
+    direct(&service, |reply| Request::Save(info.id, None, saved.clone(), reply)).unwrap();
+    let copy = lopdf::Document::load(&saved).unwrap();
+    let lists: Vec<_> = copy.get_pages().into_values().map(|page| copy.get_dictionary(page).unwrap().get(b"Annots").unwrap().clone()).collect();
+    assert!(lists[..7].iter().all(|list| list.as_array().is_ok_and(|list| list.len() == 3)) && matches!(lists[7], Object::Reference(_)));
+}

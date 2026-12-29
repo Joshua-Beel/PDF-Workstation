@@ -2,6 +2,10 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Comments limit how much they copy per file (SM3; `sm3/combine-followups`; source build).** The running app was not exercised.
+  - **What it does:** a page whose comments change gets its own list of comments and links. A list that several of these pages share is now counted before it is copied, up to 256 MiB for one file. Past that the comment is refused when it is made, in plain words, and nothing changes.
+  - **Tests:** through the document service, seven pages that share a long list take a comment, the eighth is refused, and editing, Undo and saving go on; the test failed before the change. 551 related native tests passed, together with the change before.
+
 - **Fill & Sign limits how much it copies per file (SM3; `sm3/combine-followups`; source build).** The running app was not exercised.
   - **What it does:** a page with a mark gets its own lists of fonts and pictures. Lists that several marked pages share are now counted before they are copied, up to 256 MiB for one file. Past that the mark is refused when it is placed, in plain words, and nothing changes. The lists stay separate for each marked page, so that a page's marks leave the file with that page.
   - **Tests:** lists shared through the page tree, as an object, and as the list of pictures alone; the test failed before the change. 551 related native tests passed, together with the next change.
