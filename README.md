@@ -129,6 +129,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The tool guides for forms, comments, pages and image PDFs no longer call working features unavailable (SM6; docs).
 - The feature list now says which comment, redaction and page-move actions 0.3.1 has, adds "Open with", and corrects the Fill forms limits (SM6; docs).
 - The tests of large OCR jobs wait for the clean-up at the start to end, so they also hold on a busy computer (SM4; tests only).
 - A searchable copy that keeps its pages treats a temporary copy left on another drive as a large OCR job does: only its own drive counts, and the app says where it is (SM4; source build).

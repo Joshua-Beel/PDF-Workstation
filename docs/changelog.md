@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Tool guides no longer deny what works (SM6; `sm6/feature-list`; docs only).** `forms.md`: editable combo boxes and multi-select and scrollable lists can be filled (checked in `forms.rs`). `comments.md`: Combine, Insert and Replace take comments and links, and leave an empty form out. `organize-pages.md`: page labels can be edited. `create-pdf.md`: several images can make one PDF. Compared with the code; no tests or app run.
+
 - **The feature list matches 0.3.1 and the code (SM6; `sm6/feature-list`; docs and the in-app list's cross-check only).** `docs/features.md`: 0.3.1 has comment editing and deleting, selected-text highlights, one-page redaction and Move to page (compared with the `v0.3.1` tag; no installed check of these). Added "Open with" and the owner-password unlock. Known limits no longer says that Fill forms lacks editable combos and multi-select lists; the code supports both. The meaning of "source build" is stated at the top. `src/features.ts` names the new entry. Features tests and `npx tsc --noEmit` run; the app was not.
 
 - **Large OCR tests wait for the clean-up at the start (SM4; `sm4/ocr-job-followups`; tests only).** The app waits at most 2 seconds for it; the tests in `large_ocr_commands.rs` now wait until it has ended, for at most 60 seconds. The 15 tests of that file passed five times in a row while other tests ran on the same computer. The app itself did not change.
