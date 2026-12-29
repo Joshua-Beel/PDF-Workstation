@@ -1,7 +1,7 @@
 //! How a document opens and is marked: viewer settings, the opening page, language, print colour profile and
 //! extensions. The first (or target) file's are kept; a second file's are left out and told when they differ.
 
-use super::{annots, Found};
+use super::{annots, copying::Copying, Found};
 use lopdf::{Dictionary, Document, Object, ObjectId};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -43,31 +43,31 @@ fn preferences(document: &Document, value: &Object) -> (Dictionary, bool) {
 const INTENT_WORDS: &[&[u8]] = &[b"Type", b"S", b"OutputCondition", b"OutputConditionIdentifier", b"RegistryName", b"Info"];
 const PROFILE_KEYS: &[&[u8]] = &[b"Length", b"Filter", b"DecodeParms", b"N", b"Alternate", b"Range"];
 
-fn word(document: &Document, value: &Object) -> Option<Object> {
-    resolve(document, value).filter(|value| matches!(value, Object::Name(_) | Object::String(..) | Object::Integer(_) | Object::Real(_))).cloned()
+fn word(document: &Document, value: &Object, copying: &mut Copying) -> Option<Object> {
+    resolve(document, value).filter(|value| matches!(value, Object::Name(_) | Object::String(..) | Object::Integer(_) | Object::Real(_)) && copying.take(value)).cloned()
 }
 
 /// How a colour profile is unpacked: numbers, or one such set or nothing for each filter.
-fn decode_numbers(document: &Document, value: &Object) -> Option<Object> {
+fn decode_numbers(document: &Document, value: &Object, copying: &mut Copying) -> Option<Object> {
     let numbers = |value: &Object| value.as_dict().is_ok_and(|entries| entries.iter().all(|(_, entry)| matches!(entry, Object::Integer(_))));
     let value = resolve(document, value)?;
     match value {
-        Object::Array(items) => Some(Object::Array(items.iter().map(|item| resolve(document, item).filter(|item| matches!(item, Object::Null) || numbers(item)).cloned()).collect::<Option<_>>()?)),
-        _ => numbers(value).then(|| value.clone()),
+        Object::Array(items) => Some(Object::Array(items.iter().map(|item| resolve(document, item).filter(|item| (matches!(item, Object::Null) || numbers(item)) && copying.take(item)).cloned()).collect::<Option<_>>()?)),
+        _ => (numbers(value) && copying.take(value)).then(|| value.clone()),
     }
 }
 
 /// Only words and numbers, or a list of them: nothing that could hold a file or a script.
-fn plain(document: &Document, value: &Object) -> Option<Object> {
+fn plain(document: &Document, value: &Object, copying: &mut Copying) -> Option<Object> {
     match resolve(document, value)? {
-        Object::Array(items) => items.iter().map(|item| word(document, item)).collect::<Option<Vec<_>>>().map(Object::Array),
+        Object::Array(items) => items.iter().map(|item| word(document, item, copying)).collect::<Option<Vec<_>>>().map(Object::Array),
         Object::Boolean(value) => Some(Object::Boolean(*value)),
-        _ => word(document, value),
+        _ => word(document, value, copying),
     }
 }
 
 /// The print colour profiles with their listed entries only, and whether anything else was in them.
-fn intents(document: &mut Document, value: &Object) -> Option<(Object, bool)> {
+fn intents(document: &mut Document, value: &Object, copying: &mut Copying) -> Option<(Object, bool)> {
     let entries = resolve(document, value)?.as_array().ok()?.clone();
     if entries.len() > MAX_INTENTS { return None; }
     let (mut kept, mut extra, mut profiles) = (Vec::new(), false, Vec::new());
@@ -75,7 +75,7 @@ fn intents(document: &mut Document, value: &Object) -> Option<(Object, bool)> {
         let mut intent = Dictionary::new();
         for (key, value) in resolve(document, entry)?.as_dict().ok()?.iter() {
             if INTENT_WORDS.contains(&key.as_slice()) {
-                match word(document, value) { Some(value) => intent.set(key.clone(), value), None => extra = true }
+                match word(document, value, copying) { Some(value) => intent.set(key.clone(), value), None => extra = true }
             } else if key.as_slice() == b"DestOutputProfile" && value.as_reference().is_ok_and(|id| document.get_object(id).is_ok_and(|object| object.as_stream().is_ok())) {
                 profiles.push(value.as_reference().ok()?);
                 intent.set(key.clone(), value.clone());
@@ -89,7 +89,7 @@ fn intents(document: &mut Document, value: &Object) -> Option<(Object, bool)> {
         let profile = document.get_object(id).ok()?.as_stream().ok()?.dict.clone();
         let mut clean = Dictionary::new();
         for (key, value) in profile.iter() {
-            let value = if key.as_slice() == b"DecodeParms" { decode_numbers(document, value) } else { plain(document, value) };
+            let value = if key.as_slice() == b"DecodeParms" { decode_numbers(document, value, copying) } else { plain(document, value, copying) };
             match value.filter(|_| PROFILE_KEYS.contains(&key.as_slice())) { Some(value) => clean.set(key.clone(), value), None => extra = true }
         }
         document.get_object_mut(id).ok()?.as_stream_mut().ok()?.dict = clean;
@@ -98,21 +98,22 @@ fn intents(document: &mut Document, value: &Object) -> Option<(Object, bool)> {
 }
 
 /// The extension details: for each developer, a dictionary or a list of them, holding words and numbers only.
-fn extensions(document: &Document, value: &Object) -> Option<(Object, bool)> {
-    fn entry(document: &Document, value: &Object, extra: &mut bool) -> Option<Object> {
+fn extensions(document: &Document, value: &Object, copying: &mut Copying) -> Option<(Object, bool)> {
+    fn entry(document: &Document, value: &Object, extra: &mut bool, copying: &mut Copying) -> Option<Object> {
         let mut kept = Dictionary::new();
         // Every extension entry names the version it builds on; anything else here is something else.
         let entries = resolve(document, value)?.as_dict().ok().filter(|entries| entries.has(b"BaseVersion"))?;
         for (key, value) in entries.iter() {
-            match word(document, value) { Some(value) => kept.set(key.clone(), value), None => *extra = true }
+            if !copying.bytes(key.len()) { return None; }
+            match word(document, value, copying) { Some(value) => kept.set(key.clone(), value), None => *extra = true }
         }
         Some(kept.into())
     }
     let (mut kept, mut extra) = (Dictionary::new(), false);
     for (key, value) in resolve(document, value)?.as_dict().ok()?.iter() {
         let clean = match resolve(document, value) {
-            Some(Object::Dictionary(_)) => entry(document, value, &mut extra),
-            Some(Object::Array(items)) => items.iter().map(|item| entry(document, item, &mut extra)).collect::<Option<Vec<_>>>().map(Object::Array),
+            Some(Object::Dictionary(_)) => entry(document, value, &mut extra, copying),
+            Some(Object::Array(items)) => items.iter().map(|item| entry(document, item, &mut extra, copying)).collect::<Option<Vec<_>>>().map(Object::Array),
             Some(Object::Name(name)) if key.as_slice() == b"Type" => Some(Object::Name(name.clone())),
             _ => None,
         };
@@ -123,11 +124,11 @@ fn extensions(document: &Document, value: &Object) -> Option<(Object, bool)> {
 
 /// The page shown on opening, as a plain destination. Only going to a page of this file is carried over: anything
 /// else that would run by itself on opening is dropped and told.
-fn opening(document: &Document, value: &Object, pages: &HashSet<ObjectId>) -> annots::Verdict {
+fn opening(document: &Document, value: &Object, pages: &HashSet<ObjectId>, copying: &mut Copying) -> annots::Verdict {
     match resolve(document, value) {
-        Some(Object::Array(_)) => annots::destination(document, value, pages),
+        Some(Object::Array(_)) => annots::destination(document, value, pages, copying),
         Some(Object::Dictionary(action)) if !action.has(b"Next") && action.get(b"S").ok().and_then(|kind| resolve(document, kind)).and_then(|kind| kind.as_name().ok()) == Some(b"GoTo".as_slice()) =>
-            action.get(b"D").map_or(annots::Verdict::Dead, |to| annots::destination(document, to, pages)),
+            action.get(b"D").map_or(annots::Verdict::Dead, |to| annots::destination(document, to, pages, copying)),
         Some(Object::Dictionary(_)) => annots::Verdict::Forbidden,
         _ => annots::Verdict::Dead,
     }
@@ -156,7 +157,7 @@ pub(super) fn drop_stray_info(document: &mut Document) -> Result<(), String> {
 }
 
 /// Rewrites the settings of one file to what may be kept and records in `found` what could not.
-pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Option<usize>], found: &mut Found) -> Result<(), String> {
+pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Option<usize>], found: &mut Found, copying: &mut Copying) -> Result<(), String> {
     let staying: HashSet<ObjectId> = pages.iter().enumerate().filter(|(index, _)| numbers.get(*index).copied().flatten().is_some()).map(|(_, page)| *page).collect();
     let root = document.trailer.get(b"Root").and_then(Object::as_reference).map_err(|error| error.to_string())?;
     let catalog = document.get_dictionary(root).map_err(|error| error.to_string())?;
@@ -184,7 +185,7 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
     }
     if let Ok(value) = catalog.get(b"OpenAction") {
         let kept = if matches!(resolve(document, value), Some(Object::Null)) { None } else {
-            match opening(document, &annots::by_reference(document, value, pages), &staying) {
+            match opening(document, &annots::by_reference(document, value, pages, copying), &staying, copying) {
                 annots::Verdict::Keep(to) => Some(to),
                 annots::Verdict::Dead => { found.lost_opening = true; None }
                 annots::Verdict::Forbidden => { found.actions += 1; None }
@@ -195,12 +196,13 @@ pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Optio
     for key in [b"OutputIntents".as_slice(), b"Extensions"] {
         let Ok(value) = document.get_dictionary(root).map_err(|error| error.to_string())?.get(key).cloned() else { continue };
         if matches!(resolve(document, &value), Some(Object::Null)) { changes.push((key, None)); continue; }
-        let clean = if key == b"OutputIntents" { intents(document, &value) } else { extensions(document, &value) };
+        let clean = if key == b"OutputIntents" { intents(document, &value, copying) } else { extensions(document, &value, copying) };
         match clean {
             Some((clean, extra)) => { found.extra_settings |= extra; changes.push((key, Some(clean))); }
             None => { found.lost_setting = true; changes.push((key, None)); }
         }
     }
+    copying.check()?;
     let catalog = document.get_dictionary_mut(root).map_err(|error| error.to_string())?;
     for (key, value) in changes {
         match value { Some(value) => catalog.set(key, value), None => { catalog.remove(key); } }

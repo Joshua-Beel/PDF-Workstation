@@ -162,7 +162,7 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
         for (index, id) in pages.iter().enumerate() {
             let Some(number) = numbers.get(index).copied().flatten() else { continue };
             // A page uses a stream through its resources, its own entries or the appearance of a comment on it.
-            let drawn = inherited(document, *id, b"Resources")?.is_some_and(|resources| refers_to(&resources, &reached));
+            let drawn = held(document, *id, b"Resources")?.and_then(|(_, resources)| document.dereference(resources).ok()).is_some_and(|(_, resources)| refers_to(resources, &reached));
             let commented = document.get_dictionary(*id).ok().and_then(|page| page.get(b"Annots").ok()).and_then(|list| document.dereference(list).ok()).and_then(|(_, list)| list.as_array().ok())
                 .is_some_and(|list| list.iter().any(|entry| document.dereference(entry).ok().and_then(|(_, comment)| comment.as_dict().ok()).and_then(|comment| comment.get(b"AP").ok()).is_some_and(|appearance| refers_to(appearance, &reached))));
             let own = document.get_dictionary(*id).is_ok_and(|page| page.iter().any(|(key, value)| key != b"Parent" && key != b"Annots" && refers_to(value, &reached)));
@@ -220,8 +220,8 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
     }
     let mut copying = copying::Copying::default();
     settings::drop_stray_info(document)?;
-    settings::sort(document, &pages, numbers, found)?;
-    bookmarks::sort(document, &pages, numbers, found)?;
+    settings::sort(document, &pages, numbers, found, &mut copying)?;
+    bookmarks::sort(document, &pages, numbers, found, &mut copying)?;
     annots::sort(document, &pages, numbers, found, &mut copying)
 }
 
@@ -399,12 +399,13 @@ pub fn validate_replacement(target: &EditSession, donor: &EditSession, start: us
     inspect(target, donor, CopyOperation::Replace { start, count }).map(|checked| checked.0)
 }
 
-fn inherited(document: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option<Object>, String> {
+/// An entry of a page or, without one, of the nearest group of pages above it, with the object that holds it.
+fn held<'a>(document: &'a Document, mut id: ObjectId, key: &[u8]) -> Result<Option<(ObjectId, &'a Object)>, String> {
     let mut visited = HashSet::new();
     loop {
         if !visited.insert(id) { return Err(refusals::say(refusals::PAGES_DAMAGED)); }
         let node = document.get_dictionary(id).map_err(|error| error.to_string())?;
-        if let Ok(value) = node.get(key) { return Ok(Some(document.dereference(value).map_err(|error| error.to_string())?.1.clone())); }
+        if let Ok(value) = node.get(key) { return Ok(Some((id, value))); }
         match node.get(b"Parent") {
             Ok(parent) => id = parent.as_reference().map_err(|error| error.to_string())?,
             Err(_) => return Ok(None),
@@ -412,15 +413,36 @@ fn inherited(document: &Document, mut id: ObjectId, key: &[u8]) -> Result<Option
     }
 }
 
-fn flatten_pages(document: &mut Document) -> Result<Vec<ObjectId>, String> {
-    let pages = document.get_pages().into_values().collect::<Vec<_>>();
-    for id in &pages {
-        let attributes = [b"Resources".as_slice(), b"MediaBox", b"CropBox", b"Rotate"].into_iter()
-            .map(|key| Ok((key, inherited(document, *id, key)?))).collect::<Result<Vec<_>, String>>()?;
-        let page = document.get_dictionary_mut(*id).map_err(|error| error.to_string())?;
-        for (key, value) in attributes { if let Some(value) = value { page.set(key, value); } }
+#[cfg(test)]
+fn inherited(document: &Document, id: ObjectId, key: &[u8]) -> Result<Option<Object>, String> {
+    held(document, id, key)?.map(|(_, value)| document.dereference(value).map(|(_, value)| value.clone()).map_err(|error| error.to_string())).transpose()
+}
+
+/// Gives every page the entries it has from a group of pages. Resources stay one object for all its pages; the
+/// page boxes and the rotation are written into each page. Before the files get their new object numbers.
+fn flatten_pages(document: &mut Document) -> Result<(), String> {
+    let mut copying = copying::Copying::default();
+    let mut shared = std::collections::HashMap::<ObjectId, Object>::new();
+    for id in document.get_pages().into_values().collect::<Vec<_>>() {
+        if let Some((holder, value)) = held(document, id, b"Resources")?.filter(|(holder, _)| *holder != id) {
+            let resources = match (shared.get(&holder), value) {
+                (Some(known), _) => known.clone(),
+                (None, Object::Reference(to)) => Object::Reference(*to),
+                (None, direct) => { let direct = direct.clone(); document.add_object(direct).into() }
+            };
+            shared.insert(holder, resources.clone());
+            document.get_dictionary_mut(id).map_err(|error| error.to_string())?.set("Resources", resources);
+        }
+        for key in [b"MediaBox".as_slice(), b"CropBox", b"Rotate"] {
+            let Some((_, value)) = held(document, id, key)?.filter(|(holder, value)| *holder != id || matches!(value, Object::Reference(_))) else { continue };
+            let value = document.dereference(value).map_err(|error| error.to_string())?.1;
+            copying.take(value);
+            copying.check()?;
+            let value = value.clone();
+            document.get_dictionary_mut(id).map_err(|error| error.to_string())?.set(key, value);
+        }
     }
-    Ok(pages)
+    Ok(())
 }
 
 fn version(document: &Document) -> Result<(u8, u8), String> {
@@ -489,6 +511,8 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     let mut first = checked_document(first, labels.0, &kept)?.0;
     let mut second = checked_document(second, labels.1, &|_| true)?.0;
     let version = version(&first)?.max(version(&second)?);
+    flatten_pages(&mut first)?;
+    flatten_pages(&mut second)?;
     let objects = first.objects.len().checked_add(second.objects.len()).ok_or("The combined object graph is too large.")?;
     if objects > u32::MAX as usize - 3 { return Err("The combined object graph is too large.".into()); }
     first.renumber_objects_with(1);
@@ -499,8 +523,8 @@ fn assemble_sequence(first: &EditSession, second: &EditSession, sequence: CopyOp
     let settings = settings::PLAIN_KEYS.iter().copied().chain([b"OpenAction".as_slice()])
         .filter_map(|key| first.catalog().ok()?.get(key).ok().map(|value| (key, value.clone()))).collect::<Vec<_>>();
     // Metadata ownership follows the target/first source independently of the displayed page order.
-    let mut pages = flatten_pages(&mut first)?;
-    let donor = flatten_pages(&mut second)?;
+    let mut pages = first.get_pages().into_values().collect::<Vec<_>>();
+    let donor = second.get_pages().into_values().collect::<Vec<_>>();
     let trees = (bookmarks::take(&first)?, bookmarks::take(&second)?);
     let mut removed = HashSet::new();
     match sequence {

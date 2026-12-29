@@ -2,6 +2,11 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Combine, Insert and Replace limit how much they copy per file: other shared values (SM3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
+  - The 256 MiB limit now also covers targets and addresses of links and bookmarks, comment lists that pages share, print colour and extension details, and page boxes. The page boxes, written when the files are joined, have a count of their own with the same limit.
+  - **Page resources** (fonts, pictures and so on) that pages share, or have from a group of pages, stay one object in the new file. They used to be written into every page.
+  - **Tests:** seven kinds of shared values are refused above the limit on either side; six of them are also accepted when small. Resources shared by 50 pages stay one object after Combine and Replace. The tests failed before the change. Native tests of combining and of the parts that use it passed.
+
 - **Combine, Insert and Replace limit how much they copy per file: shared links (SM3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
   - Each page that shares a link gets its own copy. The copies of one file now have a total limit, checked before each copy: 256 MiB, the same as for a whole new file. Text counts by its length, and every value 64 bytes more.
   - Over the limit, the message says that links, bookmarks or settings would take up too much space, and to split the file or use a copy without them.

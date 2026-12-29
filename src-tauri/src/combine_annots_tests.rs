@@ -410,6 +410,104 @@ fn what_shared_links_copy_has_a_limit() {
     }
 }
 
+#[test]
+fn what_is_written_out_for_each_user_of_a_shared_value_has_a_limit() {
+    let plain = plain();
+    // One value of `size` bytes, used 140 times.
+    let cases: [(&str, fn(usize) -> Document); 7] = [
+        ("web addresses", |size| {
+            let mut document = sample();
+            let address = document.add_object(text(&format!("https://example.test/{}", "w".repeat(size))));
+            let links = (0..140).map(|_| document.add_object(link("web", dictionary! { "S" => "URI", "URI" => address }))).collect();
+            list(&mut document, 1, links); document
+        }),
+        ("actions", |size| {
+            let mut document = sample();
+            let action = document.add_object(uri(&format!("https://example.test/{}", "w".repeat(size))));
+            let links = (0..140).map(|_| { let mut one = comment("Link", "web"); one.set("A", action); document.add_object(one) }).collect();
+            list(&mut document, 1, links); document
+        }),
+        ("page targets", |size| {
+            let mut document = sample();
+            let page = document.get_pages()[&2];
+            let to = document.add_object(Object::Array(vec![page.into(), Object::Name(vec![b'w'; size])]));
+            let links = (0..140).map(|_| { let mut one = comment("Link", "go"); one.set("Dest", to); document.add_object(one) }).collect();
+            list(&mut document, 1, links); document
+        }),
+        ("lists of comments", |size| {
+            let mut document = many_pages(140);
+            let shared = document.add_object(Object::Array(vec![comment("Text", &"w".repeat(size)).into()]));
+            for page in document.get_pages().into_values() { document.get_dictionary_mut(page).unwrap().set("Annots", shared); }
+            document
+        }),
+        ("bookmarks", |size| {
+            let mut document = sample();
+            let action = document.add_object(uri(&format!("https://example.test/{}", "w".repeat(size))));
+            let root = document.new_object_id();
+            let items = (0..140).map(|_| document.new_object_id()).collect::<Vec<_>>();
+            for (index, id) in items.iter().enumerate() {
+                let mut item = dictionary! { "Title" => text("web"), "Parent" => root, "A" => action };
+                if index > 0 { item.set("Prev", items[index - 1]); }
+                if let Some(next) = items.get(index + 1) { item.set("Next", *next); }
+                document.objects.insert(*id, item.into());
+            }
+            document.objects.insert(root, dictionary! { "Type" => "Outlines", "First" => items[0], "Last" => items[139], "Count" => 140 }.into());
+            document.catalog_mut().unwrap().set("Outlines", root); document
+        }),
+        ("extension details", |size| {
+            let mut document = sample();
+            let shared = document.add_object(text(&"w".repeat(size)));
+            let mut entry = dictionary! { "BaseVersion" => "1.7" };
+            for index in 0..140 { entry.set(format!("K{index}"), shared); }
+            document.catalog_mut().unwrap().set("Extensions", dictionary! { "SM" => entry }); document
+        }),
+        ("page boxes", |size| {
+            let mut document = many_pages(140);
+            let root = document.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+            let mut shape: Vec<Object> = vec![0.into(), 0.into(), 300.into(), 400.into()];
+            shape.extend(std::iter::repeat_n(Object::Null, size / 60));
+            for page in document.get_pages().into_values() { document.get_dictionary_mut(page).unwrap().remove(b"CropBox"); }
+            document.get_dictionary_mut(root).unwrap().set("CropBox", shape); document
+        }),
+    ];
+    for (what, make) in cases {
+        let small = session(make(1_000));
+        if what != "page boxes" { assert!(assemble(&small, &plain).is_ok() && assemble(&plain, &small).is_ok(), "{what}"); }
+        let large = session(make(2 * 1024 * 1024));
+        for (first, second) in [(&large, &plain), (&plain, &large)] {
+            let told = assemble(first, second).err().unwrap_or_default();
+            assert!(told.contains("too much space in a new file"), "{what}: {told}");
+        }
+    }
+}
+
+#[test]
+fn resources_that_pages_share_stay_shared() {
+    let plain = plain();
+    for by_reference in [false, true] {
+        let mut document = many_pages(50);
+        let pages = document.get_pages().into_values().collect::<Vec<_>>();
+        let mut resources = crate::editor::inherited(&document, pages[0], b"Resources").unwrap().unwrap().as_dict().unwrap().clone();
+        resources.set("Properties", dictionary! { "Kept" => dictionary! { "Words" => text(&"w".repeat(1_000)) } });
+        let resources: Object = if by_reference { document.add_object(resources).into() } else { resources.into() };
+        for page in &pages { document.get_dictionary_mut(*page).unwrap().remove(b"Resources"); }
+        let root = document.catalog().unwrap().get(b"Pages").unwrap().as_reference().unwrap();
+        document.get_dictionary_mut(root).unwrap().set("Resources", resources);
+        // Two groups of pages, so that the resources come from further up.
+        let kids = pages.iter().map(|page| Object::Reference(*page)).collect::<Vec<_>>();
+        let groups = [&kids[..20], &kids[20..]].map(|kids| document.add_object(dictionary! { "Type" => "Pages", "Parent" => root, "Kids" => kids.to_vec(), "Count" => kids.len() as i64 }));
+        for (group, pages) in [(groups[0], &pages[..20]), (groups[1], &pages[20..])] { for page in pages { document.get_dictionary_mut(*page).unwrap().set("Parent", group); } }
+        document.get_dictionary_mut(root).unwrap().set("Kids", groups.map(Object::Reference).to_vec());
+        let source = session(document);
+        for (bytes, from, count) in [(assemble(&source, &plain).unwrap(), 0, 50), (assemble(&plain, &source).unwrap(), 6, 50), (assemble_replacement(&source, &plain, 0, 1).unwrap(), 6, 49)] {
+            let output = Document::load_mem(&bytes).unwrap();
+            let used = output.get_pages().into_values().skip(from).take(count).map(|page| output.get_dictionary(page).unwrap().get(b"Resources").unwrap().as_reference().unwrap()).collect::<std::collections::HashSet<_>>();
+            assert_eq!(used.len(), 1);
+            assert!(output.get_dictionary(*used.iter().next().unwrap()).unwrap().has(b"Font"));
+        }
+    }
+}
+
 /// The sample with one link object listed on pages 1, 2 (twice) and 4, as MuPDF leaves alike links when it cleans up.
 fn shared(link: Dictionary) -> Document {
     let mut document = sample();

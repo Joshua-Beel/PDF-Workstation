@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- Combine, Insert and Replace count every shared value they write out more than once in the same limit, and keep shared page resources as one object (SM3; source build).
 - Combine, Insert and Replace limit how much they copy per file when pages share links, and say so in plain words (SM3; source build).
 - Combine, Insert and Replace ignore a second set of document details that MuPDF writes where it has no meaning (SM3; source build).
 - Combine, Insert and Replace accept a PDF in which several pages share one link, as some programs write it: each page gets its own link (SM3; source build).
