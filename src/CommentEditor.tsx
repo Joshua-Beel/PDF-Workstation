@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Annotation, CommentRect } from './bridge';
 import s from './CommentEditor.module.css';
+import { useDiscardQuestion } from './useDiscardQuestion';
 
 export type AnnotationDraft = { kind: 'create'; type: 'note' | 'area-highlight'; page: number; rect: CommentRect } | { kind: 'create-text-highlight'; page: number; start: number; end: number } | { kind: 'edit'; annotation: Annotation };
 const MAX_COMMENT_BYTES = 8 * 1024;
@@ -28,6 +29,7 @@ export default function CommentEditor({ draft, busy, save, remove, close }: { dr
   const inFlight = useRef(false);
   useEffect(() => { dialog.current?.showModal(); }, []);
   const working = busy || submitting;
+  const { leave, escape, question } = useDiscardQuestion({ dialog, changed: contents !== (draft.kind === 'edit' ? draft.annotation.contents || '' : ''), working, close, title: 'Discard what you typed?', message: 'The text you typed has not been saved and will be lost. Your original PDF has not been modified.', confirmLabel: 'Discard text' });
   const submit = async () => {
     if (working || inFlight.current) return;
     const problem = required ? validateCommentContents(contents) : validateOptionalContents(contents);
@@ -46,12 +48,12 @@ export default function CommentEditor({ draft, busy, save, remove, close }: { dr
   };
   const page = draft.kind === 'edit' ? draft.annotation.page : draft.page;
   const noun = type === 'note' ? 'Comment' : type === 'text-highlight' ? 'Text highlight' : type === 'area-highlight' ? 'Area highlight' : 'Highlight';
-  return <dialog ref={dialog} className={s.dialog} aria-labelledby="comment-title" onCancel={event => { event.preventDefault(); if (!working) close(); }}>
+  return <><dialog ref={dialog} className={s.dialog} aria-labelledby="comment-title" {...escape}>
     <h2 id="comment-title">{draft.kind === 'edit' ? `${noun} on page ${page + 1}` : `New ${noun.toLowerCase()} on page ${page + 1}`}</h2>
     <label>{required ? 'Comment' : 'Description (optional)'}<textarea autoComplete="off" aria-label={required ? 'Comment text' : 'Highlight description'} autoFocus value={contents} disabled={working} maxLength={MAX_COMMENT_BYTES} onChange={event => { setContents(event.target.value); setError(''); }} /></label>
     <p>{new TextEncoder().encode(contents).byteLength.toLocaleString()} of {MAX_COMMENT_BYTES.toLocaleString()} bytes</p>
     {error && <p role="alert">{error}</p>}
     {working && <p role="status">Saving comment…</p>}
-    <div className={s.actions}>{remove && <button className={s.delete} disabled={working} onClick={() => void destroy()}>Delete {noun.toLowerCase()}</button>}<span /><button disabled={working} onClick={close}>Cancel</button><button className={s.confirm} disabled={working} onClick={() => void submit()}>Save {noun.toLowerCase()}</button></div>
-  </dialog>;
+    <div className={s.actions}>{remove && <button className={s.delete} disabled={working} onClick={() => void destroy()}>Delete {noun.toLowerCase()}</button>}<span /><button disabled={working} onClick={leave}>Cancel</button><button className={s.confirm} disabled={working} onClick={() => void submit()}>Save {noun.toLowerCase()}</button></div>
+  </dialog>{question}</>;
 }

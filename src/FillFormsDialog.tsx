@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DocumentFormFields, FormCheckboxField, FormChoiceField, FormField, FormPatch, FormRadioField, FormTextField, SavedCopy } from './bridge';
 import type { DocumentInfo } from './model';
+import { useDiscardQuestion } from './useDiscardQuestion';
 import s from './FillFormsDialog.module.css';
 
 type ComboDraft = { text: string };
@@ -122,6 +123,7 @@ export default function FillFormsDialog({ document, formFields, error: loadError
   const working = busy || submitting;
   const available = !!formFields && formFields.status === 'supported';
   const change = (fieldId: string, value: DraftValue) => { setValues(current => ({ ...current, [fieldId]: value })); setError(''); setNotice(''); };
+  const { leave, escape, question } = useDiscardQuestion({ dialog, changed: formPatches(fields, values).length > 0, working, close, title: 'Discard these entries?', message: 'What you entered in this form has not been saved and will be lost. Your original PDF has not been modified.', confirmLabel: 'Discard entries' });
   const submit = async () => {
     if (working || inFlight.current || !formFields || formFields.status !== 'supported') return;
     const validation = validateFormPatches(fields, values, formFields.valueByteLimit);
@@ -134,7 +136,7 @@ export default function FillFormsDialog({ document, formFields, error: loadError
     } catch (reason) { setError(String(reason)); }
     finally { inFlight.current = false; setSubmitting(false); }
   };
-  return <dialog ref={dialog} className={s.dialog} aria-labelledby="fill-forms-title" onCancel={event => { event.preventDefault(); if (!working) close(); }}>
+  return <><dialog ref={dialog} className={s.dialog} aria-labelledby="fill-forms-title" {...escape}>
     <h2 id="fill-forms-title">Fill existing fields</h2>
     <p>Edit the supported fields below. Text fields accept printable ASCII and Latin-1 characters (such as accented letters). Windows will ask where to save a new PDF. Your open source PDF stays unchanged.</p>
     {loadError ? <p role="alert">{loadError}</p> : !formFields ? <p role="status">Checking this PDF for supported fields…</p> : formFields.status === 'unsupported' ? <p role="status">Filling is unavailable. {formFields.reason || 'This PDF has form fields this build does not change.'}</p> : !fields.length ? <p role="status">This PDF has no supported fields.</p> : <div className={s.fields}>{fields.map(field => {
@@ -155,6 +157,6 @@ export default function FillFormsDialog({ document, formFields, error: loadError
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {working && <p role="status">Choosing an output location and validating the filled PDF…</p>}
-    <div className={s.actions}><button disabled={working} onClick={close}>Cancel</button><button className={s.confirm} disabled={working || !available || !fields.length} onClick={() => void submit()}>Save filled copy</button></div>
-  </dialog>;
+    <div className={s.actions}><button disabled={working} onClick={leave}>Cancel</button><button className={s.confirm} disabled={working || !available || !fields.length} onClick={() => void submit()}>Save filled copy</button></div>
+  </dialog>{question}</>;
 }

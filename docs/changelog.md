@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Fill forms and the comment editor ask before typed work is discarded (SM3; `sm3/trial-3-ui`; source build).**
+  - **Fill forms:** with a field changed, Escape and Cancel ask "Discard these entries?" (**Cancel** / **Discard entries**). Cancel and Escape on the question return to the form with the values kept. An unchanged form closes at once. Escape in an open pick list still closes only the list.
+  - **Comment and highlight editor:** it had the same fault and now asks "Discard what you typed?" (**Cancel** / **Discard text**).
+  - Every confirmation dialog now takes Escape at the key press, so a second Escape cannot close it behind the app.
+  - **Checked:** 7 new tests that fail without the change; Fill forms with Windows key messages in the source build. The comment editor's question was checked by tests only; the installed app was not exercised.
+
 - **Large OCR tests wait for the clean-up at the start (SM4; `sm4/ocr-job-followups`; tests only).** The app waits at most 2 seconds for it; the tests in `large_ocr_commands.rs` now wait until it has ended, for at most 60 seconds. The 15 tests of that file passed five times in a row while other tests ran on the same computer. The app itself did not change.
 
 - **Left temporary copies: the same protection for searchable copies that keep their pages (SM4; `sm4/ocr-job-followups`; source build).** The running app and a real second drive were not exercised.
