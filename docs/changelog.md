@@ -2,6 +2,12 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Combine, Insert and Replace: a stray `/Info` in the catalog is ignored (SM3; app trial 3, bug 3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
+  - The PDF standard places the document details (title, author and so on) in the file trailer and gives `/Info` no meaning in the catalog. New files made with MuPDF or PyMuPDF have one there too, naming the producer. Such a file was refused.
+  - **Now** the entry is left out without a word. The details in the trailer are kept from the first file, as before.
+  - **Still refused** when it does not look like document details: it must be the file's own details, empty, or hold at least one standard entry and only text (`/Trapped` may be a name or a truth value).
+  - **Tests:** the new test failed before the change; a second one holds eight things that stay refused. Files made with PyMuPDF were combined, inserted and replaced; the title was right in PyMuPDF and pypdf, and the entry was gone.
+
 - **Combine, Insert and Replace: a link shared by several pages is accepted (SM3; app trial 3, bug 3; `sm3/combine-trial-3`; source build).** The running app was not exercised.
   - MuPDF stores alike links once and lists that one on every page when it cleans up a file. Such a file was refused.
   - **Now** each page gets a link of its own. Its page entry names that page, its place in a tag tree is removed, and its target follows the page it leads to, under the same rules as every link. If the target page is replaced, every one of these links is counted in the question.

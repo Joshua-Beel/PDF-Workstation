@@ -133,6 +133,28 @@ fn opening(document: &Document, value: &Object, pages: &HashSet<ObjectId>) -> an
     }
 }
 
+/// The text entries of a document information dictionary (ISO 32000, 14.3.3).
+const DETAILS: &[&[u8]] = &[b"Title", b"Author", b"Subject", b"Keywords", b"Creator", b"Producer", b"CreationDate", b"ModDate"];
+
+/// Removes `/Info` from the catalog. The standard gives it a meaning in the trailer only, where it is read from; MuPDF
+/// writes one here too. Anything but such a dictionary, or the file's own, is left and so refuses the file.
+pub(super) fn drop_stray_info(document: &mut Document) -> Result<(), String> {
+    let Ok(value) = document.catalog().map_err(|error| error.to_string())?.get(b"Info") else { return Ok(()) };
+    let own = value.as_reference().is_ok_and(|id| document.trailer.get(b"Info").and_then(Object::as_reference).is_ok_and(|info| info == id));
+    let stray = match resolve(document, value) {
+        Some(Object::Null) => true,
+        Some(Object::Dictionary(entries)) => own || entries.is_empty() || (entries.iter().any(|(key, _)| DETAILS.contains(&key.as_slice()))
+            && entries.iter().all(|(key, value)| match resolve(document, value) {
+                Some(Object::String(..) | Object::Null) => true,
+                Some(Object::Name(_) | Object::Boolean(_)) => key.as_slice() == b"Trapped",
+                _ => false,
+            })),
+        _ => false,
+    };
+    if stray { document.catalog_mut().map_err(|error| error.to_string())?.remove(b"Info"); }
+    Ok(())
+}
+
 /// Rewrites the settings of one file to what may be kept and records in `found` what could not.
 pub(super) fn sort(document: &mut Document, pages: &[ObjectId], numbers: &[Option<usize>], found: &mut Found) -> Result<(), String> {
     let staying: HashSet<ObjectId> = pages.iter().enumerate().filter(|(index, _)| numbers.get(*index).copied().flatten().is_some()).map(|(_, page)| *page).collect();

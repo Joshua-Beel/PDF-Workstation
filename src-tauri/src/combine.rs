@@ -216,6 +216,7 @@ fn strip(document: &mut Document, numbers: &[Option<usize>], found: &mut Found) 
             }
         }
     }
+    settings::drop_stray_info(document)?;
     settings::sort(document, &pages, numbers, found)?;
     bookmarks::sort(document, &pages, numbers, found)?;
     annots::sort(document, &pages, numbers, found)
