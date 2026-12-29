@@ -1,24 +1,71 @@
 //! Temporary copies of a large OCR job that may still lie beside a destination on another drive. A publish
-//! notes its temporary copy in a marker; one that cannot be removed now is written to a list in the job folder
-//! before its marker goes, and stays there until it is gone. The list outlives the job, so a drive that is not
-//! there never keeps a job from being discarded or saved elsewhere, and the next start tries again.
+//! notes its temporary copy in a marker, with the serial number of its volume; one that cannot be removed now is
+//! written to a list in the job folder before its marker goes, and stays there until it is gone. The list outlives
+//! the job, so a drive that is not there never keeps a job from being discarded or saved elsewhere. Only a drive
+//! with the noted serial number can show that a copy is gone, and nothing is removed from another one.
 
+use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Write};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+
 use crate::searchable_pdf_stream::{JobManifest, PUBLISH_TEMP_MARKER};
 
-/// The list, in the job folder: a JSON array of full paths.
+/// The list, in the job folder.
 pub(crate) const LEFT_COPIES_FILE: &str = "left-copies.json";
+/// The serial number of the volume that holds the marker's copy, beside the marker and written before it.
+pub(crate) const PUBLISH_TEMP_VOLUME: &str = "publish-temp-volume";
 const LIST_LIMIT: u64 = 1024 * 1024;
 const MARKER_LIMIT: u64 = 8 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct LeftCopy {
     pub(crate) path: PathBuf,
-    /// `false` when its folder cannot be reached, so that nobody can tell.
-    pub(crate) seen: bool,
+    /// Without it nobody can tell whether the drive is the right one.
+    volume: Option<u32>,
+    /// `false` when its drive could not be reached the last time.
+    seen: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct List {
+    copies: Vec<LeftCopy>,
+    /// The person has closed the message about them.
+    closed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place { Here, Gone, Away }
+
+/// Stands in for drives in tests: what lies in these folders is away, or its drive does not answer.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TestDrive { Away, Stuck }
+#[cfg(test)]
+static TEST_DRIVES: std::sync::Mutex<Vec<(PathBuf, TestDrive)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+pub(crate) fn set_test_drive(folder: &Path, drive: Option<TestDrive>) {
+    let mut drives = TEST_DRIVES.lock().unwrap();
+    drives.retain(|(other, _)| other != folder);
+    drives.extend(drive.map(|drive| (folder.to_path_buf(), drive)));
+}
+
+/// The serial number of the volume that `file` is on.
+pub(crate) fn volume_of(file: &File) -> Option<u32> {
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut information) }.ok()?;
+    Some(information.dwVolumeSerialNumber)
+}
+
+/// Opened only to be looked at, so it works for a file in use and for a folder.
+fn open(path: &Path, flags: u32) -> std::io::Result<File> {
+    std::fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | flags).open(path)
 }
 
 /// A full path with exactly the name shape `tempfile` gives: `.tmp` and six letters or digits.
@@ -28,28 +75,51 @@ fn is_temporary_copy(path: &Path) -> bool {
             .is_some_and(|rest| rest.len() == 6 && rest.bytes().all(|byte| byte.is_ascii_alphanumeric()))
 }
 
-/// Whether the copy may still be there. A folder or a link with that name is not the app's file.
-fn look(path: &Path) -> Option<LeftCopy> {
-    let seen = match std::fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.is_file() => return None,
-        Ok(_) => true,
-        // An absent drive answers "not found" too: only a folder that can be seen shows that the file is gone.
-        Err(error) if error.kind() == ErrorKind::NotFound && path.parent().is_some_and(Path::is_dir) => return None,
-        Err(_) => false,
+/// Where the copy is. It is gone only when the noted volume says so: its folder, or if that is gone too the
+/// nearest one above, must be on that volume. A folder or a link with that name is not the app's file.
+fn look(path: &Path, volume: Option<u32>) -> Place {
+    #[cfg(test)]
+    loop {
+        let drive = TEST_DRIVES.lock().unwrap().iter().find(|(folder, _)| path.starts_with(folder)).map(|(_, drive)| *drive);
+        match drive {
+            Some(TestDrive::Away) => return Place::Away,
+            Some(TestDrive::Stuck) => std::thread::sleep(Duration::from_millis(10)),
+            None => break,
+        }
+    }
+    if volume.is_none() { return Place::Away; }
+    let missing = match open(path, FILE_FLAG_OPEN_REPARSE_POINT.0) {
+        Ok(file) if volume_of(&file) != volume => return Place::Away,
+        Ok(file) => return match file.metadata() {
+            Ok(metadata) if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 => Place::Gone,
+            _ => Place::Here,
+        },
+        Err(error) => error.kind() == ErrorKind::NotFound,
     };
-    Some(LeftCopy { path: path.to_path_buf(), seen })
+    for folder in path.ancestors().skip(1) {
+        match open(folder, 0) {
+            Ok(folder) if volume_of(&folder) != volume => return Place::Away,
+            Ok(_) => return if missing { Place::Gone } else { Place::Here },
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Place::Away,
+        }
+    }
+    Place::Away
 }
 
-fn remove(path: &Path) -> Option<LeftCopy> {
-    let left = look(path)?;
-    if !left.seen { return Some(left); }
-    let _ = std::fs::remove_file(path);
-    look(path)
+/// `None` when the copy is gone.
+fn remove(copy: LeftCopy) -> Option<LeftCopy> {
+    let mut place = look(&copy.path, copy.volume);
+    if place == Place::Here {
+        let _ = std::fs::remove_file(&copy.path);
+        place = look(&copy.path, copy.volume);
+    }
+    (place != Place::Gone).then_some(LeftCopy { seen: place == Place::Here, ..copy })
 }
 
 /// `Ok(None)` when there is no such file.
 fn read(path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
-    let file = match std::fs::File::open(path) {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -59,75 +129,126 @@ fn read(path: &Path, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// The listed copies; what is not a list of temporary copies is not believed.
-fn listed(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
+/// The list; what does not name a temporary copy is not believed.
+fn read_list(directory: &Path) -> std::io::Result<List> {
     let bytes = read(&directory.join(LEFT_COPIES_FILE), LIST_LIMIT)?.unwrap_or_default();
-    let paths = serde_json::from_slice::<Vec<PathBuf>>(&bytes).unwrap_or_default();
-    Ok(paths.into_iter().filter(|path| is_temporary_copy(path)).collect())
+    let mut list = serde_json::from_slice::<List>(&bytes).unwrap_or_else(|_| {
+        // Paths alone, as a build before the volume was noted wrote them.
+        let paths = serde_json::from_slice::<Vec<PathBuf>>(&bytes).unwrap_or_default();
+        List { copies: paths.into_iter().map(|path| LeftCopy { path, volume: None, seen: false }).collect(), closed: false }
+    });
+    list.copies.retain(|copy| is_temporary_copy(&copy.path));
+    Ok(list)
 }
 
-fn write_list(directory: &Path, left: &[LeftCopy]) -> std::io::Result<()> {
-    let list = directory.join(LEFT_COPIES_FILE);
-    if left.is_empty() {
-        return match std::fs::remove_file(list) { Err(error) if error.kind() != ErrorKind::NotFound => Err(error), _ => Ok(()) };
+fn write_list(directory: &Path, list: &List) -> std::io::Result<()> {
+    let path = directory.join(LEFT_COPIES_FILE);
+    if list.copies.is_empty() {
+        return match std::fs::remove_file(path) { Err(error) if error.kind() != ErrorKind::NotFound => Err(error), _ => Ok(()) };
     }
-    let bytes = serde_json::to_vec(&left.iter().map(|copy| &copy.path).collect::<Vec<_>>()).map_err(Error::other)?;
+    let bytes = serde_json::to_vec(list).map_err(Error::other)?;
     if bytes.len() as u64 > LIST_LIMIT { return Err(Error::other("too many temporary copies are left")); }
     let new = directory.join("left-copies.json.new");
-    let mut file = std::fs::File::create(&new)?;
+    let mut file = File::create(&new)?;
     file.write_all(&bytes)?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(new, list)
+    std::fs::rename(new, path)
 }
 
 pub(crate) fn has_list(directory: &Path) -> bool { directory.join(LEFT_COPIES_FILE).exists() }
 
-/// Removes the temporary copies that the job's markers and its list name, and returns those that may still be
-/// there; they are on the list then. A marker counts only for a file directly in the destination's folder. A
-/// copy in use is tried `tries` times, 50 ms apart; a folder that cannot be reached is asked once. `Err` when
-/// what is left could not be read or noted; nothing is forgotten then.
-pub(crate) fn clear(directory: &Path, manifest: Option<&JobManifest>, tries: u32) -> std::io::Result<Vec<LeftCopy>> {
-    let mut paths = listed(directory)?;
+/// Notes a temporary copy before anything is written to it, so that a crash does not leave it unknown.
+pub(crate) fn mark(marker: &Path, temporary: &Path, file: &File) -> std::io::Result<()> {
+    std::fs::write(marker.with_file_name(PUBLISH_TEMP_VOLUME), volume_of(file).map(|volume| volume.to_string()).unwrap_or_default())?;
+    std::fs::write(marker, temporary.as_os_str().as_encoded_bytes())
+}
+
+/// The list with the copies that markers name added, and those markers. A marker counts only for a file directly
+/// in the destination's folder.
+fn named(directory: &Path, manifest: Option<&JobManifest>) -> std::io::Result<(List, Vec<PathBuf>)> {
+    let mut list = read_list(directory)?;
     let mut markers = Vec::new();
     for folder in crate::large_ocr_parts::part_directories(directory) {
         let marker = folder.join(PUBLISH_TEMP_MARKER);
         let Some(bytes) = read(&marker, MARKER_LIMIT)? else { continue };
         let destination = &manifest.ok_or_else(|| Error::other("the job description cannot be read"))?.destination;
         if let Some(path) = String::from_utf8(bytes).ok().map(PathBuf::from).filter(|path| is_temporary_copy(path) && path.parent() == Path::new(destination).parent()) {
-            if !paths.contains(&path) { paths.push(path); }
+            let volume = read(&folder.join(PUBLISH_TEMP_VOLUME), 32)?.and_then(|bytes| String::from_utf8(bytes).ok()).and_then(|text| text.trim().parse().ok());
+            if !list.copies.iter().any(|copy| copy.path == path && copy.volume == volume) {
+                list.copies.push(LeftCopy { path, volume, seen: false });
+                list.closed = false;
+            }
         }
         markers.push(marker);
     }
-    if paths.is_empty() && markers.is_empty() { return Ok(Vec::new()); }
-    let mut left = paths.iter().filter_map(|path| remove(path)).collect::<Vec<_>>();
+    Ok((list, markers))
+}
+
+/// The copies whose drive is away. A drive that is slow to say so is waited for, so ask before the job is held.
+pub(crate) fn away(directory: &Path, manifest: Option<&JobManifest>) -> Vec<LeftCopy> {
+    let copies = named(directory, manifest).map(|(list, _)| list.copies).unwrap_or_default();
+    copies.into_iter().filter(|copy| look(&copy.path, copy.volume) == Place::Away).collect()
+}
+
+/// Removes the temporary copies that the job's markers and its list name, and returns those that may still be
+/// there; they are on the list then. A copy in use is tried `tries` times, 50 ms apart; a drive that is away is
+/// asked once. `Err` when what is left could not be read or noted; nothing is forgotten then.
+pub(crate) fn clear(directory: &Path, manifest: Option<&JobManifest>, tries: u32) -> std::io::Result<Vec<LeftCopy>> {
+    clear_but(directory, manifest, tries, &[])
+}
+
+/// The same, without asking for the copies that are known to be away.
+pub(crate) fn clear_but(directory: &Path, manifest: Option<&JobManifest>, tries: u32, away: &[LeftCopy]) -> std::io::Result<Vec<LeftCopy>> {
+    let (list, markers) = named(directory, manifest)?;
+    if list.copies.is_empty() && markers.is_empty() { return Ok(Vec::new()); }
+    let known = |copy: &LeftCopy| away.iter().any(|other| (&other.path, other.volume) == (&copy.path, copy.volume));
+    let mut left = list.copies.iter().cloned().filter_map(|copy| if known(&copy) { Some(LeftCopy { seen: false, ..copy }) } else { remove(copy) }).collect::<Vec<_>>();
     for _ in 1..tries {
         if !left.iter().any(|copy| copy.seen) { break; }
         std::thread::sleep(Duration::from_millis(50));
-        left = left.into_iter().filter_map(|copy| if copy.seen { remove(&copy.path) } else { Some(copy) }).collect();
+        left = left.into_iter().filter_map(|copy| if copy.seen { remove(copy) } else { Some(copy) }).collect();
     }
-    write_list(directory, &left)?;
-    for marker in markers { let _ = std::fs::remove_file(marker); }
-    Ok(left)
+    let list = List { copies: left, closed: list.closed };
+    if !markers.is_empty() || read_list(directory)? != list { write_list(directory, &list)?; }
+    for marker in markers {
+        let _ = std::fs::remove_file(marker.with_file_name(PUBLISH_TEMP_VOLUME));
+        let _ = std::fs::remove_file(marker);
+    }
+    Ok(list.copies)
 }
 
-/// What to tell the person about copies that a job which is over left behind.
-pub(crate) fn note(directory: &Path) -> Option<String> {
-    let left = listed(directory).ok()?.iter().filter_map(|path| look(path)).collect::<Vec<_>>();
+/// The copies of a job that is over, unless the person has closed the message about them. No drive is asked.
+pub(crate) fn to_tell(directory: &Path) -> Vec<LeftCopy> {
+    read_list(directory).ok().filter(|list| !list.closed).map(|list| list.copies).unwrap_or_default()
+}
+
+/// The message is closed: the copies stay listed and are still tried, but are not told again.
+pub(crate) fn close(directory: &Path) -> std::io::Result<()> { write_list(directory, &List { closed: true, ..read_list(directory)? }) }
+
+/// The app gives up on the copies: they stay where they are.
+pub(crate) fn forget(directory: &Path) -> std::io::Result<()> { write_list(directory, &List::default()) }
+
+pub(crate) fn note(left: &[LeftCopy]) -> Option<String> {
     let names = |seen: bool| left.iter().filter(|copy| copy.seen == seen).map(|copy| copy.path.to_string_lossy()).collect::<Vec<_>>().join(", ");
     let (here, away) = (names(true), names(false));
     let mut notes = Vec::new();
-    if !here.is_empty() { notes.push(format!("A temporary copy could not be removed and is still at {here}. It can show pages of this PDF. Close the program that uses it. PDF Workstation tries again each time it starts, or you can delete the file yourself.")); }
-    if !away.is_empty() { notes.push(format!("A temporary copy may still be at {away}, because that folder cannot be reached now. It can show pages of this PDF. Connect the drive again. PDF Workstation tries again each time it starts, or you can delete the file yourself.")); }
+    if !here.is_empty() { notes.push(format!("A temporary copy could not be removed and is still at {here}. It is in use or protected, and it can show pages of a PDF. PDF Workstation keeps trying to remove it, or you can delete it yourself.")); }
+    if !away.is_empty() { notes.push(format!("A temporary copy may still be at {away}. Its drive cannot be reached now, or another drive has its letter. The copy can show pages of a PDF. PDF Workstation removes it when that drive is back, or you can delete it yourself.")); }
     (!notes.is_empty()).then(|| notes.join(" "))
+}
+
+/// Marks `copy` as `publish_noclobber` does.
+#[cfg(test)]
+pub(crate) fn mark_for_test(directory: &Path, copy: &Path) {
+    let folder = open(copy.parent().unwrap(), 0).unwrap();
+    mark(&directory.join(PUBLISH_TEMP_MARKER), copy, &folder).unwrap();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::searchable_pdf_stream::tests::manifest;
-
-    fn mark(directory: &Path, copy: &Path) { std::fs::write(directory.join(PUBLISH_TEMP_MARKER), copy.to_string_lossy().as_bytes()).unwrap(); }
 
     #[test]
     fn a_marker_removes_only_a_temporary_copy_next_to_the_destination() {
@@ -137,45 +258,73 @@ mod tests {
         let manifest = manifest(1, &out.join("copy.pdf"));
         for kept in [folder.path().join(".tmpCD34ef"), out.join(".tmpAB12"), out.join("mine.pdf")] {
             std::fs::write(&kept, b"keep").unwrap();
-            mark(&directory, &kept);
+            mark_for_test(&directory, &kept);
             assert_eq!(clear(&directory, Some(&manifest), 1).unwrap(), []);
             assert!(kept.exists() && !directory.join(PUBLISH_TEMP_MARKER).exists(), "{kept:?}");
         }
         let copy = out.join(".tmpAB12cd");
         std::fs::write(&copy, b"partial").unwrap();
-        mark(&directory, &copy);
+        mark_for_test(&directory, &copy);
         assert!(clear(&directory, None, 1).is_err() && copy.exists() && directory.join(PUBLISH_TEMP_MARKER).exists(), "not without the description");
         assert_eq!(clear(&directory, Some(&manifest), 1).unwrap(), []);
-        assert!(!copy.exists() && !directory.join(PUBLISH_TEMP_MARKER).exists() && !has_list(&directory));
+        assert!(!copy.exists() && std::fs::read_dir(&directory).unwrap().count() == 0);
     }
 
     #[test]
     fn a_copy_that_stays_is_listed_until_it_is_gone() {
-        use std::os::windows::fs::OpenOptionsExt;
         let folder = tempfile::tempdir().unwrap();
-        let (directory, out, away) = (folder.path().join("job"), folder.path().join("out"), folder.path().join("away"));
+        let (directory, out) = (folder.path().join("job"), folder.path().join("out"));
         for path in [&directory, &out] { std::fs::create_dir(path).unwrap(); }
         let manifest = manifest(1, &out.join("copy.pdf"));
-        let (copy, moved) = (out.join(".tmpAB12cd"), away.join(".tmpAB12cd"));
+        let copy = out.join(".tmpAB12cd");
         std::fs::write(&copy, b"partial").unwrap();
-        mark(&directory, &copy);
+        mark_for_test(&directory, &copy);
+        let said = |start: &str| assert!(note(&to_tell(&directory)).unwrap().starts_with(&format!("{start} {}.", copy.display())));
         let holder = std::fs::OpenOptions::new().read(true).share_mode(3).open(&copy).unwrap();
-        assert_eq!(clear(&directory, Some(&manifest), 2).unwrap(), [LeftCopy { path: copy.clone(), seen: true }]);
-        assert!(note(&directory).unwrap().starts_with(&format!("A temporary copy could not be removed and is still at {}.", copy.display())));
+        assert!(clear(&directory, Some(&manifest), 2).unwrap()[0].seen);
+        said("A temporary copy could not be removed and is still at");
         drop(holder);
-        // Its folder goes out of reach, as with a drive that is taken out.
-        std::fs::rename(&out, &away).unwrap();
-        assert_eq!(clear(&directory, None, 2).unwrap(), [LeftCopy { path: copy.clone(), seen: false }]);
-        assert!(note(&directory).unwrap().starts_with(&format!("A temporary copy may still be at {},", copy.display())));
-        assert!(moved.exists());
-        std::fs::rename(&away, &out).unwrap();
+        set_test_drive(&out, Some(TestDrive::Away));
+        assert!(!clear(&directory, None, 2).unwrap()[0].seen);
+        said("A temporary copy may still be at");
+        close(&directory).unwrap();
+        assert!(to_tell(&directory).is_empty() && clear(&directory, None, 1).unwrap().len() == 1, "closed, and still tried");
+        set_test_drive(&out, None);
         assert_eq!(clear(&directory, None, 1).unwrap(), []);
-        assert!(!copy.exists() && !has_list(&directory) && note(&directory).is_none());
+        assert!(!copy.exists() && !has_list(&directory));
         // A list with anything else in it removes nothing.
         let mine = out.join("mine.pdf");
         std::fs::write(&mine, b"mine").unwrap();
-        std::fs::write(directory.join(LEFT_COPIES_FILE), serde_json::to_vec(&[&mine]).unwrap()).unwrap();
+        let volume = volume_of(&File::open(&mine).unwrap());
+        write_list(&directory, &List { copies: vec![LeftCopy { path: mine.clone(), volume, seen: true }], closed: false }).unwrap();
         assert_eq!(clear(&directory, None, 1).unwrap(), []);
         assert!(mine.exists());
+    }
+
+    #[test]
+    fn only_the_noted_drive_can_say_that_a_copy_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let (directory, out) = (folder.path().join("job"), folder.path().join("out"));
+        for path in [&directory, &out] { std::fs::create_dir(path).unwrap(); }
+        let copy = out.join(".tmpAB12cd");
+        let volume = volume_of(&open(&out, 0).unwrap()).unwrap();
+        let list = |volume| write_list(&directory, &List { copies: vec![LeftCopy { path: copy.clone(), volume, seen: true }], closed: false }).unwrap();
+        for other in [Some(volume ^ 1), None] {
+            for there in [true, false] {
+                if there { std::fs::write(&copy, b"another drive's file").unwrap(); }
+                list(other);
+                assert_eq!(clear(&directory, None, 2).unwrap(), [LeftCopy { path: copy.clone(), volume: other, seen: false }]);
+                assert_eq!(copy.exists(), there, "nothing is removed there");
+                let _ = std::fs::remove_file(&copy);
+            }
+        }
+        // Written by a build that noted no volume.
+        std::fs::write(directory.join(LEFT_COPIES_FILE), serde_json::to_vec(&[&copy]).unwrap()).unwrap();
+        assert_eq!(clear(&directory, None, 1).unwrap().len(), 1);
+        // The right drive, without the folder.
+        std::fs::remove_dir(&out).unwrap();
+        list(Some(volume));
+        assert_eq!(clear(&directory, None, 1).unwrap(), []);
+        assert!(!has_list(&directory));
     }
 }

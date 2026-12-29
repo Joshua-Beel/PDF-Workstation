@@ -2,6 +2,13 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **Left temporary copies: the message stays, and only the right drive counts (SM4; `sm4/ocr-job-followups`; source build).** The running app and a real second drive were not exercised.
+  - **The right drive:** the serial number of the drive is noted with each temporary copy. Only that drive can show that the copy is gone, and nothing is removed from another one.
+  - **The message** no longer depends on the job: it stays, also after a restart, until the file is gone or you close it. While it is shown, the app tries again every 30 seconds. On closing it asks whether to keep trying or to stop; if you stop, the file stays where it is.
+  - **A drive that does not answer** at the start neither hides a saved job nor holds it, and no second job can start beside it.
+  - **Other messages:** a job that could not start because its files could not be written says so. Discarding what is left of a job no longer ends with "No file was saved". If the record of saved parts cannot be read, **Cancel** says that OCR goes on. A start while the closing app finishes a discard is told that the app is closing.
+  - **Tests:** another serial number, none, a missing folder on the right drive, a drive that does not answer, both ways to close the message, a restart, a job that could not be made, and a new job during a discard. TypeScript check, 20 panel tests and 207 native tests of the OCR and redaction jobs and the source checks passed; the full suites were not run.
+
 - **The message about a kept OCR result is exact (SM4; `sm4/ocr-job-followups`; source build).** One result is kept at a time, as before. The message now says that OCR may have to run again after a change, a close, or when another PDF's result is kept instead. It appears only when the result is kept for the version that is open; a try for an older version no longer replaces a kept result.
   - **Tests:** two PDFs in turn, an older version, and the limit on open PDFs, which had no test before. Counts as in the entry on temporary copies below.
 

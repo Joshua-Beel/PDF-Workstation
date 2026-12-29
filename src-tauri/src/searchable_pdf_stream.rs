@@ -881,7 +881,7 @@ pub(crate) fn publish_noclobber(
     }
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(io)?;
     let marker = finished.with_file_name(PUBLISH_TEMP_MARKER);
-    std::fs::write(&marker, temporary.path().as_os_str().as_encoded_bytes()).map_err(io)?;
+    crate::left_copies::mark(&marker, temporary.path(), temporary.as_file()).map_err(io)?;
     let mut source = File::open(finished).map_err(io)?;
     std::io::copy(&mut source, temporary.as_file_mut()).map_err(io)?;
     temporary.as_file().sync_all().map_err(io)?;

@@ -382,7 +382,7 @@ fn hold_folder(directory: &Path) -> std::io::Result<std::fs::File> {
 /// record of the parts and the description go last, so that a job of which anything stays is still listed and
 /// can be discarded again. A virus scanner may hold a file for a moment, so it tries for about a second.
 /// A temporary copy beside a destination that cannot be removed does not keep the job: then only the list of
-/// those copies stays in the folder, for the next start. Every try holds the folder itself.
+/// those copies stays in the folder, for later tries. Every try holds the folder itself.
 pub(crate) fn remove_job_folder(directory: &Path) -> Result<(), &'static str> {
     remove_job_folder_waiting(directory, || std::thread::sleep(Duration::from_millis(50)))
 }
@@ -1049,11 +1049,11 @@ pub(crate) mod tests {
         drop(writer);
         let copy = folder.path().join(".tmpAB12cd");
         std::fs::write(&copy, b"partial").unwrap();
-        std::fs::write(directory.join(crate::searchable_pdf_stream::PUBLISH_TEMP_MARKER), copy.to_string_lossy().as_bytes()).unwrap();
+        crate::left_copies::mark_for_test(&directory, &copy);
         let holder = std::fs::OpenOptions::new().read(true).share_mode(3).open(&copy).unwrap();
         let outcome = run_job(settings(&directory, 2, &destination, 1, true), Arc::new(FakeSource::new()), Arc::new(FakeEngine::new()), JobControl::default(), silent());
         assert!(matches!(outcome, JobOutcome::Published { .. }) && destination.exists(), "{outcome:?}");
-        assert!(crate::left_copies::note(&directory).is_some_and(|note| note.contains(&*copy.to_string_lossy())));
+        assert!(crate::left_copies::note(&crate::left_copies::to_tell(&directory)).is_some_and(|note| note.contains(&*copy.to_string_lossy())));
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1, "only the list is left");
         drop(holder);
         remove_job_folder(&directory).unwrap();

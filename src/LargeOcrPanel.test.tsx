@@ -4,15 +4,15 @@ import LargeOcrPanel, { fileName, partRange, pauseText, timeLeft, type LargeOcrA
 import type { LargeOcrJob, LargeOcrStatus } from './bridge';
 
 const job = (overrides: Partial<LargeOcrJob> = {}, progress: Partial<LargeOcrJob['progress']> = {}): LargeOcrJob => ({
-  job: 'abc', sourceName: 'big.pdf', destination: 'E:/out/big-searchable.pdf', running: true, pauseReason: null, report: [], interrupted: false, leftover: null, discardOnly: false, partsUnknown: false, parts: [],
+  job: 'abc', sourceName: 'big.pdf', destination: 'E:/out/big-searchable.pdf', running: true, pauseReason: null, report: [], interrupted: false, discardOnly: false, partsUnknown: false, parts: [],
   progress: { state: 'running', pagesDone: 411, pageCount: 1000, workers: 4, issues: 0, bytesWritten: 1, projectedBytes: null, sizeWarning: false, secondsLeft: 300, inParts: false, part: 1, ...progress },
   ...overrides,
 });
-const status = (value: LargeOcrJob | null): LargeOcrStatus => ({ available: true, reason: null, maxPages: 10_000, job: value });
+const status = (value: LargeOcrJob | null, leftover: LargeOcrStatus['leftover'] = null): LargeOcrStatus => ({ available: true, reason: null, maxPages: 10_000, job: value, leftover });
 const api = (current: LargeOcrStatus): LargeOcrApi & { [key: string]: ReturnType<typeof vi.fn> } => ({
   status: vi.fn().mockResolvedValue(current), pause: vi.fn().mockResolvedValue(current), cancel: vi.fn().mockResolvedValue(status(null)),
   resume: vi.fn().mockResolvedValue(current), dismiss: vi.fn().mockResolvedValue(status(null)), relocate: vi.fn().mockResolvedValue(null),
-  saveInParts: vi.fn().mockResolvedValue(current),
+  closeLeftover: vi.fn().mockResolvedValue(status(null)), saveInParts: vi.fn().mockResolvedValue(current),
 });
 const flatten = (node: unknown): string => typeof node === 'string' ? node : Array.isArray(node) ? node.map(flatten).join('') : node && typeof node === 'object' && 'children' in node ? flatten((node as { children: unknown }).children) : '';
 const text = (ui: ReactTestRenderer) => flatten(ui.toJSON());
@@ -165,15 +165,25 @@ it('says when a discard could not remove everything, and lets it be tried again'
   expect(ui.toJSON()).toBeNull();
 });
 
-it('says where a temporary copy is left, after a discard and after a save', async () => {
-  const leftover = 'A temporary copy could not be removed and is still at E:/out/.tmpAB12cd.';
-  for (const state of ['cancelled', 'published'] as const) {
-    const calls = api(status(job({ running: false, leftover }, { state })));
+it('says where a temporary copy is left, with or without a job, and asks how to close that', async () => {
+  const leftover = { folders: ['a1', 'b2'], message: 'A temporary copy could not be removed and is still at E:/out/.tmpAB12cd.' };
+  for (const [shown, answer, stop] of [[null, 'Stop trying', true], [job({ running: false }, { state: 'published' }), 'Keep trying', false]] as const) {
+    const calls = api(status(shown, leftover));
     const { ui } = await mount(calls);
-    expect(ui.root.findByProps({ role: 'alert' }).children.join('')).toBe(leftover);
-    await act(async () => { button(ui, 'Close').props.onClick(); });
-    expect(calls.dismiss).toHaveBeenCalledOnce();
+    expect(ui.root.findByProps({ role: 'alert' }).children.join('')).toBe(leftover.message);
+    await act(async () => { button(ui, 'Close message').props.onClick(); });
+    expect(text(ui)).toContain('the file stays where it is, if it still exists');
+    expect(calls.closeLeftover).not.toHaveBeenCalled();
+    await act(async () => { button(ui, answer).props.onClick(); });
+    expect(calls.closeLeftover).toHaveBeenCalledWith(['a1', 'b2'], stop);
+    expect(ui.toJSON()).toBeNull();
   }
+});
+
+it('says that a full disk kept a job from starting', async () => {
+  const { ui } = await mount(api(status(job({ running: false, discardOnly: true, pauseReason: { kind: 'disk', message: 'There is not enough space on the disk.' } }, { state: 'paused', pagesDone: 0 }))));
+  expect(text(ui)).toContain('OCR could not start: its files could not be written (There is not enough space on the disk.). Free some space');
+  expect(ui.root.findAllByType('button').map(item => item.children.join(''))).toEqual(['Discard progress']);
 });
 
 it('offers only Discard for what is left of a job, and only once while it is at work', async () => {
