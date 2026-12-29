@@ -128,6 +128,7 @@ More: [architecture notes](docs/decisions.md), [PDFium documentation](https://do
 
 Full history: [docs/changelog.md](docs/changelog.md)
 
+- The message about a kept OCR result now says when OCR may have to run again, and appears only when the result really is kept (SM4; source build).
 - What is left of a discarded large OCR job offers only Discard, discarding no longer freezes the window, and an unreadable record of saved parts is asked about (SM4; source build).
 - Every try to remove a large OCR job's folder now holds the folder and checks that it is not a link (SM4; source build).
 - A temporary copy that a large OCR job cannot remove beside its destination is now named to you and removed at a later start; a missing drive blocks nothing (SM4; source build).

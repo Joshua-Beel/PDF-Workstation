@@ -2,6 +2,9 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **The message about a kept OCR result is exact (SM4; `sm4/ocr-job-followups`; source build).** One result is kept at a time, as before. The message now says that OCR may have to run again after a change, a close, or when another PDF's result is kept instead. It appears only when the result is kept for the version that is open; a try for an older version no longer replaces a kept result.
+  - **Tests:** two PDFs in turn, an older version, and the limit on open PDFs, which had no test before. Counts as in the entry on temporary copies below.
+
 - **Discarding a large OCR job: clearer and without a freeze (SM4; `sm4/ocr-job-followups`; source build).** The running app was not exercised.
   - **What is left of a job** offers only **Discard progress**, and no longer says where a copy will be saved. Its text is now also right when the app stopped while it made or cleaned up a job.
   - **Discarding** runs beside the window. The buttons wait meanwhile; a second click, a resume or a new job cannot get in between. Closing the window waits up to 3 seconds for it; what is cut off is listed at the next start.
