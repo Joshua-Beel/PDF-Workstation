@@ -2,6 +2,8 @@
 
 The full change log, newest first, moved verbatim from the README's "Recent changes" section (only relative link paths were adjusted for this folder); the [README](../README.md#recent-changes) keeps one-line summaries of the newest entries.
 
+- **The searchable copy panel covers nothing (SM3; `sm3/trial-3-ui`; source build).** It floated over Print, theme, help and "Open a file". It now has its own row between the top bar and the page, for a running, paused or finished copy and for the "Unfinished searchable copies" button after **Not now**. In a low window the row scrolls inside itself. Checked after Pause and Not now at 1418 x 884 and 894 x 583 (inside size), light and dark: no control lay under the panel. The panel of a large OCR job was not changed. A new test fails without the change.
+
 - **Fill forms and the comment editor ask before typed work is discarded (SM3; `sm3/trial-3-ui`; source build).**
   - **Fill forms:** with a field changed, Escape and Cancel ask "Discard these entries?" (**Cancel** / **Discard entries**). Cancel and Escape on the question return to the form with the values kept. An unchanged form closes at once. Escape in an open pick list still closes only the list.
   - **Comment and highlight editor:** it had the same fault and now asks "Discard what you typed?" (**Cancel** / **Discard text**).

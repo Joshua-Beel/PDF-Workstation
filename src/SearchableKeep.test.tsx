@@ -141,3 +141,16 @@ it('tells of a failed query once a copy has been started', async () => {
   await act(async () => { ui.update(<SearchableKeepPanel refresh={1} openCopy={vi.fn()} api={calls} />); });
   expect(text(ui)).toContain('no answer');
 });
+
+it('takes its own room between the top bar and the page, so it covers nothing', async () => {
+  const fsModule = 'node:fs';
+  const { readFileSync } = await import(/* @vite-ignore */ fsModule) as { readFileSync: (url: URL, encoding: string) => string };
+  const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8');
+  const rule = /\.panel\.panel\{([^}]*)\}/.exec(read('./SearchableKeep.module.css'))![1];
+  expect(rule).toContain('position:static');
+  expect(rule).not.toMatch(/position:(fixed|absolute)/);
+  const app = read('./App.tsx');
+  const at = app.indexOf('<SearchableKeepPanel ');
+  expect(at).toBeGreaterThan(app.indexOf('className={s.globalbar}'));
+  expect(at).toBeLessThan(app.indexOf('<main className={s.main}>'));
+});
